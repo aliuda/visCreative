@@ -3,14 +3,14 @@ import { chromePath, removeTempDir, supportsNativeApprovals } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // Real studiod, web host, and Chrome; only Codex app-server is replaced with a local echo program.
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, sep } from 'node:path'
 import type { WorkItemView } from '@vis/protocol'
 import { type Browser, chromium, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
+import { LinkError, openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const CHROME = chromePath()
@@ -29,6 +29,33 @@ let webUrl: string
 let sequence = 0
 const temporaryWorkIds: string[] = []
 const rid = () => `work-board-e2e-${++sequence}`
+
+const isRunning = (proc: ChildProcess) => proc.exitCode === null && proc.signalCode === null
+
+async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout>
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs) }),
+    ])
+  } finally {
+    clearTimeout(timer!)
+  }
+}
+
+async function waitForExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (!isRunning(proc)) return true
+  let onExit: () => void
+  try {
+    return await settlesWithin(new Promise<void>(resolve => {
+      onExit = resolve
+      proc.once('exit', onExit)
+    }), timeoutMs)
+  } finally {
+    proc.off('exit', onExit!)
+  }
+}
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
   const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -101,12 +128,40 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     expect(errors).toEqual([])
   })
   afterAll(async () => {
-    admin?.close()
-    await browser?.close()
-    for (const proc of processes) proc.kill('SIGINT')
-    await Promise.all(processes.map(proc => proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise<void>(resolve => proc.once('exit', () => resolve()))))
-    removeTempDir(dir)
-    removeTempDir(projectsDir)
+    try {
+      if (browser) await settlesWithin(browser.close(), 2000)
+    } finally {
+      try {
+        const daemon = processes[0]
+        if (admin && !admin.closed && daemon && isRunning(daemon)) {
+          try {
+            // Windows signals bypass Agent disposal, so allow bounded graceful shutdown first.
+            await settlesWithin(admin.call('runtime.shutdown', { reason: 'user_quit' }), 3000)
+          } catch (error) {
+            if (!(error instanceof LinkError && error.code === 'unavailable')) throw error
+          }
+        }
+        if (daemon) await waitForExit(daemon, 3000)
+      } finally {
+        admin?.close()
+        const stopped = await Promise.all(processes.map(async proc => {
+          if (!isRunning(proc)) return true
+          if (process.platform === 'win32' && proc.pid) {
+            // Kill the owned tree before its parent exits, or Agents can keep workspace handles open.
+            await new Promise<void>(resolve => execFile('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'],
+              { windowsHide: true, timeout: 2000 }, () => resolve()))
+          } else {
+            proc.kill('SIGINT')
+          }
+          if (await waitForExit(proc, 1000)) return true
+          // A second SIGINT would only re-enter a daemon's already-pending shutdown promise.
+          proc.kill('SIGKILL')
+          return waitForExit(proc, 2000)
+        }))
+        if (stopped.some(exited => !exited)) throw new Error('Fixture process did not exit after forceful shutdown')
+        try { removeTempDir(dir) } finally { removeTempDir(projectsDir) }
+      }
+    }
   })
 
   it('start creating shows only a plus with hover/focus hints; agent icons appear in the list, header, and creation entry', async () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { Id, RequestId } from './common'
 import { Episode, SeriesTarget, SpaceSeries } from './series'
+import { HostCapabilities, People, UserId } from './collaboration'
 
 /** Protocol major version; increment only for incompatible changes. Handshake mismatches are incompatible (RFC 0004 "Version compatibility"). */
 export const PROTOCOL_VERSION = 1
@@ -21,7 +22,13 @@ export type CapabilitySummary = z.infer<typeof CapabilitySummary>
 export const runtime = {
   hello: {
     params: z.object({ protocolVersion: z.int().positive(), credential: Credential }),
-    result: z.object({ protocolVersion: z.int().positive(), studiodVersion: z.string(), runtimeEpoch: Id }),
+    result: z.object({
+      protocolVersion: z.int().positive(), studiodVersion: z.string(), runtimeEpoch: Id,
+      // RFC 0053: absent from older hosts, which means collaboration: false. people and userId come only from multi-user hosts.
+      capabilities: HostCapabilities.optional(),
+      people: People.optional(),
+      userId: UserId.optional(),
+    }),
   },
   activity: {
     params: z.object({}),
@@ -32,6 +39,7 @@ export const runtime = {
     result: z.object({ accepted: z.literal(true) }),
   },
 } as const
+export type HelloResult = z.infer<typeof runtime.hello.result>
 
 export const capabilities = {
   list: {
@@ -68,6 +76,9 @@ export const guide = {
 } as const
 
 // series (0027 step c): absent for standalone projects
+/** Longest project name in UTF-16 code units; an imported copy's " (n)" suffix stays within it so its package re-imports (RFC 0054). */
+export const PROJECT_NAME_MAX = 200
+
 export const SpaceSummary = z.object({ spaceId: Id, name: z.string(), rootPath: z.string(), createdAt: z.int(), series: SpaceSeries.optional(), skippedSkills: z.array(z.string()).optional() })
 export type SpaceSummary = z.infer<typeof SpaceSummary>
 
@@ -98,7 +109,7 @@ export const space = {
   },
   create: {
     // series / episode (0027 step c): create the project as an episode; episode defaults to the next free number
-    params: z.object({ requestId: RequestId, name: z.string().trim().min(1).max(200), rootPath: z.string().min(1).optional(), series: SeriesTarget.optional(), episode: Episode.optional() }),
+    params: z.object({ requestId: RequestId, name: z.string().trim().min(1).max(PROJECT_NAME_MAX), rootPath: z.string().min(1).optional(), series: SeriesTarget.optional(), episode: Episode.optional() }),
     result: SpaceSummary,
   },
   list: {

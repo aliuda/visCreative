@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, METHODS, PROTOCOL_VERSION, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, METHODS, PROTOCOL_VERSION, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, spaceSchema as s } from '@vis/storage'
 import type { AgentEvent, DispatchInput, RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -182,6 +182,60 @@ it('canvas.organize applies once for UI, reports plan errors, and refuses Agent 
     await expect(a.call('canvas.organize', params)).rejects.toMatchObject({
       code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method: 'canvas.organize', caller: 'agent' } } },
     })
+  } finally { a?.close(); c.close() }
+})
+
+const collaborationParams: Record<CollaborationMethodName, unknown> = {
+  'presence.update': { selection: [] },
+  'comment.list': {},
+  'comment.create': { requestId: 'c1', anchor: { kind: 'canvas', x: 0, y: 0 }, body: 'Hi' },
+  'comment.reply': { requestId: 'c2', threadId: 't', body: 'Hi' },
+  'comment.edit': { requestId: 'c3', commentId: 'c', body: 'Hi', expectedRevision: 1 },
+  'comment.delete': { requestId: 'c4', commentId: 'c', expectedRevision: 1 },
+  'comment.resolve': { requestId: 'c5', threadId: 't', expectedRevision: 1 },
+  'comment.reopen': { requestId: 'c6', threadId: 't', expectedRevision: 1 },
+  'review.request': { requestId: 'r1', nodeId: 'n', reviewerIds: ['user_b'] },
+  'review.answer': { requestId: 'r2', threadId: 't', answer: 'approved' },
+  'review.withdraw': { requestId: 'r3', threadId: 't', expectedRevision: 1 },
+}
+
+it('rejects Agent callers of every collaboration method as forbidden, not unavailable (RFC 0053)', async () => {
+  const c = await ui()
+  let a: Awaited<ReturnType<typeof agent>> | undefined
+  try {
+    await c.call('events.subscribe', { spaceId })
+    const { sessionId } = await c.call('session.create', { requestId: 'collaboration-session' })
+    await c.call('session.sendMessage', { requestId: 'collaboration-turn', sessionId, text: 'Leave a comment', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    a = await agent(dispatched.find(turn => turn.sessionId === sessionId)!.token)
+    for (const method of COLLABORATION_METHOD_NAMES) {
+      await expect(a.call(method, collaborationParams[method]), method).rejects.toMatchObject({
+        code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method, caller: 'agent' } } },
+      })
+    }
+  } finally { a?.close(); c.close() }
+})
+
+it('rejects Agent callers of every cloud and team inbox method before validation or configuration (RFC 0055)', async () => {
+  const c = await ui()
+  let a: Awaited<ReturnType<typeof agent>> | undefined
+  try {
+    expect(await c.call('cloud.status')).toEqual({ configured: false, signedIn: false })
+    await c.call('events.subscribe', { spaceId })
+    const { sessionId } = await c.call('session.create', { requestId: 'cloud-session' })
+    await c.call('session.sendMessage', { requestId: 'cloud-turn', sessionId, text: 'Inspect capabilities', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    a = await agent(dispatched.find(turn => turn.sessionId === sessionId)!.token)
+    const before = currentSeq(studiod.spaces.get(spaceId)!.db)
+    for (const method of CLOUD_METHOD_NAMES) {
+      for (const params of [{}, { id: 'notification', projectId: 'project', done: true, muted: true }]) {
+        await expect(a.call(method, params), method).rejects.toMatchObject({
+          code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method, caller: 'agent' } } },
+        })
+      }
+    }
+    expect(currentSeq(studiod.spaces.get(spaceId)!.db)).toBe(before)
+    expect(a.notifications.some(n => n.method === 'cloud.changed' || n.method === 'teamInbox.changed')).toBe(false)
   } finally { a?.close(); c.close() }
 })
 
@@ -1122,6 +1176,46 @@ describe('Handshake', () => {
     const c = await client()
     const res = await c.call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token: readFileSync(studiod.tokenPath, 'utf8') } })
     expect(res).toMatchObject({ protocolVersion: PROTOCOL_VERSION, studiodVersion: '0.0.0-test', runtimeEpoch: expect.any(String) })
+  })
+
+  it('advertises collaboration: false and answers every collaboration method with unavailable (RFC 0053)', async () => {
+    const c = await client()
+    const hello = await c.call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token: readFileSync(studiod.tokenPath, 'utf8') } })
+    expect(hello.capabilities).toEqual({ collaboration: false })
+    expect(hello).not.toHaveProperty('people')
+    expect(hello).not.toHaveProperty('userId')
+    // Without and with a subscription the answer is the same; nothing is written to the project.
+    for (const subscribed of [false, true]) {
+      if (subscribed) await c.call('events.subscribe', { spaceId })
+      const before = currentSeq(studiod.spaces.get(spaceId)!.db)
+      for (const method of COLLABORATION_METHOD_NAMES) {
+        await expect(c.call(method, collaborationParams[method]), method).rejects.toMatchObject({ code: 'unavailable', rpc: { data: { reason: 'collaboration.unavailable' } } })
+      }
+      expect(currentSeq(studiod.spaces.get(spaceId)!.db)).toBe(before)
+    }
+    // Invalid params are still reported as such before the capability answer.
+    await expect(c.call('comment.create', { requestId: 'bad', anchor: { kind: 'canvas', x: 0, y: 0 }, body: '' })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(c.notifications.some(n => n.method === 'presence.changed' || n.method === 'comment.changed')).toBe(false)
+  })
+
+  it('stores local UI writes, undo and redo with a null actor_user_id and views without userId (RFC 0053)', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const created = await c.call('canvas.apply', { requestId: 'local-create', ops: [{ op: 'node.create', tempId: 't', kind: 'text', content: { text: 'one' } }] })
+      const [node] = (await c.call('canvas.get', { nodeIds: [created.idMap.t] })).nodes
+      await c.call('canvas.apply', { requestId: 'local-edit', ops: [{ op: 'slot.setText', slotId: node.slots[0].slotId, body: 'two', expectedRevision: 1 }] })
+      await c.call('canvas.undo', { requestId: 'local-undo' })
+      await c.call('canvas.redo', { requestId: 'local-redo' })
+      const db = studiod.spaces.get(spaceId)!.db
+      expect(db.select().from(s.operations).all().map(op => op.actorUserId)).toEqual([null, null, null, null])
+      expect(db.select().from(s.slotRevisions).all().every(row => row.actorUserId === null)).toBe(true)
+      expect(db.select().from(s.undoEntries).all().map(entry => entry.actorUserId)).toEqual([null, null])
+      const [after] = (await c.call('canvas.get', { nodeIds: [created.idMap.t] })).nodes
+      expect(METHODS['canvas.get'].result.parse({ nodes: [after] }).nodes[0]!.slots[0]!.writer).toEqual({ actor: 'user' })
+      const { versions } = await c.call('slot.history', { slotId: node.slots[0].slotId })
+      expect(versions.map((version: object) => 'userId' in version)).toEqual([false, false, false, false])
+    } finally { c.close() }
   })
 
   it('UI with a mismatched protocol version can only shut down studiod', async () => {

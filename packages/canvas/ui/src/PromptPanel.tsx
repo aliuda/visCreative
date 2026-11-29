@@ -38,6 +38,10 @@ type PromptPanelProps = {
   onChange(text: string): void
   onCommit(): Promise<boolean>
   onReset(): void
+  /** After a provenance restore wrote the prompt; defaults to onReset. */
+  onRestored?(): void
+  /** RFC 0053 draft conflict notice; rendered inside the shell so it stays reachable in the expanded modal dialog. */
+  conflict?: ReactNode
 }
 
 export function PromptPanel(props: PromptPanelProps) {
@@ -45,7 +49,7 @@ export function PromptPanel(props: PromptPanelProps) {
     assetUrl={props.assetUrl} posterUrl={props.posterUrl} onClose={props.operation.onClose} /> : <DraftPromptPanel {...props} />
 }
 
-function DraftPromptPanel({ view, nodes, text, saving, generation, actions, assetUrl, posterUrl, picking, onPick, onChange, onCommit, onReset, panel, source, expectedPromptRevision, editingDraft }: PromptPanelProps) {
+function DraftPromptPanel({ view, nodes, text, saving, generation, actions, assetUrl, posterUrl, picking, onPick, onChange, onCommit, onReset, onRestored, conflict, panel, source, expectedPromptRevision, editingDraft }: PromptPanelProps) {
   const m = useMessages(messages)
   const p = useMessages(promptMessages)
   const [expanded, setExpanded] = useState(false)
@@ -105,10 +109,11 @@ function DraftPromptPanel({ view, nodes, text, saving, generation, actions, asse
       <ReferenceFeedback state={referenceState} loading={videoReferences.loading} failed={videoReferences.failed} onManage={() => generation.onManage('hosting')} onRetry={videoReferences.retry} />
       {!emptyProvenance ? <PromptRefInput ref={input} value={text} references={references} canvas={panel ? undefined : { nodeId: view.nodeId, nodes, limits: generation.model?.referenceInputs, attach: nodeId => actions.onSetInputs(view.nodeId, [...new Set([...(view.inputs ?? []), nodeId])]) }} assetUrl={assetUrl} posterUrl={posterUrl} placeholder={kind === 'audio' ? m.audioPrompt : kind === 'video' ? m.videoPrompt : m.imagePrompt}
         readOnly={saving || sending || restoring || legacy} onChange={onChange} onCommit={() => { if (!restoring) void onCommit() }} onReset={expanded ? () => setExpanded(false) : onReset} onComposing={setComposing} /> : null}
+      {conflict}
       {broken ? <div className="vis-prompt-broken" role="status">{p.brokenReferenceHint}</div> : null}
       {panel?.hint ? <p role="status">{panel.hint}</p> : null}
       {source ? <GenerationProvenance key={`${source.jobId}:${view.slots.find(slot => slot.slotKey === 'main')?.revision}`} source={source} view={view} nodes={nodes} text={text} generation={generation} actions={actions}
-        emptyDraft={emptyProvenance} expectedRevision={expectedPromptRevision ?? view.slots.find(slot => slot.slotKey === 'prompt')?.revision ?? 0} assetUrl={assetUrl} posterUrl={posterUrl} onRestored={onReset} onBusy={setRestoring} /> : null}
+        emptyDraft={emptyProvenance} expectedRevision={expectedPromptRevision ?? view.slots.find(slot => slot.slotKey === 'prompt')?.revision ?? 0} assetUrl={assetUrl} posterUrl={posterUrl} onRestored={onRestored ?? onReset} onBusy={setRestoring} /> : null}
       <div className="vis-prompt-footer">
         <div className="vis-prompt-settings"><ModelPicker kind={kind} settings={generation} placement={panel ? 'beside' : 'above'} /><ParamsSummary settings={generation} /></div>
         {!panel?.hideAction ? <button className={panel ? 'is-primary' : 'vis-send-button'} aria-label={panel?.action ?? m.generate} title={panel?.hint ?? (broken ? p.brokenReferenceHint : generation.blocked ? m.configureKey : m.generate)}

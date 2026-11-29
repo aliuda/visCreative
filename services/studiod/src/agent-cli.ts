@@ -6,7 +6,8 @@ export function prepareAgentCli(dataDir: string, cliBinDir: string, source: Node
   cliBinDir: string
   env: NodeJS.ProcessEnv
 } {
-  if (process.platform !== 'win32') return { cliBinDir, env: { ...source } }
+  const agentSource = Object.fromEntries(Object.entries(source).filter(([key]) => key.toUpperCase() !== 'VIS_CLOUD_API_BASE'))
+  if (process.platform !== 'win32') return { cliBinDir, env: agentSource }
   const runtimeBin = resolve(dataDir, 'run', 'cli')
   const quote = (path: string) => {
     if (/["\r\n\0]/.test(path)) throw new Error('Invalid command-line entry point path')
@@ -18,7 +19,7 @@ export function prepareAgentCli(dataDir: string, cliBinDir: string, source: Node
   const asNode = electron ? 'set "ELECTRON_RUN_AS_NODE=1"\r\n' : ''
   writeFileSync(join(runtimeBin, 'vis.cmd'), `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${asNode}${command}\r\n`, 'utf8')
   // Windows environment variable names are case-insensitive; avoid passing both PATH / Path and making Node pick the wrong value.
-  const env = { ...source }
+  const env = { ...agentSource }
   const pathKey = Object.keys(source).find(key => key.toUpperCase() === 'PATH')
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
   env.PATH = [runtimeBin, pathKey ? source[pathKey] : undefined].filter(Boolean).join(delimiter)

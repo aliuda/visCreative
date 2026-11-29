@@ -10,7 +10,7 @@ import { ScriptShotsTab } from './ScriptShotsTab'
 import { ScriptPromptsTab } from './ScriptPromptsTab'
 import { AssetText } from './ScriptAssetInput'
 import { shotBlockouts } from './previz'
-import { assembleScriptTimeline, conflictRows, EXPORT_FIELDS, scriptCsv, scriptMarkdown, shotOutputs } from './script-table'
+import { assembleScriptTimeline, conflictRows, EXPORT_FIELDS, scriptCsv, scriptMarkdown, scriptPatchParts, shotOutputs, draftConflictRows, liveDraftConflicts } from './script-table'
 import { NodeTitle } from './NodeTitle'
 import { scriptMessages } from './script-messages'
 import { Icon } from './Icon'
@@ -56,11 +56,26 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
   const assemblyPending = useRef(false)
   const pending = useRef<Promise<void>>(Promise.resolve())
   const [error, setError] = useState<unknown>(null)
+  // A rejected structural or card write shows the banner until the next write. A cell draft keeps it until the author
+  // overwrites with or discards that draft, so one settled cell does not hide another that is still waiting (RFC 0053).
   const [conflicted, setConflicted] = useState(false)
+  const [draftConflicts, setDraftConflicts] = useState<ReadonlySet<string>>(() => new Set())
+  const settleDrafts = (parts: readonly string[]) => setDraftConflicts(current => parts.some(part => current.has(part)) ? new Set([...current].filter(part => !parts.includes(part))) : current)
+  // Each open or close starts a new editor session. Closing drops the cells and their drafts, so nothing is left for the banner to
+  // wait on, and a save that was still in flight when the editor closed must not bring a draft key back.
+  const editorSession = useRef(0)
+  useEffect(() => {
+    editorSession.current++
+    if (!expanded) setDraftConflicts(current => current.size ? new Set() : current)
+  }, [expanded])
   const [currentRows, setCurrentRows] = useState<{ revision: number; rows: Shot[] } | null>(null)
   const expand = useRef<HTMLButtonElement>(null)
   const currentDoc = useMemo(() => ({ ...doc, shots: doc.shots.map(shot => currentRows?.revision === slot.revision
     ? currentRows.rows.find(row => row.id === shot.id && row.rev > shot.rev) ?? shot : shot) }), [doc, currentRows, slot.revision])
+  // A deleted row or a cleared end state unmounts the cell without a resolution. Drop its key here but leave the host toast,
+  // which still carries the draft text.
+  useEffect(() => { setDraftConflicts(current => liveDraftConflicts(current, currentDoc.shots)) }, [currentDoc.shots])
+  const conflictedRows = useMemo(() => draftConflictRows(draftConflicts), [draftConflicts])
   const outputs = useMemo(() => shotOutputs(nodes, view.nodeId), [nodes, view.nodeId])
   const blockouts = useMemo(() => shotBlockouts(nodes, view.nodeId), [nodes, view.nodeId])
   const usableShots = useMemo(() => assembleScriptTimeline(view.nodeId, currentDoc, nodes).items.length > 0, [view.nodeId, currentDoc, nodes])
@@ -72,17 +87,25 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
     catch (cause) { setError(cause) }
     finally { assemblyPending.current = false; setAssembling(false) }
   }
-  const onPatch = async (ops: ScriptOp[]) => {
+  const onPatch = async (ops: ScriptOp[], options?: { draft?: boolean }) => {
     const apply = actions.onApply
     if (!ops.length || !apply) return
     setBusy(true)
+    const session = editorSession.current
     const write = pending.current.catch(() => {}).then(async () => {
       setError(null)
       setConflicted(false)
-      try { await apply([{ op: 'script.patch', slotId: slot.slotId, ops }], m.edit) }
-      catch (cause) {
+      const draftParts = options?.draft ? scriptPatchParts(ops) : []
+      try {
+        await apply([{ op: 'script.patch', slotId: slot.slotId, ops }], m.edit)
+        settleDrafts(draftParts)
+      } catch (cause) {
         const rows = conflictRows(cause)
-        if (rows) { setCurrentRows({ revision: slot.revision, rows }); setConflicted(true) }
+        if (rows) {
+          setCurrentRows({ revision: slot.revision, rows })
+          if (!draftParts.length) setConflicted(true)
+          else if (session === editorSession.current) setDraftConflicts(current => new Set([...current, ...draftParts]))
+        }
         else setError(cause)
         throw cause
       }
@@ -91,10 +114,11 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
     try { await write }
     finally { if (pending.current === write) setBusy(false) }
   }
-  const parts: ScriptPartProps = { view, slot, doc: currentDoc, outputs, blockouts, onPatch, batches: deco?.scriptBatches ?? [], batchJobs: deco?.scriptBatchJobs ?? [] }
+  const parts: ScriptPartProps = { view, slot, doc: currentDoc, writer: actions.describeWriter?.(slot.writer), outputs, blockouts, onPatch,
+    onConflictResolved: part => { settleDrafts([part]); actions.onConflictResolved?.(slot.slotId, part) }, conflictedRows, batches: deco?.scriptBatches ?? [], batchJobs: deco?.scriptBatchJobs ?? [] }
   const agent = deco?.scriptAgent
   const working = agent?.task === 'breakdown' ? m.workingBreakdown : agent?.task === 'prompts' ? m.workingPrompts : m.workingCustom
-  const notice = <>{conflicted ? <p className="vis-script-notice" role="status">{m.conflict}</p> : null}{error ? <p className="vis-script-error" role="alert">{describeError(error, locale)}</p> : null}</>
+  const notice = <>{conflicted || draftConflicts.size ? <p className="vis-script-notice" role="status">{m.conflict}</p> : null}{error ? <p className="vis-script-error" role="alert">{describeError(error, locale)}</p> : null}</>
   const close = () => { setExpanded(false); requestAnimationFrame(() => expand.current?.focus()) }
   const exportDoc = (kind: 'csv' | 'md') => downloadScript(currentDoc, kind, EXPORT_FIELDS.map(field => m[field]), m.deletedAsset)
   return <>

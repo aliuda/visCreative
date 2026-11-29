@@ -39,6 +39,8 @@ export type SceneDraft = {
   undo(): void
   canUndo: boolean
   loadTheirs(): void
+  /** RFC 0053: keep the local draft and write it over the latest revision */
+  keepMine(): void
   flush(): Promise<boolean>
   adopt(doc: SceneDoc, revision: number, expectedRevision: number): void
 }

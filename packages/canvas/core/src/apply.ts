@@ -15,8 +15,10 @@ import { EMPTY_SCRIPT } from '@vis/protocol'
 import { validatePreviz } from './previz'
 import { validateScene } from './scene'
 import { emptyTimeline, timelineFromNodes, validateTimeline } from './timeline'
+import { writeLayoutBatch } from './layouts'
 
-export type Actor = { kind: 'user' } | { kind: 'agent'; sessionId: string }
+/** userId is set only by multi-user hosts (collaboration contract); local single-author projects omit it. */
+export type Actor = { kind: 'user'; userId?: string | undefined } | { kind: 'agent'; sessionId: string }
 
 type ApplyParams = MethodParams<'canvas.apply'>
 type ApplyResult = MethodResult<'canvas.apply'>
@@ -27,7 +29,7 @@ type ApplyResult = MethodResult<'canvas.apply'>
  * Any revision conflict throws revision_conflict so the transaction rolls back the entire batch.
  */
 // internal is for server callers only and never reachable from RPC: exportOf stamps the nodes created in this batch (0024 timeline.export)
-export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf }): ApplyResult {
+export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true }): ApplyResult {
   const operationId = params.requestId
   insertOperation(tx, { id: operationId, actor, description: params.description }, now)
 
@@ -42,17 +44,20 @@ export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: nu
   const resolveSlot = (id: string) => tempSlots.get(id) ?? id
   const resolveShot = (shot: ShotLink | null) => shot && { ...shot, scriptNodeId: resolveNode(shot.scriptNodeId), shotId: idMap[shot.shotId] ?? shot.shotId }
 
+  const nodeNotFound = (nodeId: string): never => {
+    throw VisError.of('not_found', 'canvas.node_not_found', { nodeId }, `Node ${nodeId} does not exist or has been deleted`)
+  }
   const liveNode = (nodeId: string) => {
     const node = tx.select().from(s.nodes).where(and(eq(s.nodes.id, nodeId), isNull(s.nodes.deletedAt))).get()
-    if (!node) throw VisError.of('not_found', 'canvas.node_not_found', { nodeId }, `Node ${nodeId} does not exist or has been deleted`)
-    return node
+    return node ?? nodeNotFound(nodeId)
   }
 
-  for (const op of params.ops) {
+  for (let index = 0; index < params.ops.length; index++) {
+    const op = params.ops[index]!
     switch (op.op) {
       case 'frame.create': {
         if (idMap[op.tempId]) throw VisError.of('invalid_params', 'canvas.duplicate_temp_id', { tempId: op.tempId }, `Duplicate tempId ${op.tempId}`)
-        const created = createFrameNode(tx, op, operationId, now)
+        const created = createFrameNode(tx, op, operationId, now, internal?.organize)
         inverse.push({ kind: 'presence', nodeId: created.nodeId, deleted: true }, ...created.memberships.map(member => ({ kind: 'frameId' as const, ...member })))
         idMap[op.tempId] = created.nodeId
         break
@@ -148,6 +153,15 @@ export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: nu
         break
       }
       case 'node.layout': {
+        if (internal?.organize) {
+          const layouts = [{ nodeId: resolveNode(op.nodeId), layout: op }]
+          for (let next = params.ops[index + 1]; next?.op === 'node.layout'; next = params.ops[index + 1]) {
+            layouts.push({ nodeId: resolveNode(next.nodeId), layout: next })
+            index++
+          }
+          inverse.push(...writeLayoutBatch(tx, layouts, operationId, now, nodeNotFound))
+          break
+        }
         const node = liveNode(resolveNode(op.nodeId))
         const { x, y, w, h, z } = node
         inverse.push({ kind: 'layout', nodeId: node.id, layout: { x, y, w, h, z } })
@@ -201,7 +215,7 @@ export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: nu
       case 'node.delete': {
         const node = liveNode(resolveNode(op.nodeId))
         if (node.kind === 'frame') {
-          const detached = detachFrame(tx, node.id, operationId, now)
+          const detached = detachFrame(tx, node.id, operationId, now, internal?.organize)
           inverse.push(...detached.map(member => ({ kind: 'frameId' as const, ...member })))
         }
         inverse.push({ kind: 'presence', nodeId: node.id, deleted: false })

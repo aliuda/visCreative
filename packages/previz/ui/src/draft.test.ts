@@ -69,3 +69,40 @@ it('treats a remote edit arriving while a drawing or import is pending as a conf
   controller.updateHost({ ...host, node: node(note(initial, 'Agent note'), 2) })
   expect(controller.getSnapshot().saveState).toBe('conflict')
 })
+
+it('keeps the draft when a save hits revision_conflict and overwrites only through keepMine (RFC 0053)', async () => {
+  const host = makeHost()
+  const controller = createPrevizDraft(host)
+  const theirs = { ...note(initial, 'Theirs'), rev: 5 }
+  const sent: [PrevizDoc, number][] = []
+  // Hosts are copied on update, so one mock delegates to the current behavior.
+  let respond = async (): Promise<'ok' | 'conflict'> => { controller.updateHost({ ...host, node: node(theirs, 2) }); return 'conflict' }
+  host.commit = vi.fn(async (doc, revision) => { sent.push([doc, revision]); return respond() })
+  controller.getSnapshot().edit(note(initial, 'Mine'), true)
+  expect(await controller.getSnapshot().flush()).toBe(false)
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'conflict', conflict: { theirs, revision: 2 } })
+  expect(controller.getSnapshot().doc.panels[0]!.note).toBe('Mine')
+  respond = async () => 'ok'
+  controller.getSnapshot().keepMine()
+  expect(await controller.getSnapshot().flush()).toBe(true)
+  expect(sent).toHaveLength(2)
+  expect(sent[1]![1]).toBe(2)
+  expect(sent[1]![0].panels[0]!.note).toBe('Mine')
+  expect(sent[1]![0].rev).toBeGreaterThan(theirs.rev)
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'saved', conflict: null, baseRevision: 3 })
+  controller.dispose()
+})
+
+it('does not overwrite before the newer revision arrives after a conflict (RFC 0053)', async () => {
+  const host = makeHost()
+  const controller = createPrevizDraft(host)
+  const sent: number[] = []
+  host.commit = vi.fn(async (_doc, revision) => { sent.push(revision); return 'conflict' as const })
+  controller.getSnapshot().edit(note(initial, 'Mine'), true)
+  await controller.getSnapshot().flush()
+  controller.getSnapshot().keepMine()
+  expect(sent).toEqual([1])
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'conflict' })
+  expect(controller.getSnapshot().doc.panels[0]!.note).toBe('Mine')
+  controller.dispose()
+})

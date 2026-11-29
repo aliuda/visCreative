@@ -3,7 +3,8 @@ import { PlayIcon, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { nodeWheel } from './wheel'
 import { Position } from '@xyflow/react'
 import type { NodeKind, NodeView, SlotVersionView, SlotView } from '@vis/protocol'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { VersionAuthorContext } from './version-author'
 import type { CanvasActions } from './CanvasView'
 import { freePosition, NODE_GAP } from './graph'
 import { assetVersions, versionDescription, versionIndex } from './versions'
@@ -28,6 +29,7 @@ export type VersionStripProps = {
 /** Shared filmstrip for canvas and large previews; pass an asset-deduplicated list from oldest to newest */
 export function VersionStrip({ versions, currentRevision, selectedRevision, onHover, onSelect, size, assetUrl, posterUrl, running }: VersionStripProps) {
   const m = useMessages(mediaMessages)
+  const author = useContext(VersionAuthorContext)
   const { locale } = useLocale()
   const strip = useRef<HTMLDivElement>(null)
   const [tip, setTip] = useState<{ version: SlotVersionView; index: number; x: number; y: number } | null>(null)
@@ -62,7 +64,7 @@ export function VersionStrip({ versions, currentRevision, selectedRevision, onHo
       {version.revision === currentRevision ? <span className="vis-version-current">{m.current}</span> : null}
     </button> : null)}
     {running ? <div className="vis-version-pending" aria-label={m.newVersionGenerating}><span className="vis-node-badge is-running">{m.generating}</span></div> : null}
-  </div>{tip ? <div className="vis-version-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{versionDescription(tip.version, tip.index, Date.now(), locale)}</div> : null}</>
+  </div>{tip ? <div className="vis-version-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{versionDescription(tip.version, tip.index, Date.now(), locale, tip.version.actor === 'user' && tip.version.userId ? author?.(tip.version.userId) : undefined)}</div> : null}</>
 }
 
 const seen = new Map<string, number>()

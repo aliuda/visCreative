@@ -4,6 +4,7 @@ import type { TimelineEditorHost } from '@vis/timeline-ui'
 import { messagesFor, type Locale } from '@vis/ui-kit'
 import { useMemo, useRef } from 'react'
 import type { SpaceConnection } from './space'
+import { mainWriterName } from './writers'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
 
@@ -130,8 +131,7 @@ export function timelineEditorHost(options: {
     lastWriter() {
       const view = conn.getView()
       if (view.space?.spaceId !== spaceId) return undefined
-      const writer = view.state.nodes.get(node.nodeId)?.slots.find(slot => slot.slotKey === 'main')?.writer
-      return writer?.actor === 'agent' && writer.sessionId ? view.state.sessions.get(writer.sessionId)?.title : undefined
+      return mainWriterName(view, node.nodeId, locale)
     },
     showOnCanvas(nodeId) { options.close(); options.focus(nodeId) },
     upload: options.upload,

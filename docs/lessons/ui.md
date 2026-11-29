@@ -1,5 +1,19 @@
 # UI lessons
 
+## Dialog input rules stretch checkboxes
+
+- **Symptom:** in the export dialog at 1440 px, the "Include version history" checkbox sits in the middle of the row and its label is pushed to the right edge, wrapped onto two lines.
+- **Cause:** `.vis-work-dialog input` gives every input `width: 100%` and text-field padding; a checkbox inside a flex row takes that width too.
+- **Instead:** give checkbox rows their own rule (`flex: none; width: auto; padding: 0`) and keep the label beside it with `align-items: center`. The project package e2e checks the checkbox width and that the row stays one line.
+- **Found in:** [RFC 0054](../rfc/0054-project-packages.md), `ProjectPackage.tsx`, `app.css` (`.vis-package-check`).
+
+## A conflict result is not a finished save
+
+- **Symptom:** after another writer saves first, a canvas text card, prompt panel or script cell returns to the server text and the author's typing survives only in a toast's copy button.
+- **Cause:** the small editors treated every settled commit as the end of editing and cleared the local draft, whether the result was `ok` or `conflict`.
+- **Instead:** keep the draft on `revision_conflict`, stop blur, Enter and timers from retrying, show the winning version with its writer, and leave the decision to explicit overwrite and discard actions (overwrite writes the draft against the latest revision). In draft-controller tests, note that `updateHost` keeps a copy of the host: replacing `host.commit` afterwards has no effect, so use one mock that delegates to mutable behavior.
+- **Found in:** [RFC 0053 §6](../rfc/0053-collaboration-contract.md#6-editor-conflict-contract), `CanvasView.tsx` (`useTextDraft`), `ScriptCell.tsx` and the writing, timeline, previz and scene draft controllers.
+
 ## Label padding is not foreground content
 
 - **Symptom:** a motion-glyph browser assertion fails by 0.03125 CSS pixels on Windows, before any overlay edit.
@@ -302,3 +316,59 @@
 - **Cause:** React Flow's deletion shortcut tracks every pressed key by its case-sensitive `key` value and matches the entire set. A stale `Y` from an earlier redo makes the next Delete look like `Y+Delete`. Releasing Shift before a letter also reproduces this with ordinary browser input: keydown is `Y`, keyup is `y`, and the old entry survives.
 - **Instead:** handle unmodified Delete and Backspace directly on keydown, respecting editors, consumed events, suspension, modifiers and key repeat, and disable React Flow's duplicate deletion shortcut. Reuse the existing server deletion and frame-confirmation path. Regress a complete uppercase/lowercase key release followed by a real drag and deletion, without adding sleeps or weakening the persisted-layout checks.
 - **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md), `CanvasView.tsx` and [canvas deletion regression](../../apps/web/e2e/canvas-delete.e2e.ts).
+
+## Overlays inside the prompt toolbar need their own pointer events
+
+- **Symptom:** the draft conflict notice under a generation prompt renders, but its buttons cannot be clicked; the canvas receives the pointer instead.
+- **Cause:** `.react-flow__node-toolbar:has(.vis-prompt-shell)` sets `pointer-events: none` so picking can reach nodes behind the panel, and only `.vis-prompt-shell` turns them back on. Any sibling of the shell inherits `none`.
+- **Instead:** give interactive siblings in that toolbar `pointer-events: auto` explicitly, and drive them with a real click in e2e rather than a programmatic event.
+- **Found in:** [RFC 0053](../rfc/0053-collaboration-contract.md), `canvas.css` and the generation prompt conflict case in [web.e2e.ts](../../apps/web/e2e/web.e2e.ts).
+
+## Host notices cannot out-stack a modal dialog
+
+- **Symptom:** with the script editor open, a host conflict toast is drawn behind it. `document.elementFromPoint` at the toast's center returns the editor's table, so the copy-draft button cannot be reached.
+- **Cause:** the editor is a `<dialog>` opened with `showModal()`. Modal dialogs live in the browser top layer, above every z-index, and everything outside the topmost modal is inert. Raising the toast's z-index cannot fix that.
+- **Instead:** `NoticeStack` portals the toast stack into the topmost open modal dialog and renders it in place inside the app root otherwise. Its z-index still has to clear the fixed full-screen editors that are not dialogs (writing, timeline, lightbox). For any new floating UI that must work over editors, check the hit target with `elementFromPoint` in a real browser, not just its box.
+- **Found in:** [RFC 0053](../rfc/0053-collaboration-contract.md), `NoticeStack.tsx`, [notice-stack-render.test.ts](../../apps/web/src/client/notice-stack-render.test.ts) and the script editor conflict case in [script-table.e2e.ts](../../apps/web/e2e/script-table.e2e.ts).
+
+## React Flow's node lookup does not change identity when nodes move
+
+- **Symptom:** comment pins and presence outlines stay where a node was after it moves; they only catch up on an unrelated rerender.
+- **Cause:** `useStore(state => state.nodeLookup)` returns the same `Map` instance on every update. React Flow mutates the lookup in place, so a selector that returns it never signals a change.
+- **Instead:** subscribe to a value that is replaced on each update (`state.nodes`) and read `nodeLookup` through `useStoreApi().getState()` inside a callback keyed on that value. Assert in a real browser that the overlay moves with the node.
+- **Found in:** [RFC 0053](../rfc/0053-collaboration-contract.md), `Collaboration.tsx` and [collaboration-render.test.ts](../../apps/web/src/client/collaboration-render.test.ts).
+
+## Render harnesses must put the locale provider above every hook that reads messages
+
+- **Symptom:** a render test of a hook-driven UI shows Chinese copy although the harness passes `locale="en"`.
+- **Cause:** the harness component called `useMessages` (through a hook) and rendered `LocaleProvider` inside its own output, so the hook read the default context (`zh-CN`). The app is fine because `LocaleApp` wraps `App`.
+- **Instead:** in harnesses, render `<LocaleProvider>` around the component that calls the hooks, as the app does.
+- **Found in:** [RFC 0053](../rfc/0053-collaboration-contract.md) and [collaboration-render.test.ts](../../apps/web/src/client/collaboration-render.test.ts).
+
+## A one-time ticket cannot ride a socket that reconnects by itself
+
+- **Symptom:** after a cloud canvas socket drops, the client keeps reconnecting and every attempt is refused, or a revoked member is silently let back in while a ticket is still valid.
+- **Cause:** the local RPC client reconnects with backoff and calls `onOpen` again, which is right for the local daemon's long-lived token. A cloud canvas ticket is redeemed by the first `runtime.hello`; replaying it on a new socket is either refused or, worse, would outlive an access change.
+- **Instead:** open cloud canvas sockets with `reconnect: false`, send `runtime.hello` once per socket, and let the author ask for a fresh ticket (Reconnect) after a drop. Treat close `4003` and `cloud.access_ended` / `cloud.role_forbidden` as final. Test frames, not just the UI: the ticket must appear only inside the hello params and never in the socket URL.
+- **Found in:** [RFC 0055](../rfc/0055-cloud-account-and-team-inbox.md), `space.ts`, [space-cloud.test.ts](../../apps/web/src/client/space-cloud.test.ts) and [cloud-collab-integration.e2e.ts](../../apps/web/e2e/cloud-collab-integration.e2e.ts).
+
+## A test fixture's fake clock leaks into absolute timestamps
+
+- **Symptom:** a client that checks a cloud ticket's `expiresAt` before using it reports every fixture ticket as expired.
+- **Cause:** the loopback cloud fixture counted time from `10000` ms, so `expiresAt` was in 1970 while the browser compared it with `Date.now()`. Assertions that only compared fixture-relative values never noticed.
+- **Instead:** start fixture clocks at the wall clock and keep assertions relative to the fixture's `now()`.
+- **Found in:** [RFC 0055](../rfc/0055-cloud-account-and-team-inbox.md) and `services/studiod/src/testing/cloud-server.ts`.
+
+## A second connection inherits the app's global handlers and navigation
+
+- **Symptom:** with a cloud project open, Ctrl+Z silently undid an edit in the hidden local project; jumping from the Work inbox into the local project that was already selected left the cloud canvas on screen; a slow ticket opened a cloud canvas after the author had gone back to local work or signed out.
+- **Cause:** window-level shortcuts and `conn.selectProject` callers were written when only one canvas existed, and a local `selectProject` to the current project is a no-op. The ticket request only checked whether the controller was disposed, not whether the session or the author's intent had changed while it was in flight.
+- **Instead:** have global handlers stand down while another workspace owns the canvas, and give that workspace its own handler bound to its own connection. Route every local navigation through one helper that closes the other workspace first. Tag async opens with epochs (session and intent) and drop results whose epoch moved on.
+- **Found in:** [RFC 0055](../rfc/0055-cloud-account-and-team-inbox.md), `App.tsx`, `CloudCanvas.tsx`, `cloud-connection.ts` and [cloud-collab-integration.e2e.ts](../../apps/web/e2e/cloud-collab-integration.e2e.ts).
+
+## Two transports can report the same loss in sequence, and the later one must not erase the earlier explanation
+
+- **Symptom:** after a device was revoked on the web, the cloud canvas showed "access ended" for about a second, then the app jumped back to the local project with no explanation (W3-QA-01).
+- **Cause:** the canvas socket closed `4003 / cloud.access_ended` first; about a second later the Team inbox stream got a 401, the account was cleared, and an effect that closed the cloud workspace whenever `signedIn` became false removed the card. Mocked tests drove one transport at a time and never saw the second event.
+- **Instead:** keep the author's own action (pressing Sign out) apart from a loss in the background. Losing the account still drops credentials, the socket and collaboration at once, but the workspace ends in place (`conn.end('signed_out')`), and a connection that already ended keeps its first reason. Only the author leaves the card. Test the full sequence across both transports.
+- **Found in:** [RFC 0055](../rfc/0055-cloud-account-and-team-inbox.md), `App.tsx`, `CloudCanvas.tsx`, `space.ts`, `cloud-connection.ts` and [cloud-collab-integration.e2e.ts](../../apps/web/e2e/cloud-collab-integration.e2e.ts).

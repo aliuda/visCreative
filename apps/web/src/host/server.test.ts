@@ -25,6 +25,7 @@ let assetMetadata: { kind: 'image' | 'video' | 'model'; mime: string; displayNam
 let previewPath: string | undefined
 let previews: unknown[]
 let previewError: 'invalid_params' | 'unavailable' | undefined
+let hostHello: Record<string, unknown> = {}
 const assetFile = () => join(dir, 'blob.bin')
 
 /** Fake studiod: validates UI tokens, answers several methods, and pushes one event after subscribing */
@@ -43,7 +44,7 @@ function startFakeStudiod(socketPath: string) {
         if (!hello) {
           if (msg.method !== 'runtime.hello' || msg.params.credential.token !== STUDIOD_TOKEN) { fail('forbidden'); socket.end(); return }
           hello = true
-          send({ id: msg.id, result: { protocolVersion: 1 } })
+          send({ id: msg.id, result: { protocolVersion: 1, ...hostHello } })
           continue
         }
         switch (msg.method) {
@@ -88,6 +89,7 @@ function startFakeStudiod(socketPath: string) {
 }
 
 beforeEach(async () => {
+  hostHello = {}
   dir = mkdtempSync(join(tmpdir(), 'vis-web-'))
   socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\vis-web-test-${randomUUID()}` : join(dir, 'run', 'studiod.sock')
   imported = []
@@ -464,6 +466,45 @@ describe('studiod connection errors', () => {
 })
 
 describe('WebSocket forwarding', () => {
+  it('forwards current host metadata to a late second tab and again after that tab reconnects', async () => {
+    hostHello = { capabilities: { collaboration: true }, people: { author: { name: 'Author' } }, userId: 'author' }
+    const first = ws()
+    const firstNext = inbox(first)
+    await opened(first)
+    expect(await firstNext()).toMatchObject({ method: 'runtime.hostChanged', params: hostHello })
+    const second = ws()
+    const secondNext = inbox(second)
+    await opened(second)
+    expect(await secondNext()).toEqual({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: hostHello })
+    second.close()
+    await new Promise<void>(resolve => second.once('close', () => resolve()))
+    hostHello = { capabilities: { collaboration: true }, people: { author: { name: 'Updated author' } }, userId: 'author' }
+    const reconnected = ws()
+    const next = inbox(reconnected)
+    await opened(reconnected)
+    expect(await next()).toEqual({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: hostHello })
+    first.close()
+    reconnected.close()
+  })
+
+  it('forwards collaboration identity through a non-seq host notification after the hidden handshake', async () => {
+    hostHello = { capabilities: { collaboration: true }, people: { author: { name: 'Author' } }, userId: 'author' }
+    const socket = ws()
+    const next = inbox(socket)
+    await opened(socket)
+    expect(await next()).toEqual({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: hostHello })
+    socket.close()
+  })
+
+  it('keeps a plain local collaboration:false handshake silent', async () => {
+    hostHello = { capabilities: { collaboration: false } }
+    const socket = ws()
+    const next = inbox(socket)
+    await opened(socket)
+    socket.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'cloud.status', params: {} }))
+    expect(await next()).toEqual({ jsonrpc: '2.0', id: 1, result: { echo: 'cloud.status' } })
+    socket.close()
+  })
   it('token or Origin mismatches reject the handshake', async () => {
     await expect(opened(ws({ token: 'wrong' }))).rejects.toThrow()
     await expect(opened(ws({ origin: 'http://evil.example' }))).rejects.toThrow()

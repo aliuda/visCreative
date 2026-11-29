@@ -1,6 +1,6 @@
 import { EMPTY_SCENE, ScriptDocInput, type JobView, type NodeView, type SceneDoc } from '@vis/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { canvasActions } from './actions'
+import { canvasActions, pushNotice, type Notice } from './actions'
 import { RpcError } from './rpc'
 import type { SpaceConnection } from './space'
 
@@ -406,6 +406,15 @@ describe('Version history actions', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
+  it('rereads the node after a node.setPrompt conflict so overwrite can target the latest prompt revision (RFC 0053)', async () => {
+    const call = vi.fn().mockRejectedValue(new RpcError('revision_conflict', 'changed'))
+    const refreshNodes = vi.fn().mockResolvedValue(undefined)
+    const actions = canvasActions({ rpc: { call }, refreshNodes, getView: () => ({ space: { spaceId: 'project' }, ready: true }) } as unknown as SpaceConnection, vi.fn())
+    await expect(actions.onApply!([{ op: 'node.setPrompt', nodeId: 'image', body: 'Mine', expectedRevision: 0 }])).rejects.toMatchObject({ code: 'revision_conflict' })
+    expect(refreshNodes).toHaveBeenCalledWith(['image'])
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
   it('read failures after conflicts preserve the conflict result; ordinary restore errors propagate', async () => {
     const call = vi.fn().mockRejectedValueOnce(new RpcError('revision_conflict', 'changed')).mockRejectedValueOnce(new Error('Offline'))
     const loadHistory = vi.fn().mockRejectedValue(new Error('Offline'))
@@ -736,5 +745,40 @@ describe('English canvas actions', () => {
     actions.onDropFiles([new File(['image'], '设计.png')], { x: 0, y: 0 })
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ kind: 'error', text: "Import 设计.png failed: Today's quota has been reached" }))
     expect(call).not.toHaveBeenCalled()
+  })
+})
+
+describe('Notices', () => {
+  const notice = (id: number, rest: Omit<Notice, 'id'>): Notice => ({ id, ...rest })
+
+  it('replaces a repeated notice instead of stacking a copy', () => {
+    let list: Notice[] = []
+    for (let id = 1; id <= 3; id++) list = pushNotice(list, notice(id, { kind: 'error', text: 'Node changed' }))
+    expect(list).toEqual([notice(3, { kind: 'error', text: 'Node changed' })])
+    // A different kind, text or draft is a different notice.
+    list = pushNotice(list, notice(4, { kind: 'info', text: 'Node changed' }))
+    list = pushNotice(list, notice(5, { kind: 'error', text: 'Node changed', copy: 'Draft' }))
+    expect(list.map(n => n.id)).toEqual([3, 4, 5])
+  })
+
+  it('keeps one conflict notice per key with the newest draft, and caps the stack', () => {
+    let list: Notice[] = [notice(1, { kind: 'error', text: 'Conflict', copy: 'First draft', key: 'conflict:a' })]
+    list = pushNotice(list, notice(2, { kind: 'error', text: 'Conflict', copy: 'Second draft', key: 'conflict:a' }))
+    list = pushNotice(list, notice(3, { kind: 'error', text: 'Conflict', copy: 'Other slot', key: 'conflict:b' }))
+    expect(list.map(n => [n.id, n.copy])).toEqual([[2, 'Second draft'], [3, 'Other slot']])
+    for (let id = 4; id <= 8; id++) list = pushNotice(list, notice(id, { kind: 'info', text: `Notice ${id}` }))
+    expect(list.map(n => n.id)).toEqual([5, 6, 7, 8])
+  })
+
+  it('keys text conflict notices by slot and clears them when the author resolves the conflict (RFC 0053)', async () => {
+    const call = vi.fn().mockRejectedValue(new RpcError('revision_conflict', 'changed'))
+    const notify = vi.fn()
+    const dismiss = vi.fn()
+    const actions = canvasActions({ rpc: { call }, refreshNodes: vi.fn().mockResolvedValue(undefined), getView: () => ({ space: { spaceId: 'project' }, ready: true, state: { nodes: new Map() } }) } as unknown as SpaceConnection, notify, 'en', dismiss)
+    expect(await actions.onTextCommit('slot', 'Mine', 1)).toBe('conflict')
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'error', text: 'Someone just changed this text. Your draft is kept; overwrite with it or discard it.', copy: 'Mine', key: 'conflict:slot' })
+    expect(dismiss).not.toHaveBeenCalled()
+    actions.onConflictResolved!('slot')
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith('conflict:slot')
   })
 })

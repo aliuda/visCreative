@@ -1,13 +1,16 @@
 import { describeError, messagesFor, type Locale } from '@vis/ui-kit'
 import { shellMessages } from './messages'
 import type { ProviderCatalog } from '@vis/canvas-ui'
-import type { JobView, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
+import { CloudKey, parseCloudCanvasWebSocketUrl, PROTOCOL_VERSION, runtime } from '@vis/protocol'
+import type { CommentChanged, People, JobView, PresenceChanged, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
 import { transcriptGenerationJobIds } from '@vis/workbench-ui'
 import { useSyncExternalStore } from 'react'
-import { type ConnectionStatus, connectRpc, type RpcClient } from './rpc'
+import { type ConnectionStatus, connectRpc, RpcError, type RpcClient } from './rpc'
 import { applyEvent, applyMediaProgress, dismissJobs, dismissMediaTask, recordMediaTask, emptyState, fromSnapshot, normalizeSession, type SpaceState } from './store'
 import { appendDelta, emptyTranscripts, mergePage, setMessageState, type TranscriptState, upsertItem } from './transcripts'
 import { migrateGenerationSettings } from './generationSettings'
+import { parseHostChanged, type HostInfo } from './collaboration'
+import { createCollaborationStore, type CollaborationStore } from './collab-store'
 import { applyWorkEvent, emptyWork, fromWorkSnapshot, removeWorkItems, setWorkInboxCounts, setWorkSlots, upsertWorkItem, type WorkState } from './work'
 
 export type SpaceError = { kind: 'empty' } | { kind: 'history' | 'request'; error: unknown }
@@ -25,6 +28,14 @@ export type SpaceView = {
   projectsDir: string
   providers: ProviderCatalog | null
   status: ConnectionStatus
+  /** RFC 0053: userId -> person from a collaboration host's handshake; absent for local projects */
+  people?: People | undefined
+  /** RFC 0053: true only when the host announced capabilities.collaboration; local studiod never does */
+  collaboration?: boolean
+  /** RFC 0053: the connected person, from a collaboration host */
+  userId?: string | undefined
+  /** RFC 0055: why a cloud canvas connection ended; it never reconnects on its own */
+  cloudEnded?: CloudCanvasEnd | undefined
   space: ProjectSummary | null
   /** True after receiving the first snapshot */
   ready: boolean
@@ -35,6 +46,36 @@ export type SpaceView = {
 }
 
 export type ProjectSummary = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries }
+
+/**
+ * RFC 0055: one cloud project opened with a one-time UI ticket. The ticket travels only inside runtime.hello, never in
+ * the WebSocket URL, and a dropped connection is not retried with it.
+ */
+export type CloudCanvasTarget = { webSocketUrl: string; ticket: string; expiresAt: number; project: ProjectSummary }
+/**
+ * access_ended: membership or role refused (stop); expired: the ticket ran out before use; signed_out: the cloud account
+ * went away while the project was open (the app ends it); disconnected: anything else
+ */
+export type CloudCanvasEnd = 'access_ended' | 'expired' | 'signed_out' | 'disconnected'
+
+const ACCESS_ENDED = new Set(['cloud.access_ended', 'cloud.role_forbidden'])
+const ACCESS_ENDED_CLOSE = 4003
+const MEDIA_KEY = /^[A-Za-z0-9_-]{1,512}$/
+
+/** The socket and media base for a cloud canvas; wss, or ws only on exact loopback (parseCloudCanvasWebSocketUrl). */
+export function cloudCanvasEndpoint(webSocketUrl: string): { socket: string; media: string } | undefined {
+  const socket = parseCloudCanvasWebSocketUrl(webSocketUrl)
+  if (!socket) return undefined
+  const url = new URL(socket)
+  // Media is served by the same host over HTTP(S): <base>/v1/canvas/projects/{projectId}/assets/{assetVersionId}/media?k=<connection media key>
+  const base = url.pathname.slice(0, -'/v1/canvas/ws'.length)
+  return { socket, media: `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}${base}/v1/canvas/projects` }
+}
+
+function endReason(error: unknown): CloudCanvasEnd {
+  const reason = error instanceof RpcError && error.data && typeof error.data === 'object' && 'reason' in error.data ? (error.data as { reason?: unknown }).reason : undefined
+  return typeof reason === 'string' && ACCESS_ENDED.has(reason) ? 'access_ended' : 'disconnected'
+}
 
 export type SpaceConnection = {
   rpc: RpcClient
@@ -62,15 +103,38 @@ export type SpaceConnection = {
   dismissJobs(jobIds: string[]): void
   recordMediaTask(task: MediaTaskView): void
   dismissMediaTask(taskId: string): void
+  /** RFC 0053: presence and comment threads; stays empty unless the host announced collaboration */
+  collaboration: CollaborationStore
+  /** RFC 0053: the collaboration subset of the handshake, forwarded by a multi-user host */
+  setHost(host: HostInfo): void
+  /** Every host notification by method, after the connection's own handling (RFC 0055 forwards cloud.* from here) */
+  onNotification?(listener: (method: string) => void): () => void
+  /** Each time the socket opens, including reconnects */
+  onOpen?(listener: () => void): () => void
+  /** RFC 0055: a cloud canvas's media URL for an asset version; absent on local connections */
+  mediaUrl?(assetVersionId: string): string
+  /** Closes the socket for good; only cloud canvas connections are closed by the app */
+  close?(): void
+  /**
+   * RFC 0055: ends a cloud canvas like a host refusal would, keeping its final state on screen. Credentials, the media
+   * key and collaboration go at once; a connection that already ended keeps its first reason.
+   */
+  end?(reason: CloudCanvasEnd): void
 }
 
 const PAGE = 100
 const TERMINAL_JOBS = new Set(['succeeded', 'failed', 'unknown', 'cancelled'])
 
 /** Connects to the host and subscribes to a space (?space= in the URL, first by default); reconnects with afterSeq for replay */
-export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'): SpaceConnection {
+export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN', cloud?: CloudCanvasTarget): SpaceConnection {
   const m = () => messagesFor(shellMessages, getLocale())
   const listeners = new Set<() => void>()
+  const notificationListeners = new Set<(method: string) => void>()
+  const openListeners = new Set<() => void>()
+  const endpoint = cloud ? cloudCanvasEndpoint(cloud.webSocketUrl) : undefined
+  let mediaKey: string | undefined
+  let closed = false
+  let helloSent = false
   const eventListeners = new Set<(event: SpaceEvent) => void>()
   const seriesListeners = new Set<() => void>()
   const requestedHistories = new Set<string>()
@@ -80,7 +144,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   let transcriptSessionId: string | null = null
   const transcriptLoads = new Map<string, Promise<void>>()
   const transcriptJobLoads = new Map<string, Promise<void>>()
-  let view: SpaceView = { projects: [], projectsDir: '', providers: null, status: 'connecting', space: null, ready: false, error: null, state: emptyState(), talk: emptyTranscripts(), work: emptyWork() }
+  let view: SpaceView = { projects: cloud ? [cloud.project] : [], projectsDir: '', providers: null, status: 'connecting', space: cloud?.project ?? null, ready: false, error: null, state: emptyState(), talk: emptyTranscripts(), work: emptyWork() }
   let projectEpoch = 0
   let projectsRead = 0
   // Global notifications have no seq; new notifications and connections invalidate in-flight reads.
@@ -103,6 +167,8 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   async function refreshProjects(reconcile = true) {
+    // A cloud canvas is bound to exactly one project, and the host refuses project lifecycle calls.
+    if (cloud) return
     const read = ++projectsRead
     let result: { spaces: ProjectSummary[]; projectsDir?: string }
     try { result = await rpc.call<typeof result>('space.list') }
@@ -126,6 +192,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
       historyLoads.clear()
       transcriptJobLoads.clear()
       set({ space: null, ready: false, state: emptyState(), talk: emptyTranscripts(), work: fromWorkSnapshot({ workItems: [] }, 0, view.work), error: { kind: 'empty' } })
+      resetCollaboration()
       try {
         localStorage.setItem('vis.project', '')
         const url = new URL(location.href)
@@ -136,6 +203,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   function refreshWorkGlobals() {
+    if (cloud) return
     const inboxRead = ++workInboxRead
     const slotsRead = ++workSlotsRead
     void rpc.call<{ counts: WorkInboxCounts }>('work.inbox').then(({ counts }) => {
@@ -159,7 +227,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     const epoch = projectEpoch
     const spaceId = view.space?.spaceId
     const previous = view.work.items
-    if (scope === 'space' && !spaceId) return
+    if (cloud || (scope === 'space' && !spaceId)) return
     try {
       const { items } = await rpc.call<{ items: WorkItemView[] }>('work.list', { scope, ...(scope === 'space' ? { spaceId } : {}) })
       if (epoch !== projectEpoch) return
@@ -181,8 +249,9 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   async function performSubscribe(epoch: number) {
-    void refreshProviders()
-    void rpc.call<import('@vis/protocol').MethodResult<'agents.list'>>('agents.list', {}).then(result => { if (epoch === projectEpoch) set({ agents: result.agents }) }, error => set({ error: { kind: 'request', error } }))
+    // Providers, agents and the settings migration are local-only; a cloud host refuses them.
+    if (!cloud) void refreshProviders()
+    if (!cloud) void rpc.call<import('@vis/protocol').MethodResult<'agents.list'>>('agents.list', {}).then(result => { if (epoch === projectEpoch) set({ agents: result.agents }) }, error => set({ error: { kind: 'request', error } }))
     try {
       let space = view.space
       if (!space) {
@@ -195,10 +264,12 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         space = spaces.find(s => s.spaceId === (wanted ?? saved)) ?? spaces[0] ?? null
         if (!space) return set({ error: { kind: 'empty' } })
         set({ space })
+        resetCollaboration()
       }
       const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(view.ready ? { afterSeq: view.state.seq } : {}) })
       if (epoch !== projectEpoch) return
-      try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
+      // The remembered project is a local one; a cloud project is never reopened from it.
+      if (!cloud) try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
       if (r.reset) {
         // A fresh snapshot: open session records may have missed events, so reread them
         const opened = transcriptSessionId
@@ -206,7 +277,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         historyLoads.clear()
         transcriptJobLoads.clear()
         set({ state: fromSnapshot(r.snapshot, r.seq!), talk: emptyTranscripts(), work: fromWorkSnapshot(r.snapshot, r.seq!, view.work), ready: true, error: null })
-        if (!migratedProjects.has(space.spaceId) && migrationEpochs.get(space.spaceId) !== epoch) {
+        if (!cloud && !migratedProjects.has(space.spaceId) && migrationEpochs.get(space.spaceId) !== epoch) {
           const spaceId = space.spaceId
           migrationEpochs.set(spaceId, epoch)
           void migrateGenerationSettings(rpc, spaceId, [...view.state.nodes.values()], () => epoch === projectEpoch && view.ready).then(complete => {
@@ -222,6 +293,11 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
       } else {
         set({ ready: true, error: null })
       }
+      if (epoch === projectEpoch) {
+        // A reconnect lands here too; the host forgot our presence, and a new project has none to repeat yet.
+        if (view.collaboration) collaboration.resendPresence()
+        loadCollaboration()
+      }
     } catch (error) {
       if (epoch === projectEpoch) set({ error: { kind: 'request', error } })
       throw error
@@ -230,6 +306,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
 
   async function selectProject(spaceId: string) {
     if (view.space?.spaceId === spaceId && view.ready) return
+    if (cloud) throw new Error(m().missingProject)
     const space = view.projects.find(project => project.spaceId === spaceId)
     if (!space) throw new Error(m().missingProject)
     projectEpoch++
@@ -239,6 +316,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     historyLoads.clear()
     transcriptJobLoads.clear()
     set({ space, ready: false, state: emptyState(), talk: emptyTranscripts(), work: fromWorkSnapshot({ workItems: [] }, 0, view.work), error: null })
+    resetCollaboration()
     try {
       const url = new URL(location.href)
       url.searchParams.set('space', spaceId)
@@ -391,10 +469,94 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     await Promise.all(requests)
   }
 
-  const rpc = connectRpc({
+  // The store reaches rpc lazily: the socket is created below, and its first callbacks may need the store.
+  const collaboration = createCollaborationStore({ call: (method, params) => rpc.call(method, params) })
+
+  function resetCollaboration() {
+    collaboration.reset(view.collaboration ? view.space?.spaceId : undefined)
+  }
+
+  function loadCollaboration() {
+    if (view.collaboration && view.ready && view.space) void collaboration.loadThreads()
+  }
+
+  function setHost(host: HostInfo) {
+    const was = view.collaboration === true
+    // Omitted keys keep their current value, so a host can send only the people map when someone joins.
+    const next = host.collaboration ?? was
+    // A host that stops announcing collaboration also takes its people map away, so nothing stale renders.
+    if (!next) set({ ...(host.collaboration === false ? { collaboration: false } : {}), people: undefined, userId: undefined })
+    else set({ collaboration: true, people: host.people ?? view.people ?? {}, userId: host.userId ?? view.userId })
+    if (was !== next) {
+      resetCollaboration()
+      loadCollaboration()
+    }
+  }
+
+  function endCloud(reason: CloudCanvasEnd) {
+    if (closed) return
+    closed = true
+    projectEpoch++
+    mediaKey = undefined
+    rpc.close()
+    collaboration.reset(undefined)
+    set({ status: 'closed', cloudEnded: reason, collaboration: false, people: undefined, userId: undefined })
+  }
+
+  /** The first and only handshake on a cloud canvas socket; the ticket is spent here whatever the outcome. */
+  async function cloudHello(target: CloudCanvasTarget) {
+    if (helloSent) return
+    helloSent = true
+    if (Date.now() >= target.expiresAt) return endCloud('expired')
+    let raw: unknown
+    try { raw = await rpc.call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token: target.ticket } }) }
+    catch (error) { return endCloud(endReason(error)) }
+    if (closed) return
+    const hello = runtime.hello.result.safeParse(raw)
+    if (!hello.success || hello.data.protocolVersion !== PROTOCOL_VERSION) return endCloud('disconnected')
+    // The host's media key sits beside HelloResult, outside its schema, so it is read from the raw reply.
+    const key = (raw as { host?: { mediaKey?: unknown } }).host?.mediaKey
+    mediaKey = typeof key === 'string' && MEDIA_KEY.test(key) ? key : undefined
+    setHost({ collaboration: hello.data.capabilities?.collaboration ?? false, ...(hello.data.people ? { people: hello.data.people } : {}), ...(hello.data.userId ? { userId: hello.data.userId } : {}) })
+    // Without the project snapshot there is nothing to show; end here so the author can reconnect or go back.
+    await subscribe().catch(error => endCloud(endReason(error)))
+  }
+
+  // A cloud target with an unusable endpoint never opens a socket at all.
+  const rpc: RpcClient = cloud && !endpoint ? {
+    call: () => Promise.reject(new RpcError('unavailable', m().notConnected)),
+    close: () => {},
+  } : connectRpc({
     getLocale,
-    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?t=${encodeURIComponent(token)}`,
+    url: cloud ? endpoint!.socket : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?t=${encodeURIComponent(token)}`,
+    ...(cloud ? {
+      reconnect: false,
+      onClose: ({ code, reason }: { code: number; reason: string }) => endCloud(code === ACCESS_ENDED_CLOSE || ACCESS_ENDED.has(reason) ? 'access_ended' : 'disconnected'),
+    } : {}),
     onNotification(method, params) {
+      if (closed) return
+      handleNotification(method, params)
+      for (const listener of notificationListeners) listener(method)
+    },
+    onStatus: status => { if (!closed) set({ status }) },
+    onOpen: () => {
+      if (closed) return
+      collaboration.clearPresence()
+      for (const listener of openListeners) listener()
+      if (cloud) { void cloudHello(cloud); return }
+      refreshWorkGlobals()
+      void refreshProjects(false).then(() => {
+        if (view.space && !view.projects.some(project => project.spaceId === view.space!.spaceId)) return refreshProjects()
+        return subscribe()
+      }).catch(error => set({ error: { kind: 'request', error } }))
+    },
+  })
+  if (cloud && !endpoint) {
+    closed = true
+    view = { ...view, status: 'closed', cloudEnded: 'disconnected' }
+  }
+
+  function handleNotification(method: string, params: unknown) {
       if (method === 'events.providersChanged') void refreshProviders()
       else if (method === 'events.seriesChanged') {
         if ((params as { seriesId: string }).seriesId === view.space?.series?.seriesId) {
@@ -414,22 +576,45 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         set({ work: setWorkSlots(view.work, params as WorkSlotsView) })
       }
       else if (method === 'events.event') onEvent(params as SpaceEvent)
+      else if (method === 'runtime.hostChanged') {
+        const host = parseHostChanged(params)
+        if (host) setHost(host)
+      }
+      // RFC 0053: only a host that announced collaboration sends these; ignore them otherwise.
+      else if (method === 'presence.changed' && view.collaboration) collaboration.onPresenceChanged(params as PresenceChanged, view.userId)
+      else if (method === 'comment.changed' && view.collaboration) collaboration.onCommentChanged(params as CommentChanged)
       else if (method === 'events.mediaProgress' && view.ready) set({ state: applyMediaProgress(view.state, params as MediaTaskProgress) })
       else if (method === 'events.transient' && view.ready && view.state.sessions.has((params as TransientEvent).sessionId)) set({ talk: appendDelta(view.talk, params as TransientEvent) })
-    },
-    onStatus: status => set({ status }),
-    onOpen: () => {
-      refreshWorkGlobals()
-      void refreshProjects(false).then(() => {
-        if (view.space && !view.projects.some(project => project.spaceId === view.space!.spaceId)) return refreshProjects()
-        return subscribe()
-      }).catch(error => set({ error: { kind: 'request', error } }))
-    },
-  })
+  }
 
   return {
     rpc,
     token,
+    collaboration,
+    setHost,
+    onNotification(listener) {
+      notificationListeners.add(listener)
+      return () => notificationListeners.delete(listener)
+    },
+    onOpen(listener) {
+      openListeners.add(listener)
+      return () => openListeners.delete(listener)
+    },
+    ...(cloud ? {
+      // Ids become path segments, so dot segments, separators and controls are refused like any cloud key.
+      mediaUrl: (assetVersionId: string) => endpoint && mediaKey && CloudKey.safeParse(cloud.project.spaceId).success && CloudKey.safeParse(assetVersionId).success
+        ? `${endpoint.media}/${encodeURIComponent(cloud.project.spaceId)}/assets/${encodeURIComponent(assetVersionId)}/media?k=${encodeURIComponent(mediaKey)}`
+        : '',
+      close: () => {
+        if (closed) return
+        closed = true
+        projectEpoch++
+        rpc.close()
+        collaboration.reset(undefined)
+        set({ status: 'closed', collaboration: false, people: undefined, userId: undefined })
+      },
+      end: endCloud,
+    } : {}),
     getView: () => view,
     subscribe(listener) {
       listeners.add(listener)

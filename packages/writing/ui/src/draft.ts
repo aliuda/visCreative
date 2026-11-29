@@ -25,7 +25,7 @@ export function createWritingDraft(initialHost: WritingHost) {
   let inFlight: Promise<void> | null = null
   const own = new Map<number, string>()
   const listeners = new Set<() => void>()
-  const snapshot = () => ({ body, revision, state, error, conflict, generation, pendingReview: !!pendingReview, accept, edit, beginEdit: () => { edited = true }, flush, loadTheirs })
+  const snapshot = () => ({ body, revision, state, error, conflict, generation, pendingReview: !!pendingReview, accept, edit, beginEdit: () => { edited = true }, flush, loadTheirs, keepMine, latest: conflict ? latest : null })
   let value = snapshot()
   const publish = () => { value = snapshot(); if (active) listeners.forEach(listener => listener()) }
   const cancel = () => { clearTimeout(timer); timer = undefined }
@@ -85,6 +85,18 @@ export function createWritingDraft(initialHost: WritingHost) {
     edit(next)
     publish()
     return flush()
+  }
+  /** RFC 0053: write the preserved draft over the latest revision; the author chose it after seeing the other version. */
+  function keepMine() {
+    if (inFlight || !conflict) return
+    pendingReview = undefined
+    saved = latest.body
+    revision = latest.revision
+    conflict = false
+    error = null
+    state = body === saved ? 'saved' : 'saving'
+    publish()
+    void commit()
   }
   function loadTheirs() {
     if (inFlight) return

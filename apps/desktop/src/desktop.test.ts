@@ -94,6 +94,31 @@ describe('ensureStudiod', () => {
 describe('startStudiodProcess', () => {
   const layoutFor = (dataDir: string, entry: string) => ({ dataDir, studiodCommand: process.execPath, studiodEnv: { VIS_FFMPEG_PATH: '/bundled/ffmpeg' }, studiodEntry: entry, cliBinDir: join(dataDir, 'cli'), staticDir: join(dataDir, 'web') })
 
+  it('reads optional cloud configuration without depending on environment key case', async () => {
+    const dataDir = temporary()
+    const entry = join(dataDir, 'entry.mjs')
+    const out = join(dataDir, 'cloud.json')
+    writeFileSync(entry, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.VIS_TEST_OUT, JSON.stringify({ base: process.env.VIS_CLOUD_API_BASE }))\n")
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'VIS_CLOUD_API_BASE'))
+    const started = startStudiodProcess(layoutFor(dataDir, entry), { ...env, VIS_TEST_OUT: out, vis_cloud_api_base: 'https://example.com' }, undefined, 'linux')
+    expect(await started.exited).toBe(0)
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ base: 'https://example.com' })
+  })
+
+  it.each(['https://example.com/api', 'http://127.0.0.1:8080', 'http://example.com', 'https://user:secret@example.com', ''])('forwards only validated optional cloud configuration: %s', async base => {
+    const dataDir = temporary()
+    const entry = join(dataDir, 'entry.mjs')
+    const out = join(dataDir, 'cloud.json')
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      writeFileSync(entry, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.VIS_TEST_OUT, JSON.stringify({ base: process.env.VIS_CLOUD_API_BASE ?? '' }))\n")
+      const started = startStudiodProcess(layoutFor(dataDir, entry), { ...process.env, VIS_TEST_OUT: out, VIS_CLOUD_API_BASE: base }, undefined, 'linux')
+      expect(await started.exited).toBe(0)
+      expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ base: ['https://example.com/api', 'http://127.0.0.1:8080'].includes(base) ? base : '' })
+      expect(JSON.stringify(warning.mock.calls)).not.toContain('user:secret')
+    } finally { warning.mockRestore() }
+  })
+
   it('passes the data directory, CLI directory, log path, layout variables and the given PATH to studiod', async () => {
     const dataDir = temporary()
     const entry = join(dataDir, 'entry.mjs')

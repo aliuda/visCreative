@@ -18,6 +18,7 @@ import type { UploadRequest } from './tos-upload'
 import { listen } from './server'
 import { type AgentRuntimes, createSpaceRegistry, type SpaceRegistry } from './space-host'
 import { hasActiveMediaTasks } from './media-tasks'
+import { CloudAccount } from './cloud-account'
 
 /** studiod exits after this duration with no UI connections or active work (RFC 0004 "Lifecycle"). */
 export const IDLE_EXIT_MS = 10 * 60_000
@@ -33,6 +34,9 @@ export type StudiodOptions = {
   defaults: ProviderDefaults
   secretStore?: SecretStore
   hostingSecretStore?: SecretStore
+  cloudApiBase?: string | undefined
+  cloudSecretStore?: SecretStore
+  cloudFetch?: typeof fetch
   hostingFetch?: typeof fetch
   hostingUploadRequest?: UploadRequest
   idleExitMs?: number
@@ -86,8 +90,10 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let spaces!: SpaceRegistry
   let providers: ProviderManager
   let hosting: HostingManager
+  const cloud = new CloudAccount({ apiBase: opts.cloudApiBase, secrets: opts.cloudSecretStore ?? createSystemSecretStore('vis-creative.cloud'), fetch: opts.cloudFetch, now })
   const media = opts.media ?? createFfmpegMedia()
   try {
+    void cloud.initialize()
     appDb = openAppDb(join(opts.dataDir, 'app.db'))
     hosting = createHostingManager({ dataDir: opts.dataDir, secrets: opts.hostingSecretStore ?? createSystemSecretStore('vis-creative.hosting'), fetch: opts.hostingFetch, uploadRequest: opts.hostingUploadRequest })
     await hosting.initialize()
@@ -164,6 +170,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     }
     spaces.workSlots.drain()
   } catch (error) {
+    await cloud.close()
     if (spaces) await spaces.closeAll()
     appDb?.$client.close()
     lock.release()
@@ -179,7 +186,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   const gateway = createGateway({
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     onShutdown: reason => { void stop(reason) },
-    media, providers, hosting, now,
+    media, providers, hosting, cloud, now,
     usage: () => {
       const date = localDate(now())
       const ledger = db.select().from(appSchema.generationQuota).where(eq(appSchema.generationQuota.date, date)).all()
@@ -200,6 +207,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     server = await listen(socketPath, gateway)
   } catch (error) {
     gateway.close()
+    await cloud.close()
     await spaces.closeAll()
     db.$client.close()
     lock.release()
@@ -227,6 +235,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     stopping ??= (async () => {
       clearInterval(idleTimer)
       gateway.close()
+      await cloud.close()
       await new Promise<void>(r => server.close(() => r()))
       await spaces.closeAll()
       db.$client.close()

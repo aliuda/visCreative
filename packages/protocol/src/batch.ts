@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { Id, RequestId, Revision } from './common'
 import { ShotRole } from './script'
+import { UserId } from './collaboration'
 
 // 0023 step 4b-2: first/last frames and script batches. Batches run on the server; Agent-started batches wait for the
 // user's approval, enforced by the gateway.
@@ -70,6 +71,8 @@ export const BatchView = z.object({
   origin: z.enum(['user', 'agent']),
   /** The Agent session that requested it */
   sessionId: Id.optional(),
+  /** RFC 0053: the host user who requested or approved it; local projects omit it */
+  userId: UserId.optional(),
   media: BatchMedia,
   createdAt: z.number(),
   /** Pending only: shots edited after the request, highlighted in the approval card */

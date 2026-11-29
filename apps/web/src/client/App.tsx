@@ -2,23 +2,28 @@ import { useSceneProposals, useSceneProposalsForNode, resolveSceneProposal } fro
 import { useOrganizeProposals } from './organize-proposals'
 import { useWritingProposals } from './writing-proposals'
 import { describeError, useLocale, useMessages, useFormat, type Locale } from '@vis/ui-kit'
-import { mySkillsMessages, messages } from './messages'
+import { mySkillsMessages, messages, packageMessages } from './messages'
 import { RpcError } from './rpc'
 import { pickDirectory } from './desktop-bridge'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
 import type { AgentKind, ApprovalDecision, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
-import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, SkillManager, type SkillManagerActions, useAttachments } from '@vis/workbench-ui'
+import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type Notice } from './actions'
+import { pushNotice, type Notice } from './actions'
+import { NoticeStack } from './NoticeStack'
+import { useCollaborationUI } from './CollaborationUI'
 import { useCanvasCallbacks } from './canvas-callbacks'
 import { generationOperations } from './operations'
-import { describeSpaceError, type SpaceConnection, useSpaceView } from './space'
+import { describeSpaceError, openSpace, type SpaceConnection, useSpaceView } from './space'
+import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
+import { cloudCanvasMessages } from './cloud-canvas-messages'
 import { ProviderSettings } from './ProviderSettings'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
 import { nodeDecorations, sortedNodes } from './store'
 import { useWorkUI } from './WorkUI'
 import { ProjectDeleteDialog } from './ProjectDelete'
+import { ExportProjectDialog, ImportProjectDialog } from './ProjectPackage'
 import { withScriptDecorations, type ScriptRequestRecord } from './script-actions'
 import { WritingEditorMount, CanvasWritingImport } from './writing-editor'
 import '@vis/writing-ui/writing.css'
@@ -35,6 +40,7 @@ import { libraryCanvasDrop, libraryHost } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
 import { createSeriesProjectHost } from './series-project-host'
 import type { ProjectSeriesInput } from '@vis/workbench-ui'
+import type { CloudCanvasTicket } from '@vis/protocol'
 
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
@@ -93,6 +99,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const pm = useMessages(previzMessages)
   const m = useMessages(messages)
   const sm = useMessages(mySkillsMessages)
+  const pkg = useMessages(packageMessages)
   const libraryMessages = useMessages(libraryShellMessages)
   const currentLocale = useRef(locale)
   currentLocale.current = locale
@@ -174,12 +181,100 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const dismiss = useCallback((id: number) => setNotices(list => list.filter(n => n.id !== id)), [])
   const notify = useCallback((n: Omit<Notice, 'id'>) => {
     const id = ++noticeId
-    setNotices(list => [...list.slice(-3), { ...n, id }])
+    setNotices(list => pushNotice(list, { ...n, id }))
     // Keep notices containing drafts until the user closes them
     if (!n.copy) setTimeout(() => dismiss(id), 6000)
   }, [dismiss])
+  const dismissNoticeKey = useCallback((key: string) => setNotices(list => list.filter(n => n.key !== key)), [])
   const fail = useCallback((what: () => string) => (error: unknown) => notify({ kind: 'error', text: currentMessages.current.failed(what(), describeError(error, currentLocale.current)) }), [notify])
+
+  // RFC 0055: the cloud account and Team inbox ride on the local connection; a cloud project's canvas gets its own.
+  const cmNow = useMessages(cloudCanvasMessages)
+  const cm = useRef(cmNow)
+  cm.current = cmNow
+  const [cloudCanvas, setCloudCanvas] = useState<{ conn: SpaceConnection; projectId: string; name: string } | null>(null)
+  const cloudCanvasRef = useRef(cloudCanvas)
+  cloudCanvasRef.current = cloudCanvas
+  const cloudRef = useRef<CloudConnection>(undefined)
+  const closeCloudCanvas = useCallback(() => {
+    // A ticket still in flight must not pull the author back into the cloud after they left it.
+    cloudRef.current?.cancelOpen()
+    cloudCanvasRef.current?.conn.close?.()
+    cloudCanvasRef.current = null
+    setCloudCanvas(null)
+  }, [])
+  const [cloud, setCloud] = useState<CloudConnection>()
+  useEffect(() => {
+    const connection: CloudConnection = new CloudConnection({
+      call: (method, params) => conn.rpc.call(method, params),
+      // A plain new-window request: the browser opens a tab, and the desktop shell hands http(s) to the system browser.
+      openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer') },
+      openCanvas: (ticket: CloudCanvasTicket, projectId: string) => {
+        // Tear the previous cloud canvas down first so a late close or reply from it can never touch the new one.
+        cloudCanvasRef.current?.conn.close?.()
+        const name = connection.getSnapshot().projects.find(project => project.id === projectId)?.name ?? projectId
+        const next = openSpace('', () => currentLocale.current, { ...ticket, project: { spaceId: projectId, name, rootPath: '' } })
+        cloudCanvasRef.current = { conn: next, projectId, name }
+        setCloudCanvas(cloudCanvasRef.current)
+      },
+      openCanvasFailed: (_projectId, error) => notify({ kind: 'error', text: cm.current.openFailed(describeError(error, currentLocale.current)) }),
+    })
+    cloudRef.current = connection
+    setCloud(connection)
+    const offOpen = conn.onOpen?.(() => { void connection.refresh() })
+    const offNotification = conn.onNotification?.(method => connection.notify(method))
+    if (conn.getView().status === 'open') void connection.refresh()
+    return () => {
+      offOpen?.()
+      offNotification?.()
+      connection.dispose()
+      if (cloudRef.current === connection) cloudRef.current = undefined
+      cloudCanvasRef.current?.conn.close?.()
+      cloudCanvasRef.current = null
+      setCloudCanvas(null)
+    }
+  }, [conn, notify])
+  const cloudState = useCloudConnection(cloud ?? INERT_CLOUD)
+  const cloudSignedIn = !!cloud && cloudState.status.configured && cloudState.status.signedIn
+  // Losing the account ends any open cloud project at once: its socket, media key and collaboration go immediately.
+  // Pressing Sign out closes it with a notice. Losing the account any other way (a device revoked on the web, an
+  // expired session) keeps the project's final card on screen until the author leaves it, so nothing vanishes
+  // unexplained; a project whose access already ended keeps that reason (W3-QA-01).
+  // cloudCanvas is a dependency too: a canvas that opens after the account went away ends again at once.
+  const signOutRequested = cloudState.signOutRequested === true
+  useEffect(() => {
+    if (cloudSignedIn || !cloudCanvas) return
+    if (signOutRequested) {
+      const name = cloudCanvas.name
+      closeCloudCanvas()
+      notify({ kind: 'info', text: cm.current.signedOutClosed(name) })
+    } else cloudCanvas.conn.end?.('signed_out')
+  }, [cloudSignedIn, cloudCanvas, signOutRequested, closeCloudCanvas, notify])
+  const teamUnread = teamUnreadCount(cloudState.inbox)
+  const [teamOpen, setTeamOpen] = useState(false)
+  useEffect(() => { if (!cloudSignedIn) setTeamOpen(false) }, [cloudSignedIn])
+  const reconnectCloud = useCallback(() => {
+    const projectId = cloudCanvasRef.current?.projectId
+    if (projectId && cloud && cloudSignedIn) void cloud.openProject(projectId)
+  }, [cloud, cloudSignedIn])
+  // Anything that switches the local project (the Work inbox, usage, a new project) also leaves the cloud project.
+  const localSpaceId = view.space?.spaceId
+  const previousLocalSpaceId = useRef(localSpaceId)
+  useEffect(() => {
+    if (previousLocalSpaceId.current !== localSpaceId && cloudCanvasRef.current) closeCloudCanvas()
+    previousLocalSpaceId.current = localSpaceId
+  }, [localSpaceId, closeCloudCanvas])
+  const selectLocalProject = useCallback(async (id: string) => {
+    closeCloudCanvas()
+    await conn.selectProject(id)
+  }, [conn, closeCloudCanvas])
   const [deletingProject, setDeletingProject] = useState<{ spaceId: string; name: string; requestId: string; plan: MethodResult<'space.deletePlan'> | null; loading: boolean; busy: boolean; error: string } | null>(null)
+  // RFC 0054: project packages.
+  const [packageDialog, setPackageDialog] = useState<{ kind: 'export'; spaceId: string; name: string } | { kind: 'import' } | null>(null)
+  const openExport = (spaceId: string) => {
+    const project = conn.getView().projects.find(project => project.spaceId === spaceId)
+    if (project) setPackageDialog({ kind: 'export', spaceId, name: project.name })
+  }
   const planProjectDelete = async (spaceId: string) => {
     const project = conn.getView().projects.find(project => project.spaceId === spaceId)
     if (!project) return
@@ -204,7 +299,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     } catch (error) { setDeletingProject(previous => previous?.requestId === project.requestId ? { ...previous, busy: false, error: m.deleteFailed(describeError(error, locale)) } : previous) }
   }
   useEffect(() => {
-    if (!view.ready || timelineId || previzId || sceneRequest || writingId || writingImportAt) return
+    // An open cloud project handles its own undo and redo; the hidden local project must never receive them.
+    if (cloudCanvas || !view.ready || timelineId || previzId || sceneRequest || writingId || writingImportAt) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey) return
       const target = event.target
@@ -223,7 +319,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [conn, view.ready, notify, fail, m, timelineId, previzId, sceneRequest, writingId, writingImportAt])
+  }, [conn, cloudCanvas, view.ready, notify, fail, m, timelineId, previzId, sceneRequest, writingId, writingImportAt])
 
   // -- Sessions --
   const [openSessionId, setOpenSessionId] = useState<string | null>(null)
@@ -292,6 +388,15 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const sceneEditorProposals = useSceneProposalsForNode(scenes.proposals, sceneNode?.nodeId)
   useEffect(() => { if (sceneRequest && view.ready && !sceneNode) closeScene() }, [sceneRequest, view.ready, sceneNode, closeScene])
   const timelineNode = timelineId ? view.state.nodes.get(timelineId) : undefined
+  // RFC 0053: everything below is inert unless the host announced collaboration.
+  const modalEditingId = timelineNode?.nodeId ?? previzNode?.nodeId ?? sceneNode?.nodeId ?? writingNode?.nodeId ?? null
+  const modalEditing = useMemo(() => modalEditingId ? { nodeId: modalEditingId } : null, [modalEditingId])
+  const collaboration = useCollaborationUI({
+    conn, view, selected, editing: modalEditing,
+    nodeLabel: node => refLabel(node, currentMessages.current),
+    onFocusNode: nodeId => setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })),
+    onError: text => notify({ kind: 'error', text }),
+  })
   const [sessionRefs, setSessionRefs] = useState<Record<string, string[]>>({})
   const attachments = useAttachments(openSessionId, async file => {
     if (!spaceId) throw new Error(m.selectProject)
@@ -367,7 +472,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     return () => { current = false }
   }, [spaceId, conn, view.ready, fail])
 
-  const work = useWorkUI({ conn, view, notify, activeSessionId: openSessionId,
+  const work = useWorkUI({ conn, view, notify, activeSessionId: openSessionId, selectProject: selectLocalProject,
     openSession: selectSession,
     closeSession: () => setOpenSessionId(null),
     focusNode: nodeId => { setFocusRequest(request => ({ nodeId, seq: (request?.seq ?? 0) + 1 })) },
@@ -387,7 +492,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     if (!item) return
     const request = ++locateRequest.current
     work.showCanvas()
-    await conn.selectProject(item.spaceId)
+    await selectLocalProject(item.spaceId)
     const changed = await conn.rpc.call<MethodResult<'work.changes'>>('work.changes', { spaceId: item.spaceId, workItemId })
     if (request !== locateRequest.current || !conn.getView().ready || conn.getView().space?.spaceId !== item.spaceId) return
     const nodeIds = [...new Set(changed.changes.map(change => change.nodeId))].filter(id => conn.getView().state.nodes.has(id))
@@ -401,6 +506,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const operations = useMemo(() => generationOperations(view.providers), [view.providers])
   const historySource = useMemo(() => ({ subscribe: conn.subscribe, getSnapshot: () => conn.getView().state }), [conn])
   const actions = useCanvasCallbacks(conn, notify, spaceId, {
+    dismissNotice: dismissNoticeKey,
     agents: view.agents,
     locale,
     openSession: selectSession,
@@ -502,7 +608,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }
 
   const onCreate = async ({ spaceId: projectId, ...input }: WorkspaceInput) => {
-    await conn.selectProject(projectId)
+    await selectLocalProject(projectId)
     if (!conn.getView().ready || conn.getView().space?.spaceId !== projectId) throw new Error(m.projectNotReady)
     const explicitTitle = input.title?.trim()
     const previous = explicitTitle ? [] : (await conn.rpc.call('session.list', { includeArchived: true })).sessions as typeof sessions
@@ -522,7 +628,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     const project = await conn.rpc.call('space.create', { requestId: rid(), name, ...(rootPath ? { rootPath } : {}), ...series })
     if (project.skippedSkills?.length) notify({ kind: 'info', text: sm.skipped(project.skippedSkills.join(', ')) })
     await conn.refreshProjects()
-    await conn.selectProject(project.spaceId)
+    await selectLocalProject(project.spaceId)
     // The project already exists; do not roll it back if the first workspace fails, as users can retry in the session area
     if (agentKind) await onCreate({ spaceId: project.spaceId, agentKind }).catch(fail(() => currentMessages.current.firstWorkspace))
   }
@@ -570,17 +676,23 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           projectId={spaceId ?? null}
           seriesHost={seriesProjectHost}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
-          onSelectProject={conn.selectProject}
+          {...(cloud ? { cloud } : {})}
+          activeCloudProject={cloudCanvas ? { id: cloudCanvas.projectId, name: cloudCanvas.name } : null}
+          onSelectProject={selectLocalProject}
           onCreateProject={onCreateProject}
           onDeleteProject={id => { void planProjectDelete(id) }}
+          onExportProject={openExport}
+          onImportProject={() => setPackageDialog({ kind: 'import' })}
           onPickDirectory={onPickDirectory}
           onRevealProject={() => { if (spaceId) void revealDirectory({ spaceId }) }}
         />
-        <span role="status" className={`app-status is-${view.status}`} aria-label={statusLabels(m)[view.status]} title={[statusLabels(m)[view.status], view.ready ? m.nodeCounts(format.number(nodes.length), format.number(running)) : ''].filter(Boolean).join(' · ')}>{view.status !== 'open' ? statusLabels(m)[view.status] : null}</span>
+        {cloudCanvas ? <CloudStatus key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} />
+          : <span role="status" className={`app-status is-${view.status}`} aria-label={statusLabels(m)[view.status]} title={[statusLabels(m)[view.status], view.ready ? m.nodeCounts(format.number(nodes.length), format.number(running)) : ''].filter(Boolean).join(' · ')}>{view.status !== 'open' ? statusLabels(m)[view.status] : null}</span>}
         {work.runningButton}
-        {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void conn.selectProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
+        {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
         {work.inboxButton}
-        {view.ready ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
+        {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
+        {view.ready && !cloudCanvas ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
         {deco.unanchored.problems.length
           ? (
             <span className="app-error">
@@ -595,6 +707,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
       </header>
       <main className="app-main">
+        {cloudCanvas ? <CloudCanvasWorkspace key={cloudCanvas.projectId + ':' + cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} notify={notify} nodeLabel={node => refLabel(node, currentMessages.current)} onReconnect={reconnectCloud} reconnecting={cloudState.busy} onReturnLocal={closeCloudCanvas}
+          signedIn={cloudSignedIn} {...(cloud ? { onSignIn: () => { void cloud.signIn() } } : {})}
+          signIn={cloud && (cloudState.signIn || cloudState.pollStatus === 'denied' || cloudState.pollStatus === 'expired') ? <CloudAccountPanel connection={cloud} /> : undefined} /> : <>
         <div className="app-workspace" data-canvas-surface>
         {work.statusDropBar}
         <div className="app-view-switch" data-canvas-obstacle="top">{work.tabs}</div>
@@ -605,7 +720,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
               <GenerationSettingsContext.Provider value={generationSettings}>
               <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
                 organizeProposals={organizeSuggestions.pending} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
-                renderScriptSettingPicker={props => <SettingPicker host={scriptSettingsHost} {...props} />} />
+                renderScriptSettingPicker={props => <SettingPicker host={scriptSettingsHost} {...props} />}
+                collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
               </GenerationSettingsContext.Provider>
               </div>
               {work.mainView === 'board' ? work.board : null}
@@ -613,17 +729,22 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           )
           : <div className="app-loading">{viewError ?? m.loading}</div>}
         </div>
-        {assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })}
+        {collaboration.panel}
+        </>}
+        {cloud && cloudSignedIn && teamOpen ? <aside className="app-team-panel">
+          <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
+        </aside> : null}
+        {!cloudCanvas && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })}
           settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
           renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null}
-        <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost}
+        {cloudCanvas ? null : <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost}
           showProjectSwitcher={false}
           workTree={work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
           projects={view.projects}
           projectsDir={view.projectsDir}
           projectId={spaceId ?? null}
-          onSelectProject={conn.selectProject}
+          onSelectProject={selectLocalProject}
           onCreateProject={onCreateProject}
           onDeleteProject={id => { void planProjectDelete(id) }}
           onPickDirectory={onPickDirectory}
@@ -692,7 +813,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             const content = view.state.nodes.get(nodeId)?.slots.find(slot => slot.slotKey === 'main')?.content
             return content?.type === 'script' ? content.doc.shots : []
           }}
-        />
+        />}
       </main>
       {previzNode && view.ready ? <GenerationSettingsContext.Provider value={generationSettings}><PrevizEditorMount key={previzNode.nodeId} conn={conn} node={previzNode} initialPanelId={previzPanelId} nodes={nodes} close={closePreviz} openScene={(nodeId, viewId, panelId) => { setPrevizId(null); setSceneRequest({ nodeId, viewId, target: { nodeId: previzNode.nodeId, panelId } }) }} render={() => { setPrevizId(null); actions.onPrevizDraft?.(previzNode.nodeId, pm.renderDraft) }} /></GenerationSettingsContext.Provider> : null}
       {sceneNode && view.ready ? <SceneEditorMount key={sceneNode.nodeId} conn={conn} node={sceneNode} nodes={nodes} initialViewId={sceneRequest?.viewId} initialTarget={sceneRequest?.target} initialProposalId={sceneRequest?.proposalId} proposals={sceneEditorProposals} updateProposals={scenes.update} close={closeScene} /> : null}
@@ -707,19 +828,28 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
       {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
+      {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
+        setPackageDialog(null)
+        notify({ kind: 'info', text: pkg.imported(project.name) })
+        if (project.skippedSkills?.length) notify({ kind: 'info', text: sm.skipped(project.skippedSkills.join(', ')) })
+        void conn.refreshProjects().then(() => selectLocalProject(project.spaceId)).catch(fail(() => currentMessages.current.refreshProjects))
+      }} /> : null}
       {deletingProject ? <ProjectDeleteDialog name={deletingProject.name} plan={deletingProject.plan} loading={deletingProject.loading} busy={deletingProject.busy} error={deletingProject.error} onClose={() => { if (!deletingProject.busy) setDeletingProject(null) }} onDelete={() => { void deleteProject() }} /> : null}
 
-      <div className="app-notices" aria-live="polite">
-        {notices.map(n => (
-          <div key={n.id} className={`app-notice is-${n.kind}`}>
-            <span>{n.text}</span>
-            {n.copy ? <button onClick={() => void navigator.clipboard.writeText(n.copy!)}>{m.copyDraft}</button> : null}
-            <button onClick={() => dismiss(n.id)}>{m.close}</button>
-          </div>
-        ))}
-      </div>
+      <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />
     </div></AgentModelsContext.Provider></AgentsContext.Provider>
   )
 }
 
 const EMPTY: ReadonlyMap<string, TranscriptItem> = new Map()
+// Read only before the account controller exists; never refreshed, so it renders as unconfigured.
+const INERT_CLOUD = new CloudConnection({ call: () => Promise.reject(new Error('Cloud account not ready')), openExternal: () => {}, openCanvas: () => {} })
+const connIds = new WeakMap<SpaceConnection, number>()
+let nextConnId = 0
+/** Remounts the cloud workspace for each new connection, so nothing from a previous one carries over. */
+function cloudCanvasConnId(conn: SpaceConnection): number {
+  let id = connIds.get(conn)
+  if (id === undefined) { id = ++nextConnId; connIds.set(conn, id) }
+  return id
+}

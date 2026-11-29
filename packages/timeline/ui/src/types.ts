@@ -75,6 +75,8 @@ export type TimelineDraft = {
   canUndo: boolean
   canRedo: boolean
   loadTheirs(): void
+  /** RFC 0053: keep the local draft and write it over the latest revision */
+  keepMine(): void
   /** Commit any pending edit now; the shell awaits it before closing */
   flush(): Promise<void>
 }

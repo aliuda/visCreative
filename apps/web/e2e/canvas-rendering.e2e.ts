@@ -394,13 +394,16 @@ it.skipIf(!existsSync(chromePath()))('Keeps text save results and split analysis
     plugins: [{
       name: 'expose-text-draft-test-boundary',
       setup(builder) {
-        builder.onLoad({ filter: /[/\\]CanvasView\.tsx$/ }, args => ({
-          contents: readFileSync(args.path, 'utf8').replace(
-            'return { body, draft, setDraft, commit, saving }',
-            'return { body, draft, setDraft, commit, saving, getLatest: () => latest.current }',
-          ) + '\nexport { Ctx, useTextDraft }\n',
-          loader: 'tsx',
-        }))
+        builder.onLoad({ filter: /[/\\]CanvasView\.tsx$/ }, args => {
+          const source = readFileSync(args.path, 'utf8')
+          const marker = 'return { body, draft, setDraft, commit, saving, '
+          // Fail loudly when useTextDraft's return changes shape instead of running without the probe.
+          if (!source.includes(marker)) throw new Error('useTextDraft return statement not found')
+          return {
+            contents: source.replace(marker, `${marker}getLatest: () => latest.current, `) + '\nexport { Ctx, useTextDraft }\n',
+            loader: 'tsx',
+          }
+        })
       },
     }],
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },

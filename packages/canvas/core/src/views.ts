@@ -28,6 +28,7 @@ export function readNodes(tx: SpaceTx, nodeIds?: string[]): NodeView[] {
       hasAlpha: s.assetVersions.hasAlpha,
       actor: s.operations.actorKind,
       sessionId: s.operations.actorSessionId,
+      userId: s.slotRevisions.actorUserId,
     })
     .from(s.slots)
     .leftJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.slots.id), eq(s.slotRevisions.revision, s.slots.currentRevision)))
@@ -46,13 +47,24 @@ export function readNodes(tx: SpaceTx, nodeIds?: string[]): NodeView[] {
   for (const r of slotRows) {
     const list = slotsByNode.get(r.slot.nodeId) ?? []
     list.push({ slotId: r.slot.id, slotKey: r.slot.slotKey, contentType: r.slot.contentType, revision: r.slot.currentRevision, content: contentOf(r.scriptDoc ? { ...r, scriptDoc: projected[projections.get(r.scriptDoc)!]! } : r),
-      ...(r.actor ? { writer: { actor: r.actor, ...(r.sessionId ? { sessionId: r.sessionId } : {}) } } : {}),
+      ...(r.actor ? { writer: { actor: r.actor, ...(r.sessionId ? { sessionId: r.sessionId } : {}), ...(r.userId ? { userId: r.userId } : {}) } } : {}),
       ...(r.jobId ? { source: { jobId: r.jobId, inputNodeIds: [...(inputsByJob.get(r.jobId) ?? [])].filter(id => id !== r.slot.nodeId) } } : {}),
     })
     slotsByNode.set(r.slot.nodeId, list)
   }
 
   return nodeRows.map(n => ({ ...nodeView(n, inputsByNode.get(n.id)), slots: (slotsByNode.get(n.id) ?? []).sort((a, b) => Number(b.slotKey === 'main') - Number(a.slotKey === 'main')) }))
+}
+
+export function appendNodeUpdates(tx: SpaceTx, nodeIds: string[], operationId: string, now: number): void {
+  if (!nodeIds.length) return
+  const ids = [...new Set(nodeIds)]
+  const views = new Map(readNodes(tx, ids).map(node => [node.nodeId, node]))
+  const events = ids.flatMap(entityId => {
+    const payload = views.get(entityId)
+    return payload ? [{ type: 'node.updated' as const, entityType: 'node', entityId, payload, operationId, createdAt: now }] : []
+  })
+  for (let offset = 0; offset < events.length; offset += 500) tx.insert(s.events).values(events.slice(offset, offset + 500)).run()
 }
 
 export function readSlotHistory(tx: SpaceTx, params: MethodParams<'slot.history'>): MethodResult<'slot.history'> {
@@ -72,6 +84,7 @@ export function readSlotHistory(tx: SpaceTx, params: MethodParams<'slot.history'
       hasAlpha: s.assetVersions.hasAlpha,
     createdAt: s.slotRevisions.createdAt,
     actor: s.operations.actorKind,
+    userId: s.slotRevisions.actorUserId,
     job: s.generationJobs,
   }).from(s.slotRevisions)
     .innerJoin(s.operations, eq(s.operations.id, s.slotRevisions.operationId))
@@ -87,7 +100,7 @@ export function readSlotHistory(tx: SpaceTx, params: MethodParams<'slot.history'
       const { prompt, resolvedPrompt, actualPrompt, revisedPrompt, frameRefs: _frameRefs, providerConfiguration: _configuration, ...visibleParams } = (r.job?.params ?? {}) as Record<string, unknown>
       const used = ([['revised', revisedPrompt], ['sent', actualPrompt], ['resolved', resolvedPrompt], ['authored', prompt]] as const).find(([, value]) => typeof value === 'string' && value.length > 0)
       return {
-        revision: r.revision, content: contentOf(r), createdAt: r.createdAt, actor: r.actor, isCurrent: r.revision === slot.currentRevision,
+        revision: r.revision, content: contentOf(r), createdAt: r.createdAt, actor: r.actor, ...(r.userId ? { userId: r.userId } : {}), isCurrent: r.revision === slot.currentRevision,
         ...(r.job ? { source: {
           jobId: r.job.id, provider: r.job.provider, model: r.job.model, params: visibleParams,
           ...(r.job.operation !== 'generate' ? { operation: r.job.operation } : {}),
@@ -121,6 +134,7 @@ export function readSnapshotNodes(tx: SpaceTx, snapshotId: string, nodeIds?: str
       hasAlpha: s.assetVersions.hasAlpha,
       actor: s.operations.actorKind,
       sessionId: s.operations.actorSessionId,
+      userId: s.slotRevisions.actorUserId,
     })
     .from(s.snapshotItems)
     .innerJoin(s.slots, eq(s.slots.id, s.snapshotItems.slotId))
@@ -138,7 +152,7 @@ export function readSnapshotNodes(tx: SpaceTx, snapshotId: string, nodeIds?: str
   for (const r of items) {
     const list = slotsByNode.get(r.nodeId) ?? []
     list.push({ slotId: r.slot.id, slotKey: r.slot.slotKey, contentType: r.slot.contentType, revision: r.revision, content: contentOf(r),
-      ...(r.actor ? { writer: { actor: r.actor, ...(r.sessionId ? { sessionId: r.sessionId } : {}) } } : {}),
+      ...(r.actor ? { writer: { actor: r.actor, ...(r.sessionId ? { sessionId: r.sessionId } : {}), ...(r.userId ? { userId: r.userId } : {}) } } : {}),
     })
     slotsByNode.set(r.nodeId, list)
   }

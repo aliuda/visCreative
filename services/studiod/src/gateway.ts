@@ -9,6 +9,8 @@ import { requireAgentSession, requireAgentWriteSession } from '@vis/library-core
 import {
   type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
+  type CollaborationMethodName, type HelloResult, isCollaborationMethod,
+  type CloudMethodName, isCloudMethod,
 } from '@vis/protocol'
 import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
@@ -28,6 +30,9 @@ import { splitWriting } from './writing-split'
 import { assertAgentPrevizWrites } from './previz-permissions'
 import { assertAgentSceneWrites, stampUserSceneWrites } from './scene-permissions'
 import { extractBlockout } from './previz-blockout'
+import { exportProjectPackage } from './project-package'
+import { scanProjectForExport } from './project-package-privacy'
+import type { CloudAccount } from './cloud-account'
 
 // JSON-RPC 2.0 reserved error codes
 const PARSE_ERROR = -32700
@@ -46,6 +51,7 @@ export type GatewayDeps = {
   spaces: SpaceRegistry
   providers?: ProviderManager
   hosting?: HostingManager
+  cloud?: CloudAccount
   usage?: () => MethodResult<'generation.usage'>
   uiToken: string
   studiodVersion: string
@@ -142,7 +148,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit'>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -477,7 +483,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     conn.peer.close()
   }
 
-  function hello(conn: ConnState, params: unknown): { protocolVersion: number; studiodVersion: string; runtimeEpoch: string } {
+  function hello(conn: ConnState, params: unknown): HelloResult {
     const parsed = runtimeSpec.hello.params.safeParse(params)
     if (!parsed.success) {
       const message = describeIssues(parsed.error.issues)
@@ -494,7 +500,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     conn.phase = 'ready'
     recordAgentActivity(conn)
     connectionRevision++
-    return { protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch }
+    // RFC 0053: a local project has one author, so there is no people map and no userId; every user write keeps a null actor_user_id.
+    return { protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch, capabilities: { collaboration: false } }
   }
 
   function authenticate(credential: Credential): { caller: Caller; agent?: AgentIdentity } {
@@ -753,6 +760,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)
     }
     const p = parsed.data as never
+    if (isCloudMethod(method)) {
+      if (!deps.cloud) {
+        if (method === 'cloud.status') return { configured: false, signedIn: false }
+        throw VisError.of('unavailable', 'cloud.unavailable', {}, 'The cloud connection is unavailable')
+      }
+      return deps.cloud.call(method, p)
+    }
     if (method === 'agents.list') return { agents: deps.spaces.agents?.() ?? [] }
     const agentParams = parsed.data as { agentKind?: string; chat?: { agentKind: string } }
     const requestedKind = agentParams.agentKind ?? agentParams.chat?.agentKind
@@ -809,6 +823,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
     }
 
+    // Checked before opening a project so the answer is the same with or without a subscription.
+    if (isCollaborationMethod(method)) throw VisError.of('unavailable', 'collaboration.unavailable', { method }, 'Collaboration is not available in a local project')
     switch (method) {
       case 'events.subscribe': return subscribe(conn, p)
       case 'space.list': return { spaces: deps.spaces.list(), projectsDir: deps.spaces.projectsDir }
@@ -844,6 +860,21 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const before = seriesOf(spaceId)
         try { return deps.spaces.series.setSeries(p) }
         finally { seriesChanged(before, seriesOf(spaceId)); spacesChanged() }
+      }
+      // RFC 0054: UI-only (see methods.ts); Agents never reach these cases.
+      case 'space.exportPreview':
+      case 'space.exportPackage': {
+        const params = p as MethodParams<'space.exportPackage'>
+        const project = deps.spaces.list().find(space => space.spaceId === params.spaceId)
+        const host = project ? deps.spaces.get(params.spaceId) : undefined
+        if (!project || !host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+        if (method === 'space.exportPreview') return scanProjectForExport(host.db, { projectName: project.name, series: !!project.series })
+        return exportProjectPackage({ db: host.db, blobPath: hash => host.assets.blobPath(hash), projectName: project.name, targetDir: params.targetDir, includeHistory: params.includeHistory, productVersion: deps.studiodVersion, now })
+      }
+      case 'space.importPackage': {
+        const result = await deps.spaces.importPackage(p)
+        spacesChanged()
+        return result
       }
       case 'space.deletePlan': return deps.spaces.deletePlan(p)
       case 'space.listDeleted': return deps.spaces.listDeleted(p)
@@ -990,6 +1021,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   const timer = setInterval(() => flushEvents(false), deps.eventPollMs ?? 100)
   timer.unref()
+  const unsubscribeCloud = deps.cloud?.subscribe(method => {
+    for (const conn of conns) {
+      if (conn.phase === 'ready' && conn.caller === 'ui') {
+        try { conn.peer.send({ jsonrpc: '2.0', method, params: {} }) } catch { /* Peer disconnected. */ }
+      }
+    }
+  })
 
   return {
     accept(peer) {
@@ -1007,6 +1045,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     close() {
       closed = true
+      unsubscribeCloud?.()
       clearInterval(timer)
       for (const conn of [...conns]) close(conn)
     },

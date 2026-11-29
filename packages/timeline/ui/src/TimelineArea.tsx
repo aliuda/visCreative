@@ -447,7 +447,7 @@ export function TimelineArea({ host, draft, clock, selection, select }: EditorPa
   const contextAsset = contextSource ? nodeAsset(contextSource) : null
   const differences = draft.conflict ? diffClips(draft.doc, draft.conflict.theirs) : []
   return <section className="vis-tl-area" role="application" aria-label={m.timeline}>
-    {draft.conflict && <div className="vis-tl-conflict" role="alert"><span>{host.lastWriter?.() ? m.conflictBanner(host.lastWriter()!) : m.conflictBannerUnknown}</span><button onClick={() => { draft.loadTheirs(); select([]); setShowDiff(false) }}>{m.loadTheirs}</button><button aria-expanded={showDiff} onClick={() => setShowDiff(!showDiff)}>{m.showDiff}</button></div>}
+    {draft.conflict && <div className="vis-tl-conflict" role="alert"><span>{host.lastWriter?.() ? m.conflictBanner(host.lastWriter()!) : m.conflictBannerUnknown}</span><button onClick={() => { draft.loadTheirs(); select([]); setShowDiff(false) }}>{m.loadTheirs}</button><button onClick={() => { draft.keepMine(); setShowDiff(false) }}>{m.keepMine}</button><button aria-expanded={showDiff} onClick={() => setShowDiff(!showDiff)}>{m.showDiff}</button></div>}
     {showDiff && draft.conflict && <div className="vis-tl-differences" role="dialog" aria-label={m.showDiff}>
       <button aria-label={m.close} onClick={() => setShowDiff(false)}>&#215;</button>
         {differences.length ? differences.map(diff => <button key={diff.clipId} onClick={() => {

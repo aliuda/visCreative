@@ -1,0 +1,78 @@
+/* RFC 0055 cloud account, cloud projects and the Team inbox. Mounted only when a cloud account is configured. */
+.vis-cloud-account, .vis-cloud-projects, .vis-team-inbox { color: var(--vis-text); background: var(--vis-panel); }
+.vis-cloud-account, .vis-cloud-projects { padding: 12px; }
+.vis-cloud-account { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.vis-cloud-account p { margin: 0; }
+.vis-cloud-notice { max-width: 34em; font-size: 12px; line-height: 1.5; color: var(--vis-text-dim); }
+.vis-cloud-projects small { color: var(--vis-text-dim); }
+.vis-cloud-projects button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; gap: 4px; }
+.vis-cloud-empty { margin: 4px 9px; color: var(--vis-text-dim); font-size: 12px; }
+.vis-cloud-hint { margin: 0 9px 4px; color: var(--vis-text-faint); font-size: 11px; line-height: 1.4; }
+/* R7: the project switcher marks a cloud project with a tinted chip instead of a bare text prefix. */
+.vis-cloud-chip { display: inline-flex; align-items: center; gap: 3px; margin-right: 2px; padding: 1px 6px; border-radius: 999px; background: var(--vis-accent-soft); color: var(--vis-accent); font-size: 11px; font-weight: 600; line-height: 16px; vertical-align: 1px; }
+
+/* One heading style for local and cloud sections; Chinese headings stay in their natural case. */
+.vis-project-menu-heading { margin: 8px 9px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--vis-text-dim); }
+:lang(zh) .vis-project-menu-heading { letter-spacing: 0; text-transform: none; }
+/* Inside the project menu the sections share the menu's own 9px button inset instead of adding a padded box. */
+.vis-project-menu .vis-cloud-projects { padding: 4px 0; margin-top: 4px; border-top: 1px solid var(--vis-panel-border); }
+.vis-project-menu .vis-cloud-account { padding: 10px 9px 6px; margin-top: 4px; border-top: 1px solid var(--vis-panel-border); }
+.vis-project-menu .vis-cloud-account button { min-height: 30px; }
+.vis-project-menu .vis-cloud-account button.is-primary { justify-content: center; align-items: center; width: 100%; background: var(--vis-accent); color: var(--vis-on-accent); }
+.vis-project-menu .vis-cloud-account button.is-primary:hover:not(:disabled), .vis-project-menu .vis-cloud-account button.is-primary:focus-visible { background: var(--vis-accent-hover); }
+.vis-cloud-signed-in { font-size: 13px; }
+.vis-project-menu .vis-cloud-account .vis-cloud-text-button, .vis-cloud-text-button { width: auto; min-height: 0; padding: 3px 0; color: var(--vis-text-dim); font-size: 12px; background: transparent; border: 0; }
+.vis-cloud-text-button:hover:not(:disabled), .vis-cloud-text-button:focus-visible { color: var(--vis-text); text-decoration: underline; }
+
+/* Device sign-in: the code is what the author compares with the website, so it is large and set apart. */
+.vis-cloud-code { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; padding: 10px; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); background: var(--vis-node); }
+.vis-cloud-code-label, .vis-cloud-code-hint { color: var(--vis-text-dim); font-size: 11px; }
+.vis-cloud-code-row { display: flex; align-items: center; gap: 10px; }
+.vis-cloud-code-value { font: 600 22px/1.2 var(--vis-mono); letter-spacing: 0.12em; user-select: all; }
+.vis-project-menu .vis-cloud-code .vis-cloud-copy, .vis-cloud-copy { width: auto; min-height: 0; padding: 2px 8px; font-size: 12px; border: 1px solid var(--vis-panel-border); border-radius: 4px; background: transparent; }
+.vis-cloud-pending { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vis-text-dim); }
+.vis-cloud-spinner { flex: none; width: 10px; height: 10px; border: 2px solid var(--vis-panel-border); border-top-color: var(--vis-accent); border-radius: 50%; animation: vis-cloud-spin 0.9s linear infinite; }
+@keyframes vis-cloud-spin { to { transform: rotate(360deg); } }
+.vis-cloud-uri { font-size: 12px; color: var(--vis-text-dim); overflow-wrap: anywhere; user-select: text; }
+.vis-cloud-uri a { color: var(--vis-accent); user-select: text; }
+
+/* Team inbox: the same design language as the comments panel that shares its slot. */
+.vis-team-inbox { display: flex; flex-direction: column; min-height: 0; }
+.vis-team-header { display: flex; align-items: center; gap: 6px; padding: 12px 12px 8px; }
+.vis-team-header h2 { margin: 0; font-size: 14px; }
+.vis-team-header .vis-icon-button { margin-left: auto; }
+.vis-team-count { min-width: 16px; height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 8px; background: var(--vis-accent); color: var(--vis-person-ink); font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; }
+.vis-team-count.is-zero { background: var(--vis-node); color: var(--vis-text-dim); }
+.vis-team-filters { display: flex; align-items: center; gap: 6px; padding: 0 12px 10px; }
+.vis-team-tabs { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--vis-panel-border); border-radius: 999px; }
+.vis-team-tabs button { padding: 2px 10px; font-size: 12px; border: 0; border-radius: 999px; background: transparent; color: var(--vis-text-dim); }
+.vis-team-tabs button[aria-selected='true'] { background: var(--vis-accent-soft); color: var(--vis-text); font-weight: 600; }
+.vis-team-text-button { margin-left: auto; padding: 2px 4px; font-size: 12px; color: var(--vis-text-dim); background: transparent; border: 0; }
+.vis-team-text-button:hover:not(:disabled) { color: var(--vis-text); text-decoration: underline; }
+.vis-team-muted { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 12px 10px; }
+.vis-team-muted-label { font-size: 12px; color: var(--vis-text-dim); }
+.vis-team-muted ul { display: contents; }
+.vis-team-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 2px 1px 8px; border: 1px solid var(--vis-panel-border); border-radius: 999px; font-size: 12px; }
+.vis-team-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-team-chip button { padding: 0 6px; font-size: 11px; border: 0; border-radius: 999px; background: transparent; color: var(--vis-text-dim); }
+.vis-team-chip button:hover:not(:disabled) { background: var(--vis-node); color: var(--vis-text); }
+.vis-team-error { display: flex; align-items: center; gap: 8px; margin: 0 12px 10px; color: var(--vis-danger); font-size: 12px; }
+.vis-team-list { list-style: none; margin: 0; padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--vis-panel-border); }
+.vis-team-item { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius); background: var(--vis-node); }
+.vis-team-item.is-unread { border-color: var(--vis-accent-soft); }
+.vis-team-item-head { display: flex; align-items: center; gap: 6px; }
+.vis-team-unread-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--vis-accent); }
+.vis-team-kind { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px; }
+.vis-team-item-title { display: block; width: 100%; margin: 0; padding: 0; font-size: 13px; font-weight: 600; line-height: 1.4; text-align: left; overflow-wrap: anywhere; color: var(--vis-text); background: none; border: 0; }
+button.vis-team-item-title { cursor: pointer; }
+button.vis-team-item-title:hover:not(:disabled) { color: var(--vis-accent); text-decoration: underline; }
+.vis-team-item-meta { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; font-size: 12px; color: var(--vis-text-dim); }
+.vis-team-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vis-team-item-actions button { padding: 3px 8px; font-size: 12px; }
+.vis-team-item-actions .vis-team-quiet { margin-left: auto; padding: 3px 4px; color: var(--vis-text-dim); background: transparent; border-color: transparent; }
+.vis-team-item-actions .vis-team-quiet:hover:not(:disabled) { color: var(--vis-text); }
+.vis-team-empty { margin: 0; padding: 16px 12px; color: var(--vis-text-faint); font-size: 12px; text-align: center; border-top: 1px solid var(--vis-panel-border); }
+
+@media (prefers-reduced-motion: reduce) {
+  .vis-cloud-spinner { animation: none; }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_SCRIPT, ScriptOp, type NodeView, type ScriptAsset, type Shot } from '@vis/protocol'
-import { assembleScriptTimeline, assetParts, assetSummary, assetText, bulkShots, conflictRows, continuousChains, deleteShot, EXPORT_FIELDS, insertShot, moveShot, scriptCsv, scriptMarkdown, shotOutputs, updateShot } from './script-table'
+import { assembleScriptTimeline, assetParts, assetSummary, assetText, bulkShots, conflictRows, continuousChains, deleteShot, EXPORT_FIELDS, insertShot, moveShot, scriptCsv, scriptMarkdown, scriptPatchParts, shotOutputs, shotWindow, draftConflictRows, liveDraftConflicts, updateShot } from './script-table'
 
 const shot = (id: string, transition: Shot['transition'] = 'cut', rev = 7): Shot => ({ id, rev, description: id, transition, characterIds: [], propIds: [] })
 const asset: ScriptAsset = { id: 'hero', rev: 3, kind: 'character', name: 'Hero', description: '' }
@@ -147,5 +147,32 @@ describe('Script asset markers and export', () => {
     expect(markdown).toContain('A "quote",<br>Hero \\| B')
     expect(markdown.split('\n').filter(Boolean)).toHaveLength(4)
     expect(doc.shots[0]!.description).toContain('{{asset:hero}}')
+  })
+})
+
+it('keys each row field a patch writes, matching the part a cell reports when its conflict is settled (RFC 0053)', () => {
+  expect(scriptPatchParts([
+    ...updateShot(shot('a'), { description: 'New', durationSec: 2 }),
+    { kind: 'asset.update', assetId: 'hero', rev: 3, fields: { name: 'Lead' } },
+    ...insertShot([shot('a')], 1, 'temp'),
+  ])).toEqual(['a:description', 'a:durationSec', 'hero:name'])
+})
+
+describe('conflicted cell drafts (RFC 0053)', () => {
+  it('drops keys whose row was deleted or whose end frame prompt lost its end state, and keeps the set otherwise', () => {
+    const parts = new Set(['a:description', 'gone:camera', 'b:endFramePrompt', 'c:endFramePrompt'])
+    const shots = [shot('a'), { ...shot('b'), endState: null }, { ...shot('c'), endState: 'The door closes' }]
+    expect([...liveDraftConflicts(parts, shots)]).toEqual(['a:description', 'c:endFramePrompt'])
+    const live = new Set(['a:description'])
+    expect(liveDraftConflicts(live, shots)).toBe(live)
+    expect([...draftConflictRows(parts)]).toEqual(['a', 'gone', 'b', 'c'])
+  })
+
+  it('keeps pinned rows mounted outside the virtualized window', () => {
+    const shots = Array.from({ length: 40 }, (_, index) => shot(`s${index}`))
+    // Rows 0-9 visible at 44px rows, plus four rows of overscan.
+    expect(shotWindow(shots, 0, 440, 44, new Set())).toEqual(Array.from({ length: 14 }, (_, index) => index))
+    expect(shotWindow(shots, 0, 440, 44, new Set(['s2', 's30', 's39']))).toEqual([...Array.from({ length: 14 }, (_, index) => index), 30, 39])
+    expect(shotWindow(shots, 44 * 20, 440, 44, new Set(['s0']))).toEqual([0, ...Array.from({ length: 18 }, (_, index) => 16 + index)])
   })
 })

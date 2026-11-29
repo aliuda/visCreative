@@ -19,6 +19,8 @@ export type RpcClient = {
 /**
  * JSON-RPC client connecting to studiod through the web host. Reconnects automatically (backoff up to 5 seconds),
  * calling onOpen on each connection so the caller can resubscribe (using afterSeq for replay).
+ * With reconnect: false (a cloud canvas whose one-time ticket is spent on the first handshake) a dropped socket
+ * stays closed and onClose reports why.
  */
 export function connectRpc(opts: {
   getLocale?: () => Locale
@@ -26,6 +28,8 @@ export function connectRpc(opts: {
   onNotification(method: string, params: unknown): void
   onStatus(status: ConnectionStatus): void
   onOpen(): void
+  reconnect?: boolean
+  onClose?(event: { code: number; reason: string }): void
 }): RpcClient {
   const skillListeners = new Set<() => void>()
   const providerListeners = new Set<() => void>()
@@ -69,10 +73,15 @@ export function connectRpc(opts: {
       if (msg.error) entry.reject(new RpcError(msg.error.data?.code ?? 'rpc_error', msg.error.message, msg.error.data))
       else entry.resolve(msg.result)
     }
-    ws.onclose = () => {
+    ws.onclose = event => {
       failAll()
       if (closed) return
       opts.onStatus('closed')
+      if (opts.reconnect === false) {
+        closed = true
+        opts.onClose?.({ code: event.code, reason: event.reason })
+        return
+      }
       setTimeout(open, retryMs)
       retryMs = Math.min(retryMs * 2, 5000)
     }

@@ -20,7 +20,7 @@ const Database = createRequire(new URL('../../../packages/storage/package.json',
 const processes: ChildProcess[] = []
 const errors: string[] = []
 const historyReads: string[] = []
-const pendingWorkReads = new Set<string | number>()
+const pendingWorkReads = new Set<Set<string | number>>()
 const reparentRequests: Array<{ workItemId: string; parentId: string | null }> = []
 let dir: string
 let projectsDir: string
@@ -174,20 +174,24 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
     page.setDefaultTimeout(5000)
     page.on('pageerror', error => errors.push(error.stack ?? error.message))
+    page.on('request', request => {
+      // A new document can discard sockets without final replies or closes; project URL changes keep them.
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) pendingWorkReads.clear()
+    })
     page.on('websocket', socket => {
       const pending = new Set<string | number>()
+      pendingWorkReads.add(pending)
       socket.on('framesent', frame => {
         const request = JSON.parse(String(frame.payload))
         if (request.method === 'work.changes') historyReads.push(request.params.workItemId)
-        if (request.method === 'work.changes' || request.method === 'work.list') { pending.add(request.id); pendingWorkReads.add(request.id) }
+        if (request.method === 'work.changes' || request.method === 'work.list') pending.add(request.id)
         if (request.method === 'work.reparent') reparentRequests.push(request.params)
       })
       socket.on('framereceived', frame => {
         const id = JSON.parse(String(frame.payload)).id
         pending.delete(id)
-        pendingWorkReads.delete(id)
       })
-      socket.on('close', () => { for (const id of pending) pendingWorkReads.delete(id) })
+      socket.on('close', () => { pendingWorkReads.delete(pending) })
     })
     await page.goto(webUrl)
     await showBoard()
@@ -206,7 +210,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     }
     await admin.call('work.setSlotLimit', { limit: 6 })
     // Notices disappear automatically; click close buttons still present one by one instead of reusing stale locator results
-    const close = page.getByRole('button', { name: '关闭', exact: true }).first()
+    const close = page.locator('.app-notice').getByRole('button', { name: /^(关闭通知|Close notice)$/ }).first()
     for (let attempt = 0; attempt < 10 && await close.count(); attempt++) await close.click({ timeout: 1000 }).catch(() => {})
   })
 
@@ -584,7 +588,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     expect(await card(work.title).getByText(/框内|未绑定画布框/).count()).toBe(0)
     await expect.poll(() => historyReads.filter(id => id === work.workItemId).length).toBeGreaterThan(readsBeforeReload)
     // Let the scope snapshot and its revision-specific history read finish before checking cache reuse.
-    await expect.poll(() => pendingWorkReads.size).toBe(0)
+    await expect.poll(() => [...pendingWorkReads].reduce((count, pending) => count + pending.size, 0)).toBe(0)
     const reads = historyReads.filter(id => id === work.workItemId).length
     await page.getByRole('tab', { name: '画布', exact: true }).click()
     await showBoard()
@@ -924,7 +928,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     // Inbox data can arrive before the project snapshot and its session labels.
     const tree = await showWorkTree()
     await tree.getByRole('listitem', { name: new RegExp(`^${work.title}，`) }).waitFor()
-    const inbox = page.getByRole('button', { name: '收件箱，1 条未读，1 条等待回复', exact: true })
+    const inbox = page.getByRole('button', { name: '工作收件箱，1 条未读，1 条等待回复', exact: true })
     await inbox.click()
     const dialog = page.getByRole('dialog', { name: '收件箱', exact: true })
     await dialog.getByText('夜景采用冷蓝色还是暖橙色？', { exact: true }).waitFor()
@@ -932,7 +936,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     await expect.poll(async () => (await admin.call('work.inbox')).counts).toMatchObject({ unread: 0, unresolved: 1 })
     await screenshot('inbox.png')
     await dialog.press('Escape')
-    await page.getByRole('button', { name: '收件箱，0 条未读，1 条等待回复', exact: true }).click()
+    await page.getByRole('button', { name: '工作收件箱，0 条未读，1 条等待回复', exact: true }).click()
     await dialog.getByText('夜景采用冷蓝色还是暖橙色？', { exact: true }).waitFor()
     await expect.poll(() => dialog.getByRole('region', { name: '提问：Codex', exact: true }).locator('svg.vis-agent-icon.is-codex[aria-hidden="true"]').count()).toBe(1)
     const reply = dialog.getByRole('textbox', { name: '回复提问', exact: true })
@@ -940,7 +944,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     await reply.press('ControlOrMeta+Enter')
     await dialog.getByText('已由你回复', { exact: true }).waitFor()
     // Reply acknowledgement precedes the inbox refresh and its global count notification.
-    await page.getByRole('button', { name: '收件箱，0 条未读，0 条等待回复', exact: true }).waitFor()
+    await page.getByRole('button', { name: '工作收件箱，0 条未读，0 条等待回复', exact: true }).waitFor()
     await dialog.getByRole('status').filter({ hasText: '正在读取消息…' }).waitFor({ state: 'hidden' })
     await expect.poll(async () => (await admin.call('work.inbox')).counts).toMatchObject({ unread: 0, unresolved: 0 })
     await dialog.press('Escape')
@@ -955,7 +959,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
         .run('wmsg_e2e_delete_race', work.workItemId, 'question', JSON.stringify({ kind: 'system' }), 'user', '删除竞争：需要保留哪个镜头？', '{}', Date.now())
     } finally { db.close() }
     await page.reload()
-    await page.getByRole('button', { name: /^收件箱，/ }).click()
+    await page.getByRole('button', { name: /^工作收件箱，/ }).click()
     const dialog = page.getByRole('dialog', { name: '收件箱', exact: true })
     const message = dialog.getByRole('article').filter({ hasText: '删除竞争：需要保留哪个镜头？' })
     const reply = message.getByRole('textbox', { name: '回复提问', exact: true })

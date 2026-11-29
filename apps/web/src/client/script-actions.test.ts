@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CanvasOp, NodeView, ScriptDoc, SessionSummary, TranscriptItem } from '@vis/protocol'
-import { canvasActions } from './actions'
+import { scriptConflictPart } from '@vis/canvas-ui'
+import { canvasActions, pushNotice, type Notice } from './actions'
 import { RpcError } from './rpc'
 import type { SpaceConnection } from './space'
 import { scriptAgentDecoration, scriptMessage, sendScriptRequest, shotNodeOps, withScriptDecorations, type ScriptRequestRecord } from './script-actions'
@@ -172,8 +173,28 @@ describe('Script host actions', () => {
     await expect(canvasActions(conn, notify, 'en').onApply!(ops)).rejects.toBe(conflict)
     expect(refreshNodes).toHaveBeenCalledWith(['script'])
     expect(notify).toHaveBeenCalledExactlyOnceWith({
-      kind: 'error', text: 'Someone just changed this text. The latest content is shown; your draft was not saved.', copy: 'Changed',
+      kind: 'error', text: 'Someone just changed this text. Your draft is kept; overwrite with it or discard it.', copy: 'Changed', key: 'conflict:main:shot:description',
     })
+  })
+
+  it('keeps one script conflict toast per row field with the newest draft and clears it when that cell is resolved (RFC 0053)', async () => {
+    const { conn, call } = setup()
+    const conflict = new RpcError('revision_conflict', 'Rows changed')
+    call.mockRejectedValue(conflict)
+    let notices: Notice[] = []
+    let id = 0
+    const notify = vi.fn((notice: Omit<Notice, 'id'>) => { notices = pushNotice(notices, { ...notice, id: ++id }) })
+    const dismiss = vi.fn((key: string) => { notices = notices.filter(notice => notice.key !== key) })
+    const actions = canvasActions(conn, notify, 'en', dismiss)
+    const edit = (field: 'description' | 'framePrompt', text: string): CanvasOp[] => [{ op: 'script.patch', slotId: 'main', ops: [{ kind: 'shot.update', shotId: 'shot', rev: 3, fields: { [field]: text } }] }]
+    await expect(actions.onApply!(edit('description', 'First draft'))).rejects.toBe(conflict)
+    await expect(actions.onApply!(edit('description', 'Second draft'))).rejects.toBe(conflict)
+    await expect(actions.onApply!(edit('framePrompt', 'Prompt draft'))).rejects.toBe(conflict)
+    // A changed draft in the same cell replaces its toast; another cell keeps its own.
+    expect(notices.map(notice => [notice.key, notice.copy])).toEqual([['conflict:main:shot:description', 'Second draft'], ['conflict:main:shot:framePrompt', 'Prompt draft']])
+    actions.onConflictResolved!('main', scriptConflictPart('shot', 'description'))
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith('conflict:main:shot:description')
+    expect(notices.map(notice => notice.key)).toEqual(['conflict:main:shot:framePrompt'])
   })
 })
 

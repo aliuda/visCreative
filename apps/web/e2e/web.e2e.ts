@@ -373,13 +373,27 @@ describe.skipIf(!ready)('Web UI', () => {
 
   it('when another user edits first during editing, shows a conflict and the latest content', async () => {
     const [node] = await admin.nodes()
+    // An earlier test can leave a copy-draft toast for a conflict whose node it then deleted; such toasts stay until
+    // closed, so count this conflict's toast relative to them.
+    const conflictToast = page.locator('.app-notice.is-error').filter({ hasText: '刚被其他人修改' })
+    const earlierToasts = await conflictToast.count()
     await page.dblclick('.vis-node-text-body')
     await page.keyboard.type('（我的草稿）')
     await admin.call('canvas.apply', { requestId: `admin-${Date.now()}`, ops: [{ op: 'slot.setText', slotId: node.slots[0].slotId, body: '别人改的', expectedRevision: node.slots[0].revision }] })
     await page.keyboard.press('ControlOrMeta+Enter')
     await page.waitForSelector('.app-notice.is-error')
     expect(await page.textContent('.app-notice')).toContain('刚被其他人修改')
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    // RFC 0053: the draft stays in the editor next to the version that won; discarding it shows the latest content.
+    const notice = page.getByRole('alert').filter({ hasText: '你的草稿已保留' })
+    await notice.waitFor()
+    expect(await page.locator('.react-flow__node textarea').inputValue()).toContain('（我的草稿）')
+    await notice.getByText('查看最新版本', { exact: true }).click()
+    await expect.poll(() => notice.locator('pre').textContent()).toBe('别人改的')
+    await notice.getByRole('button', { name: '放弃我的草稿', exact: true }).click()
     await expect.poll(() => page.textContent('.vis-node-text-body')).toBe('别人改的')
+    // Choosing resolves the conflict, so its toast goes with the inline notice.
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
   })
 
   it('dropping an image imports it at the drop position and the image loads', async () => {
@@ -573,20 +587,39 @@ describe.skipIf(!ready)('Web UI', () => {
     await node.locator('.vis-node-label').click()
     const textarea = page.getByRole('textbox', { name: '提示词' })
     await textarea.fill('我的草稿')
+    const conflictToast = page.locator('.app-notice.is-error').filter({ hasText: '刚被其他人修改' })
+    const earlierToasts = await conflictToast.count()
     await admin.call('canvas.apply', { requestId: `admin-${Date.now()}`, ops: [{ op: 'slot.setText', slotId: prompt.slotId, body: '别人改的提示词', expectedRevision: prompt.revision }] })
     await page.getByRole('button', { name: '生成', exact: true }).click()
-    await expect.poll(() => textarea.innerText()).toBe('别人改的提示词')
+    // RFC 0053: the prompt draft is kept and the other version is shown in the notice, not swapped in silently.
+    const notice = page.getByRole('alert').filter({ hasText: '你的草稿已保留' })
+    await notice.waitFor()
+    expect(await textarea.innerText()).toBe('我的草稿')
+    await notice.getByText('查看最新版本', { exact: true }).click()
+    await expect.poll(() => notice.locator('pre').textContent()).toBe('别人改的提示词')
     expect(await page.locator('.app-notice.is-error').last().textContent()).toContain('刚被其他人修改')
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    // Escape is not a way to drop a draft that waits on the author's conflict choice.
+    await textarea.press('Escape')
+    expect(await textarea.innerText()).toBe('我的草稿')
+    expect(await conflictToast.count()).toBe(earlierToasts + 1)
+    // The notice lives inside the prompt shell, so it stays reachable in the expanded modal dialog too.
+    await page.getByRole('button', { name: '展开提示词', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '编辑提示词', exact: true })
+    await dialog.getByRole('alert').filter({ hasText: '你的草稿已保留' }).getByRole('button', { name: '放弃我的草稿', exact: true }).click()
+    await expect.poll(() => dialog.getByRole('textbox', { name: '提示词' }).innerText()).toBe('别人改的提示词')
+    // Discarding resolves the conflict, so its toast goes too (RFC 0053).
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
+    await dialog.getByRole('button', { name: '收起提示词', exact: true }).click()
+    await expect.poll(() => textarea.innerText()).toBe('别人改的提示词')
     expect(await node.locator('.vis-node-badge.is-running').count()).toBe(0)
     const saved = (await admin.nodes()).find(n => n.nodeId === created.nodeId)
     expect(saved.slots.find((s: any) => s.slotKey === 'main')).toEqual(main)
   })
 
   it('video generation waits for the prompt being saved and rejects new input during saving', async () => {
-    expect(await page.locator('.app-notice.is-error').last().isVisible()).toBe(true)
     await page.getByRole('button', { name: '生视频', exact: true }).click()
     const nodes = await until(admin.nodes, nodes => nodes.some(n => n.kind === 'video'))
-    await page.locator('.app-notice.is-error').last().getByRole('button', { name: '关闭', exact: true }).click()
     const created = nodes.find(n => n.kind === 'video')
     const node = page.locator(`.react-flow__node[data-id="${created.nodeId}"]`)
     await node.locator('.vis-node-label').click()
@@ -984,7 +1017,7 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.locator(`.react-flow__node[data-id="${video.nodeId}"]`).hover()
       await page.locator(`.react-flow__node[data-id="${video.nodeId}"] video`).waitFor()
       await fitCanvas()
-      while (await page.locator('.app-notice').count()) await page.locator('.app-notice').first().getByRole('button', { name: '关闭', exact: true }).click()
+      while (await page.locator('.app-notice').count()) await page.locator('.app-notice').first().getByRole('button', { name: '关闭通知', exact: true }).click()
       const addReferences = async () => {
         for (const id of [uploadedId, video.nodeId, inputTextId]) {
           await page.locator(`.react-flow__node[data-id="${id}"] .vis-node-label`).click()

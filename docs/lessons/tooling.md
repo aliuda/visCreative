@@ -1,5 +1,33 @@
 # Tooling lessons
 
+## Windows fixture shutdown must await the daemon's Agent cleanup
+
+- **Symptom:** all session-panel browser cases pass, but teardown cannot remove an empty workspace directory held by an active fake Agent.
+- **Cause:** `ChildProcess.kill('SIGINT')` force-terminates the daemon on Windows. Its shutdown handler never gets to dispose adapters and await Agent exits; waiting for the daemon alone does not establish that its children stopped.
+- **Instead:** request `runtime.shutdown` through the fixture's existing open authenticated connection and await the daemon's exit before removing directories. Bound the RPC and exit waits separately, clear their timers and listeners, and tolerate expected disconnection errors. Its normal shutdown awaits adapter disposal and child exits. Keep browser closure inside cleanup protection and force-stop remaining owned processes in `finally` (the whole tree on Windows, escalating to `SIGKILL` when needed); another POSIX `SIGINT` cannot bypass a pending daemon shutdown. Await bounded process exits before directory removal and keep the existing cleanup assertions and retry budget.
+- **Found in:** [session-panel browser acceptance](../../apps/web/e2e/session-panel.e2e.ts), Windows `EPERM` after 506 passing full-suite cases, 2026-11-29.
+
+## Navigation can abandon observed WebSocket requests without a close event
+
+- **Symptom:** the work-board cache-reuse case waits forever for one pending read after reload, although every read from the new document has completed.
+- **Cause:** Playwright clears its old WebSocket registry on main-frame navigation, so an interrupted request can lose both its response and close events. A page-wide set of numeric RPC IDs retains that request and also conflates IDs reused by different sockets.
+- **Instead:** track pending IDs in a separate set per socket and discard the old document's sets on main-frame navigation. Late replies and closes then affect only their own socket; keep the zero-pending and exact cache-reuse assertions.
+- **Found in:** [work-board browser acceptance](../../apps/web/e2e/work-board.e2e.ts), reload during an in-flight `work.changes` read, 2026-11-29.
+
+## Frame membership can make a layout transaction spend seconds on queries
+
+- **Symptom:** organizing 1,000 nodes or replaying its history takes seconds, and the Windows CI test times out.
+- **Cause:** each layout step prepares its own queries for rows, frame membership and complete event views. Frame creation also records every membership it changed, so those explicit membership steps can dominate undo and redo even after the layouts are batched.
+- **Instead:** read and write each consecutive run of layouts together, then recompute membership from the final geometry and hydrate the changed views once. Keep frame creation, deletion and explicit membership steps ordered around each run because they capture or restore membership for history.
+- **Found in:** [RFC 0052 organize](../rfc/0052-canvas-layout.md), `packages/canvas/core/src/organize.test.ts`.
+
+## Batched history reads must include per-user field guards
+
+- **Symptom:** a fast layout replay loses another user's changes or returns to one node query per layout when per-user history is enabled.
+- **Cause:** a membership-only row projection lacks `kind`, `z`, metadata and frame values needed by RFC 0053's field guards. Reading those fields separately for every step defeats batching.
+- **Instead:** batch-read full node rows for both history capture and conflict validation in chunks of at most 500 IDs, skip empty ID lists, and reuse the map for the guarded fields. Keep null-safe stack ownership, user-scoped redo clearing and operation attribution. Test a host-stamped organize batch at different sizes with bounded node reads, and verify that conflicting undo and redo leave nodes, history, operations and events unchanged.
+- **Found in:** [RFC 0053 per-user history](../rfc/0053-collaboration-contract.md#2-per-user-undo-and-redo), `packages/canvas/core/src/organize.test.ts`.
+
 ## A new worktree does not contain ignored caption fonts
 
 - **Symptom:** the browser suite passes while an entire caption file is skipped, and the unit skip count rises by seven compared with main.
@@ -272,3 +300,17 @@
 - **Cause:** Ubuntu's `gcc-mingw-w64` packages can stay built from an older `gcc-13` source version than the one `apt` currently offers.
 - **Instead:** record the exact installed package versions and their `Built-Using` field, fetch that exact GCC source and distribution patches (from the primary source archive when `apt` no longer indexes the version), and list them with their runtime exception and archive hashes. See `scripts/build-ffmpeg-windows.mjs`.
 - **Found in:** [RFC 0046, Windows FFmpeg](../rfc/0046-desktop-app.md).
+
+## check:privacy only scans tracked files
+
+- **Symptom:** `pnpm check:privacy` reports a clean tree even when new, still untracked files hold key-shaped fixtures that the staged check would refuse.
+- **Cause:** the default mode reads `git ls-files`; untracked files are invisible to it.
+- **Instead:** stage new files and run `node scripts/check-privacy.mjs --staged` before committing. Build synthetic keys at run time (`['sk', '...'].join('-')`) and use placeholder users and `example.com` addresses in fixtures.
+- **Found in:** [RFC 0054](../rfc/0054-project-packages.md), `project-package-privacy.test.ts`.
+
+## A drive letter in a name escapes path.resolve on Windows
+
+- **Symptom:** a project imported under the name `C:escape` was given a folder outside the projects directory.
+- **Cause:** `resolve(projectsDir, 'C:escape')` treats `C:escape` as relative to the current directory of drive C, not to `projectsDir`. Removing only `/` and `\` leaves drive-relative names, `:` stream names (`foo:ads`) and reserved device names (`CON`, `NUL.txt`) intact.
+- **Instead:** turn any name from outside (a manifest, a request) into one segment with `safeDirectoryName`, then check `relative(parent, path)` is non-empty, does not start with `..` and is not absolute before creating or deleting anything. Claim folders with a non-recursive `mkdirSync` and retry on `EEXIST`; an `existsSync` probe followed by a recursive create lets two concurrent imports share one folder.
+- **Found in:** [RFC 0054](../rfc/0054-project-packages.md), `services/studiod/src/project-package.ts`, `space-host.ts`.

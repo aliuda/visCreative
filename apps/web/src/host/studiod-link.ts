@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
-import { PROTOCOL_VERSION, type ErrorData } from '@vis/protocol'
+import { PROTOCOL_VERSION, type ErrorData, type HelloResult } from '@vis/protocol'
 
 /** Host-initiated calls use string IDs with this prefix; browser requests must not use it */
 export const HOST_ID_PREFIX = 'host:'
@@ -18,7 +18,7 @@ export type StudiodLink = {
   close(): void
   readonly closed: boolean
   /** What studiod answered to the handshake; a different protocolVersion means it only accepts runtime.shutdown (RFC 0004) */
-  readonly server: { protocolVersion: number; studiodVersion: string }
+  readonly server: HelloResult
 }
 
 /**

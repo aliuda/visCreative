@@ -1,0 +1,36 @@
+import { defineMessages } from '@vis/ui-kit'
+
+// RFC 0053 canvas copy: presence strip, cursors, selection tags, comment pins and attribution.
+export const collaborationMessages = defineMessages({
+  strip: '协作者',
+  you: (name: string) => `你（${name}）`,
+  jumpTo: (name: string) => `跳到 ${name} 的视图`,
+  noViewport: (name: string) => `暂无法定位 ${name} 的位置`,
+  showCursors: '显示协作者光标',
+  addComment: '添加评论',
+  placeHint: '点击节点或画布空白处添加评论，按 Esc 或右键取消',
+  comments: '评论',
+  commentsCount: (count: string) => `评论（${count} 条未解决）`,
+  editing: (name: string) => `${name} 正在编辑`,
+  selecting: (name: string) => name,
+  pin: (author: string, count: string) => `${author} 的评论（共 ${count} 条）`,
+  reviewPin: (author: string, status: string) => `${author} 的审阅请求：${status}`,
+  reviewStatus: (status: 'open' | 'complete' | 'withdrawn') => ({ open: '进行中', complete: '已完成', withdrawn: '已撤回' })[status],
+  versionBy: (name: string) => `作者：${name}`,
+}, {
+  strip: 'Collaborators',
+  you: (name: string) => `You (${name})`,
+  jumpTo: (name: string) => `Jump to ${name}'s view`,
+  noViewport: (name: string) => `${name}'s location isn't available yet`,
+  showCursors: 'Show collaborator cursors',
+  addComment: 'Add comment',
+  placeHint: 'Click a node or an empty spot on the canvas to comment. Press Esc or right-click to cancel.',
+  comments: 'Comments',
+  commentsCount: (count: string) => `Comments (${count} open)`,
+  editing: (name: string) => `${name} is editing`,
+  selecting: (name: string) => name,
+  pin: (author: string, count: string) => `Comment thread by ${author} (${count})`,
+  reviewPin: (author: string, status: string) => `Review request by ${author}: ${status}`,
+  reviewStatus: (status: 'open' | 'complete' | 'withdrawn') => ({ open: 'Open', complete: 'Complete', withdrawn: 'Withdrawn' })[status],
+  versionBy: (name: string) => `By ${name}`,
+})

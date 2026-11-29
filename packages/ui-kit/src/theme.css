@@ -33,9 +33,21 @@
   --vis-danger: #ef6a6a;
   --vis-radius: 10px;
   --vis-radius-sm: 6px;
-  --vis-font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  /* Segoe UI first: it has no CJK glyphs, so Chinese still falls through, but Latin text and apostrophes no longer render in YaHei on Windows */
+  --vis-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --vis-mono: ui-monospace, 'SF Mono', Menlo, monospace;
   --vis-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  /* RFC 0053 presence palette: mid-light tones that stay visible on dark and light canvases; labels use --vis-person-ink on them */
+  --vis-person-1: #ff8a65;
+  --vis-person-2: #ffb74d;
+  --vis-person-3: #81c784;
+  --vis-person-4: #4dd0e1;
+  --vis-person-5: #64b5f6;
+  --vis-person-6: #b39ddb;
+  --vis-person-7: #f48fb1;
+  --vis-person-8: #c5e1a5;
+  --vis-person-former: #9e9e9e;
+  --vis-person-ink: #141414;
 }
 
 * { box-sizing: border-box; }

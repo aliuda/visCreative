@@ -80,7 +80,7 @@ describe.skipIf(!ready)('RFC 0038 unreported child turns', () => {
     expect(await card.locator('.vis-work-activity.is-error').count()).toBe(0)
     await page.screenshot({ path: join(artifacts, 'unreported-board.png'), animations: 'disabled' })
 
-    await page.getByRole('button', { name: /^Inbox,/ }).click()
+    await page.getByRole('button', { name: /^Work inbox,/ }).click()
     const inbox = page.getByRole('dialog', { name: 'Inbox', exact: true })
     const message = inbox.getByRole('region', { name: 'Ended without reporting: System', exact: true })
     await message.waitFor()

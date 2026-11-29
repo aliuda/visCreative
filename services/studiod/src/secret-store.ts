@@ -30,7 +30,7 @@ const runSecurity: SecurityCommandRunner = (args, input) => new Promise((resolve
   child.stdin.end(input)
 })
 
-type CredentialService = 'vis-creative.provider' | 'vis-creative.provider.test' | 'vis-creative.hosting' | 'vis-creative.hosting.test'
+type CredentialService = 'vis-creative.provider' | 'vis-creative.provider.test' | 'vis-creative.hosting' | 'vis-creative.hosting.test' | 'vis-creative.cloud' | 'vis-creative.cloud.test'
 const SERVICE: CredentialService = 'vis-creative.provider'
 const NOT_FOUND = 44
 

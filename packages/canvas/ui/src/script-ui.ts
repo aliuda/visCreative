@@ -59,8 +59,17 @@ export type ScriptPartProps = {
   doc: ScriptDoc
   /** The current input-panel draft, when mounted beside an editor with unsaved text. */
   requestText?: string
-  /** Applies row ops as one undoable user step; rejects with revision_conflict like canvas.apply */
-  onPatch(ops: ScriptOp[]): Promise<void>
+  /**
+   * Applies row ops as one undoable user step; rejects with revision_conflict like canvas.apply. `draft` marks a cell editor
+   * that keeps the rejected text and reports `onConflictResolved` once the author overwrites with it or discards it.
+   */
+  onPatch(ops: ScriptOp[], options?: { draft?: boolean }): Promise<void>
+  /** The author overwrote or discarded a conflicted row field draft (`scriptConflictPart`), so its conflict notice can go (RFC 0053) */
+  onConflictResolved?(part: string): void
+  /** Rows holding a conflicted cell draft; the shots table keeps them mounted while they are scrolled out of view */
+  conflictedRows?: ReadonlySet<string>
+  /** Display name of whoever last wrote the script slot (RFC 0053); undefined when unknown */
+  writer?: string | undefined
   /** Generated nodes linked to this script, by shot id */
   outputs: ReadonlyMap<string, readonly NodeView[]>
   blockouts?: ReadonlyMap<string, NodeView>

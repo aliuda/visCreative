@@ -1,0 +1,63 @@
+import { defineMessages } from '@vis/ui-kit'
+
+type Role = 'owner' | 'admin' | 'editor' | 'reviewer' | 'viewer'
+const isRole = (role: string): role is Role => ['owner', 'admin', 'editor', 'reviewer', 'viewer'].includes(role)
+const zhRoles: Record<Role, string> = { owner: '所有者', admin: '管理员', editor: '编辑者', reviewer: '审阅者', viewer: '查看者' }
+const enRoles: Record<Role, string> = { owner: 'Owner', admin: 'Admin', editor: 'Editor', reviewer: 'Reviewer', viewer: 'Viewer' }
+
+// Wording matches the cloud website: notification kinds, inbox actions, roles and the Security page name.
+export const cloudMessages = defineMessages({
+  local: '本地项目', cloud: '云端项目', account: '云端账号', signIn: '登录云端账号', signOut: '退出登录',
+  verify: '在浏览器中验证', cancel: '取消登录', pending: '等待浏览器中的确认…', denied: '登录已被拒绝', expired: '登录已过期，请重试',
+  failed: '暂时无法连接云端，请重试。', retry: '重试', noProjects: '暂无云端项目',
+  team: '团队收件箱', close: '关闭团队收件箱', work: '工作', open: '待处理', done: '已完成', filters: '通知筛选',
+  markRead: '标为已读', markAllRead: '全部标为已读',
+  complete: '标记完成', archive: '归档通知', reopen: '移回待处理', mute: '静音项目', unmute: '取消静音项目', unmuteShort: '取消静音',
+  unmuteNamed: (name: string) => `取消静音：${name}`,
+  empty: '暂无待处理通知', emptyDone: '暂无已完成通知', emptyMuted: '暂无可显示的通知（部分项目已静音）',
+  review: '审阅请求', mention: '提到你', reply: '回复', answer: '审阅回复',
+  invitation: '团队邀请', joinRequest: '加入申请', reviewCompleted: '审阅完成', roleChanged: '角色变更',
+  unread: (count: string) => `${count} 条未读团队通知`,
+  unreadItem: '未读',
+  openProject: (name: string) => `打开云端项目：${name}`,
+  role: (role: string) => isRole(role) ? zhRoles[role] : role,
+  project: (name: string, team: string, role: string) => `${name} · ${team} · ${role}`,
+  code: (code: string) => `验证码：${code}`,
+  codeLabel: '验证码',
+  codeHint: '请确认浏览器中显示的是同一个验证码',
+  copy: '复制', copied: '已复制', copyCode: '复制验证码',
+  uriLabel: '或在浏览器中打开：',
+  signedIn: (name: string) => `已登录：${name}`,
+  windowsNotice: 'visCreative 不会把云端登录信息交给本机 Agent。但在 Windows 上，Agent 没有沙箱隔离，与你共享本机已保存凭据的访问权限，请只在信任的项目中使用 Agent。',
+  revokeNotice: '也可在网页端“账号与安全”中撤销此设备。',
+  credentialsUnavailable: '无法访问系统钥匙串或凭据管理器，请检查或解锁后再试登录。',
+  mutedProjects: '已静音的项目',
+  localOnly: 'Agent、生成与上传功能仅在本地项目中可用',
+}, {
+  local: 'Local projects', cloud: 'Cloud projects', account: 'Cloud account', signIn: 'Sign in to cloud', signOut: 'Sign out',
+  verify: 'Verify in browser', cancel: 'Cancel sign-in', pending: 'Waiting for approval in your browser…', denied: 'Sign-in was denied', expired: 'Sign-in expired. Try again.',
+  failed: 'The cloud connection is unavailable. Try again.', retry: 'Retry', noProjects: 'No cloud projects yet',
+  team: 'Team inbox', close: 'Close team inbox', work: 'Work', open: 'Open', done: 'Done', filters: 'Notification filters',
+  markRead: 'Mark read', markAllRead: 'Mark all read',
+  complete: 'Mark done', archive: 'Archive notice', reopen: 'Move back', mute: 'Mute project', unmute: 'Unmute project', unmuteShort: 'Unmute',
+  unmuteNamed: (name: string) => `Unmute ${name}`,
+  empty: 'No open notifications', emptyDone: 'No completed notifications', emptyMuted: 'No visible notifications (some projects are muted)',
+  review: 'Review request', mention: 'Mention', reply: 'Reply', answer: 'Review reply',
+  invitation: 'Team invitation', joinRequest: 'Join request', reviewCompleted: 'Review complete', roleChanged: 'Role changed',
+  unread: (count: string) => `${count} unread team notifications`,
+  unreadItem: 'Unread',
+  openProject: (name: string) => `Open cloud project ${name}`,
+  role: (role: string) => isRole(role) ? enRoles[role] : role,
+  project: (name: string, team: string, role: string) => `${name} · ${team} · ${role}`,
+  code: (code: string) => `Verification code: ${code}`,
+  codeLabel: 'Verification code',
+  codeHint: 'Check that your browser shows the same code',
+  copy: 'Copy', copied: 'Copied', copyCode: 'Copy verification code',
+  uriLabel: 'Or open in browser:',
+  signedIn: (name: string) => `Signed in as ${name}`,
+  windowsNotice: "visCreative keeps your cloud sign-in away from local Agents. On Windows, Agents aren't sandboxed and share your system user's access to saved credentials, so only use Agents in projects you trust.",
+  revokeNotice: "You can also revoke this device from your account's Security page on the web.",
+  credentialsUnavailable: "Can't access your system keychain or Credential Manager. Check or unlock it, then try signing in again.",
+  mutedProjects: 'Muted projects',
+  localOnly: 'Agents, generation and uploads stay in local projects',
+})

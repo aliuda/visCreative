@@ -91,3 +91,24 @@ it('serializes acceptance through the normal save path and retries with the same
   expect(controller.getSnapshot()).toMatchObject({ state: 'saved', pendingReview: false, revision: 3 })
   controller.dispose()
 })
+it('keeps the draft when a save hits revision_conflict and overwrites only through keepMine (RFC 0053)', async () => {
+  const host = makeHost()
+  const controller = createWritingDraft(host)
+  // Hosts are copied on update, so one mock delegates to the current behavior.
+  let respond = async (): Promise<'ok' | 'conflict'> => { controller.updateHost({ ...host, node: node('Theirs', 2) }); return 'conflict' }
+  host.commit = vi.fn(async () => respond())
+  controller.getSnapshot().edit('Mine')
+  expect(await controller.getSnapshot().flush()).toBe(false)
+  expect(controller.getSnapshot()).toMatchObject({ body: 'Mine', state: 'conflict', conflict: true, latest: { body: 'Theirs', revision: 2 } })
+  // Editing and autosave stay paused; nothing is retried behind the author's back.
+  controller.getSnapshot().edit('Ignored')
+  expect(controller.getSnapshot().body).toBe('Mine')
+  expect(host.commit).toHaveBeenCalledTimes(1)
+  respond = async () => 'ok'
+  controller.getSnapshot().keepMine()
+  await controller.getSnapshot().flush()
+  expect(host.commit).toHaveBeenCalledTimes(2)
+  expect(host.commit).toHaveBeenLastCalledWith('Mine', 2)
+  expect(controller.getSnapshot()).toMatchObject({ body: 'Mine', revision: 3, state: 'saved', conflict: false, latest: null })
+  controller.dispose()
+})

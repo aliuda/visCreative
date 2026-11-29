@@ -28,3 +28,12 @@ describe('Version numbering', () => {
     expect(versionDescription(v, 0, 172799999)).toBe('v1 · 1 天前 · 手动替换 / 上传')
   })
 })
+
+describe('Version author (RFC 0053)', () => {
+  it('names the host user only when one is given; local and Agent versions read as before', () => {
+    const local = versionDescription(version(1, 'a'), 0, 0, 'en')
+    expect(local).not.toContain('By ')
+    expect(versionDescription(version(1, 'a'), 0, 0, 'en', 'Bea')).toBe(`${local} · By Bea`)
+    expect(versionDescription(version(1, 'a'), 0, 0, 'zh-CN', '前成员')).toContain(' · 作者：前成员')
+  })
+})

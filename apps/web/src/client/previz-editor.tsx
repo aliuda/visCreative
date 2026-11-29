@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
 import type { SpaceConnection } from './space'
+import { mainWriterName } from './writers'
 
 export function previzEditorHost(options: { conn: SpaceConnection; node: NodeView; nodes: readonly NodeView[]; locale: Locale; close(): void }): PrevizEditorHost {
   const { conn, node, nodes, locale } = options
@@ -41,8 +42,7 @@ export function previzEditorHost(options: { conn: SpaceConnection; node: NodeVie
       }
     },
     lastWriter() {
-      const writer = conn.getView().state.nodes.get(node.nodeId)?.slots.find(slot => slot.slotKey === 'main')?.writer
-      return writer?.actor === 'agent' && writer.sessionId ? conn.getView().state.sessions.get(writer.sessionId)?.title : undefined
+      return mainWriterName(conn.getView(), node.nodeId, locale)
     },
     onClose: options.close,
   }

@@ -304,3 +304,9 @@ dialog.vis-shortcut-dialog { width: min(760px, 90vw); max-height: 85vh; overflow
 .vis-selection-toolbar > span:not(.vis-operation-divider) { display: flex; }
 .vis-selection-obstacle { position: absolute; pointer-events: none; }
 body:has(dialog[open], [role="menu"]) .react-flow__node-toolbar:has(.vis-selection-toolbar) { display: none; }
+
+/* RFC 0053: a rejected save keeps the draft and offers the author both versions. */
+/* Prompt toolbars disable pointer events outside the prompt shell; the conflict choice must stay clickable there. */
+.vis-draft-conflict { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--vis-warn); border-radius: var(--vis-radius-sm); background: var(--vis-panel); color: var(--vis-text); font-size: 12px; cursor: default; user-select: text; pointer-events: auto; }
+.vis-draft-conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vis-draft-conflict details pre { max-height: 160px; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; font: inherit; color: var(--vis-text-dim); }

@@ -236,3 +236,38 @@ it('ignores acceptance older than a remote revision already held by the draft', 
   expect(controller.getSnapshot()).toMatchObject({ doc: newer, baseRevision: revision + 2 })
   controller.dispose()
 })
+
+it('keeps the draft when a save hits revision_conflict and overwrites only through keepMine (RFC 0053)', async () => {
+  const host = makeHost()
+  const controller = createSceneDraft(host)
+  const theirs = { ...rename(initial, 'Theirs'), rev: 7 }
+  const sent: [SceneDoc, number][] = []
+  // Hosts are copied on update, so one mock delegates to the current behavior.
+  let respond = async (): Promise<'ok' | 'conflict'> => { controller.updateHost({ ...host, node: node(theirs, 2) }); return 'conflict' }
+  host.commit = vi.fn(async (doc, revision) => { sent.push([doc, revision]); return respond() })
+  controller.getSnapshot().edit(rename(initial, 'Mine'), true)
+  await controller.getSnapshot().flush()
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'conflict', conflict: { theirs, revision: 2 } })
+  expect(controller.getSnapshot().doc.objects[0]!.name).toBe('Mine')
+  respond = async () => 'ok'
+  controller.getSnapshot().keepMine()
+  await controller.getSnapshot().flush()
+  expect(sent.map(([doc, revision]) => [doc.objects[0]!.name, revision])).toEqual([['Mine', 1], ['Mine', 2]])
+  expect(sent[1]![0].rev).toBeGreaterThan(theirs.rev)
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'saved', conflict: null, baseRevision: 3 })
+  controller.dispose()
+})
+
+it('does not overwrite before the newer revision arrives after a conflict (RFC 0053)', async () => {
+  const host = makeHost()
+  const controller = createSceneDraft(host)
+  const sent: number[] = []
+  host.commit = vi.fn(async (_doc, revision) => { sent.push(revision); return 'conflict' as const })
+  controller.getSnapshot().edit(rename(initial, 'Mine'), true)
+  await controller.getSnapshot().flush()
+  controller.getSnapshot().keepMine()
+  expect(sent).toEqual([1])
+  expect(controller.getSnapshot()).toMatchObject({ saveState: 'conflict' })
+  expect(controller.getSnapshot().doc.objects[0]!.name).toBe('Mine')
+  controller.dispose()
+})

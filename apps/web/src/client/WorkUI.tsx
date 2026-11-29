@@ -13,8 +13,10 @@ import { workMessages } from './messages'
 const rid = () => `web-${crypto.randomUUID()}`
 const target = (item: WorkItemView) => ({ spaceId: item.spaceId, workItemId: item.workItemId })
 
-export function useWorkUI({ conn, view, notify, openSession, closeSession, focusNode, locateChanges, openSettings, activeSessionId }: {
+export function useWorkUI({ conn, view, notify, openSession, closeSession, focusNode, locateChanges, openSettings, activeSessionId, selectProject = conn.selectProject }: {
   conn: SpaceConnection
+  /** Switches the local project; the app also leaves an open cloud project here (RFC 0055) */
+  selectProject?(spaceId: string): Promise<void>
   activeSessionId: string | null
   view: SpaceView
   notify(notice: Omit<Notice, 'id'>): void
@@ -139,7 +141,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
 
   async function locate({ spaceId, nodeId }: { spaceId: string; nodeId: string }) {
     const request = ++navigation.current
-    await conn.selectProject(spaceId)
+    await selectProject(spaceId)
     if (request !== navigation.current || !conn.getView().ready || conn.getView().space?.spaceId !== spaceId) return
     setMainView('canvas')
     focusNode(nodeId)
@@ -147,7 +149,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   async function showReview(input: { spaceId: string; workItemId: string }) {
     const request = ++navigation.current
     setInboxOpen(false)
-    await conn.selectProject(input.spaceId)
+    await selectProject(input.spaceId)
     if (request !== navigation.current || !conn.getView().ready || conn.getView().space?.spaceId !== input.spaceId) return
     const result = await conn.rpc.call<{ item: WorkItemView }>('work.get', input)
     if (request !== navigation.current || !conn.getView().ready || conn.getView().space?.spaceId !== input.spaceId) return
@@ -157,7 +159,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   async function session(item: WorkItemView, selected?: WorkSessionView) {
     const request = ++navigation.current
     // Session jumps switch projects just like locating canvas changes and opening reviews.
-    await conn.selectProject(item.spaceId)
+    await selectProject(item.spaceId)
     if (request !== navigation.current || !conn.getView().ready || conn.getView().space?.spaceId !== item.spaceId) return
     setMainView('canvas')
     const agent = selected ?? item.sessions.find(agent => !agent.archived) ?? item.sessions.at(-1)

@@ -19,6 +19,8 @@ type Bindings = {
   reference(ids: string[]): void
   selection(ids: string[]): void
   record(request: ScriptRequestRecord): void
+  /** Clears host notices about one subject, such as a slot conflict the author resolved */
+  dismissNotice?(key: string): void
 }
 
 export function useCanvasCallbacks(conn: SpaceConnection, notify: (notice: Omit<Notice, 'id'>) => void, spaceId: string | undefined, bindings: Bindings): CanvasActions {
@@ -26,7 +28,7 @@ export function useCanvasCallbacks(conn: SpaceConnection, notify: (notice: Omit<
   // Canvas invokes these from user events and passive effects, never from a child layout effect.
   useLayoutEffect(() => { current.current = bindings }, [bindings])
   return useMemo(() => {
-    const { generationOperations: _operations, ...callbacks } = canvasActions(conn, notify, () => current.current.locale)
+    const { generationOperations: _operations, ...callbacks } = canvasActions(conn, notify, () => current.current.locale, key => current.current.dismissNotice?.(key))
     return {
       ...callbacks,
       agents: bindings.agents,

@@ -25,8 +25,10 @@
 .vis-writing-codemirror .cm-selectionBackground, .vis-writing-codemirror .cm-focused .cm-selectionBackground { background: var(--vis-accent-soft, var(--vis-node)); }
 .vis-writing-footer { display: flex; gap: 28px; padding: 12px 28px; border-top: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); background: var(--vis-panel); font-size: 12px; }
 .vis-writing-footer span:first-child { margin-inline-end: auto; }
-.vis-writing-conflict { display: flex; gap: 12px; align-items: center; padding: 12px 28px; background: var(--vis-panel); border-bottom: 2px solid var(--vis-accent); }
+.vis-writing-conflict { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 28px; background: var(--vis-panel); border-bottom: 2px solid var(--vis-accent); }
 .vis-writing-conflict span { flex: 1; }
+.vis-writing-theirs { flex-basis: 100%; }
+.vis-writing-theirs pre { max-height: 240px; overflow: auto; white-space: pre-wrap; margin: 8px 0 0; padding: 8px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font: inherit; }
 .vis-writing-error { margin: 0; padding: 10px 28px; color: var(--vis-danger); }
 .vis-writing-history { width: 330px; border-left: 1px solid var(--vis-panel-border); padding: 20px; overflow: auto; }
 .vis-writing-history header, .vis-writing-import header { display: flex; align-items: center; justify-content: space-between; gap: 20px; }

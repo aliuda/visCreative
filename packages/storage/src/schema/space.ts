@@ -231,6 +231,8 @@ export const slotRevisions = sqliteTable(
     previzDoc: text('previz_doc', { mode: 'json' }).$type<PrevizDoc>(),
     sceneDoc: text('scene_doc', { mode: 'json' }).$type<SceneDoc>(),
     operationId: text('operation_id').notNull().references((): AnySQLiteColumn => operations.id),
+    // Collaboration contract: the host user who wrote this revision; null for agents, the system and local single-author projects.
+    actorUserId: text('actor_user_id'),
     createdAt: integer('created_at').notNull(),
   },
   t => [
@@ -512,6 +514,8 @@ export const operations = sqliteTable('operations', {
   id: text('id').primaryKey(),
   actorKind: text('actor_kind', { enum: ['user', 'agent', 'system'] }).notNull(),
   actorSessionId: text('actor_session_id').references(() => sessions.id),
+  // Collaboration contract: set only when a multi-user host identifies the writing user; local projects keep null.
+  actorUserId: text('actor_user_id'),
   description: text('description'),
   createdAt: integer('created_at').notNull(),
 })
@@ -554,6 +558,8 @@ export const undoEntries = sqliteTable('undo_entries', {
   operationId: text('operation_id').notNull().references(() => operations.id),
   seq: integer('seq').primaryKey({ autoIncrement: true }),
   state: text('state', { enum: ['done', 'undone'] }).notNull(),
+  // Undo and redo are per user: null owns the local single-author stack.
+  actorUserId: text('actor_user_id'),
   inverse: text('inverse', { mode: 'json' }).notNull(),
   createdAt: integer('created_at').notNull(),
 })

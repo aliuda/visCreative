@@ -23,6 +23,34 @@ export function assetSummary(text: string, assets: readonly ScriptAsset[], missi
   return assetParts(text, assets).map(part => part.type === 'text' ? part.text : part.asset?.name ?? missing).join('')
 }
 
+/** Names one row field of a script slot in conflict notices, so the host and the cell agree on what was resolved (RFC 0053). */
+export const scriptConflictPart = (rowId: string, field: string) => `${rowId}:${field}`
+/** The row fields a patch writes, as `scriptConflictPart` keys */
+export const scriptPatchParts = (ops: readonly ScriptOp[]) => ops.flatMap(op => op.kind === 'shot.update' ? Object.keys(op.fields).map(field => scriptConflictPart(op.shotId, field))
+  : op.kind === 'asset.update' ? Object.keys(op.fields).map(field => scriptConflictPart(op.assetId, field)) : [])
+const partRow = (part: string) => part.slice(0, part.lastIndexOf(':'))
+/** Rows that hold a conflicted cell draft, so the virtualized table keeps them mounted until the author settles them */
+export const draftConflictRows = (parts: ReadonlySet<string>): ReadonlySet<string> => new Set([...parts].map(partRow))
+/**
+ * The conflicted cell drafts whose cell still exists. A deleted row, or an end frame prompt whose shot lost its end state,
+ * unmounts the cell without a resolution; the host toast still carries the draft text.
+ */
+export function liveDraftConflicts(parts: ReadonlySet<string>, shots: readonly Shot[]): ReadonlySet<string> {
+  const byId = new Map(shots.map(shot => [shot.id, shot]))
+  const live = [...parts].filter(part => {
+    const shot = byId.get(partRow(part))
+    return !!shot && (part.slice(part.lastIndexOf(':') + 1) !== 'endFramePrompt' || !!shot.endState)
+  })
+  return live.length === parts.size ? parts : new Set(live)
+}
+/** Row indices the virtualized table renders: the visible window plus any pinned rows elsewhere */
+export function shotWindow(shots: readonly Shot[], top: number, height: number, rowHeight: number, pinned: ReadonlySet<string>): number[] {
+  const start = Math.max(0, Math.floor(top / rowHeight) - 4)
+  const end = Math.min(shots.length, Math.ceil((top + height) / rowHeight) + 4)
+  const extra = shots.flatMap((shot, index) => pinned.has(shot.id) && (index < start || index >= end) ? [index] : [])
+  return [...Array.from({ length: Math.max(0, end - start) }, (_, offset) => start + offset), ...extra].sort((a, b) => a - b)
+}
+
 export function updateShot(shot: Shot, fields: ShotFields): ScriptOp[] {
   const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => JSON.stringify(shot[key as keyof Shot] ?? null) !== JSON.stringify(value ?? null)))
   return Object.keys(changed).length ? [{ kind: 'shot.update', shotId: shot.id, rev: shot.rev, fields: changed }] : []

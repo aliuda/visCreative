@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { METHODS, capabilities, commandOf, describeCapability, listCapabilities, model } from './index'
+import { METHODS, ProjectPackageManifest, capabilities, commandOf, describeCapability, listCapabilities, model } from './index'
 
 describe('capabilities', () => {
   it('keeps viewed-image path resolution UI-only (RFC 0051)', () => {
@@ -152,10 +152,18 @@ describe('capabilities', () => {
     expect(describeCapability('capabilities.describe', 'ui')).toBeUndefined()
   })
 
+  it('project packages default to history and keep a strict manifest (RFC 0054)', () => {
+    expect(METHODS['space.exportPackage'].params.parse({ spaceId: 's', targetDir: '/x' })).toEqual({ spaceId: 's', targetDir: '/x', includeHistory: true })
+    const manifest = { formatVersion: 1, productVersion: '1', storageMigration: 36, projectName: 'P', exportedAt: 1, counts: { nodes: 0, assets: 0, versions: 0 }, blobs: [], totalSize: 1, options: { includeHistory: true } }
+    expect(ProjectPackageManifest.parse(manifest)).toEqual(manifest)
+    expect(ProjectPackageManifest.safeParse({ ...manifest, extra: true }).success).toBe(false)
+    expect(ProjectPackageManifest.safeParse({ ...manifest, blobs: [{ sha256: '../x', size: 1 }] }).success).toBe(false)
+  })
+
   it('project deletion and recently deleted projects are UI-only and absent from Agent capabilities and MCP descriptions', () => {
     const ui = listCapabilities('ui').map(capability => capability.method)
     const agent = listCapabilities('agent').map(capability => capability.method)
-    for (const method of ['space.deletePlan', 'space.delete', 'space.listDeleted', 'space.diskUsage', 'space.restore', 'space.purge'] as const) {
+    for (const method of ['space.deletePlan', 'space.delete', 'space.listDeleted', 'space.diskUsage', 'space.restore', 'space.purge', 'space.exportPreview', 'space.exportPackage', 'space.importPackage'] as const) {
       expect(METHODS[method].callers).toEqual(['ui'])
       expect(ui).toContain(method)
       expect(agent).not.toContain(method)

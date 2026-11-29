@@ -348,6 +348,12 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
         sockets.add(link)
         wss.handleUpgrade(req, socket, head, client => {
           ws = client
+          const { capabilities, people, userId } = link.server
+          if (capabilities?.collaboration || people || userId) {
+            client.send(JSON.stringify({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: {
+              ...(capabilities ? { capabilities } : {}), ...(people ? { people } : {}), ...(userId ? { userId } : {}),
+            } }))
+          }
           for (const line of buffered.splice(0)) client.send(line)
           client.on('message', data => {
             const line = data.toString()

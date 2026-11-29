@@ -49,6 +49,8 @@ if (process.env.VIS_STUDIOD_LOG) {
 }
 
 const dataDir = process.env.VIS_DATA_DIR
+const cloudApiBase = Object.entries(process.env).find(([key]) => key.toUpperCase() === 'VIS_CLOUD_API_BASE')?.[1]
+for (const key of Object.keys(process.env)) if (key.toUpperCase() === 'VIS_CLOUD_API_BASE') delete process.env[key]
 const cliBinDir = process.env.VIS_CLI_BIN_DIR
 if (!dataDir || !cliBinDir) {
   console.error('VIS_DATA_DIR and VIS_CLI_BIN_DIR environment variables are required')
@@ -63,6 +65,7 @@ const agentPaths = { cliBinDir: agentCli.cliBinDir, fallbackDirs: binaries.ffmpe
 const visMcp = { command: process.execPath, args: [join(cliBinDir, 'vis.mjs'), 'mcp'] }
 const studiod = await startStudiod({
   dataDir,
+  cloudApiBase,
   studiodVersion: STUDIOD_VERSION,
   media: createFfmpegMedia(binaries),
   runtimes: registerAgents([

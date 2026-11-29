@@ -6,6 +6,7 @@ Each entry gives the **symptom**, the **cause** and **what to do instead** in a 
 
 | File | Area |
 | --- | --- |
+| [canvas.md](canvas.md) | Canvas core: operations, undo and history |
 | [ui.md](ui.md) | Web UI, React components, browser behavior |
 | [agents.md](agents.md) | Agent adapters, ACP, tool and permission handling |
 | [generation.md](generation.md) | Generation providers, rendering and encoder lifecycle |

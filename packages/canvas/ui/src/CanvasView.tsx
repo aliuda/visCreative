@@ -61,6 +61,9 @@ import { zoomedViewport } from './viewport'
 import { frameRunningStates } from './frame-running'
 import { historySelection, type CanvasHistorySource } from './history-state'
 import type { PreviewLoader } from './peaks'
+import { DraftConflictNotice } from './DraftConflictNotice'
+import { CollaborationLayer, type CanvasCollaboration } from './Collaboration'
+import { VersionAuthorContext } from './version-author'
 
 // Show menu shortcut hints for the current platform
 const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
@@ -96,8 +99,15 @@ export type CanvasActions = ScriptActions & {
   /** All layouts from one drag must be submitted in one canvas.apply. */
   onMove(ops: Extract<CanvasOp, { op: 'node.layout' | 'frame.move' }>[]): Promise<void>
   onDelete(nodeIds: string[]): void
-  /** Submit text; return conflict if someone edited first, and display the latest content */
+  /** Submit text; return conflict if someone edited first. The editor keeps the draft and shows the latest content (RFC 0053). */
   onTextCommit(slotId: string, body: string, expectedRevision: number): Promise<TextCommitResult>
+  /**
+   * The author chose overwrite or discard for a conflicted draft, so host-level conflict notices can go (RFC 0053).
+   * `part` names a piece of the slot when several drafts share it, such as one script row field (`scriptConflictPart`).
+   */
+  onConflictResolved?(slotId: string, part?: string): void
+  /** Display name of whoever wrote a slot revision: an Agent session title or a host person (RFC 0053); undefined when unknown */
+  describeWriter?(writer: SlotView['writer']): string | undefined
   /** Double-click on empty space */
   onCreateText(at: { x: number; y: number }): void
   onCreateGenNode(kind: 'image' | 'video' | 'audio', at: { x: number; y: number }): void
@@ -188,6 +198,10 @@ export type CanvasViewProps = CanvasActions & {
   posterUrl(assetVersionId: string): string
   /** Cached image thumbnail URL; hosts without a cache use the immutable asset URL. */
   thumbnailUrl?(assetVersionId: string): string
+  /** RFC 0053: presence, comment pins and attribution; omitted unless the host announced collaboration. */
+  collaboration?: CanvasCollaboration | undefined
+  /** RFC 0053: names the host user behind a slot version; omitted for local projects. */
+  versionAuthor?: ((userId: string) => string) | undefined
 }
 
 const MIN_SIZE = 80
@@ -266,20 +280,22 @@ export function useReferencePick() {
   return { pickingId, setPickingId, imagePick, pickImage }
 }
 
-export function CanvasView({ histories, historySource, ...props }: CanvasViewProps) {
+export function CanvasView({ histories, historySource, versionAuthor, ...props }: CanvasViewProps) {
   // Histories belong to the same render as node views, including responses without a node revision change.
   const nodeViews = useMemo(() => new Map(props.nodes.map(node => [node.nodeId, node])), [props.nodes])
   const historySnapshot = useMemo(() => ({ nodeViews, histories, source: historySource }), [nodeViews, histories, historySource])
   return (
     <HistoriesCtx.Provider value={historySnapshot}>
+    <VersionAuthorContext.Provider value={versionAuthor ?? null}>
     <ReactFlowProvider>
       <Canvas {...props} nodeViews={nodeViews} />
     </ReactFlowProvider>
+    </VersionAuthorContext.Provider>
     </HistoriesCtx.Provider>
   )
 }
 
-const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeSessionTitles, organizePreviewRequest, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
+const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeSessionTitles, organizePreviewRequest, collaboration, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
   const actions = useShallowValue(actionProps)
   const m = useMessages(messages)
   const cm = useMessages(controlMessages)
@@ -1114,6 +1130,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={fitCanvas}><Icon kind="fit" /></button>
           </Panel>
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
+          {collaboration && !hidden ? <CollaborationLayer {...collaboration} placing={collaboration.placing && !suspended} /> : null}
         </ReactFlow>
         {!suspended && !hidden && organizeProposals?.length ? <OrganizeProposalBar proposals={organizeProposals} sessionTitles={organizeSessionTitles}
           busy={operationBusy || !actions.onResolveOrganize} onPreview={openOrganizeProposal} onDismiss={proposal => void dismissOrganizeProposal(proposal)} /> : null}
@@ -1385,23 +1402,26 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
     setDraft(current => current === done ? null : current && current.baseRevision === done.baseRevision ? { ...current, baseRevision: revision } : current)
   }, [revision, body])
 
-  const commit = (): Promise<boolean> => {
-    if (committing.current) return committing.current
-    if (!draft || (!slot && (!missingPromptNodeId || !actions.onApply))) return Promise.resolve(true)
-    if (draft.text === body && draft.baseRevision === (slot?.revision ?? 0)) {
-      setDraft(null)
-      return Promise.resolve(true)
-    }
+  // RFC 0053: a rejected save keeps the draft on screen until the author overwrites with it or discards it.
+  const [conflicted, setConflicted] = useState(false)
+  const conflict = conflicted && draft !== null
+  useEffect(() => { if (!draft) setConflicted(false) }, [draft])
+
+  const write = (next: { text: string; baseRevision: number }): Promise<boolean> => {
     setSaving(true)
-    const write = slot ? actions.onTextCommit(slot.slotId, draft.text, draft.baseRevision)
-      : actions.onApply!([{ op: 'node.setPrompt', nodeId: missingPromptNodeId!, body: draft.text, expectedRevision: draft.baseRevision }]).then(() => 'ok' as const)
-    committing.current = write
+    const request = slot ? actions.onTextCommit(slot.slotId, next.text, next.baseRevision)
+      : actions.onApply!([{ op: 'node.setPrompt', nodeId: missingPromptNodeId!, body: next.text, expectedRevision: next.baseRevision }]).then(() => 'ok' as const)
+    committing.current = request
       .then(result => {
-        if (result === 'ok' && (latest.current.revision ?? 0) <= draft.baseRevision && latest.current.body !== draft.text) saved.current = draft
-        else setDraft(current => current === draft ? null : current)
-        return result === 'ok'
+        if (result === 'conflict') { setConflicted(true); return false }
+        if ((latest.current.revision ?? 0) <= next.baseRevision && latest.current.body !== next.text) saved.current = next
+        else setDraft(current => current === next ? null : current)
+        return true
       })
-      .catch(() => false)
+      .catch(error => {
+        if ((error as { code?: unknown } | null)?.code === 'revision_conflict') setConflicted(true)
+        return false
+      })
       .finally(() => {
         committing.current = null
         setSaving(false)
@@ -1409,13 +1429,48 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
     return committing.current
   }
 
-  return { body, draft, setDraft, commit, saving }
+  const commit = (): Promise<boolean> => {
+    if (committing.current) return committing.current
+    // Blur and deselection must not retry a known conflict; the author decides through the notice.
+    if (conflict) return Promise.resolve(false)
+    if (!draft || (!slot && (!missingPromptNodeId || !actions.onApply))) return Promise.resolve(true)
+    if (draft.text === body && draft.baseRevision === (slot?.revision ?? 0)) {
+      setDraft(null)
+      return Promise.resolve(true)
+    }
+    return write(draft)
+  }
+
+  const keepMine = () => {
+    if (!draft || committing.current) return
+    // Until the newer revision arrives, overwriting would only send the same stale revision again.
+    if ((latest.current.revision ?? 0) <= draft.baseRevision) return
+    const next = { text: draft.text, baseRevision: latest.current.revision ?? 0 }
+    setConflicted(false)
+    setDraft(next)
+    if (slot) actions.onConflictResolved?.(slot.slotId)
+    void write(next)
+  }
+  const discard = () => {
+    setConflicted(false)
+    setDraft(null)
+    if (slot) actions.onConflictResolved?.(slot.slotId)
+  }
+  // Escape and other casual exits must not drop a draft that is waiting on the author's conflict choice.
+  const reset = () => { if (!conflict) setDraft(null) }
+
+  return { body, draft, setDraft, commit, saving, reset, conflict: conflict ? { latest: body, writer: actions.describeWriter?.(slot?.writer) } : null, keepMine, discard }
+}
+
+function TextDraftConflict({ draft }: { draft: ReturnType<typeof useTextDraft> }) {
+  return draft.conflict ? <DraftConflictNotice writer={draft.conflict.writer} latest={draft.conflict.latest} onKeepMine={draft.keepMine} onDiscard={draft.discard} /> : null
 }
 
 const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNode>) {
   const m = useMessages(messages)
   const slot = data.view.slots.find(s => s.slotKey === 'main')
-  const { body, draft, setDraft, commit, saving } = useTextDraft(slot)
+  const text = useTextDraft(slot)
+  const { body, draft, setDraft, commit, saving } = text
   const actions = useCanvasActions()
   const code = data.view.format === 'code'
   const f = useFormat()
@@ -1429,6 +1484,7 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
         {/* The bar is where people grab the card, so only its button opts out of dragging. */}
         {!code && actions.onOpenWriting ? <div className="vis-writing-card-bar"><span>{m.writingWords(f.number(words))}{data.deco?.writingEdits ? ` · ${m.writingReviewCount(f.number(data.deco.writingEdits))}` : ''}</span><button className="nodrag nopan" onClick={() => actions.onOpenWriting?.(id)}>{m.openWriting}</button></div> : null}
         {code ? <CodeRender nodeId={id} revision={slot?.revision ?? 0} edited={Boolean(draft && draft.text !== body)} actions={actions} commit={commit} /> : null}
+        <TextDraftConflict draft={text} />
         {draft
           ? (
             <textarea
@@ -1441,7 +1497,7 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
               onBlur={() => void commit()}
               onKeyDown={e => {
                 e.stopPropagation()
-                if (e.key === 'Escape') setDraft(null)
+                if (e.key === 'Escape') text.reset()
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
                   void commit()
@@ -1483,7 +1539,8 @@ function PromptEditor({ view, slot, source, operation }: { view: NodeView; slot:
   }), [view.nodeId])
   const { nodeId } = view
   const generation = useGenerationChoice(view, actions.onSetGeneration)
-  const { body, draft, setDraft, commit, saving } = useTextDraft(slot, isOperationSource(source) ? nodeId : undefined)
+  const text = useTextDraft(slot, isOperationSource(source) ? nodeId : undefined)
+  const { body, draft, setDraft, commit, saving } = text
   useEffect(() => {
     // Deselecting can unmount the overlay without a browser blur event.
     if (!visible) void commit()
@@ -1494,7 +1551,7 @@ function PromptEditor({ view, slot, source, operation }: { view: NodeView; slot:
     <PromptPanel view={view} nodes={nodes} text={draft?.text ?? body} saving={saving} generation={generation} actions={actions} assetUrl={assetUrl} posterUrl={posterUrl} source={source} operation={operation} editingDraft={draft !== null} expectedPromptRevision={draft?.baseRevision ?? slot?.revision ?? 0}
       picking={picking} onPick={() => setPickingId(picking ? null : nodeId)}
       onChange={text => setDraft({ text, baseRevision: draft?.baseRevision ?? slot?.revision ?? 0 })}
-      onCommit={commit} onReset={() => setDraft(null)} />
+      onCommit={commit} onReset={text.reset} onRestored={() => setDraft(null)} conflict={<TextDraftConflict draft={text} />} />
   </NodeToolbar>
 }
 
@@ -1548,7 +1605,8 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
     actions: state.actions, nodes: state.selectedId === view.nodeId ? state.allNodes : EMPTY_NODES, assetUrl: state.assetUrl, posterUrl: state.posterUrl,
     visible: state.selectedId === view.nodeId, picking: state.pickingId === view.nodeId, setPickingId: state.setPickingId,
   }), [view.nodeId])
-  const { body, draft, setDraft, commit, saving } = useTextDraft(slot)
+  const text = useTextDraft(slot)
+  const { body, draft, setDraft, commit, saving } = text
   const input = useRef<PromptRefInputHandle>(null)
   const upload = useRef<HTMLInputElement>(null)
   const replay = useRef(false)
@@ -1576,7 +1634,8 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
       {references.length ? <ReferenceStrip references={references} assetUrl={assetUrl} posterUrl={posterUrl} onInsert={id => input.current?.insert(id)}
         onRemove={id => void actions.onSetInputs(view.nodeId, (view.inputs ?? []).filter(input => input !== id)).catch(() => {})} /> : null}
       <PromptRefInput ref={input} value={draft?.text ?? body} references={references} canvas={{ nodeId: view.nodeId, nodes, allKinds: true, attach: nodeId => actions.onSetInputs(view.nodeId, [...new Set([...(view.inputs ?? []), nodeId])]) }} assetUrl={assetUrl} posterUrl={posterUrl} placeholder={m.promptInput} readOnly={saving}
-        onChange={text => setDraft({ text, baseRevision: draft?.baseRevision ?? slot.revision })} onCommit={() => void commit()} onReset={() => setDraft(null)} onComposing={() => {}} />
+        onChange={text => setDraft({ text, baseRevision: draft?.baseRevision ?? slot.revision })} onCommit={() => void commit()} onReset={text.reset} onComposing={() => {}} />
+      <TextDraftConflict draft={text} />
       <div onClickCapture={event => {
         const target = event.target instanceof Element ? event.target.closest('button') : null
         if (!target || !draft || replay.current) return

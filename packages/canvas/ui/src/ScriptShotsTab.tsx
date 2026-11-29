@@ -4,7 +4,8 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CanvasActions } from './CanvasView'
 import type { ScriptPartProps } from './script-ui'
 import { ScriptCell } from './ScriptCell'
-import { bulkShots, continuousChains, deleteShot, insertShot, moveShot, updateShot } from './script-table'
+import { DraftConflictNotice } from './DraftConflictNotice'
+import { bulkShots, conflictRows, continuousChains, deleteShot, insertShot, moveShot, scriptConflictPart, shotWindow, updateShot } from './script-table'
 import { scriptMessages } from './script-messages'
 import { Icon } from './Icon'
 import { ShotBatchProgress } from './ScriptBatchProgress'
@@ -122,10 +123,9 @@ export function ScriptShotsTab({ shotFocus, nodes = [], onPanelFocus, parts, dis
     requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>(`tr[aria-rowindex="${index + 2}"]`)?.focus())
   }, [shotFocus?.seq])
   const patch = (ops: ScriptOp[]) => { if (ops.length) void onPatch(ops).catch(() => {}) }
-  const start = Math.max(0, Math.floor(viewport.top / ROW_HEIGHT) - 4)
-  const end = Math.min(doc.shots.length, Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + 4)
-  const pinned = doc.shots.findIndex(shot => shot.id === focusedRow)
-  const indices = [...new Set([...Array.from({ length: Math.max(0, end - start) }, (_, offset) => start + offset), ...(pinned >= 0 ? [pinned] : [])])].sort((a, b) => a - b)
+  // A focused row and any row holding a conflicted draft stay mounted while scrolled away, so their drafts survive.
+  const pinned = useMemo(() => new Set([...(focusedRow ? [focusedRow] : []), ...(parts.conflictedRows ?? [])]), [focusedRow, parts.conflictedRows])
+  const indices = shotWindow(doc.shots, viewport.top, viewport.height, ROW_HEIGHT, pinned)
   const allSelected = doc.shots.length > 0 && doc.shots.every(shot => selected.has(shot.id))
   const toggle = (id: string) => { const next = new Set(selected); if (next.has(id)) next.delete(id); else next.add(id); onSelection(next) }
   const label = (index: number, field: keyof typeof m) => m.cell(format.number(index + 1), String(m[field]))
@@ -185,11 +185,11 @@ export function ScriptShotsTab({ shotFocus, nodes = [], onPanelFocus, parts, dis
                     onDragStart={event => { setDragging(shot.id); event.dataTransfer.setData('application/x-vis-shot', shot.id); event.dataTransfer.effectAllowed = 'move' }}
                     onDragEnd={() => setDragging(null)}><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="4" r="1" /><circle cx="10" cy="4" r="1" /><circle cx="5" cy="8" r="1" /><circle cx="10" cy="8" r="1" /><circle cx="5" cy="12" r="1" /><circle cx="10" cy="12" r="1" /></svg></button>
                 </td>
-                <td data-script-cell><DurationCell value={shot.durationSec ?? null} rev={shot.rev} label={label(index, 'durationSec')} disabled={disabled}
-                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { durationSec: value }))} /></td>
+                <td data-script-cell><DurationCell value={shot.durationSec ?? null} rev={shot.rev} label={label(index, 'durationSec')} disabled={disabled} writer={parts.writer}
+                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { durationSec: value }), { draft: true })} onResolved={() => parts.onConflictResolved?.(scriptConflictPart(shot.id, 'durationSec'))} /></td>
                 <td data-script-cell><select aria-label={label(index, 'transition')} value={shot.transition} disabled={disabled || index === 0} onChange={event => patch(updateShot(shot, { transition: event.target.value as Shot['transition'] }))}><option value="cut">{m.cut}</option><option value="continuous">{m.continuous}</option></select></td>
-                {TEXT_FIELDS.slice(0, 4).map(field => <td key={field}><ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={doc.assets} label={label(index, field)} disabled={disabled}
-                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { [field]: value || (field === 'description' ? '' : null) }))} />{field === 'description' && shot.source && (() => {
+                {TEXT_FIELDS.slice(0, 4).map(field => <td key={field}><ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={doc.assets} label={label(index, field)} disabled={disabled} writer={parts.writer}
+                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { [field]: value || (field === 'description' ? '' : null) }), { draft: true })} onResolved={() => parts.onConflictResolved?.(scriptConflictPart(shot.id, field))} />{field === 'description' && shot.source && (() => {
                     const source = shot.source
                     const node = nodes.find(node => node.nodeId === source.nodeId && node.kind === 'text' && node.format !== 'code')
                     const content = node?.slots.find(slot => slot.slotKey === 'main')?.content
@@ -199,8 +199,8 @@ export function ScriptShotsTab({ shotFocus, nodes = [], onPanelFocus, parts, dis
                 <td data-script-cell><AssetSelect label={label(index, 'characterIds')} assets={doc.assets.filter(asset => asset.kind === 'character')} value={shot.characterIds} multiple disabled={disabled} onChange={ids => patch(updateShot(shot, { characterIds: ids }))} /></td>
                 <td data-script-cell><AssetSelect label={label(index, 'sceneId')} assets={scenes} value={shot.sceneId ?? ''} disabled={disabled} onChange={ids => patch(updateShot(shot, { sceneId: ids[0] ?? null }))} /></td>
                 <td data-script-cell><AssetSelect label={label(index, 'propIds')} assets={doc.assets.filter(asset => asset.kind === 'prop')} value={shot.propIds} multiple disabled={disabled} onChange={ids => patch(updateShot(shot, { propIds: ids }))} /></td>
-                {TEXT_FIELDS.slice(4).map(field => <td key={field}><ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={doc.assets} label={label(index, field)} disabled={disabled}
-                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { [field]: value || null }))} /></td>)}
+                {TEXT_FIELDS.slice(4).map(field => <td key={field}><ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={doc.assets} label={label(index, field)} disabled={disabled} writer={parts.writer}
+                  onSave={(value, rev) => onPatch(updateShot({ ...shot, rev }, { [field]: value || null }), { draft: true })} onResolved={() => parts.onConflictResolved?.(scriptConflictPart(shot.id, field))} /></td>)}
                 <td data-script-cell><select aria-label={label(index, 'color')} value={shot.color ?? ''} disabled={disabled} onChange={event => patch(updateShot(shot, { color: (event.target.value || null) as Shot['color'] }))}><option value="">{m.none}</option>{COLORS.map(color => <option key={color} value={color}>{m[color]}</option>)}</select></td>
                 <td data-script-cell><div className="vis-script-output-cell"><div className="vis-script-previz-panels">{nodes.flatMap(node => {
                     const content = node.slots.find(slot => slot.slotKey === 'main')?.content
@@ -225,24 +225,47 @@ export function ScriptShotsTab({ shotFocus, nodes = [], onPanelFocus, parts, dis
   </div>
 }
 
-function DurationCell({ value, rev, label, disabled, onSave }: { value: number | null; rev: number; label: string; disabled: boolean; onSave(value: number | null, rev: number): Promise<void> }) {
-  const [draft, setDraft] = useState(value === null ? '' : String(value))
+export function DurationCell({ value, rev, label, disabled, writer, onSave, onResolved }: { value: number | null; rev: number; label: string; disabled: boolean; writer?: string | undefined; onSave(value: number | null, rev: number): Promise<void>; onResolved?(): void }) {
+  const shown = value === null ? '' : String(value)
+  const [draft, setDraft] = useState(shown)
+  // RFC 0053: a row changed underneath keeps the typed duration until the author overwrites with it or discards it.
+  const [conflict, setConflict] = useState<number | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const cancelled = useRef(false)
   const baseRev = useRef(rev)
   useEffect(() => {
-    if (document.activeElement !== input.current) setDraft(value === null ? '' : String(value))
+    if (conflict === null && document.activeElement !== input.current) setDraft(shown)
   }, [value, rev])
-  const commit = () => {
-    if (cancelled.current || !input.current?.checkValidity()) return
-    const next = draft ? Number(draft) : null
-    if (next !== value) void onSave(next, baseRev.current).catch(() => setDraft(value === null ? '' : String(value)))
+  const save = (next: number | null, base: number) => {
+    void onSave(next, base).then(() => setConflict(null), error => {
+      if (conflictRows(error)) setConflict(base)
+      else setDraft(shown)
+    })
   }
-  return <input ref={input} aria-label={label} type="number" min="0.5" max="60" step="any" value={draft} disabled={disabled}
+  const commit = () => {
+    if (cancelled.current || conflict !== null || !input.current?.checkValidity()) return
+    const next = draft ? Number(draft) : null
+    if (next !== value) save(next, baseRev.current)
+  }
+  const keepMine = () => {
+    // Until the newer row arrives, overwriting would only send the same stale revision again.
+    if (conflict === null || rev <= conflict) return
+    setConflict(null)
+    baseRev.current = rev
+    onResolved?.()
+    save(draft ? Number(draft) : null, rev)
+  }
+  const discard = () => { setConflict(null); setDraft(shown); onResolved?.() }
+  return <>{conflict !== null ? <DraftConflictNotice writer={writer} latest={shown} onKeepMine={keepMine} onDiscard={discard} /> : null}<input ref={input} aria-label={label} type="number" min="0.5" max="60" step="any" value={draft} disabled={disabled}
     onFocus={() => { cancelled.current = false; baseRev.current = rev }} onChange={event => setDraft(event.target.value)} onBlur={commit}
     onKeyDown={event => {
       event.stopPropagation()
       if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
-      if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; setDraft(value === null ? '' : String(value)); event.currentTarget.blur() }
-    }} />
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        // A pending conflict keeps the draft; the notice is the only way to drop it.
+        if (conflict !== null) return
+        cancelled.current = true; setDraft(shown); event.currentTarget.blur()
+      }
+    }} /></>
 }

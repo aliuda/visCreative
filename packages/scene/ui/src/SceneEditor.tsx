@@ -1,8 +1,9 @@
-import { SCENE_LIMITS, SceneAspectRatio, type SceneObjectSource, type SceneProposal } from '@vis/protocol'
+import { SCENE_LIMITS, SceneAspectRatio, type SceneDoc, type SceneObjectSource, type SceneProposal } from '@vis/protocol'
 import { BUILTIN_BODIES, clampJointRotation, HUMAN_BODY, resetJointPose, sampleScene } from '@vis/scene-core'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AddMenu } from './AddMenu'
+import { sceneConflictSummary } from './conflict'
 import { useSceneDraft } from './draft'
 import { sceneMessages } from './messages'
 import { editMotionObject, editMotionValue } from './motion-edit'
@@ -251,7 +252,7 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
       <button disabled={disabled || busy || viewport.dragging || !draft.canUndo} onClick={draft.undo}>{m.undo}</button>
       <button disabled={disabled || busy || viewport.dragging} onClick={() => void draft.flush().catch(setError)}>{m.save}</button>
     </header>
-    {draft.conflict ? <div className="vis-sc-banner" role="alert"><span>{writer ? m.conflictBanner(writer) : m.conflictUnknown}</span><button disabled={busy} onClick={() => { draft.loadTheirs(); setClosing(false); setError(null); root.current?.focus({ preventScroll: true }) }}>{m.loadTheirs}</button>{closing ? <button onClick={host.onClose}>{m.discard}</button> : null}</div> : null}
+    {draft.conflict ? <div className="vis-sc-banner" role="alert"><span>{writer ? m.conflictBanner(writer) : m.conflictUnknown}</span><SceneConflictDetails mine={draft.doc} theirs={draft.conflict.theirs} /><button disabled={busy} onClick={() => { draft.loadTheirs(); setClosing(false); setError(null); root.current?.focus({ preventScroll: true }) }}>{m.loadTheirs}</button><button disabled={busy} onClick={() => { draft.keepMine(); setClosing(false); setError(null); root.current?.focus({ preventScroll: true }) }}>{m.keepMine}</button>{closing ? <button onClick={host.onClose}>{m.discard}</button> : null}</div> : null}
     {error || draft.saveError ? <div className="vis-sc-banner is-error" role="alert"><span>{describeError(error ?? draft.saveError, locale)}</span>
       {draft.saveError ? <button onClick={() => { setError(null); root.current?.focus({ preventScroll: true }); void draft.flush().catch(setError) }}>{m.retry}</button> : <button onClick={() => { setError(null); root.current?.focus({ preventScroll: true }) }}>{m.dismissError}</button>}
       {closing ? <button onClick={host.onClose}>{m.discard}</button> : null}
@@ -329,4 +330,16 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
     </div>
     {sending ? <SendDialog host={host} busy={busy} send={target => output(target)} dismiss={dismissSend} /> : null}
   </div>
+}
+
+/** RFC 0053: a collapsible comparison of the kept draft and the version that won, by object and view. */
+function SceneConflictDetails({ mine, theirs }: { mine: SceneDoc; theirs: SceneDoc }) {
+  const m = useMessages(sceneMessages)
+  const summary = useMemo(() => sceneConflictSummary(mine, theirs), [mine, theirs])
+  const groups = [{ label: m.diffObjects, group: summary.objects }, { label: m.diffViews, group: summary.views }]
+  const rows = groups.flatMap(({ label, group }) => ([[m.diffOnlyMine, group.onlyMine], [m.diffOnlyTheirs, group.onlyTheirs], [m.diffChanged, group.changed]] as const)
+    .filter(([, names]) => names.length).map(([kind, names]) => ({ key: `${label}:${kind}`, text: m.diffRow(label, kind, [...names]) })))
+  return <details className="vis-sc-diff"><summary>{m.showDiff}</summary>
+    {rows.length ? <ul>{rows.map(row => <li key={row.key}>{row.text}</li>)}</ul> : <p>{m.diffNone}</p>}
+  </details>
 }

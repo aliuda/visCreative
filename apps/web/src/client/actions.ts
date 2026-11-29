@@ -1,7 +1,7 @@
 import type { CanvasOp, JobView, MediaPreview, MediaTaskView, MethodParams, MethodResult, NodeKind, NodeView } from '@vis/protocol'
 import { ASSET_REF_PATTERN, isMediaKind, modelOperations, operationKind, PROMPT_REF_PATTERN } from '@vis/protocol'
 import type { CanvasActions } from '@vis/canvas-ui'
-import { assembleScriptTimeline, nodeTitleNumber, readChoice, resolveChoice, timelineMessages } from '@vis/canvas-ui'
+import { assembleScriptTimeline, nodeTitleNumber, readChoice, resolveChoice, scriptPatchParts, timelineMessages } from '@vis/canvas-ui'
 import { describeError, formatter, messagesFor, type Locale } from '@vis/ui-kit'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
@@ -10,8 +10,21 @@ import { generationOperations } from './operations'
 import { previzCanvasActions } from './previz-actions'
 import { scriptCanvasActions } from './script-actions'
 import { scriptMessages } from './script-messages'
+import { writerName } from './writers'
 
-export type Notice = { id: number; kind: 'info' | 'error'; text: string; copy?: string }
+/** `key` names what a notice is about (such as one slot's conflict) so a newer notice replaces it and resolving it can clear it. */
+export type Notice = { id: number; kind: 'info' | 'error'; text: string; copy?: string; key?: string }
+
+const conflictKey = (slotId: string, part?: string) => part ? `conflict:${slotId}:${part}` : `conflict:${slotId}`
+const MAX_NOTICES = 4
+
+/** Adds a notice; a repeat (same key, or same kind, text and draft) replaces the earlier one so stacked copies never cover the canvas. */
+export function pushNotice(list: readonly Notice[], notice: Notice): Notice[] {
+  const repeats = (old: Notice) => notice.key !== undefined
+    ? old.key === notice.key
+    : old.key === undefined && old.kind === notice.kind && old.text === notice.text && old.copy === notice.copy
+  return [...list.filter(old => !repeats(old)), notice].slice(-MAX_NOTICES)
+}
 
 const MEDIA_WIDTH = 320
 const rid = () => `web-${crypto.randomUUID()}`
@@ -19,7 +32,7 @@ type PreparedRender = { params: MethodParams<'generation.submit'>; revision: num
 const renderRequestsByConnection = new WeakMap<SpaceConnection, Map<string, Promise<PreparedRender>>>()
 
 /** Canvas user actions -> canvas.apply / upload; failures notify the user through notify */
-export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'id'>) => void, locale: Locale | (() => Locale) = 'zh-CN'): CanvasActions {
+export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'id'>) => void, locale: Locale | (() => Locale) = 'zh-CN', dismissNotice: (key: string) => void = () => {}): CanvasActions {
   const getLocale = () => typeof locale === 'function' ? locale() : locale
   const m = () => messagesFor(actionMessages, getLocale())
   const format = () => formatter(getLocale())
@@ -209,8 +222,14 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
           await conn.refreshNodes(nodeIds).catch(() => {})
           const copy = ops.flatMap(op => op.op === 'script.patch' ? op.ops.flatMap(row => row.kind === 'shot.update' || row.kind === 'asset.update'
             ? Object.values(row.fields).filter((value): value is string => typeof value === 'string') : []) : []).join('\n')
-          notify({ kind: 'error', text: m().textConflict, copy })
+          // One key per edited row field, the same one the cell reports when the author resolves it.
+          const parts = ops.flatMap(op => op.op === 'script.patch' ? scriptPatchParts(op.ops) : [])
+          notify({ kind: 'error', text: m().textConflict, copy, key: conflictKey([...slotIds].join(','), parts.join(',') || undefined) })
           throw error
+        }
+        if (error instanceof RpcError && error.code === 'revision_conflict' && ops.some(op => op.op === 'node.setPrompt')) {
+          // A prompt slot created elsewhere may not have reached this view yet; reread it so overwrite targets its revision (RFC 0053).
+          await conn.refreshNodes([...new Set(ops.flatMap(op => op.op === 'node.setPrompt' ? [op.nodeId] : []))]).catch(() => {})
         }
         return fail(() => getLocale() === requestLocale ? description ?? m().updateCanvas : m().updateCanvas)(error)
       }).then(() => {})
@@ -270,13 +289,20 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
       apply(nodeIds.map(nodeId => ({ op: 'node.delete', nodeId })), m().deleteNodes).catch(fail(() => m().deleteAction)).catch(() => {})
     },
 
+    describeWriter: writer => writerName(conn.getView(), writer, getLocale()),
+
+    onConflictResolved: (slotId, part) => dismissNotice(conflictKey(slotId, part)),
+
     async onTextCommit(slotId, body, expectedRevision) {
       try {
         await apply([{ op: 'slot.setText', slotId, body, expectedRevision }])
         return 'ok'
       } catch (error) {
         if (error instanceof RpcError && error.code === 'revision_conflict') {
-          notify({ kind: 'error', text: m().textConflict, copy: body })
+          notify({ kind: 'error', text: m().textConflict, copy: body, key: conflictKey(slotId) })
+          // The editor keeps the draft and shows the version that won, so read it now rather than waiting for the event.
+          const nodeIds = [...conn.getView().state.nodes.values()].filter(node => node.slots.some(slot => slot.slotId === slotId)).map(node => node.nodeId)
+          await conn.refreshNodes(nodeIds).catch(() => {})
           return 'conflict'
         }
         return fail(() => m().saveText)(error)

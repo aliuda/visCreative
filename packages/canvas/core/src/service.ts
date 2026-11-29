@@ -8,10 +8,13 @@ import { readNodes, readSlotHistory, readSnapshotNodes } from './views'
 import { planOrganize } from '@vis/canvas-layout'
 import { applyOrganize } from './organize'
 
+export type HistoryCaller = { userId?: string | undefined }
+
 export interface CanvasService extends Required<CanvasDeliveryPort<SpaceTx>> {
   organize(params: MethodParams<'canvas.organize'>): MethodResult<'canvas.organize'>
-  undo(params: MethodParams<'canvas.undo'>): MethodResult<'canvas.undo'>
-  redo(params: MethodParams<'canvas.redo'>): MethodResult<'canvas.redo'>
+  /** caller.userId comes from the host's authenticated user (collaboration contract); local single-author projects omit it. */
+  undo(params: MethodParams<'canvas.undo'>, caller?: HistoryCaller): MethodResult<'canvas.undo'>
+  redo(params: MethodParams<'canvas.redo'>, caller?: HistoryCaller): MethodResult<'canvas.redo'>
   /**
    * Gateway checks and stamps run inside the write transaction after idempotency replay, for new requests only.
    * Returning ops replaces the request's ops; replay still uses the original request fingerprint.
@@ -34,11 +37,11 @@ export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onC
         return result
       }, now)
     },
-    undo(params) {
-      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.undo', params }, tx => { const result = changeHistory(tx, 'undo', params.requestId, now()); deps.onChanged?.(tx); return result }, now)
+    undo(params, caller) {
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.undo', params }, tx => { const result = changeHistory(tx, 'undo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
     },
-    redo(params) {
-      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.redo', params }, tx => { const result = changeHistory(tx, 'redo', params.requestId, now()); deps.onChanged?.(tx); return result }, now)
+    redo(params, caller) {
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.redo', params }, tx => { const result = changeHistory(tx, 'redo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
     },
     apply(actor, params, prepare) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.apply', params }, tx => {

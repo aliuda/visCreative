@@ -117,3 +117,8 @@
 .vis-sc-change-state.is-stale, .vis-sc-change-state.is-superseded { color: var(--vis-warn); }
 .vis-sc-preview-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--vis-accent-soft); color: var(--vis-accent); font-size: 12px; }
 .vis-sc-preview-banner strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* RFC 0053: the comparison opens under the conflict banner without pushing its buttons around. */
+.vis-sc-diff { flex-basis: 100%; color: var(--vis-text); font-size: 12px; }
+.vis-sc-diff summary { cursor: pointer; color: var(--vis-warn); }
+.vis-sc-diff ul { margin: 6px 0 0; padding-left: 18px; }
+.vis-sc-diff p { margin: 6px 0 0; color: var(--vis-text-dim); }

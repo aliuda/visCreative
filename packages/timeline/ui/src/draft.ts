@@ -42,7 +42,7 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
 
   const cancelTimer = () => { clearTimeout(timer); timer = undefined }
   const publish = () => {
-    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, loadTheirs, flush, captionLinkage, setCaptionLinkage }
+    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, loadTheirs, keepMine, flush, captionLinkage, setCaptionLinkage }
     if (active) listeners.forEach(listener => listener())
   }
   const schedule = (delay: number) => {
@@ -154,6 +154,21 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
     doc = redo.pop()!
     edited = true
     saveState = 'saving'
+    publish()
+    pendingImmediate = true
+    void commit()
+  }
+  /** RFC 0053: write the preserved draft over the latest revision; the author chose it after seeing the other version. */
+  function keepMine() {
+    if (inFlight || !conflict) return
+    // Until the newer revision arrives, overwriting would only send the same stale revision again.
+    if (latest.revision <= baseRevision) return
+    saved = latest.doc
+    baseRevision = latest.revision
+    conflict = null
+    saveError = null
+    retry = 0
+    saveState = equal(doc, saved) ? 'saved' : 'saving'
     publish()
     pendingImmediate = true
     void commit()

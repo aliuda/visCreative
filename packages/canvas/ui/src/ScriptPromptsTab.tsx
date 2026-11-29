@@ -2,7 +2,7 @@ import { useFormat, useMessages } from '@vis/ui-kit'
 import type { ScriptPartProps } from './script-ui'
 import { ScriptAgentBar } from './scriptParts'
 import { ScriptCell } from './ScriptCell'
-import { updateShot } from './script-table'
+import { scriptConflictPart, updateShot } from './script-table'
 import { scriptMessages } from './script-messages'
 
 export function ScriptPromptsTab({ parts, disabled, selected, onSelection }: {
@@ -30,8 +30,8 @@ export function ScriptPromptsTab({ parts, disabled, selected, onSelection }: {
         <div className="vis-script-prompt-fields">
           {(['framePrompt', ...(shot.endState ? ['endFramePrompt' as const] : []), 'videoPrompt'] as const).map(field => <div key={field}>
             <span className="vis-script-field-label">{m[field]}</span>
-            <ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={parts.doc.assets} label={m.cell(format.number(index + 1), m[field])} disabled={disabled}
-              onSave={(value, rev) => parts.onPatch(updateShot({ ...shot, rev }, { [field]: value || null }))} />
+            <ScriptCell value={shot[field] ?? ''} rev={shot.rev} assets={parts.doc.assets} label={m.cell(format.number(index + 1), m[field])} disabled={disabled} writer={parts.writer}
+              onSave={(value, rev) => parts.onPatch(updateShot({ ...shot, rev }, { [field]: value || null }), { draft: true })} onResolved={() => parts.onConflictResolved?.(scriptConflictPart(shot.id, field))} />
           </div>)}
         </div>
       </section>)}

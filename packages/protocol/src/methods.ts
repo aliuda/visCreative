@@ -16,6 +16,9 @@ import { work } from './work'
 import { previz } from './previz'
 import { writing, text, seriesText } from './writing'
 import { scene } from './scene'
+import { comment, presence, review } from './collaboration'
+import { projectPackage } from './project-package'
+import { cloud, teamInbox } from './cloud'
 
 // Callers: ui is a UI connection; agent is a CLI carrying a runtime token (see RFC 0003 "Caller identity").
 export type Caller = 'ui' | 'agent'
@@ -345,6 +348,10 @@ const CORE_METHODS = {
   'space.purge': { ...space.purge, callers: ui, summary: '永久删除项目' },
   'space.list': { ...space.list, callers: ui, summary: '列出空间' },
   'space.create': { ...space.create, callers: ui, summary: '创建项目空间' },
+  // RFC 0054: packages read and write whole projects and local files, so only the author may call them.
+  'space.exportPreview': { ...projectPackage.exportPreview, callers: ui, summary: '读取导出项目的内容与隐私提示' },
+  'space.exportPackage': { ...projectPackage.exportPackage, callers: ui, summary: '导出项目包' },
+  'space.importPackage': { ...projectPackage.importPackage, callers: ui, summary: '导入项目包为新项目' },
   'fs.pickDirectory': { ...fs.pickDirectory, callers: ui, summary: '选择本机目录' },
   'fs.validateDirectory': { ...fs.validateDirectory, callers: ui, summary: '检查已有目录' },
   'fs.listSkills': { ...fs.listSkills, callers: ui, summary: '列出项目技能' },
@@ -466,7 +473,37 @@ export const SERIES_METHODS = {
   'entity.resetToSeries': { ...seriesEntity.resetToSeries, callers: ui, summary: '还原为系列版本' },
 } as const satisfies Record<string, MethodSpec>
 
-export const METHODS = { ...LIBRARY_METHODS, ...CORE_METHODS, ...ENTITY_METHODS, ...SERIES_METHODS } as const satisfies Record<string, MethodSpec>
+// RFC 0053: collaboration methods. UI-only: people, not Agents, comment and review. Local studiod answers unavailable.
+export const COLLABORATION_METHODS = {
+  'presence.update': { ...presence.update, callers: ui, summary: '更新在线状态' },
+  'comment.list': { ...comment.list, callers: ui, summary: '列出评论' },
+  'comment.create': { ...comment.create, callers: ui, summary: '发表评论' },
+  'comment.reply': { ...comment.reply, callers: ui, summary: '回复评论' },
+  'comment.edit': { ...comment.edit, callers: ui, summary: '编辑评论' },
+  'comment.delete': { ...comment.delete, callers: ui, summary: '删除评论' },
+  'comment.resolve': { ...comment.resolve, callers: ui, summary: '解决评论' },
+  'comment.reopen': { ...comment.reopen, callers: ui, summary: '重新打开评论' },
+  'review.request': { ...review.request, callers: ui, summary: '请求审阅' },
+  'review.answer': { ...review.answer, callers: ui, summary: '答复审阅' },
+  'review.withdraw': { ...review.withdraw, callers: ui, summary: '撤回审阅请求' },
+} as const satisfies Record<string, MethodSpec>
+
+export const CLOUD_METHODS = {
+  'cloud.status': { ...cloud.status, callers: ui, summary: '读取可选云端账号状态' },
+  'cloud.signInStart': { ...cloud.signInStart, callers: ui, summary: '开始设备登录' },
+  'cloud.signInPoll': { ...cloud.signInPoll, callers: ui, summary: '检查设备登录授权' },
+  'cloud.signInCancel': { ...cloud.signInCancel, callers: ui, summary: '取消设备登录' },
+  'cloud.signOut': { ...cloud.signOut, callers: ui, summary: '撤销并清除云端设备会话' },
+  'cloud.listProjects': { ...cloud.listProjects, callers: ui, summary: '列出云端团队项目' },
+  'cloud.canvasTicket': { ...cloud.canvasTicket, callers: ui, summary: '换取云端画布访问票据' },
+  'teamInbox.list': { ...teamInbox.list, callers: ui, summary: '读取独立的团队收件箱' },
+  'teamInbox.markRead': { ...teamInbox.markRead, callers: ui, summary: '将团队通知标为已读' },
+  'teamInbox.setDone': { ...teamInbox.setDone, callers: ui, summary: '完成或重新打开团队通知' },
+  'teamInbox.markAllRead': { ...teamInbox.markAllRead, callers: ui, summary: '将全部团队通知标为已读' },
+  'teamInbox.setProjectMuted': { ...teamInbox.setProjectMuted, callers: ui, summary: '静音项目的普通团队通知' },
+} as const satisfies Record<string, MethodSpec>
+
+export const METHODS = { ...LIBRARY_METHODS, ...CORE_METHODS, ...ENTITY_METHODS, ...SERIES_METHODS, ...COLLABORATION_METHODS, ...CLOUD_METHODS } as const satisfies Record<string, MethodSpec>
 
 export type MethodName = keyof typeof METHODS
 export type MethodParams<M extends MethodName> = z.infer<(typeof METHODS)[M]['params']>

@@ -7,9 +7,10 @@ import { createSceneProposalService } from './scene-proposals'
 import { createSkillService, type SkillService } from './skills'
 import { attachmentPath } from './attachment'
 import { createSpaceLifecycle } from './space-lifecycle'
-import { accessSync, constants, mkdirSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { importProjectPackage, PackageRefused, packageError, safeDirectoryName } from './project-package'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { type AssetStore, createAssetStore, type MediaTools } from '@vis/assets'
 import { createMediaTaskService, type MediaTaskService } from './media-tasks'
 import { createMediaPreviewService, type MediaPreviewService } from './media-previews'
@@ -19,7 +20,7 @@ import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
 import { type AppDb, appSchema, asc, desc, eq, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema } from '@vis/storage'
-import type { AgentKind, AgentModelOption, GenerationLimits, MediaTaskProgress, MethodParams, SpaceSeries, SpaceSummary, TransientEvent } from '@vis/protocol'
+import { PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
@@ -127,6 +128,18 @@ export type SpaceHost = {
   skills: SkillService
   library: LibraryService
   close(): Promise<void>
+}
+
+/**
+ * The display name of the n-th copy: the name itself, then "name (n)". The suffix always fits within PROJECT_NAME_MAX, so
+ * the copy's own package still imports; the name is shortened instead, never inside a surrogate pair (RFC 0054).
+ */
+export function suffixedProjectName(name: string, n: number): string {
+  if (n === 1) return name
+  const suffix = ` (${n})`
+  let head = name.slice(0, PROJECT_NAME_MAX - suffix.length)
+  if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1)
+  return `${head.trimEnd()}${suffix}`
 }
 
 export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptions, rootPath = join(dir, 'project')): SpaceHost {
@@ -248,6 +261,8 @@ export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecyc
   series: SeriesRegistry
   list(): SpaceSummary[]
   create(params: string | MethodParams<'space.create'>): SpaceSummary
+  /** RFC 0054: validate an untrusted package and register it as a new standalone project. */
+  importPackage(params: MethodParams<'space.importPackage'>): Promise<SpaceSummary>
   /** Return the open instance for a registered space, or undefined if unregistered. */
   get(spaceId: string): SpaceHost | undefined
   readTexts(spaceId: string): ReturnType<typeof readSeriesTexts>
@@ -340,6 +355,104 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
         if (requestId) tx.insert(a.idempotencyKeys).values({ requestId, fingerprint: fp, result }).run()
         return result
       }, { behavior: 'immediate' })
+    },
+    async importPackage(params) {
+      lifecycle.assertCanCreate()
+      const fp = fingerprint('space.importPackage', params)
+      const replay = (existing: { fingerprint: string; result: unknown }) => {
+        if (existing.fingerprint !== fp) throw VisError.of('idempotency_conflict', 'request.id_conflict', { requestId: params.requestId }, `requestId ${params.requestId} has already been used for a different request`)
+        return existing.result as SpaceSummary
+      }
+      const findKey = (db: Pick<typeof appDb, 'select'>) => db.select().from(a.idempotencyKeys).where(eq(a.idempotencyKeys.requestId, params.requestId)).get()
+      const existing = findKey(appDb)
+      if (existing) return replay(existing)
+      const at = now()
+      const id = newId('space', at)
+      const dir = join('spaces', id)
+      const finalDir = resolve(deps.dataDir, dir)
+      // Rebuild beside the other projects under a hidden name, so a crash mid-import never looks like a project.
+      const staging = resolve(deps.dataDir, 'spaces', `.import-${id}`)
+      let manifest: Awaited<ReturnType<typeof importProjectPackage>>['manifest']
+      try {
+        manifest = (await importProjectPackage({ packageDir: params.path, targetDir: staging })).manifest
+      } catch (error) {
+        if (error instanceof PackageRefused) throw packageError(error.problem)
+        throw error
+      }
+      let rootPath: string | undefined
+      let createdRoot = false
+      // A concurrent retry of this request may have finished while this one was rebuilding: answer as it did, before
+      // moving anything into place or claiming a project folder.
+      const finished = findKey(appDb)
+      if (finished) {
+        rmSync(staging, { recursive: true, force: true })
+        return replay(finished)
+      }
+      try {
+        lifecycle.assertCanCreate()
+        renameSync(staging, finalDir)
+        const name = (params.name ?? manifest.projectName).trim()
+        // The name comes from an untrusted manifest: it becomes one safe segment, and the folder must stay inside the
+        // projects directory. mkdir without recursive claims the folder atomically, so concurrent imports never share one.
+        const projectsRoot = resolve(projectsDir)
+        mkdirSync(projectsRoot, { recursive: true })
+        const base = safeDirectoryName(name)
+        // The display name and the folder advance together, so a copy never shows up in the switcher under the same name as
+        // its source: every registered project counts, wherever its folder lives, and trashed ones too since they can come back.
+        const nameTaken = (db: Pick<typeof appDb, 'select'>, candidate: string) => {
+          const wanted = candidate.toLowerCase()
+          return db.select({ name: a.spaces.name }).from(a.spaces).all().some(row => row.name.toLowerCase() === wanted)
+        }
+        let outcome: { raced: { fingerprint: string; result: unknown } } | { result: SpaceSummary } | undefined
+        for (let n = 1; outcome === undefined; n++) {
+          const displayName = suffixedProjectName(name, n)
+          // Cheap checks before claiming a folder; the registering transaction decides.
+          const done = findKey(appDb)
+          if (done) { outcome = { raced: done }; break }
+          if (nameTaken(appDb, displayName)) continue
+          const candidate = resolve(projectsRoot, n === 1 ? base : `${base} (${n})`)
+          const rel = relative(projectsRoot, candidate)
+          if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw packageError({ reason: 'space.package_invalid', check: 'manifest:name' })
+          try {
+            mkdirSync(candidate)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+            continue
+          }
+          rootPath = candidate
+          createdRoot = true
+          for (const folder of ['assets', 'skills', 'workspaces']) mkdirSync(join(rootPath, folder), { recursive: true })
+          const projectRoot = rootPath
+          const attempt = appDb.transaction(tx => {
+            // A concurrent import with the same requestId may have finished while this one was rebuilding.
+            const raced = findKey(tx)
+            if (raced) return { raced }
+            // A concurrent import may have registered this name since the check above; take the next suffix.
+            if (nameTaken(tx, displayName)) return { taken: true as const }
+            tx.insert(a.spaces).values({ id, name: displayName, rootPath: projectRoot, dir, createdAt: at }).run()
+            const skippedSkills = skillLibrary.addToProject(id, projectRoot)
+            const result: SpaceSummary = { spaceId: id, name: displayName, rootPath: projectRoot, createdAt: at, ...(skippedSkills.length ? { skippedSkills } : {}) }
+            tx.insert(a.idempotencyKeys).values({ requestId: params.requestId, fingerprint: fp, result }).run()
+            return { result }
+          }, { behavior: 'immediate' })
+          if ('taken' in attempt) {
+            rmSync(projectRoot, { recursive: true, force: true })
+            rootPath = undefined
+            createdRoot = false
+            continue
+          }
+          outcome = attempt
+        }
+        if ('result' in outcome) return outcome.result
+        rmSync(finalDir, { recursive: true, force: true })
+        if (createdRoot && rootPath) rmSync(rootPath, { recursive: true, force: true })
+        return replay(outcome.raced)
+      } catch (error) {
+        rmSync(staging, { recursive: true, force: true })
+        rmSync(finalDir, { recursive: true, force: true })
+        if (createdRoot && rootPath) rmSync(rootPath, { recursive: true, force: true })
+        throw error
+      }
     },
     get(spaceId) {
       const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()

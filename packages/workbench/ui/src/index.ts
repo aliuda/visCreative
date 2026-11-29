@@ -28,3 +28,5 @@ export type { SkillDraftHost } from './SkillDraftCard'
 
 export type { SceneProposalHost } from './SceneProposalCard'
 export type { OrganizeProposalHost } from './OrganizeProposalCard'
+export { CloudConnection, useCloudConnection, teamInboxVisible, teamUnreadCount, type CloudHost, type CloudConnectionState, type OpenProjectOutcome } from './cloud-connection'
+export { CloudAccountPanel, CloudProjectList, TeamInbox } from './CloudWorkspace'

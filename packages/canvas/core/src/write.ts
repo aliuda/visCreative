@@ -2,7 +2,7 @@
 import { newId, VisError } from '@vis/domain'
 import { adoptPendingEntityImage } from '@vis/library-core'
 import { markScriptEntitiesChanged } from './script-entities'
-import { EMPTY_PREVIZ, EMPTY_SCENE, type PrevizDoc, type SceneDoc, EMPTY_SCRIPT, type ScriptDoc, type ShotLink, type ExportOf, type TimelineDoc, type AssetKind, isMediaKind, type MediaKind, type NodeGeneration, type NodeKind, type NodePurpose, type TextFormat } from '@vis/protocol'
+import { UserId, EMPTY_PREVIZ, EMPTY_SCENE, type PrevizDoc, type SceneDoc, EMPTY_SCRIPT, type ScriptDoc, type ShotLink, type ExportOf, type TimelineDoc, type AssetKind, isMediaKind, type MediaKind, type NodeGeneration, type NodeKind, type NodePurpose, type TextFormat } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNull, max, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { readNodes } from './views'
 import { frameIdAt } from './frames'
@@ -66,6 +66,8 @@ export function writeSlotRevision(
   opts: { emitEvent?: boolean } = {},
 ): number {
   const revision = currentRevision + 1
+  // The operation row is the single source of who wrote; copying it keeps revision attribution readable without a join.
+  const actorUserId = tx.select({ userId: s.operations.actorUserId }).from(s.operations).where(eq(s.operations.id, operationId)).get()?.userId ?? null
   tx.insert(s.slotRevisions)
     .values({
       slotId,
@@ -77,6 +79,7 @@ export function writeSlotRevision(
       sceneDoc: 'scene' in content ? content.scene : null,
       assetVersionId: 'assetVersionId' in content ? content.assetVersionId : null,
       operationId,
+      actorUserId,
       createdAt: now,
     })
     .run()
@@ -139,9 +142,19 @@ export function writeNodeInputs(tx: SpaceTx, nodeId: string, inputNodeIds: strin
   if (ids.length) tx.insert(s.nodeInputs).values(ids.map((inputNodeId, ordinal) => ({ nodeId, ordinal, inputNodeId }))).run()
 }
 
+/**
+ * RFC 0053: a host user id must match the protocol's UserId. An empty string would otherwise become a history stack
+ * of its own, distinct from the local null user.
+ */
+export function hostUserId(userId: string | undefined): string | null {
+  if (userId === undefined) return null
+  if (!UserId.safeParse(userId).success) throw VisError.of('invalid_params', 'canvas.invalid_user_id', {}, 'userId must be 1 to 128 characters')
+  return userId
+}
+
 export function insertOperation(
   tx: SpaceTx,
-  op: { id: string; actor: { kind: 'user' } | { kind: 'agent'; sessionId: string } | { kind: 'system' }; description?: string | undefined },
+  op: { id: string; actor: { kind: 'user'; userId?: string | undefined } | { kind: 'agent'; sessionId: string } | { kind: 'system' }; description?: string | undefined },
   now: number,
 ): void {
   tx.insert(s.operations)
@@ -149,6 +162,7 @@ export function insertOperation(
       id: op.id,
       actorKind: op.actor.kind,
       actorSessionId: op.actor.kind === 'agent' ? op.actor.sessionId : null,
+      actorUserId: op.actor.kind === 'user' ? hostUserId(op.actor.userId) : null,
       description: op.description ?? null,
       createdAt: now,
     })

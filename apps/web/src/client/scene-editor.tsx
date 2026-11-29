@@ -8,6 +8,7 @@ import { registerSceneDraft, resolveSceneProposal } from './scene-proposals'
 import { RpcError } from './rpc'
 import { sceneHostMessages } from './scene-messages'
 import type { SpaceConnection } from './space'
+import { mainWriterName } from './writers'
 
 export type ScenePanelTarget = { nodeId: string; panelId: string }
 type Options = {
@@ -153,8 +154,7 @@ export function sceneEditorHost(options: Options): SceneEditorHost {
     },
     lastWriter() {
       if (conn.getView().space?.spaceId !== spaceId) return undefined
-      const writer = conn.getView().state.nodes.get(node.nodeId)?.slots.find(slot => slot.slotKey === 'main')?.writer
-      return writer?.actor === 'agent' && writer.sessionId ? conn.getView().state.sessions.get(writer.sessionId)?.title : undefined
+      return mainWriterName(conn.getView(), node.nodeId, locale)
     },
     onClose: options.close,
   }

@@ -17,7 +17,11 @@ export type { ScriptActions, ScriptAgentRequest, ScriptAgentState, ScriptAgentTa
 
 export { latestTimelineExport, timelineReadingOrder, timelineSummary, timelineExportRequest } from './timeline-card'
 export { timelineMessages } from './timeline-messages'
-export { assembleScriptTimeline } from './script-table'
+export { assembleScriptTimeline, scriptConflictPart, scriptPatchParts } from './script-table'
 export { previzMessages } from './previz-messages'
 
 export { extensionPosition } from './graph'
+
+// RFC 0053: collaboration layer types; the host app renders nothing new unless a host announced collaboration.
+export type { CanvasCollaboration, CollaboratorIdentity, CollaboratorView, CommentPinView, CommentPlacement, PresenceSource } from './Collaboration'
+export { collaborationMessages } from './collaboration-messages'

@@ -205,7 +205,9 @@ export function WritingEditor({ host }: { host: WritingHost }) {
     {host.sourceQuote && !textEditAnchor(draft.body, { find: host.sourceQuote }) && <p className="vis-writing-working" role="status">{m.sourceStale}</p>}
     {draft.conflict && <div className="vis-writing-conflict" role="alert"><span>{host.lastWriter?.() ? m.conflict(host.lastWriter()!) : m.conflictUnknown}</span>
       <button onClick={() => { draft.loadTheirs(); setCopied(false) }}>{m.loadTheirs}</button>
-      <button onClick={() => { void navigator.clipboard.writeText(draft.body).then(() => setCopied(true)).catch(setError) }}>{copied ? m.copied : m.copyDraft}</button></div>}
+      <button onClick={() => { draft.keepMine(); setCopied(false) }}>{m.keepMine}</button>
+      <button onClick={() => { void navigator.clipboard.writeText(draft.body).then(() => setCopied(true)).catch(setError) }}>{copied ? m.copied : m.copyDraft}</button>
+      {draft.latest ? <details className="vis-writing-theirs"><summary>{m.showTheirs}</summary><pre>{draft.latest.body}</pre></details> : null}</div>}
     {error || draft.error ? <p className="vis-writing-error" role="alert">{describeError(error ?? draft.error, locale)}</p> : null}
     <div className="vis-writing-layout"><ChapterOutline chapters={chapters} current={current?.from} label={m.outline} empty={m.noChapters} render={chapter => <div key={chapter.from} className="vis-writing-chapter"><button aria-current={current?.from === chapter.from ? 'location' : undefined} style={{ paddingInlineStart: 14 + (chapter.level - 1) * 12 }} onClick={() => {
         const editor = view.current

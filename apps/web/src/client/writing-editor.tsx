@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
 import type { SpaceConnection } from './space'
+import { writerName } from './writers'
 
 export async function uploadWriting(conn: SpaceConnection, file: File) {
   const spaceId = conn.getView().space?.spaceId
@@ -60,8 +61,7 @@ export function writingEditorHost(conn: SpaceConnection, node: NodeView, locale:
     history: beforeRevision => conn.rpc.call('slot.history', { slotId: slot().slotId, limit: 10, ...(beforeRevision === undefined ? {} : { beforeRevision }) }),
     upload: file => { assertProject(); return uploadWriting(conn, file) },
     lastWriter() {
-      const writer = slot().writer
-      return writer?.actor === 'agent' && writer.sessionId ? conn.getView().state.sessions.get(writer.sessionId)?.title : undefined
+      return writerName(conn.getView(), slot().writer, locale)
     },
     onClose: close,
   }

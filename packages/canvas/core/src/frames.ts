@@ -1,9 +1,9 @@
 import { newId, VisError } from '@vis/domain'
 import type { FrameColor } from '@vis/protocol'
-import { and, appendEvent, eq, inArray, isNull, min, spaceSchema as s, type SpaceTx } from '@vis/storage'
+import { and, appendEvent, eq, inArray, isNull, min, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 import { NODE_GAP, type Rect } from './placement'
 import type { UndoStep } from './undo'
-import { readNodes } from './views'
+import { appendNodeUpdates, readNodes } from './views'
 
 export type FrameMembership = { nodeId: string, frameId: string | null }
 export type FramePosition = { nodeId: string, x: number, y: number }
@@ -68,38 +68,66 @@ export function writeFrameMembership(tx: SpaceTx, membership: FrameMembership, o
   if (view) appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: membership.nodeId, payload: view, operationId }, now)
 }
 
+function frameMembershipChanges(tx: SpaceTx, onlyNodeIds?: string[]) {
+  const geometry = { id: s.nodes.id, kind: s.nodes.kind, x: s.nodes.x, y: s.nodes.y, w: s.nodes.w, h: s.nodes.h }
+  const nodes = tx.select({ ...geometry, frameId: s.nodes.frameId }).from(s.nodes)
+    .where(and(isNull(s.nodes.deletedAt), onlyNodeIds ? inArray(s.nodes.id, onlyNodeIds) : undefined)).all()
+  const frames = onlyNodeIds
+    ? tx.select(geometry).from(s.nodes).where(and(eq(s.nodes.kind, 'frame'), isNull(s.nodes.deletedAt))).all()
+    : nodes.filter(node => node.kind === 'frame')
+  return nodes.flatMap(node => {
+    const frameId = innermostFrameId(node, frames)
+    return frameId === node.frameId ? [] : [{ nodeId: node.id, frameId, previousFrameId: node.frameId }]
+  })
+}
+
 /** Moving, resizing, and creating frames affect other nodes, so updating only the operation target is insufficient. */
 export function recomputeFrameMemberships(tx: SpaceTx, operationId: string, now: number, onlyNodeId?: string, omitEventFor?: string): FrameMembership[] {
-  const previous: FrameMembership[] = []
-  const nodes = tx.select().from(s.nodes).where(and(isNull(s.nodes.deletedAt), onlyNodeId ? eq(s.nodes.id, onlyNodeId) : undefined)).all()
-  const frames = tx.select().from(s.nodes).where(and(eq(s.nodes.kind, 'frame'), isNull(s.nodes.deletedAt))).all()
-  for (const node of nodes) {
-    const frameId = innermostFrameId(node, frames)
-    if (frameId === node.frameId) continue
-    previous.push({ nodeId: node.id, frameId: node.frameId })
-    tx.update(s.nodes).set({ frameId }).where(eq(s.nodes.id, node.id)).run()
-    if (node.id !== omitEventFor) {
-      appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: node.id, payload: readNodes(tx, [node.id])[0], operationId }, now)
+  const changes = frameMembershipChanges(tx, onlyNodeId ? [onlyNodeId] : undefined)
+  for (const { nodeId, frameId } of changes) {
+    tx.update(s.nodes).set({ frameId }).where(eq(s.nodes.id, nodeId)).run()
+    if (nodeId !== omitEventFor) {
+      appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: nodeId, payload: readNodes(tx, [nodeId])[0], operationId }, now)
     }
   }
-  return previous
+  return changes.map(({ nodeId, previousFrameId }) => ({ nodeId, frameId: previousFrameId }))
+}
+
+export function writeFrameMembershipBatch(tx: SpaceTx, memberships: FrameMembership[]): void {
+  if (!memberships.length) return
+  tx.update(s.nodes).set({ frameId: sql`json_extract(member.value, '$.frameId')` })
+    .from(sql`json_each(${JSON.stringify(memberships)}) as member`)
+    .where(eq(s.nodes.id, sql`json_extract(member.value, '$.nodeId')`)).run()
+}
+
+export function recomputeFrameMembershipBatch(tx: SpaceTx, onlyNodeIds?: string[]): FrameMembership[] {
+  const changes = frameMembershipChanges(tx, onlyNodeIds)
+  writeFrameMembershipBatch(tx, changes)
+  return changes.map(({ nodeId, previousFrameId }) => ({ nodeId, frameId: previousFrameId }))
 }
 
 /** Frames only organize canvas content and have no slots. */
-export function createFrameNode(tx: SpaceTx, input: Rect & { title: string, color?: FrameColor | undefined }, operationId: string, now: number): { nodeId: string, memberships: FrameMembership[] } {
+export function createFrameNode(tx: SpaceTx, input: Rect & { title: string, color?: FrameColor | undefined }, operationId: string, now: number, batchMemberships = false): { nodeId: string, memberships: FrameMembership[] } {
   const nodeId = newId('node')
   const bottomZ = tx.select({ z: min(s.nodes.z) }).from(s.nodes).where(isNull(s.nodes.deletedAt)).get()?.z ?? 0
   tx.insert(s.nodes).values({ id: nodeId, kind: 'frame', x: input.x, y: input.y, w: input.w, h: input.h, z: bottomZ - 1,
     frame: { title: input.title, color: input.color ?? 'gray' }, createdAt: now }).run()
-  const memberships = recomputeFrameMemberships(tx, operationId, now, undefined, nodeId)
+  const memberships = (batchMemberships ? recomputeFrameMembershipBatch(tx) : recomputeFrameMemberships(tx, operationId, now, undefined, nodeId))
+    .filter(member => member.nodeId !== nodeId)
+  if (batchMemberships) appendNodeUpdates(tx, memberships.map(member => member.nodeId), operationId, now)
   appendEvent(tx, { type: 'node.created', entityType: 'node', entityId: nodeId, payload: readNodes(tx, [nodeId])[0], operationId }, now)
-  return { nodeId, memberships: memberships.filter(member => member.nodeId !== nodeId) }
+  return { nodeId, memberships }
 }
 
-export function detachFrame(tx: SpaceTx, nodeId: string, operationId: string, now: number): FrameMembership[] {
+export function detachFrame(tx: SpaceTx, nodeId: string, operationId: string, now: number, batchMemberships = false): FrameMembership[] {
   const memberships = tx.select({ nodeId: s.nodes.id, frameId: s.nodes.frameId }).from(s.nodes)
     .where(and(eq(s.nodes.frameId, nodeId), isNull(s.nodes.deletedAt))).all()
-  for (const member of memberships) writeFrameMembership(tx, { nodeId: member.nodeId, frameId: null }, operationId, now)
+  if (batchMemberships) {
+    writeFrameMembershipBatch(tx, memberships.map(member => ({ nodeId: member.nodeId, frameId: null })))
+    appendNodeUpdates(tx, memberships.map(member => member.nodeId), operationId, now)
+  } else {
+    for (const member of memberships) writeFrameMembership(tx, { nodeId: member.nodeId, frameId: null }, operationId, now)
+  }
   return memberships
 }
 

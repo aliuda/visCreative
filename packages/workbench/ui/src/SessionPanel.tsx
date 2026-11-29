@@ -52,6 +52,8 @@ export type SessionPanelProps = ViewedImageHost & {
   onSelectProject(spaceId: string): Promise<void>
   onCreateProject(name: string, rootPath: string | undefined, agentKind: AgentKind | null): Promise<void>
   onDeleteProject?(spaceId: string): void
+  onExportProject?(spaceId: string): void
+  onImportProject?(): void
   onPickDirectory: DirectoryPicker
   onValidateDirectory(path: string): Promise<{ valid: boolean; error?: string }>
   onListSkills(input: { spaceId: string }): Promise<SkillOption[]>

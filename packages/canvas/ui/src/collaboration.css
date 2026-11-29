@@ -1,0 +1,69 @@
+/* RFC 0053 collaboration layer. Mounted only when the host announced collaboration. */
+.vis-collab-strip {
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px; margin: 10px;
+  background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: 999px; box-shadow: var(--vis-shadow);
+}
+.vis-collab-avatar {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; overflow: hidden; flex-shrink: 0;
+  border-radius: 50%; border: 2px solid var(--vis-person); background: var(--vis-person); color: var(--vis-person-ink);
+  font-size: 11px; font-weight: 600; line-height: 1;
+}
+button.vis-collab-avatar:hover:not(:disabled) { border-color: var(--vis-text); }
+button.vis-collab-avatar:disabled { opacity: 0.55; }
+.vis-collab-avatar.is-me { box-shadow: 0 0 0 2px var(--vis-panel), 0 0 0 3px var(--vis-person); }
+.vis-collab-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.vis-collab-tool { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; }
+.vis-collab-tool:hover:not(:disabled) { background: var(--vis-node); }
+.vis-collab-tool[aria-pressed='true'], .vis-collab-tool[aria-expanded='true'] { background: var(--vis-accent-soft); color: var(--vis-accent); }
+.vis-collab-count {
+  position: absolute; top: -3px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  /* Dark ink on the accent keeps small digits above 4.5:1; white on it is about 3.3:1. */
+  background: var(--vis-accent); color: var(--vis-person-ink); font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+  box-shadow: 0 0 0 2px var(--vis-panel);
+}
+.vis-collab-placing { position: absolute; inset: 0; z-index: 4; cursor: crosshair; }
+
+/* Nodes carry inline z-index values (their canvas order, frames far below) inside the viewport's stacking context;
+   the layer must sit above all of them. Node toolbars and prompt panels render outside the viewport and stay on top. */
+.vis-collab-layer { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2147483000; }
+/* Ring n sits 3px + 4px * n outside the node in screen pixels at any zoom; the margin also covers the 2px border. */
+.vis-collab-outline {
+  --vis-collab-gap: calc((3px + 4px * var(--vis-collab-ring, 0)) * var(--vis-collab-inverse, 1));
+  position: absolute; box-sizing: content-box; border: calc(2px * var(--vis-collab-inverse, 1)) solid var(--vis-person);
+  border-radius: calc(var(--vis-radius) + 2px); padding: var(--vis-collab-gap);
+  margin: calc(-1 * (var(--vis-collab-gap) + 2px * var(--vis-collab-inverse, 1))) 0 0 calc(-1 * (var(--vis-collab-gap) + 2px * var(--vis-collab-inverse, 1)));
+}
+.vis-collab-outline.is-editing { border-style: dashed; }
+/* Name tags sit above the node's own label row (canvas.css .vis-node-label, 27px above the node in canvas units), so
+   a collaborator selecting or editing a node never hides its title; the extra gap clears the outline rings. */
+.vis-collab-tags {
+  position: absolute; height: 0; margin-left: calc(-5px * var(--vis-collab-inverse, 1));
+  margin-top: calc(-27px - (3px + 4px * var(--vis-collab-ring, 0)) * var(--vis-collab-inverse, 1));
+}
+.vis-collab-tags > div { position: absolute; left: 0; bottom: 0; display: flex; gap: 4px; transform-origin: left bottom; }
+.vis-collab-tag {
+  display: inline-block; max-width: 220px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--vis-person); color: var(--vis-person-ink); font-size: 11px; font-weight: 600; line-height: 16px;
+}
+.vis-collab-cursor { position: absolute; transition: left 100ms linear, top 100ms linear; }
+.vis-collab-cursor-body { display: flex; align-items: flex-start; gap: 2px; transform-origin: left top; }
+.vis-collab-cursor-body .vis-collab-tag { margin-top: 12px; }
+.vis-collab-pin {
+  position: absolute; display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; pointer-events: auto;
+  transform-origin: left bottom; border-radius: 13px 13px 13px 2px; border: 2px solid var(--vis-panel);
+  background: var(--vis-person); color: var(--vis-person-ink); font-size: 12px; font-weight: 700; box-shadow: var(--vis-shadow);
+}
+.vis-collab-pin:hover, .vis-collab-pin.is-active { border-color: var(--vis-text); }
+.vis-collab-pin.is-review { border-radius: 6px; }
+.vis-collab-pin svg { display: block; width: 14px; height: 14px; }
+.vis-collab-pin.is-complete { background: var(--vis-ok); }
+.vis-collab-pin.is-withdrawn { opacity: 0.7; }
+.vis-collab-attribution { position: absolute; margin-top: 4px; }
+.vis-collab-attribution > span {
+  display: inline-block; transform-origin: left top; padding: 2px 8px; border-radius: 4px; white-space: nowrap;
+  background: var(--vis-panel); border: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vis-collab-cursor { transition: none; }
+}

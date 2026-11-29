@@ -214,3 +214,22 @@ it.each(['hosting.upload_failed', 'hosting.store_failed'] as const)('renders gen
     expect(reasons[locale][reason]({ detail: 'testSK', url: 'https://private.invalid', accessKeyId: 'testAK' })).toBe(message)
   }
 })
+
+it.each([
+  ['cloud.role_forbidden', 'forbidden', 'Your role in this cloud project does not allow this action', '你在此云端项目中的角色无权执行此操作'],
+  ['cloud.unavailable', 'unavailable', 'The cloud service is temporarily unavailable; try again later', '云端服务暂时不可用，请稍后再试'],
+  ['cloud.access_ended', 'forbidden', 'You no longer have access to this cloud project', '你已无法访问这个云端项目'],
+  ['cloud.undo_not_yours', 'revision_conflict', 'You can only undo your own changes', '只能撤销你自己的修改'],
+  ['cloud.method_unknown', 'method_not_found', 'This cloud service does not support this action', '当前云端服务不支持这个操作'],
+  ['cloud.request_failed', 'unavailable', 'Could not complete this cloud action. Please try again', '云端操作未能完成，请重试'],
+  ['cloud.credentials_unavailable', 'unavailable', "Can't access your system keychain or Credential Manager. Check or unlock it and try again", '无法访问系统钥匙串或凭据管理器，请检查或解锁后再试'],
+  ['cloud.already_signed_in', 'busy', "You're already signed in to your cloud account", '你已登录云端账号'],
+  ['cloud.comment_forbidden', 'forbidden', 'Only the author of this comment can edit or delete it', '只有评论作者本人可以编辑或删除'],
+  ['cloud.capacity', 'unavailable', 'The cloud service is busy right now. Try again shortly', '云端服务当前繁忙，请稍后再试'],
+  ['cloud.restarting', 'unavailable', 'The cloud service is restarting. Reconnect in a moment', '云端服务正在重启，请稍后重新连接'],
+  ['cloud.feature_pending', 'unavailable', 'This feature is not available in cloud projects yet', '云端项目暂不支持这个功能'],
+] as const)('localizes the cloud reason %s (RFC 0053, RFC 0055)', (reason, code, en, zh) => {
+  const error = { message: 'Refused', data: { code, reason } }
+  expect(describeError(error, 'en')).toBe(en)
+  expect(describeError(error, 'zh-CN')).toBe(zh)
+})

@@ -6,6 +6,7 @@ import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
 import { ExportOf, TIMELINE_LIMITS, TimelineDoc } from './timeline'
 import { GenerationOperation } from './operations'
+import { UserId } from './collaboration'
 
 export { CanvasNodeKind } from './common'
 
@@ -32,7 +33,8 @@ export const SlotView = z.object({
   // Preserve job and input-node provenance when the current revision is delivered by a generation job.
   source: z.object({ jobId: Id, inputNodeIds: z.array(Id) }).optional(),
   // 0024c: who wrote the current revision; sessionId is set when an Agent session (or a user in a session) wrote it
-  writer: z.object({ actor: z.enum(['user', 'agent', 'system']), sessionId: Id.optional() }).optional(),
+  // RFC 0053: userId names the host user behind a user write; local single-author projects omit it.
+  writer: z.object({ actor: z.enum(['user', 'agent', 'system']), sessionId: Id.optional(), userId: UserId.optional() }).optional(),
 })
 export type SlotView = z.infer<typeof SlotView>
 
@@ -45,6 +47,8 @@ export const SlotVersionView = z.object({
   content: SlotContent,
   createdAt: z.int(),
   actor: z.enum(['user', 'agent', 'system']),
+  // RFC 0053: the host user who wrote this revision, when known
+  userId: UserId.optional(),
   isCurrent: z.boolean(),
   source: z.object({
     jobId: Id,

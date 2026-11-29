@@ -168,23 +168,41 @@ describe.skipIf(!ready)('Script storyboard table', () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')), { timeout: 5_000 }).toBe('Expand storyboard')
   })
 
-  it('keeps the edit-start revision, shows the current row on conflict and supports prompt and keyboard editing', async () => {
+  it('keeps the edit-start revision and the draft on conflict, overwrites on request and supports prompt and keyboard editing', async () => {
     await seedScript()
     await addShots(1)
     await row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).click()
     const input = editor().getByRole('textbox', { name: cell(1, 'Description'), exact: true })
     await input.fill('User draft')
+    // The host toast with the copy-draft button belongs to this cell; count it relative to any other.
+    const conflictToast = page.locator('.app-notice.is-error').filter({ hasText: 'Someone just changed this text.' })
+    const earlierToasts = await conflictToast.count()
     const shot = (await doc()).shots[0]!
     await patch([{ kind: 'shot.update', shotId: shot.id, rev: shot.rev, fields: { description: 'Concurrent current row' } }])
     await input.press('Enter')
     await editor().getByRole('status').filter({ hasText: 'Another editor changed this row.' }).waitFor()
     expect((await doc()).shots[0]?.description).toBe('Concurrent current row')
-    expect(await row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).textContent()).toBe('Concurrent current row')
+    // RFC 0053: the typed draft stays in the cell next to the version that won.
+    const notice = row(1).getByRole('alert').filter({ hasText: 'Your draft is kept' })
+    await notice.waitFor()
+    // The cell editor is contenteditable, so read its text rather than a form value.
+    expect(await input.textContent()).toBe('User draft')
+    await notice.getByText('Show the latest version', { exact: true }).click()
+    await expect.poll(() => notice.locator('pre').textContent()).toBe('Concurrent current row')
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    await input.press('Enter')
+    expect((await doc()).shots[0]?.description).toBe('Concurrent current row')
+    expect(await conflictToast.count()).toBe(earlierToasts + 1)
+    await notice.getByRole('button', { name: 'Overwrite with my draft', exact: true }).click()
+    await expect.poll(async () => (await doc()).shots[0]?.description).toBe('User draft')
+    // Overwriting resolves the cell's conflict, so its toast goes too (RFC 0053).
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
+    await expect.poll(() => row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).textContent()).toBe('User draft')
     await row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).click()
     await editor().getByRole('textbox', { name: cell(1, 'Description'), exact: true }).fill('Discard this')
     await page.keyboard.press('Escape')
     expect(await editor().isVisible()).toBe(true)
-    expect((await doc()).shots[0]?.description).toBe('Concurrent current row')
+    expect((await doc()).shots[0]?.description).toBe('User draft')
     await row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).click()
     await editor().getByRole('textbox', { name: cell(1, 'Description'), exact: true }).fill('Tab saved')
     await page.keyboard.press('Tab')
@@ -198,6 +216,70 @@ describe.skipIf(!ready)('Script storyboard table', () => {
     await edit(1, 'Description', 'Changed source')
     await editor().getByRole('tab', { name: 'Prompts', exact: true }).click()
     await expect.poll(() => editor().getByRole('status', { name: 'Prompt state', exact: true }).textContent()).toBe('Stale')
+  })
+
+  it('keeps the host conflict toast clickable over the modal editor and clears the banner once every cell is settled', async () => {
+    await seedScript()
+    await addShots(2)
+    const banner = editor().getByRole('status').filter({ hasText: 'Another editor changed this row.' })
+    const conflictToast = page.locator('.app-notice.is-error').filter({ hasText: 'Someone just changed this text.' })
+    const earlierToasts = await conflictToast.count()
+    const notice = (number: number) => row(number).getByRole('alert').filter({ hasText: 'Your draft is kept' })
+    const conflict = async (number: number, text: string) => {
+      await row(number).getByRole('button', { name: cell(number, 'Description'), exact: true }).click()
+      const input = editor().getByRole('textbox', { name: cell(number, 'Description'), exact: true })
+      await input.fill(text)
+      const shot = (await doc()).shots[number - 1]!
+      await patch([{ kind: 'shot.update', shotId: shot.id, rev: shot.rev, fields: { description: `Remote ${number}` } }])
+      await input.press('Enter')
+      await notice(number).waitFor()
+      return input
+    }
+
+    // Row 2 first: an open cell editor grows over the row below it.
+    const first = await conflict(2, 'Draft two')
+    await banner.waitFor()
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    // The editor is a modal dialog in the top layer; the toast must be the thing a pointer reaches, not the table under it.
+    const toastHit = () => conflictToast.last().evaluate(toast => {
+      const box = toast.getBoundingClientRect()
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      return { hit: hit?.closest('.app-notice') === toast, size: box.width > 0 && box.height > 0 }
+    })
+    expect(await toastHit()).toEqual({ hit: true, size: true })
+    await page.screenshot({ path: join(screenshots, 'conflict-toast-over-editor.png'), animations: 'disabled' })
+    // Escape keeps the draft, the banner and the toast.
+    await first.press('Escape')
+    expect(await editor().isVisible()).toBe(true)
+    expect(await banner.isVisible()).toBe(true)
+    expect(await conflictToast.count()).toBe(earlierToasts + 1)
+
+    await conflict(1, 'Draft one')
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 2)
+    // Settling row 1 leaves row 2 waiting, so the banner stays.
+    await notice(1).getByRole('button', { name: 'Discard my draft', exact: true }).click()
+    await notice(1).waitFor({ state: 'detached' })
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    expect(await banner.isVisible()).toBe(true)
+    await notice(2).getByRole('button', { name: 'Overwrite with my draft', exact: true }).click()
+    await expect.poll(async () => (await doc()).shots[1]?.description).toBe('Draft two')
+    await banner.waitFor({ state: 'detached' })
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
+    expect((await doc()).shots[0]?.description).toBe('Remote 1')
+
+    // Discard alone also clears both, and the toast's own Close button works from inside the editor.
+    await conflict(1, 'Draft again')
+    await banner.waitFor()
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
+    expect(await toastHit()).toEqual({ hit: true, size: true })
+    await notice(1).getByRole('button', { name: 'Discard my draft', exact: true }).click()
+    await banner.waitFor({ state: 'detached' })
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
+    await expect.poll(() => row(1).getByRole('button', { name: cell(1, 'Description'), exact: true }).textContent()).toBe('Remote 1')
+    await conflict(2, 'Closed by hand')
+    await conflictToast.last().getByRole('button', { name: 'Close notice', exact: true }).click()
+    await expect.poll(() => conflictToast.count()).toBe(earlierToasts)
+    expect(await editor().isVisible()).toBe(true)
   })
 
   it('virtualizes 200 rows and keeps a full-screen editor usable on mobile', async () => {

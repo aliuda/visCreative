@@ -104,7 +104,7 @@ describe.skipIf(!ready)('RFC 0035 silent turns', () => {
     await expect.poll(async () => (await messages()).messages.filter(message => message.kind === 'failure').length).toBe(1)
     const failure = (await messages()).messages.find(message => message.kind === 'failure')!
     expect(failure.body).toContain('has not been stopped. Recall it or keep waiting')
-    await page.getByRole('button', { name: /^Inbox,/ }).click()
+    await page.getByRole('button', { name: /^Work inbox,/ }).click()
     const inbox = page.getByRole('dialog', { name: 'Inbox', exact: true })
     const notice = inbox.getByRole('region', { name: 'No activity: System', exact: true })
     await notice.waitFor()

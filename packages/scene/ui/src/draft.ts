@@ -54,7 +54,7 @@ export function createSceneDraft(initialHost: SceneDraftHost) {
   let snapshot: SceneDraft
   const cancelTimer = () => { clearTimeout(timer); timer = undefined }
   const publish = () => {
-    snapshot = { doc, baseRevision, getSnapshot: () => snapshot, saveState, saveError, conflict, edit, beginEdit: () => { edited = true }, undo: undoEdit, canUndo: undo.length > 0, loadTheirs, flush, adopt }
+    snapshot = { doc, baseRevision, getSnapshot: () => snapshot, saveState, saveError, conflict, edit, beginEdit: () => { edited = true }, undo: undoEdit, canUndo: undo.length > 0, loadTheirs, keepMine, flush, adopt }
     if (active) listeners.forEach(listener => listener())
   }
   const markConflict = () => {
@@ -123,6 +123,22 @@ export function createSceneDraft(initialHost: SceneDraftHost) {
     edited = true
     saveState = 'saving'
     saveError = null
+    publish()
+    void commit()
+  }
+  /** RFC 0053: write the preserved draft over the latest revision; the author chose it after seeing the other version. */
+  function keepMine() {
+    if (inFlight || !conflict) return
+    // Until the newer revision arrives, overwriting would only send the same stale revision again.
+    if (latest.revision <= baseRevision) return
+    saved = latest.doc
+    // The document counter keeps increasing across both histories.
+    doc = { ...doc, rev: Math.max(doc.rev, latest.doc.rev) + 1 }
+    baseRevision = latest.revision
+    conflict = null
+    saveError = null
+    run = undefined
+    saveState = equal(doc, saved) ? 'saved' : 'saving'
     publish()
     void commit()
   }

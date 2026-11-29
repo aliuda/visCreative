@@ -251,3 +251,38 @@ describe('timeline draft saves', () => {
   })
 
 })
+
+describe('timeline draft conflicts (RFC 0053)', () => {
+  it('keeps the draft when a save hits revision_conflict and overwrites only through keepMine', async () => {
+    const h = host()
+    const controller = createTimelineDraft(h)
+    // Hosts are copied on update, so one mock delegates to the current behavior.
+    let respond = async (): Promise<'ok' | 'conflict'> => { controller.updateHost({ ...h, node: node(doc('Theirs'), 2) }); return 'conflict' }
+    h.commit = vi.fn(async () => respond())
+    controller.getSnapshot().edit(doc('Mine'), { immediate: true })
+    await controller.getSnapshot().flush()
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Mine'), saveState: 'conflict', conflict: { theirs: doc('Theirs'), revision: 2 } })
+    controller.getSnapshot().edit(doc('Ignored'))
+    expect(controller.getSnapshot().doc).toEqual(doc('Mine'))
+    respond = async () => 'ok'
+    controller.getSnapshot().keepMine()
+    await controller.getSnapshot().flush()
+    expect(h.commit).toHaveBeenCalledTimes(2)
+    expect(h.commit).toHaveBeenLastCalledWith(doc('Mine'), 2)
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Mine'), saveState: 'saved', conflict: null, baseRevision: 3 })
+    controller.dispose()
+  })
+
+  it('does not overwrite before the newer revision arrives', async () => {
+    const h = host()
+    const controller = createTimelineDraft(h)
+    h.commit = vi.fn(async () => 'conflict' as const)
+    controller.getSnapshot().edit(doc('Mine'), { immediate: true })
+    await controller.getSnapshot().flush()
+    controller.getSnapshot().keepMine()
+    await controller.getSnapshot().flush()
+    expect(h.commit).toHaveBeenCalledTimes(1)
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Mine'), saveState: 'conflict' })
+    controller.dispose()
+  })
+})
