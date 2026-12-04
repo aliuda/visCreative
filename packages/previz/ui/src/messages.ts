@@ -12,7 +12,7 @@ export const previzMessages = defineMessages({
   conflictUnknown: '镜头预演已在别处被修改。', loadTheirs: '载入新版本', keepMine: '用我的版本覆盖', showDiff: '查看差异', yours: '你的版本', theirs: '新版本',
   retry: '重试保存', discard: '不保存并关闭', save: '保存',
   panelMenu: '画格操作', insertBefore: '在前面插入画格', insertAfter: '在后面插入画格', duplicate: '复制画格', importHere: '导入图片到此画格',
-  imageOnly: '请选择图片文件', limit: '已达到画格数量上限', loading: '正在载入图片…', failedImage: '无法载入图片',
+  imageOnly: '请选择图片文件', uploadsOff: '现在不能在这里添加新图片', limit: '已达到画格数量上限', loading: '正在载入图片…', failedImage: '无法载入图片',
   sceneView: '场景视图', useSceneView: '使用场景视图', chooseScene: '选择场景', chooseView: '选择视图',
   sceneNumber: (number: string) => `场景 ${number}`, sceneChanged: '场景已更改', updateScene: '更新', blockout: '场景画面',
 }, {
@@ -27,7 +27,7 @@ export const previzMessages = defineMessages({
   conflictUnknown: 'This previz was changed elsewhere.', loadTheirs: 'Load their version', keepMine: 'Overwrite with mine', showDiff: 'Show differences', yours: 'Your version', theirs: 'Their version',
   retry: 'Retry save', discard: 'Close without saving', save: 'Save',
   panelMenu: 'Panel actions', insertBefore: 'Insert panel before', insertAfter: 'Insert panel after', duplicate: 'Duplicate panel', importHere: 'Import image to this panel',
-  imageOnly: 'Choose image files', limit: 'The panel limit has been reached', loading: 'Loading image…', failedImage: 'Could not load image',
+  imageOnly: 'Choose image files', uploadsOff: 'New images cannot be added here right now', limit: 'The panel limit has been reached', loading: 'Loading image…', failedImage: 'Could not load image',
   sceneView: 'Scene view', useSceneView: 'Use a scene view', chooseScene: 'Choose scene', chooseView: 'Choose view',
   sceneNumber: (number: string) => `Scene ${number}`, sceneChanged: 'Scene changed', updateScene: 'Update', blockout: 'Scene frame',
 })

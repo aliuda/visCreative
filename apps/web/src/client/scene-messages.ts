@@ -8,6 +8,7 @@ export const sceneHostMessages = defineMessages({
   model: (number: string) => `模型 ${number}`,
   panelMissing: '画格已删除',
   imageOnly: '场景画面必须是图片',
+  uploadsOff: '现在不能在这里添加新图片或模型',
   modelOnly: '请选择 GLB 模型文件',
 }, {
   saveBeforeAccept: 'Resolve the scene save conflict before accepting a proposal.',
@@ -17,5 +18,6 @@ export const sceneHostMessages = defineMessages({
   model: (number: string) => `Model ${number}`,
   panelMissing: 'The panel has been deleted',
   imageOnly: 'Scene frames require an image',
+  uploadsOff: 'New images and models cannot be added here right now',
   modelOnly: 'Choose a GLB model file',
 })

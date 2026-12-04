@@ -12,15 +12,17 @@ export type SceneEditorHost = {
   node: NodeView
   nodes: readonly NodeView[]
   assetUrl(id: string): string
-  upload(blob: Blob, name: string): Promise<string>
-  importModel(file: File): Promise<string>
+  // The output and import actions below are optional: a host without them (a cloud role or host without uploads, or
+  // one without local renders) gets no button for them.
+  upload?(blob: Blob, name: string): Promise<string>
+  importModel?(file: File): Promise<string>
   listModels(): Promise<{ assetVersionId: string; name: string }[]>
   commit(doc: SceneDoc, expectedRevision: number): Promise<'ok' | 'conflict'>
   // Creates an image node with the scene as its input.
-  saveImage(assetVersionId: string, name: string): Promise<void>
-  renderVideo(options: { viewId: string; revision: number; width: number; height: number; fps: 24; prompt: string }): Promise<void>
+  saveImage?(assetVersionId: string, name: string): Promise<void>
+  renderVideo?(options: { viewId: string; revision: number; width: number; height: number; fps: 24; prompt: string }): Promise<void>
   // Writes the frame to panel.blockout and records the panel's sceneRef.
-  sendToPanel(target: { nodeId: string; panelId: string }, source: { viewId: string; assetVersionId: string; sceneRev: number }): Promise<void>
+  sendToPanel?(target: { nodeId: string; panelId: string }, source: { viewId: string; assetVersionId: string; sceneRev: number }): Promise<void>
   lastWriter?(): string | undefined
   onClose(): void
 }

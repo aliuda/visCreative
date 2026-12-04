@@ -1,11 +1,12 @@
 import type { NodeView } from '@vis/protocol'
 import type { ReactNode } from 'react'
 
-type IconKind = NodeView['kind'] | 'download' | 'organize' | 'document' | 'upload' | 'plus' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
+type IconKind = NodeView['kind'] | 'library' | 'download' | 'organize' | 'document' | 'upload' | 'plus' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom' | 'distributeHorizontal' | 'distributeVertical'
 export function Icon({ kind, size = 20 }: { kind: IconKind; size?: number }) {
   const paths: Record<IconKind, ReactNode> = {
     download: <path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4" />,
+    library: <><rect x="4" y="4" width="7" height="7" /><rect x="13" y="4" width="7" height="7" /><rect x="4" y="13" width="7" height="7" /><rect x="13" y="13" width="7" height="7" /></>,
     alignLeft: <><path d="M4 3v18" /><rect x="7" y="5" width="13" height="5" /><rect x="7" y="14" width="8" height="5" /></>,
     alignCenter: <><path d="M12 2v20" /><rect x="3" y="5" width="18" height="5" /><rect x="7" y="14" width="10" height="5" /></>,
     alignRight: <><path d="M20 3v18" /><rect x="4" y="5" width="13" height="5" /><rect x="9" y="14" width="8" height="5" /></>,

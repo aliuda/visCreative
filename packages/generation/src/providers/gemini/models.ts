@@ -9,7 +9,11 @@ import type { MediaKind } from '@vis/protocol'
 // https://ai.google.dev/api/generate-content
 // Expose image seed, temperature [0,2], and topP [0,1]; defaults remain vendor-owned.
 // topK support is model-dependent and not established by the image model docs; leave it out.
-// The Omni guide now documents duration for 1.2, not the registered 1.1 model; do not assume compatibility.
+// Omni 1.2, rechecked 2026-12-01 (https://aistudio.google.com/docs/omni): response_format.duration is a whole-second
+// string from "3s" to "15s" (default "10s"); first-and-last-frame interpolation allows only 3–10 s and longer is an invalid
+// argument; up to 6 reference images. The guide states no 1.1 duration or reference changes, so 1.1 keeps its old schema.
+// 1.1 shuts down on 2026-12-03 and its requests route to 1.2 at 1.2 prices; it stays listed for saved configurations.
+// The default duration is sent so the billed length stays known instead of following a length named in the prompt.
 // https://ai.google.dev/api/interactions-api
 // https://ai.google.dev/gemini-api/docs/background-execution
 // Background execution is documented generally, but no image-specific guarantee was found.
@@ -43,6 +47,13 @@ const video = z.strictObject({
   aspect_ratio: z.enum(['16:9', '9:16']).default('16:9').meta({ 'x-vis-label': { zh: '画幅', en: 'Aspect ratio' } }),
   resolution: z.enum(['360p', '720p', '1080p', '4k']).default('720p').meta({ 'x-vis-label': { zh: '分辨率', en: 'Resolution' } }),
 })
+export const OMNI_FRAMES_MAX_SECONDS = 10
+const omni12Video = video.extend({
+  duration: z.int().min(3).max(15).default(10).describe('Video length in whole seconds, 3–15; first-and-last-frame requests allow up to 10').meta({
+    'x-vis-label': { zh: '时长', en: 'Duration' },
+    'x-vis-description': { zh: '视频秒数，3–15；同时使用首帧和尾帧时最多 10 秒', en: 'Video length in seconds, 3–15; up to 10 with both a first and a last frame' },
+  }),
+})
 
 export const GEMINI_MODELS = [
   { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1', kind: 'image', schema: flashImage, references: 3 },
@@ -50,6 +61,7 @@ export const GEMINI_MODELS = [
   { id: 'gemini-3.1-flash-image', label: 'Nano Banana 2', kind: 'image', schema: smallFlashImage, references: 3 },
   { id: 'gemini-3-pro-image', label: 'Nano Banana Pro', kind: 'image', schema: image, references: 3 },
   { id: 'gemini-2.5-flash-image', label: 'Nano Banana', kind: 'image', schema: legacyImage, references: 3 },
+  { id: 'gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash', kind: 'video', schema: omni12Video, references: 6 },
   { id: 'gemini-omni-1.1-flash', label: 'Gemini Omni 1.1 Flash', kind: 'video', schema: video, references: 3 },
 ] as const
 

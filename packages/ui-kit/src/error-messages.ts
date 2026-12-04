@@ -1,12 +1,18 @@
 import { defineMessages, formatter } from './i18n'
 
-export type Params = Record<string, string | number>
+export type Params = Record<string, string | number | boolean>
 
 // UI copy for backend errors (0018). Keys are ErrorData.reason (e.g. skill.name_conflict); parameters come from ErrorData.params.
 // Add both Chinese and English entries for new reasons; retain English fallback messages for agents and logs.
 // Backend error copy is centralized here: codes provides generic descriptions by error code, and reasons refines them by ErrorData.reason
 // Audio and video reference limits: count=max, duration=minMs/maxMs, total_duration=totalMs. Video size=maxBytes,
 // fps=minFps/maxFps, dimensions=minAspect/maxAspect/minPixels/maxPixels; durations are milliseconds.
+// Cloud transfer reasons (W4 §3.6): a limit of 0 means the feature is off for the team, so the copy must not
+// suggest waiting or freeing space. Figures are shown only when they are finite non-negative numbers, and validator
+// tokens in params.check are internal: only the user-actionable ones (kind, size) change the wording.
+
+/** A finite non-negative figure from ErrorData.params (export minutes may be fractional), or null when absent or malformed */
+const figure = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 
 export const reasons = defineMessages({
   'skill.library_not_found': (p: Params) => '找不到此 Skill、版本或草稿，请重新读取',
@@ -112,6 +118,10 @@ export const reasons = defineMessages({
   'generation.input_asset_not_found': (p: Params) => '找不到本项目中的输入素材版本',
   'generation.input_not_media': (p: Params) => '字体不能作为生成输入',
   'media.ffmpeg_version_unsupported': (p: Params) => `检测到 ffmpeg ${p.version}，剪辑导出需要 ffmpeg ${p.required} 或更高版本，请更新 ffmpeg 并重启 visCreative`,
+  'mcp.cursor_invalid': (p: Params) => '翻页位置无效，请从第一页重新读取',
+  'mcp.invalid_arguments': (p: Params) => p.tool ? `MCP 工具 ${p.tool} 的参数无效` : 'MCP 工具的参数无效',
+  'mcp.rows_unsupported': (p: Params) => '只有脚本槽位支持按行读取',
+  'mcp.slot_too_large': (p: Params) => '这个槽位的内容超出了云端 MCP 的读取上限',
   'media.encoder_missing': (p: Params) => '没有可用的 H.264 编码器，请安装或更新 ffmpeg',
   'media.preview_unavailable': (p: Params) => '暂时无法生成波形和缩略图',
   'timeline.invalid_doc': (p: Params) => '剪辑文档的格式不正确',
@@ -231,6 +241,7 @@ export const reasons = defineMessages({
   'canvas.frame_member_deleted': (p: Params) => '框内节点已被删除，无法移动',
   'canvas.history_conflict': (p: Params) => '内容已被其他人修改，无法撤销或重做',
   'canvas.input_node_not_found': (p: Params) => `输入节点 ${p.nodeId} 不存在或已删除`,
+  'canvas.invalid_grant_id': (p: Params) => 'Agent 授权 ID 无效',
   'canvas.invalid_user_id': (p: Params) => '用户标识无效',
   'canvas.layout_protected': (p: Params) => 'Agent 不能移动或缩放已有节点，请改用整理建议',
   'canvas.node_not_found': (p: Params) => `节点 ${p.nodeId} 不存在或已删除`,
@@ -241,6 +252,7 @@ export const reasons = defineMessages({
   'canvas.organize_too_large': (p: Params) => `一次最多整理 ${formatter('zh-CN').number(Number(p.limit))} 个节点，当前 ${formatter('zh-CN').number(Number(p.count))} 个，请减少选中的节点`,
   'canvas.prompt_unsupported': (p: Params) => '只有图片、视频和音频节点支持提示词',
   'canvas.revision_conflict': (p: Params) => '槽位内容已被修改，请重新读取后再试',
+  'canvas.revision_not_found': (p: Params) => '找不到所选内容的这个版本',
   'canvas.script_clear_unsupported': (p: Params) => '脚本槽位不能直接清空，请编辑或替换脚本文档',
   'canvas.slot_not_found': (p: Params) => `槽位 ${p.slotId} 不存在或已删除`,
   'canvas.text_content_mismatch': (p: Params) => `${p.contentType} 槽位不能写入文本`,
@@ -248,6 +260,7 @@ export const reasons = defineMessages({
   'canvas.working_media_forbidden': (p: Params) => 'Agent 不能把媒体成品改为工作文档；媒体请保留默认的成品用途',
   'fs.absolute_path_required': (p: Params) => '请输入绝对路径',
   'fs.directory_unavailable': (p: Params) => '目录不存在或不可读写',
+  'fs.picker_busy': (p: Params) => '目录选择窗口已打开，请先完成选择或取消',
   'generation.agent_daily_limit': (p: Params) => `今日 Agent 付费${{ image: '图片', video: '视频', audio: '音频' }[p.kind as 'image' | 'video' | 'audio']}任务已达上限 ${p.limit}`,
   'generation.ark_audio_duration_unreadable': (p: Params) => '无法读取音频参考时长',
   'generation.ark_audio_size_limit': (p: Params) => '单段音频参考大小不能超过 15 MB',
@@ -309,7 +322,10 @@ export const reasons = defineMessages({
   // RFC 0055: cloud account and team inbox failures. cloud.unavailable is shared by both.
   'cloud.access_ended': (p: Params) => '你已无法访问这个云端项目',
   'cloud.comment_forbidden': (p: Params) => '只有评论作者本人可以编辑或删除',
+  'cloud.content_protected': (p: Params) => '这项修改会影响已有内容，Agent 可以在评论中提出建议',
   'cloud.method_unknown': (p: Params) => '当前云端服务不支持这个操作',
+  'cloud.op_forbidden': (p: Params) => 'Agent 无法对云端画布执行这项操作',
+  'cloud.response_too_large': (p: Params) => '返回的内容过多，请缩小读取范围',
   'cloud.role_forbidden': (p: Params) => '你在此云端项目中的角色无权执行此操作',
   'cloud.unavailable': (p: Params) => '云端服务暂时不可用，请稍后再试',
   'cloud.undo_not_yours': (p: Params) => '只能撤销你自己的修改',
@@ -317,12 +333,70 @@ export const reasons = defineMessages({
   'cloud.restarting': (p: Params) => '云端服务正在重启，请稍后重新连接',
   'cloud.feature_pending': (p: Params) => '云端项目暂不支持这个功能',
   'cloud.request_failed': (p: Params) => '云端操作未能完成，请重试',
+  'cloud.storage_quota': (p: Params) => {
+    const [used, limit, needed] = [figure(p.usedBytes), figure(p.limitBytes), figure(p.neededBytes)]
+    const f = formatter('zh-CN')
+    if (limit === 0) return '这个团队已停用上传（存储额度为 0），需由云端服务调整额度后才能上传'
+    if (used === null || limit === null) return '团队云端存储空间不足，请腾出空间后重试'
+    return `团队云端存储空间不足（已用 ${f.bytes(used)}，共 ${f.bytes(limit)}${needed ? `，还需要 ${f.bytes(needed)}` : ''}），请腾出空间后重试`
+  },
+  'cloud.file_too_large': (p: Params) => {
+    const limit = figure(p.limit)
+    return limit ? `这个文件太大，此类文件上限为 ${formatter('zh-CN').bytes(limit)}` : '这个文件超过了此类文件的大小上限'
+  },
+  'cloud.export_quota': (p: Params) => {
+    const [used, limit] = [figure(p.usedMinutes), figure(p.limitMinutes)]
+    const f = formatter('zh-CN')
+    if (limit === 0) return '这个团队已停用时间线导出（每日导出额度为 0），需由云端服务调整额度后才能导出'
+    if (used === null || limit === null) return '团队今天的导出时长已用完，UTC 零点后重置'
+    return `团队今天的导出时长已用完（已用 ${f.number(used)} / ${f.number(limit)} 分钟），UTC 零点后重置`
+  },
+  // C019 C3b: refusals of an Agent's timeline export. Team storage and minutes reuse the entries above.
+  'cloud.exports_off': (p: Params) => '云端已关闭 Agent 时间线导出，暂时无法通过 Agent 导出',
+  'cloud.request_mismatch': (p: Params) => '这个请求 ID 已用于另一次导出，请换一个新的再试',
+  'cloud.revision_conflict': (p: Params) => '时间线已经变化，请重新读取后按当前版本导出',
+  'cloud.timeline_empty': (p: Params) => '时间线里还没有片段，无法导出',
+  'cloud.mcp_export_open': (p: Params) => '这个 Agent 授权还有一次导出没有完成，请等它结束后再试',
+  'cloud.mcp_export_daily': (p: Params) => {
+    const limit = figure(p.limit)
+    return limit ? `这个 Agent 授权今天的 ${formatter('zh-CN').number(limit)} 次导出已用完，UTC 零点后重置` : '这个 Agent 授权今天的导出次数已用完，UTC 零点后重置'
+  },
+  'cloud.expired': (p: Params) => '这次导出在开始渲染前已过期，请重新导出',
+  'cloud.export_failed': (p: Params) => '时间线导出失败，请稍后重试',
+  'cloud.rate_limited': (p: Params) => '请求太频繁，请稍等片刻再试',
+  'cloud.transfer_limit': (p: Params) => {
+    const limit = figure(p.limit)
+    if (limit === 0) return '这个团队已停用项目传输（同时传输上限为 0），需由云端服务调整额度后才能传输'
+    if (limit === null) return '团队同时传输的项目数已达上限，请等一项传输完成后再试'
+    return `团队同时进行的项目传输已达上限（最多 ${formatter('zh-CN').number(limit)} 个），请等一项传输完成后再试`
+  },
+  'cloud.project_limit': (p: Params) => {
+    const limit = figure(p.limit)
+    if (limit === 0) return '这个团队的项目额度为 0，暂时不能新建或传入项目，需由云端服务调整额度'
+    return limit === null ? '团队项目数已达上限' : `团队项目数已达上限（最多 ${formatter('zh-CN').number(limit)} 个）`
+  },
+  'cloud.package_invalid': (p: Params) => '项目数据无法读取或已损坏，请重新传输',
+  'cloud.package_too_new': (p: Params) => '这个项目来自更新版本的 visCreative，云端暂不支持，请等云端更新后再试',
+  'cloud.package_too_large': (p: Params) => '这个项目超出了云端单次传输的上限',
+  'cloud.data_expired': (p: Params) => '这次上传或下载已过期，请重新开始',
+  'cloud.parts_missing': (p: Params) => '文件没有完全上传，请继续上传',
+  'cloud.part_size': (p: Params) => '上传未能完整送达，请重试',
+  'cloud.hash_mismatch': (p: Params) => '文件在传输过程中受损，请重试',
+  'cloud.media_invalid': (p: Params) =>
+    p.check === 'kind' ? '不支持这种文件类型，请上传图片、视频、音频或 3D 模型文件'
+      : p.check === 'size' ? '这个文件是空的，无法上传'
+        : '这个媒体文件无法读取或已损坏，请检查文件后重试',
   'cloud.credentials_unavailable': (p: Params) => '无法访问系统钥匙串或凭据管理器，请检查或解锁后再试',
   'cloud.already_signed_in': (p: Params) => '你已登录云端账号',
   'hosting.not_configured': (p: Params) => '媒体托管尚未配置，请先在设置中配置媒体托管及密钥',
   'hosting.upload_failed': (p: Params) => '媒体托管上传或清理失败，请检查连接与存储桶权限',
   'hosting.store_failed': (p: Params) => '媒体托管设置或凭据存储操作失败，请检查配置与系统凭据存储',
   'hosting.test_failed': (p: Params) => '媒体托管测试失败，请检查配置与存储桶权限',
+  'proxy.url_invalid': (p: Params) => '代理地址需为 http:// 或 https:// 开头的主机和端口，不能包含路径、查询或片段',
+  'proxy.not_configured': (p: Params) => '请先保存代理地址，再设置代理凭据',
+  'proxy.origin_changed': (p: Params) => '代理地址已被修改，请为当前保存的地址重新输入凭据',
+  'proxy.store_failed': (p: Params) => '代理设置或凭据存储操作失败，请检查系统凭据存储',
+  'proxy.unavailable': (p: Params) => '当前无法修改代理设置，请稍后重试',
   'generation.daily_limit': (p: Params) => `今日付费${{ image: '图片', video: '视频', audio: '音频' }[p.kind as 'image' | 'video' | 'audio']}任务已达上限 ${p.limit}`,
   'generation.duplicate_target_slot': (p: Params) => `槽位 ${p.slotId} 被多个产物指定为目标`,
   'generation.external_output_missing': (p: Params) => '生成服务找不到该任务，产物无法下载',
@@ -375,7 +449,20 @@ export const reasons = defineMessages({
   'generation.render_job_not_found': (p: Params) => '渲染任务不存在（可能在渲染中途重启）',
   'generation.render_output_not_found': (p: Params) => '渲染产物不存在',
   'generation.render_tool_missing': (p: Params) => `找不到 ${p.tool}，请先安装 ffmpeg`,
-  'generation.submit_unconfirmed': (p: Params) => '提交结果无法确认，未重新提交以免重复生成',
+  'generation.submit_unconfirmed': (p: Params) => `提交结果无法确认，未重新提交以免重复生成${p.detail ? `。${p.detail}` : ''}`,
+  'generation.submit_failed': (p: Params) => '无法开始生成，请检查生成服务和项目后重试',
+  'generation.transport_dns': (p: Params) => '找不到生成服务的网络地址，请检查网络和 DNS 设置',
+  'generation.transport_connect_timeout': (p: Params) => '连接生成服务超时，请检查网络和代理设置',
+  'generation.transport_request_timeout': (p: Params) => '等待生成服务响应超时',
+  'generation.transport_connection_refused': (p: Params) => '连接被拒绝，请检查服务地址和代理设置',
+  'generation.transport_unreachable': (p: Params) => '网络无法连接到生成服务，请检查网络和代理设置',
+  'generation.transport_connection_lost': (p: Params) => '与生成服务的连接中断',
+  'generation.transport_proxy': (p: Params) => '代理连接失败，请检查代理设置和访问权限',
+  'generation.transport_tls': (p: Params) => '无法与生成服务建立安全连接，请检查证书和系统时间',
+  'generation.transport_unknown': (p: Params) => '无法确认生成服务的响应，请检查网络和服务状态',
+  'generation.provider_http_error': (p: Params) => '生成服务返回了错误响应',
+  'generation.provider_http_status': (p: Params) => `（HTTP ${p.httpStatus}）`,
+  'provider.test_unsupported': (p: Params) => '此生成服务不支持连接测试',
   'generation.svg_reference_unsupported': (p: Params) => 'SVG 不能作为此生成服务的参考图，请先导出为 PNG',
   'generation.target_kind_mismatch': (p: Params) => `${p.contentType} 槽位不能接收 ${p.kind} 产物`,
   'generation.target_slot_not_found': (p: Params) => `目标槽位 ${p.slotId} 不存在或已删除`,
@@ -438,6 +525,11 @@ export const reasons = defineMessages({
   'session.agent_models_unsupported': (p: Params) => `${p.kind} Agent 不支持读取模型列表`,
   'session.agent_start_failed': (p: Params) => `Agent 启动失败：${p.detail}`,
   'session.agent_unconfigured': (p: Params) => `未配置 ${p.kind} Agent`,
+  'session.agy_auth_required': (p: Params) => 'Antigravity 尚未登录。请在终端运行 agy 登录，或设置 GEMINI_API_KEY / 企业版 ADC 后重试',
+  'session.agy_keychain_binary': (p: Params) => '只有 visCreative 直接启动 Google 官方签名的 agy 程序（而不是包装脚本）时，macOS 上才能复用你的 agy 登录状态。请将 VIS_AGY_PATH 指向该程序；如需代理，请为 studiod 设置 HTTP_PROXY 和 HTTPS_PROXY。也可以设置 GEMINI_API_KEY 或配置企业版 ADC。然后重启 visCreative',
+  'session.agy_keychain_unavailable': (p: Params) => 'visCreative 无法锁定 agy 用来启动程序的配置，因此 Antigravity 现在无法在 macOS 上复用你的 agy 登录状态。请把 agy 程序放在工作区、其他 Agent 的目录和 visCreative 数据目录之外，然后重试，或设置 GEMINI_API_KEY / 企业版 ADC',
+  'session.agy_sandbox_required': (p: Params) => 'Antigravity 在 macOS 上只能在 visCreative 沙箱中启动，而当前工作目录无法使用该沙箱',
+  'session.agy_start_unavailable': (p: Params) => `无法启动 Antigravity：${p.detail}`,
   'session.approval_expired': (p: Params) => '审批请求已失效',
   'session.approval_not_found': (p: Params) => '审批请求不存在',
   'session.asset_version_not_found': (p: Params) => `素材版本 ${p.assetVersionId} 不属于本项目或不存在`,
@@ -699,6 +791,10 @@ export const reasons = defineMessages({
   'generation.input_asset_not_found': (p: Params) => 'The input asset version does not exist in this project',
   'generation.input_not_media': (p: Params) => 'Fonts cannot be generation inputs',
   'media.ffmpeg_version_unsupported': (p: Params) => `Found ffmpeg ${p.version}. Timeline export requires ffmpeg ${p.required} or newer. Update ffmpeg and restart visCreative to export.`,
+  'mcp.cursor_invalid': (p: Params) => 'The page position is invalid. Start again from the first page',
+  'mcp.invalid_arguments': (p: Params) => p.tool ? `The arguments for the ${p.tool} MCP tool are invalid` : 'The MCP tool arguments are invalid',
+  'mcp.rows_unsupported': (p: Params) => 'Only script slots can be read by row',
+  'mcp.slot_too_large': (p: Params) => 'This slot exceeds the cloud MCP read limit',
   'media.encoder_missing': (p: Params) => 'No usable H.264 encoder was found. Install or update ffmpeg',
   'media.preview_unavailable': (p: Params) => 'Waveforms and thumbnails are not available yet',
   'media.invalid_params': (p: Params) => 'Invalid local media operation parameters',
@@ -818,6 +914,7 @@ export const reasons = defineMessages({
   'canvas.frame_member_deleted': (p: Params) => 'A node in the frame has been deleted, so the frame cannot be moved',
   'canvas.history_conflict': (p: Params) => 'The content has been changed by someone else and cannot be undone or redone',
   'canvas.input_node_not_found': (p: Params) => `Input node ${p.nodeId} does not exist or has been deleted`,
+  'canvas.invalid_grant_id': (p: Params) => 'The agent’s grant ID is invalid',
   'canvas.invalid_user_id': (p: Params) => 'The user id is not valid',
   'canvas.layout_protected': (p: Params) => 'Agents cannot move or resize existing nodes. Suggest an organize instead',
   'canvas.node_not_found': (p: Params) => `Node ${p.nodeId} does not exist or has been deleted`,
@@ -828,6 +925,7 @@ export const reasons = defineMessages({
   'canvas.organize_too_large': (p: Params) => `Organize handles up to ${formatter('en').number(Number(p.limit))} nodes at a time, and this needs ${formatter('en').number(Number(p.count))}. Select fewer nodes`,
   'canvas.prompt_unsupported': (p: Params) => 'Only image, video, and audio nodes support prompts',
   'canvas.revision_conflict': (p: Params) => 'This content has changed. Refresh and try again',
+  'canvas.revision_not_found': (p: Params) => 'This version of the selected content could not be found',
   'canvas.script_clear_unsupported': (p: Params) => 'Script slots cannot be cleared directly; edit or replace the script document',
   'canvas.slot_not_found': (p: Params) => 'The selected content no longer exists. Refresh the canvas',
   'canvas.text_content_mismatch': (p: Params) => `Text cannot be added to ${p.contentType} content`,
@@ -835,6 +933,7 @@ export const reasons = defineMessages({
   'canvas.working_media_forbidden': (p: Params) => 'Agents cannot hide media as working documents; leave purpose unset (artifact) for media',
   'fs.absolute_path_required': (p: Params) => 'Enter an absolute path',
   'fs.directory_unavailable': (p: Params) => 'Directory does not exist or is not readable and writable',
+  'fs.picker_busy': (p: Params) => 'Finish or cancel the folder selection already in progress',
   'generation.agent_daily_limit': (p: Params) => `Daily agent paid ${String(p.kind)} job limit ${p.limit} reached`,
   'generation.ark_audio_duration_unreadable': (p: Params) => 'Cannot read audio reference duration',
   'generation.ark_audio_size_limit': (p: Params) => 'Each audio reference size cannot exceed 15 MB',
@@ -894,7 +993,10 @@ export const reasons = defineMessages({
   'collaboration.unavailable': (p: Params) => 'Collaboration is not available in a local project',
   'cloud.access_ended': (p: Params) => 'You no longer have access to this cloud project',
   'cloud.comment_forbidden': (p: Params) => 'Only the author of this comment can edit or delete it',
+  'cloud.content_protected': (p: Params) => 'This change would affect existing work. The agent can suggest it in a comment',
   'cloud.method_unknown': (p: Params) => 'This cloud service does not support this action',
+  'cloud.op_forbidden': (p: Params) => 'The agent cannot make this edit on the cloud canvas',
+  'cloud.response_too_large': (p: Params) => 'The result is too large. Request less content at a time',
   'cloud.role_forbidden': (p: Params) => 'Your role in this cloud project does not allow this action',
   'cloud.unavailable': (p: Params) => 'The cloud service is temporarily unavailable; try again later',
   'cloud.undo_not_yours': (p: Params) => 'You can only undo your own changes',
@@ -902,12 +1004,69 @@ export const reasons = defineMessages({
   'cloud.restarting': (p: Params) => 'The cloud service is restarting. Reconnect in a moment',
   'cloud.feature_pending': (p: Params) => 'This feature is not available in cloud projects yet',
   'cloud.request_failed': (p: Params) => 'Could not complete this cloud action. Please try again',
+  'cloud.storage_quota': (p: Params) => {
+    const [used, limit, needed] = [figure(p.usedBytes), figure(p.limitBytes), figure(p.neededBytes)]
+    const f = formatter('en')
+    if (limit === 0) return 'Uploads are turned off for this team (its storage limit is 0) until the cloud service raises the limit'
+    if (used === null || limit === null) return 'Your team doesn’t have enough cloud storage. Free up space and try again'
+    return `Your team doesn’t have enough cloud storage (${f.bytes(used)} of ${f.bytes(limit)} used${needed ? `, ${f.bytes(needed)} more needed` : ''}). Free up space and try again`
+  },
+  'cloud.file_too_large': (p: Params) => {
+    const limit = figure(p.limit)
+    return limit ? `This file is too large. Files of this type can be up to ${formatter('en').bytes(limit)}` : 'This file is over the size limit for its type'
+  },
+  'cloud.export_quota': (p: Params) => {
+    const [used, limit] = [figure(p.usedMinutes), figure(p.limitMinutes)]
+    const f = formatter('en')
+    if (limit === 0) return 'Timeline export is turned off for this team (its daily limit is 0) until the cloud service raises the limit'
+    if (used === null || limit === null) return 'Your team has used today’s export time. It resets at midnight UTC'
+    return `Your team has used today’s export time (${f.number(used)} of ${f.number(limit)} min). It resets at midnight UTC`
+  },
+  'cloud.exports_off': (p: Params) => 'Agent timeline exports are turned off right now',
+  'cloud.request_mismatch': (p: Params) => 'This request ID was already used for a different export. Try again with a new one',
+  'cloud.revision_conflict': (p: Params) => 'The timeline has changed. Read it again and export its current version',
+  'cloud.timeline_empty': (p: Params) => 'The timeline has no clips to export',
+  'cloud.mcp_export_open': (p: Params) => 'This Agent grant already has an export in progress. Wait for it to finish and try again',
+  'cloud.mcp_export_daily': (p: Params) => {
+    const limit = figure(p.limit)
+    return limit ? `This Agent grant has used its ${formatter('en').number(limit)} ${limit === 1 ? 'export' : 'exports'} for today. The count resets at midnight UTC` : 'This Agent grant has used today’s exports. The count resets at midnight UTC'
+  },
+  'cloud.expired': (p: Params) => 'This export expired before it started rendering. Start the export again',
+  'cloud.export_failed': (p: Params) => 'The timeline export failed. Try again later',
+  'cloud.rate_limited': (p: Params) => 'Too many requests. Wait a moment and try again',
+  'cloud.transfer_limit': (p: Params) => {
+    const limit = figure(p.limit)
+    if (limit === 0) return 'Project transfers are turned off for this team (its limit is 0) until the cloud service raises the limit'
+    if (limit === null) return 'Your team has reached its limit for simultaneous transfers. Wait for one to finish and try again'
+    return `Your team can run at most ${formatter('en').number(limit)} project ${limit === 1 ? 'transfer' : 'transfers'} at once. Wait for one to finish and try again`
+  },
+  'cloud.project_limit': (p: Params) => {
+    const limit = figure(p.limit)
+    if (limit === 0) return 'This team’s project limit is 0, so no projects can be created or transferred in until the cloud service raises it'
+    return limit === null ? 'Your team has reached its project limit' : `Your team has reached its limit of ${formatter('en').number(limit)} ${limit === 1 ? 'project' : 'projects'}`
+  },
+  'cloud.package_invalid': (p: Params) => 'This project data couldn’t be read or may be damaged. Try transferring it again',
+  'cloud.package_too_new': (p: Params) => 'This project was created with a newer version than the cloud supports. Try again after the cloud updates',
+  'cloud.package_too_large': (p: Params) => 'This project exceeds the cloud transfer limit',
+  'cloud.data_expired': (p: Params) => 'This upload or download has expired. Start it again',
+  'cloud.parts_missing': (p: Params) => 'Part of the upload did not finish. Resume to send the rest',
+  'cloud.part_size': (p: Params) => 'The upload didn’t come through properly. Please try again',
+  'cloud.hash_mismatch': (p: Params) => 'The file was damaged in transit. Please try again',
+  'cloud.media_invalid': (p: Params) =>
+    p.check === 'kind' ? 'This file type isn’t supported. Upload an image, video, audio or 3D model file'
+      : p.check === 'size' ? 'This file is empty and can’t be uploaded'
+        : 'This media file couldn’t be read or may be damaged. Check the file and try again',
   'cloud.credentials_unavailable': (p: Params) => "Can't access your system keychain or Credential Manager. Check or unlock it and try again",
   'cloud.already_signed_in': (p: Params) => "You're already signed in to your cloud account",
   'hosting.not_configured': (p: Params) => 'Media hosting is not configured. Configure Media hosting and its secret in settings first',
   'hosting.upload_failed': (p: Params) => 'Media hosting upload or cleanup failed. Check the connection and bucket permissions',
   'hosting.store_failed': (p: Params) => 'Media hosting settings or credential operation failed. Check the configuration and system credential store',
   'hosting.test_failed': (p: Params) => 'Media hosting test failed. Check the configuration and bucket permissions',
+  'proxy.url_invalid': (p: Params) => 'Proxy addresses must be http:// or https:// with a host and port, without a path, query or fragment',
+  'proxy.not_configured': (p: Params) => 'Save a proxy address before setting its credentials',
+  'proxy.origin_changed': (p: Params) => 'The proxy address changed. Enter the credentials again for the saved address',
+  'proxy.store_failed': (p: Params) => 'The proxy setting or credential operation failed. Check the system credential store',
+  'proxy.unavailable': (p: Params) => 'Proxy settings cannot be changed right now. Try again later',
   'generation.daily_limit': (p: Params) => `Daily paid ${String(p.kind)} job limit ${p.limit} reached`,
   'generation.duplicate_target_slot': (p: Params) => 'Multiple outputs would replace the same content. Choose a different destination for each output',
   'generation.external_output_missing': (p: Params) => 'Generation service cannot find this job; outputs cannot be downloaded',
@@ -960,7 +1119,20 @@ export const reasons = defineMessages({
   'generation.render_job_not_found': (p: Params) => 'Render job does not exist (possibly restarted during rendering)',
   'generation.render_output_not_found': (p: Params) => 'Render output does not exist',
   'generation.render_tool_missing': (p: Params) => `Cannot find ${p.tool}; install ffmpeg first`,
-  'generation.submit_unconfirmed': (p: Params) => 'Cannot confirm submission result; not resubmitted to avoid duplicate generation',
+  'generation.submit_unconfirmed': (p: Params) => `Cannot confirm submission result; not resubmitted to avoid duplicate generation${p.detail ? `. ${p.detail}` : ''}`,
+  'generation.submit_failed': (p: Params) => 'Could not start generation. Check the generation service and project, then try again',
+  'generation.transport_dns': (p: Params) => 'Could not find the generation service. Check your network and DNS settings',
+  'generation.transport_connect_timeout': (p: Params) => 'Connecting to the generation service timed out. Check your network and proxy settings',
+  'generation.transport_request_timeout': (p: Params) => 'Timed out waiting for the generation service to respond',
+  'generation.transport_connection_refused': (p: Params) => 'The connection was refused. Check the service address and proxy settings',
+  'generation.transport_unreachable': (p: Params) => 'The generation service is unreachable. Check your network and proxy settings',
+  'generation.transport_connection_lost': (p: Params) => 'The connection to the generation service was interrupted',
+  'generation.transport_proxy': (p: Params) => 'The proxy connection failed. Check your proxy settings and access permissions',
+  'generation.transport_tls': (p: Params) => 'Could not establish a secure connection. Check your certificates and system clock',
+  'generation.transport_unknown': (p: Params) => 'Could not confirm the generation service response. Check your network and service status',
+  'generation.provider_http_error': (p: Params) => 'The generation service returned an error response',
+  'generation.provider_http_status': (p: Params) => ` (HTTP ${p.httpStatus})`,
+  'provider.test_unsupported': (p: Params) => 'This generation service does not support a connection test',
   'generation.svg_reference_unsupported': (p: Params) => 'This generation service cannot use SVG reference images. Export them as PNG first',
   'generation.target_kind_mismatch': (p: Params) => `A ${p.kind} output cannot replace ${p.contentType} content`,
   'generation.target_slot_not_found': (p: Params) => 'The output destination no longer exists. Choose another destination',
@@ -1023,6 +1195,11 @@ export const reasons = defineMessages({
   'session.agent_models_unsupported': (p: Params) => `The ${p.kind} Agent does not support listing models`,
   'session.agent_start_failed': (p: Params) => `Agent failed to start: ${p.detail}`,
   'session.agent_unconfigured': (p: Params) => `The ${p.kind} Agent is not configured`,
+  'session.agy_auth_required': (p: Params) => 'Antigravity is not signed in. Run agy in a terminal to sign in, set GEMINI_API_KEY or configure Enterprise ADC, then retry',
+  'session.agy_keychain_binary': (p: Params) => 'Antigravity can reuse your agy sign-in on macOS only when visCreative starts the official Google-signed agy binary itself, not a wrapper script. Set VIS_AGY_PATH to that binary and, if you need a proxy, set HTTP_PROXY and HTTPS_PROXY for studiod, or set GEMINI_API_KEY or configure Enterprise ADC. Then restart visCreative',
+  'session.agy_keychain_unavailable': (p: Params) => 'Antigravity cannot reuse your agy sign-in on macOS right now because visCreative could not lock the configuration agy starts programs from. Keep the agy binary outside your workspaces, the folders of other Agents and the visCreative data directory, then retry, or set GEMINI_API_KEY or configure Enterprise ADC',
+  'session.agy_sandbox_required': (p: Params) => 'Antigravity cannot start on macOS without the visCreative sandbox, which this workspace cannot use',
+  'session.agy_start_unavailable': (p: Params) => `Cannot start Antigravity: ${p.detail}`,
   'session.approval_expired': (p: Params) => 'The approval request has expired',
   'session.approval_not_found': (p: Params) => 'The approval request does not exist',
   'session.asset_version_not_found': (p: Params) => `Asset version ${p.assetVersionId} does not belong to this project or does not exist`,

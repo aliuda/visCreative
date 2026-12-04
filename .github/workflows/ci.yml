@@ -57,9 +57,27 @@ jobs:
         if: runner.os == 'Linux'
         # Timeline export needs ffmpeg 7+ for `-/filter_complex`; Ubuntu ships 6.1, and the
         # third-party setup action downloads from a host that has been failing.
+        # Pin a month-end build (retained for two years); daily builds expire after 14 days.
+        env:
+          FFMPEG_BUILD: ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0
+          FFMPEG_SHA256: 73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3
         run: |
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz | tar -xJ -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-n9.0-latest-linux64-gpl-9.0/bin" >> "$GITHUB_PATH"
+          archive="$RUNNER_TEMP/$FFMPEG_BUILD.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/$FFMPEG_BUILD.tar.xz" -o "$archive"
+          printf '%s  %s\n' "$FFMPEG_SHA256" "$archive" | sha256sum --check --strict
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/$FFMPEG_BUILD/bin"
+          test -x "$bin/ffmpeg"
+          test -x "$bin/ffprobe"
+          "$bin/ffmpeg" -version
+          "$bin/ffprobe" -version
+          filters=$("$bin/ffmpeg" -hide_banner -filters)
+          for filter in ass subtitles; do
+            grep -Eq "[[:space:]]$filter[[:space:]]+V->V" <<< "$filters"
+          done
+          printf '[0:v]null[out]\n' > "$RUNNER_TEMP/vis-ci-filter.txt"
+          "$bin/ffmpeg" -hide_banner -v error -f lavfi -i color=s=16x16 -/filter_complex "$RUNNER_TEMP/vis-ci-filter.txt" -map '[out]' -frames:v 1 -f null -
+          echo "$bin" >> "$GITHUB_PATH"
 
       # The setup action failed to resolve Windows releases and only has x64 macOS builds; full builds include the ASS filter.
       - name: Set up ffmpeg and ffprobe on Windows
@@ -149,10 +167,13 @@ jobs:
         run: |
           mkdir -p "$ARTIFACTS"
           if [ -d "${CI_LOGS:-}" ]; then cp -R "$CI_LOGS" "$ARTIFACTS/logs"; fi
-          find /tmp -path '/tmp/vis-*' \( -name '*.png' -o -name 'vis-u-work-agents-failure.json' \) -type f | while read -r file; do
-            target="$ARTIFACTS/$(dirname "${file#/tmp/}")"
-            mkdir -p "$target"
-            cp "$file" "$target/"
+          for path in /tmp/vis-*; do
+            [ -e "$path" ] || continue
+            find "$path" \( -name '*.png' -o -name 'vis-u-work-agents-failure.json' \) -type f -print0 | while IFS= read -r -d '' file; do
+              target="$ARTIFACTS/$(dirname "${file#/tmp/}")"
+              mkdir -p "$target"
+              cp "$file" "$target/"
+            done
           done
 
       - name: Upload failure logs and e2e screenshots

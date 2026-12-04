@@ -1,9 +1,10 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:net'
 import { join, resolve } from 'node:path'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
+import { parseCloudApiBase } from '@vis/protocol'
 import { readJobView, localDate, type ProviderAdapter, type ProviderDefaults, type ProviderType } from '@vis/generation'
 import { acquireFileLock, LockHeldError, openAppDb, openSpaceDb, appSchema, spaceSchema, eq, and, asc, inArray, isNull } from '@vis/storage'
 import { VisError } from '@vis/domain'
@@ -14,10 +15,14 @@ import { createGateway, type Gateway, type ShutdownReason } from './gateway'
 import { createProviderManager, type ProviderManager } from './providers'
 import { createSystemSecretStore, type SecretStore } from './secret-store'
 import { createHostingManager, type HostingManager } from './hosting'
+import { createOutboundHttp, type OutboundHttp } from './outbound-http'
 import type { UploadRequest } from './tos-upload'
 import { listen } from './server'
 import { type AgentRuntimes, createSpaceRegistry, type SpaceRegistry } from './space-host'
 import { hasActiveMediaTasks } from './media-tasks'
+import { syncDirectory } from './transfer-client'
+import { Transfers } from './transfers'
+import { listenCloudUploads } from './cloud-upload-server'
 import { CloudAccount } from './cloud-account'
 
 /** studiod exits after this duration with no UI connections or active work (RFC 0004 "Lifecycle"). */
@@ -31,6 +36,7 @@ export type StudiodOptions = {
   watchdog?: import('@vis/workbench-core').TurnWatchdogOptions
   providers: ProviderAdapter[]
   providerTypes?: readonly ProviderType[]
+  reportProviderDiagnostic?: (line: string) => void
   defaults: ProviderDefaults
   secretStore?: SecretStore
   hostingSecretStore?: SecretStore
@@ -39,6 +45,9 @@ export type StudiodOptions = {
   cloudFetch?: typeof fetch
   hostingFetch?: typeof fetch
   hostingUploadRequest?: UploadRequest
+  proxySecretStore?: SecretStore
+  /** Test-only TLS and resolver overrides for proxied and direct outbound connections (RFC 0056). */
+  proxyConnect?: import('node:tls').ConnectionOptions
   idleExitMs?: number
   /** Defaults to ffmpeg / ffprobe from PATH */
   media?: MediaTools
@@ -68,6 +77,34 @@ export function runDir(dataDir: string) {
   return join(dataDir, 'run')
 }
 
+export function transferStagingDir(dataDir: string) {
+  return join(runDir(dataDir), 'transfers')
+}
+
+async function migrateTransferStaging(dataDir: string) {
+  const legacy = join(dataDir, 'transfers')
+  const source = lstatSync(legacy, { throwIfNoEntry: false })
+  if (!source) return
+  const target = transferStagingDir(dataDir)
+  if (!source.isDirectory()) throw new Error('Invalid legacy transfer directory')
+  mkdirSync(target, { recursive: true, mode: 0o700 })
+  if (!lstatSync(target).isDirectory()) throw new Error('Invalid protected transfer directory')
+  for (const name of readdirSync(legacy)) {
+    let directory = target
+    if (lstatSync(join(target, name), { throwIfNoEntry: false })) {
+      // A rollback can update both copies. Keep the active record and preserve the entire older entry for recovery.
+      directory = mkdtempSync(join(target, '.legacy-conflict-'))
+    }
+    renameSync(join(legacy, name), join(directory, name))
+    if (directory !== target) await syncDirectory(directory)
+  }
+  await syncDirectory(target)
+  await syncDirectory(runDir(dataDir))
+  await syncDirectory(legacy)
+  rmdirSync(legacy)
+  await syncDirectory(dataDir)
+}
+
 export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   const now = opts.now ?? Date.now
   const run = runDir(opts.dataDir)
@@ -90,16 +127,25 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let spaces!: SpaceRegistry
   let providers: ProviderManager
   let hosting: HostingManager
+  let outbound: OutboundHttp | undefined
   const cloud = new CloudAccount({ apiBase: opts.cloudApiBase, secrets: opts.cloudSecretStore ?? createSystemSecretStore('vis-creative.cloud'), fetch: opts.cloudFetch, now })
   const media = opts.media ?? createFfmpegMedia()
   try {
+    // Protect pending data from earlier daemon versions before recovering any agent processes.
+    await migrateTransferStaging(opts.dataDir)
     void cloud.initialize()
     appDb = openAppDb(join(opts.dataDir, 'app.db'))
-    hosting = createHostingManager({ dataDir: opts.dataDir, secrets: opts.hostingSecretStore ?? createSystemSecretStore('vis-creative.hosting'), fetch: opts.hostingFetch, uploadRequest: opts.hostingUploadRequest })
+    outbound = createOutboundHttp({
+      dataDir: opts.dataDir, secrets: opts.proxySecretStore ?? createSystemSecretStore('vis-creative.proxy'),
+      providerExists: providerId => providers?.has(providerId) ?? false, ...(opts.proxyConnect ? { connect: opts.proxyConnect } : {}),
+    })
+    await outbound.initialize()
+    hosting = createHostingManager({ dataDir: opts.dataDir, secrets: opts.hostingSecretStore ?? createSystemSecretStore('vis-creative.hosting'), fetch: opts.hostingFetch, uploadRequest: opts.hostingUploadRequest, outbound })
     await hosting.initialize()
     providers = createProviderManager({
-      dataDir: opts.dataDir, builtins: opts.providers, defaults: opts.defaults, hosting,
+      dataDir: opts.dataDir, builtins: opts.providers, defaults: opts.defaults, hosting, outbound,
       secrets: opts.secretStore ?? createSystemSecretStore(), media, ...(opts.providerTypes ? { providerTypes: opts.providerTypes } : {}),
+      ...(opts.reportProviderDiagnostic ? { reportDiagnostic: opts.reportProviderDiagnostic } : {}),
       onChange(next, defaults, limits) {
         hostOptions.providers = next
         hostOptions.defaults = defaults
@@ -155,6 +201,8 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       runtimes: opts.runtimes, providers: providers.adapters(), defaults: providers.defaults(), limits: providers.limits(), now,
       ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
       resolveProvider: providers.resolve,
+      mapSubmitError: providers.mapSubmitError,
+      onSubmitError: providers.logSubmitError,
       quotaForSpace: quota.forSpace,
       onTransient: (spaceId: string, event: Parameters<Gateway['publishTransient']>[1]) => publishTransient(spaceId, event),
     }
@@ -171,6 +219,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     spaces.workSlots.drain()
   } catch (error) {
     await cloud.close()
+    await outbound?.close()
     if (spaces) await spaces.closeAll()
     appDb?.$client.close()
     lock.release()
@@ -183,10 +232,12 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let stopping: Promise<void> | undefined
 
   const uiToken = newSecret()
+  const transfers = parseCloudApiBase(opts.cloudApiBase).base
+    ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion) : undefined
   const gateway = createGateway({
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     onShutdown: reason => { void stop(reason) },
-    media, providers, hosting, cloud, now,
+    media, providers, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now,
     usage: () => {
       const date = localDate(now())
       const ledger = db.select().from(appSchema.generationQuota).where(eq(appSchema.generationQuota.date, date)).all()
@@ -202,13 +253,21 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     },
   })
   publishTransient = gateway.publishTransient
+  let uploads: Awaited<ReturnType<typeof listenCloudUploads>> | undefined
   let server: Server
   try {
+    if (transfers) {
+      transfers.startMaintenance()
+      uploads = await listenCloudUploads(socketPath, uiToken, transfers)
+    }
     server = await listen(socketPath, gateway)
   } catch (error) {
-    gateway.close()
+    uploads?.close()
+    await transfers?.close()
+    await gateway.close()
     await cloud.close()
     await spaces.closeAll()
+    await outbound?.close()
     db.$client.close()
     lock.release()
     if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new StudiodRunningError(opts.dataDir)
@@ -220,7 +279,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let idleSince: number | undefined
   const idleTimer = setInterval(() => {
     const { activeTurns, activeJobs } = gateway.activity()
-    const idle = gateway.uiConnections() === 0 && activeTurns === 0 && activeJobs === 0 && spaces.opened().every(host => !hasActiveMediaTasks(host.db))
+    const idle = !transfers?.busy && gateway.uiConnections() === 0 && activeTurns === 0 && activeJobs === 0 && spaces.opened().every(host => !hasActiveMediaTasks(host.db))
     if (!idle) { idleSince = undefined; return }
     idleSince ??= now()
     if (now() - idleSince >= (opts.idleExitMs ?? IDLE_EXIT_MS)) void stop('idle')
@@ -234,10 +293,17 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   function stop(reason: ShutdownReason): Promise<void> {
     stopping ??= (async () => {
       clearInterval(idleTimer)
-      gateway.close()
+      const serverClosed = new Promise<void>(r => server.close(() => r()))
+      const uploadServer = uploads
+      const uploadsClosed = uploadServer && new Promise<void>(resolve => uploadServer.close(() => resolve()))
+      uploadServer?.closeAllConnections()
+      await transfers?.close()
+      await uploadsClosed
+      await gateway.close()
       await cloud.close()
-      await new Promise<void>(r => server.close(() => r()))
+      await serverClosed
       await spaces.closeAll()
+      await outbound?.close()
       db.$client.close()
       rmSync(tokenPath, { force: true })
       // Release last: only then can a new instance take over this data directory.

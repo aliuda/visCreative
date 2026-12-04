@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { METHODS, ProjectPackageManifest, capabilities, commandOf, describeCapability, listCapabilities, model } from './index'
 
 describe('capabilities', () => {
+  it('keeps generation service connection checks UI-only', () => {
+    expect(METHODS['providers.test'].callers).toEqual(['ui'])
+    expect(describeCapability('providers.test', 'agent')).toBeUndefined()
+    expect(METHODS['providers.test'].params.safeParse({ providerId: 'provider', apiKey: 'fake-key' }).success).toBe(false)
+  })
   it('keeps viewed-image path resolution UI-only (RFC 0051)', () => {
     expect(METHODS['asset.resolvePaths'].callers).toEqual(['ui'])
     expect(listCapabilities('agent').map(capability => capability.method)).not.toContain('asset.resolvePaths')

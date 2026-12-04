@@ -8,7 +8,7 @@ import { inspect } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId } from '@vis/domain'
-import { createMockProvider } from '@vis/generation'
+import { builtinProviderTypes, createMockProvider } from '@vis/generation'
 import { type NodeView, PROTOCOL_VERSION, type ProviderConfig } from '@vis/protocol'
 import { eq, spaceSchema as s } from '@vis/storage'
 import { issueAgentToken } from './auth'
@@ -136,6 +136,7 @@ afterEach(async () => {
   await new Promise<void>(resolve => { server?.close(() => resolve()) })
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -243,6 +244,78 @@ function expectNoPersistedSecret() {
 }
 
 describe('Provider Gateway integration', () => {
+  it.each([
+    ['openai', 'image', 'gpt-image-2', 'authorization', `Bearer ${SECRET}`],
+    ['gemini', 'image', 'gemini-3-pro-image', 'x-goog-api-key', SECRET],
+    ['gemini', 'video', 'gemini-omni-1.1-flash', 'x-goog-api-key', SECRET],
+  ] as const)('sanitizes %s %s connection checks and logs both pre-job and async submission failures', async (type, kind, model, header, headerValue) => {
+    const providerId = 'image-fixture'
+    const baseUrl = `${origin}/fixture`
+    const privateUrl = `https://service.example.test/path?credential=${SECRET}`
+    const privateText = `Authorization: Bearer ${SECRET} ${privateUrl}`
+    const transportError = (code: string) => new TypeError(privateText, { cause: Object.assign(new Error(privateText), { code }) })
+    let rejectBeforeJob = false
+    let outcome: 'ok' | 'transport' | 'http' = 'ok'
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toMatch(new RegExp(`^${baseUrl}/`))
+      expect(new Headers(init?.headers).get(header)).toBe(headerValue)
+      if (outcome === 'transport') throw transportError('ECONNRESET')
+      return new Response(outcome === 'ok' ? '{}' : privateText, { status: outcome === 'ok' ? 200 : 503 })
+    })
+    const original = builtinProviderTypes.find(provider => provider.type === type)!
+    await studiod.stop('user_quit')
+    studiod = await startStudiod({ ...options, providerTypes: [{ ...original, create(entry, deps) {
+      const adapter = original.create(entry, deps)
+      return { ...adapter, validateInputs(...args) {
+        if (rejectBeforeJob) throw transportError('ENOTFOUND')
+        adapter.validateInputs?.(...args)
+      } }
+    } }] })
+    vi.stubGlobal('fetch', fetcher)
+    const c = await client()
+    const models = [{ id: model, label: model }]
+    const providerConfig: ProviderConfig = {
+      ...config(), defaults: { [kind]: { provider: providerId, model } },
+      providers: [{ id: providerId, label: 'Service fixture', type, baseUrl, imageModels: kind === 'image' ? models : [], videoModels: kind === 'video' ? models : [], audioModels: [] }],
+    }
+    await c.call('providers.update', { config: providerConfig })
+    await c.call('providers.setKey', { providerId, apiKey: SECRET })
+    expect((await c.call('providers.list')).providers.find((provider: { id: string }) => provider.id === providerId)).toMatchObject({ canTestConnection: true })
+    expect(await c.call('providers.test', { providerId })).toEqual({ ok: true })
+    // RFC 0056: the check goes through the provider's routed dispatcher, so the Test button exercises its proxy setting.
+    expect(fetcher).toHaveBeenLastCalledWith(`${baseUrl}/models`, { method: 'GET', headers: expect.any(Object), redirect: 'manual', signal: expect.any(AbortSignal), dispatcher: expect.objectContaining({ dispatch: expect.any(Function) }) })
+    outcome = 'http'
+    expect((await c.raw('providers.test', { providerId })).error).toMatchObject({ data: { reason: 'generation.provider_http_error', params: { httpStatus: 503 } } })
+    outcome = 'transport'
+    expect((await c.raw('providers.test', { providerId })).error).toMatchObject({ data: { reason: 'generation.transport_connection_lost' } })
+    await c.call('events.subscribe', { spaceId })
+    const db = studiod.spaces.get(spaceId)!.db
+    const submit = () => ({ requestId: rid(), kind, prompt: 'A landscape' })
+    rejectBeforeJob = true
+    expect((await c.raw('generation.submit', submit())).error).toMatchObject({ data: { reason: 'generation.transport_dns' } })
+    expect(db.select().from(s.generationJobs).all()).toEqual([])
+
+    rejectBeforeJob = false
+    const lost = await c.call('generation.submit', submit())
+    const view = await finish(c, lost.jobId)
+    expect(view).toMatchObject({ status: 'unknown', error: { code: 'submit_unconfirmed', data: { reason: 'generation.transport_connection_lost' } } })
+    outcome = 'http'
+    const unavailable = await c.call('generation.submit', submit())
+    expect(await finish(c, unavailable.jobId)).toMatchObject({
+      status: 'unknown', error: { code: 'submit_unconfirmed', data: { reason: 'generation.provider_http_error', params: { httpStatus: 503 } } },
+    })
+    clock += 300_000
+    await studiod.spaces.get(spaceId)!.generation.pump()
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET', 'POST', 'POST'])
+    const stamp = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z '
+    const calls = vi.mocked(console.warn).mock.calls.filter(([line]) => typeof line === 'string' && line.includes(` ${type} `))
+    expect(calls).toEqual([
+      'provider.test generation.provider_http_error 503', 'provider.test generation.transport_connection_lost',
+      'generation.submit generation.transport_dns', 'generation.submit generation.transport_connection_lost', 'generation.submit generation.provider_http_error 503',
+    ].map(expected => [expect.stringMatching(new RegExp(`${stamp}${type} ${expected.replaceAll('.', '\\.')}$`))]))
+    const diagnostics = JSON.stringify({ logs, received, jobs: db.select().from(s.generationJobs).all(), attempts: db.select().from(s.generationAttempts).all(), events: db.select().from(s.events).all() })
+    for (const text of [SECRET, privateUrl, 'Authorization:', 'credential=']) expect(diagnostics).not.toContain(text)
+  })
   it('rejects hosting in provider updates and preserves the independent hosting file', async () => {
     const c = await client()
     const hosting = { type: 'tos' as const, region: 'cn-beijing', bucket: 'reference-clips', accessKeyId: 'example-access-key', prefix: 'vis-creative/refs/' }
@@ -494,6 +567,17 @@ describe('Provider Gateway integration', () => {
     expect(await reader.call('providers.list')).toEqual(updated)
   })
 
+  it('returns known-model notices through the gateway only when the caller asks for them', async () => {
+    const c = await client()
+    const notices = (catalog: unknown) => JSON.stringify(catalog).match(/"notice":/g)?.length ?? 0
+    expect(notices(await c.call('providers.list'))).toBe(0)
+    expect(notices(await c.call('providers.list', {}))).toBe(0)
+    expect(notices(await c.call('providers.update', { config: config() }))).toBe(0)
+    expect(notices(await c.call('providers.list', { includeNotices: true }))).toBe(7)
+    expect(notices(await c.call('providers.update', { config: config(), includeNotices: true }))).toBe(7)
+    expect((await c.raw('providers.list', { includeNotices: 'yes' })).error?.data?.code).toBe('invalid_params')
+  })
+
   it('UI configures and generates images; Agents only read the catalog; keys never enter responses, logs, databases or outputs', async () => {
     const c = await client()
     const observer = await client()
@@ -528,7 +612,7 @@ describe('Provider Gateway integration', () => {
     await until(() => agentToken !== undefined)
     const a = await client(agentToken!)
     expect(await a.call('providers.list')).toEqual(list)
-    for (const method of ['providers.setKey', 'providers.clearKey', 'providers.update']) {
+    for (const method of ['providers.setKey', 'providers.clearKey', 'providers.update', 'providers.test']) {
       expect((await a.raw(method, method === 'providers.update' ? { config: config() } : { providerId: PROVIDER, ...(method === 'providers.setKey' ? { apiKey: SECRET } : {}) })).error?.data?.code).toBe('forbidden')
     }
     const failed = await c.call('generation.submit', { requestId: rid(), kind: 'image', prompt: 'echo-key-error' })

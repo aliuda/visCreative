@@ -31,6 +31,8 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
   const params = useMemo(() => ({ ...filters, query, entityId: host.entityId }), [filters, query, host.entityId])
   const ids = useMemo(() => new Set(selected.keys()), [selected])
   useEffect(() => {
+    // A host without settings has no entities to name.
+    if (host.settings === false) return
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     const refresh = () => { void host.call('entity.list', { includeDeleted: false }).then(({ items }) => { if (active) setEntities(new Map(items.map(entity => [entity.id, entity.name]))) }, error => { if (active) setError(error) }) }
@@ -57,10 +59,11 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
       {tags.length ? <div className="library-tag-filters" role="group" aria-label={m.tags}>{tags.map(tag => <button key={tag} aria-pressed={filters.tag === tag} onClick={() => setFilters(previous => ({ ...previous, tag: previous.tag === tag ? undefined : tag }))}>{tag}</button>)}</div> : null}
       {host.entityId ? <div className="library-entity-filter"><span>{entities.get(host.entityId) ?? m.entityFilter}</span><button aria-label={m.clearEntity} onClick={() => host.showMedia()}>×</button></div> : null}
     </div>
-    {selected.size ? <div className="library-selection-bar"><span>{m.selected(format.number(selected.size))}</span><button onClick={() => setBulk(true)}>{m.bulk}</button>{renderGroupIntoSetting ? <button onClick={() => setGroup(true)}>{m.group}</button> : null}<button onClick={() => setSelected(new Map())}>{m.clear}</button></div> : null}
+    {selected.size ? <div className="library-selection-bar"><span>{m.selected(format.number(selected.size))}</span>{host.labels !== false ? <button onClick={() => setBulk(true)}>{m.bulk}</button> : null}{renderGroupIntoSetting ? <button onClick={() => setGroup(true)}>{m.group}</button> : null}<button onClick={() => setSelected(new Map())}>{m.clear}</button></div> : null}
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
     <div className="library-media-sections">{(['audio', 'image', 'video'] as const).map(kind => <MediaSection key={kind} kind={kind} host={host} filters={params} selected={ids} entities={entities} onSelect={select} onOpen={setDetail} onFacets={onFacets} onItems={onItems} />)}</div>
-    <p className="library-empty-hint">{m.emptyHint}</p>
+    {/* Read-only hosts (cloud viewers, reviewers) have no Import button and ignore drops, so the hint would point nowhere. */}
+    {host.importFiles ? <p className="library-empty-hint">{m.emptyHint}</p> : null}
     </div>
     {detail ? <MediaDetail key={detail.assetId} host={host} initial={detail} entities={entities} onClose={() => setDetail(undefined)} /> : null}
     {bulk ? <BulkEdit host={host} assets={[...selected.values()]} onClose={() => { setBulk(false); setSelected(new Map()) }} /> : null}

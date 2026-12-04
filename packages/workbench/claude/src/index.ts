@@ -3,4 +3,4 @@ export { ALLOWED_TOOLS, type ClaudeRuntimeOptions, createClaudeRuntime, type Que
 export { buildPrompt, SYSTEM_APPEND, systemAppend } from './prompt'
 export { translate } from './translate'
 
-export { claudeDescriptor } from './descriptor'
+export { claudeDescriptor, claudeSandbox } from './descriptor'

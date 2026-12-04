@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { toUSVString } from 'node:util'
 import type { AgentKind, AgentModelOption } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type DispatchInput, DispatchError, type RequestApproval } from '../runtime-port'
 import { exitInstance, markInstanceReady, startTurnInstance } from '../agent-instances'
 import { type ChildLike, createRpcPeer, RpcRequestError, type SpawnFn } from '../stdio-rpc'
-import { prepareSandbox } from '../sandbox'
+import { keychainClientAdmissible, prepareSandbox } from '../sandbox'
 import { agentPath } from '../agent-path'
 import { agentInstructions, turnPrompt } from '../instructions'
-import type { AcpAgentProfile, AcpPreparedTurn } from './profile'
+import type { AcpAgentProfile, AcpKeychainClient, AcpPreparedTurn } from './profile'
 import { createTranslator } from './translate'
 import { configChoices, configOption, modelOption } from './config'
 import { killTree, spawnAgentProcess } from '../kill-tree'
@@ -83,23 +84,81 @@ export function createAcpRuntime(
   opts: AcpRuntimeOptions,
   profile: AcpAgentProfile,
 ): AgentRuntimePort & { agentOptions(agentKind: AgentKind, options?: { model?: string }): Promise<AgentModelOption[]>; dispose(): Promise<void> } {
-  const { db, report } = ctx
+  const { db } = ctx
+  const secretKeys = profile.secretEnv ?? []
+  const credentialUrlKeys = profile.credentialUrlEnv ?? []
+  const secretForms = new Set<string>()
+  // Windows environment names are case-insensitive, so profile lists match in any case there.
+  const listed = (keys: readonly string[], key: string) => keys.some(entry => process.platform === 'win32' ? entry.toUpperCase() === key.toUpperCase() : entry === key)
+  for (const [key, value] of Object.entries(opts.env ?? process.env)) {
+    if (!value) continue
+    let forms: string[] = []
+    if (listed(secretKeys, key)) {
+      const trimmed = value.trim()
+      if (trimmed) forms = [value, trimmed]
+    } else if (listed(credentialUrlKeys, key)) {
+      // Only the userinfo is secret; proxy hosts such as 127.0.0.1 stay readable in ordinary transcripts.
+      forms = userinfoForms(value)
+    }
+    for (const form of forms) {
+      secretForms.add(form)
+      secretForms.add(JSON.stringify(form).slice(1, -1))
+      secretForms.add(encodeURIComponent(toUSVString(form)))
+    }
+  }
+  const secrets = [...secretForms].sort((left, right) => right.length - left.length)
+  const scrub = (text: string) => secrets.reduce((safe, secret) => safe.replaceAll(secret, '[redacted]'), text)
+  function sanitize<T>(value: T): T {
+    if (!secrets.length) return value
+    if (typeof value === 'string') return scrub(value) as T
+    if (Array.isArray(value)) return value.map(sanitize) as T
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), sanitize(item)])) as T
+    return value
+  }
+  const report = (event: AgentEvent) => ctx.report(sanitize(event))
   const now = opts.now ?? Date.now
   const spawn = opts.spawn ?? spawnAgentProcess
   const grace = () => new Promise<void>(r => setTimeout(r, opts.interruptGraceMs ?? 5000).unref())
   const runs = new Map<string, Run>()
   const processes = new Set<Run>()
   const startingChildren = new Set<ChildLike>()
+  // Dispatches still preparing, such as waiting for a signature check, and whether Stop arrived meanwhile.
+  const preparing = new Map<string, { turnId: string; stopped: boolean }>()
   let defaultModel: string | undefined
   let disposed = false
 
   const exit = (instanceId: string, reason: string) => exitInstance(db, instanceId, reason, now())
+  // A missing sign-in is the author's setup step, not an Agent fault; give it one plain sentence the UI can localize.
+  const authRequired = (error: unknown): error is RpcRequestError => profile.authRequiredMessage !== undefined && error instanceof RpcRequestError
+    && error.code === -32000 && /^authentication required\b/i.test(error.message.trim())
+  // The daemon log gets the method, numeric code and setup facts only: never the Agent's own text, frames or environment.
+  function authFailure(error: RpcRequestError, prepared: AcpPreparedTurn): string {
+    const { sandbox, keychainBlocked } = prepared
+    const mode = profile.authMode?.(sandbox.env)
+    const keychain = sandbox.keychain ? 'open' : keychainBlocked ? `closed:${keychainBlocked}` : 'closed'
+    console.warn(`[${profile.kind}] ${error.method ?? 'request'} returned ${error.code} Authentication required (${mode ? `auth=${mode}, ` : ''}isolation=${sandbox.isolation}, keychain=${keychain})`)
+    const message = profile.authRequiredMessage!
+    return typeof message === 'function' ? message(prepared) : message
+  }
 
-  function prepare(sessionId: string, skillsPath?: string, work?: DispatchInput['workContext'], dir = opts.workDir(sessionId)) {
+  // Callers launch right after this settles, with no await in between, so the sandbox still matches what the profile checked.
+  async function prepare(sessionId: string, skillsPath?: string, work?: DispatchInput['workContext'], dir = opts.workDir(sessionId)) {
     mkdirSync(dir, { recursive: true })
-    const sandbox = prepareSandbox({ cwd: dir, agent: opts.forbiddenPaths ? { ...profile.sandbox, forbiddenPaths: opts.forbiddenPaths } : profile.sandbox, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) })
+    const base = opts.forbiddenPaths ? { ...profile.sandbox, forbiddenPaths: opts.forbiddenPaths } : profile.sandbox
+    const where = { cwd: dir, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) }
+    const keychain = await profile.keychain?.({ env: opts.env ?? process.env, admissible: path => keychainClientAdmissible({ ...where, agent: base, path }) })
+    const clients = keychain && 'clients' in keychain ? keychain.clients : []
+    const requested = keychain && 'clients' in keychain && clients.length > 0
+    const own = requested && keychain.dataRuntimeDirectory ? { runtimeDirectory: keychain.dataRuntimeDirectory, dataRuntimeDirectory: keychain.dataRuntimeDirectory } : {}
+    const agent = requested ? { ...base, ...own, keychainClients: clients.map(client => client.path), keychainLockedPaths: keychain.lockedPaths, keychainHiddenNames: keychain.hiddenNames } : base
+    const sandboxFor = (selected: typeof base) => prepareSandbox({ ...where, agent: selected })
+    let sandbox = sandboxFor(agent)
+    // The Keychain runtime directory is for launches that got the Keychain; any other launch uses the profile's own.
+    if (requested && !sandbox.keychain && agent.dataRuntimeDirectory !== base.dataRuntimeDirectory) sandbox = sandboxFor(base)
     sandbox.env.PATH = agentPath({ cliBinDir: opts.cliBinDir, fallbackDirs: opts.fallbackDirs, base: sandbox.env.PATH })
-    const prepared: AcpPreparedTurn = { sessionId, cwd: dir, sandbox, ...(skillsPath ? { skillsPath } : {}), ...(work ? { work } : {}) }
+    const blocked = keychain && 'blocked' in keychain ? keychain.blocked : requested && sandbox.policy && !sandbox.keychain ? 'sandbox' : undefined
+    const keychainClient = sandbox.keychain ? clients.find(client => client.path === sandbox.keychainClients?.[0]) : undefined
+    const prepared: AcpPreparedTurn = { sessionId, cwd: dir, sandbox, ...(keychainClient ? { keychainClient } : {}), ...(blocked ? { keychainBlocked: blocked } : {}), ...(skillsPath ? { skillsPath } : {}), ...(work ? { work } : {}) }
     const files = profile.sessionFiles?.(prepared) ?? []
     for (const file of files) {
       mkdirSync(dirname(file.path), { recursive: true })
@@ -111,6 +170,9 @@ export function createAcpRuntime(
   function launch(prepared: AcpPreparedTurn) {
     const { cwd, sandbox } = prepared
     const { command, args } = profile.launch(prepared)
+    // The policy lets this exact file read the Keychain. Fail closed if the launch would start anything else, or if the file
+    // at that path is no longer the one whose signature was checked.
+    if (sandbox.keychain && !unchanged(prepared.keychainClient, command)) throw new Error(`The ${profile.processLabel} executable changed after its signature was checked`)
     const child = sandbox.policy
       ? spawn('/usr/bin/sandbox-exec', ['-p', sandbox.policy, command, ...args], { cwd, env: sandbox.env })
       : spawn(command, args, { cwd, env: { ...sandbox.env, ...nodeChildEnv(command) } })
@@ -122,6 +184,21 @@ export function createAcpRuntime(
 
   async function closeSession(peer: ReturnType<typeof createRpcPeer>, sessionId: string | null) {
     if (!peer.closed && sessionId) await Promise.race([peer.request('session/close', { sessionId }).catch(() => {}), grace()])
+  }
+
+  async function initialize(peer: ReturnType<typeof createRpcPeer>, prepared: AcpPreparedTurn, step: <T>(p: Promise<T>) => Promise<T>) {
+    const result = await step(peer.request('initialize', {
+      protocolVersion: ACP_PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'vis-creative', version: '0.0.0' },
+    }))
+    const methodId = profile.authMethod?.(prepared.sandbox.env)
+    if (methodId) {
+      if (!Array.isArray(result?.authMethods) || !result.authMethods.some((option: any) => option?.id === methodId)) {
+        throw new Error(`${profile.label} does not offer the configured authentication method`)
+      }
+      await step(peer.request('authenticate', { methodId }))
+    }
   }
 
   function activity(run: Run) {
@@ -154,13 +231,15 @@ export function createAcpRuntime(
       const options: { optionId: string; kind: string }[] = Array.isArray(params?.options) ? params.options : []
       // Some Agents send only IDs in approvals; recover details from earlier tool updates.
       const tool = { ...run.toolCalls.get(params?.toolCall?.toolCallId), ...params?.toolCall }
+      // A command that contains a credential cannot be displayed faithfully for review.
+      const containsSecret = secrets.length > 0 && JSON.stringify(sanitize(tool)) !== JSON.stringify(tool)
       let decision = 'deny'
       const { kind, cwd, paths, autoApprovalBlocked, visTool } = profile.classifyTool(tool, opts.workDir(run.sessionId))
       const mutating = ['execute', 'edit', 'delete', 'move'].includes(kind)
       const readOnlySafe = kind === 'read' || (profile.readOnlyEnforcedByAgent === true && !mutating)
-      if (visTool === true && !mutating && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
+      if (!containsSecret && visTool === true && !mutating && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
         decision = 'allow_once'
-      } else if (ctx.requestApproval && (run.permissionsExpanded || readOnlySafe) && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
+      } else if (!containsSecret && ctx.requestApproval && (run.permissionsExpanded || readOnlySafe) && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
         run.pendingApprovals++
         clearTimeout(run.inactivityTimer)
         try {
@@ -228,7 +307,14 @@ export function createAcpRuntime(
     run.resolveDone()
   }
 
+  // Stop before the process exists: remember it, so the dispatch gives up once preparing settles instead of starting.
+  function stopPreparing(sessionId: string, turnId: string) {
+    const pending = preparing.get(sessionId)
+    if (pending?.turnId === turnId) pending.stopped = true
+  }
+
   async function terminateTurn({ sessionId, turnId }: { sessionId: string; turnId: string }) {
+    stopPreparing(sessionId, turnId)
     const run = runs.get(sessionId)
     if (run?.turnId === turnId) await terminate(run, 'interrupted')
   }
@@ -244,7 +330,17 @@ export function createAcpRuntime(
       if (agentKind !== profile.kind) throw new Error(`${profile.label} does not support this Agent`)
       if (!profile.config.model) return []
       const probeId = `model-options-${randomUUID()}`
-      const prepared = prepare(probeId, undefined, undefined, join(opts.probeDir, probeId))
+      let prepared: Awaited<ReturnType<typeof prepare>>
+      try {
+        prepared = await prepare(probeId, undefined, undefined, join(opts.probeDir, probeId))
+      } catch (error) {
+        rmSync(join(opts.probeDir, probeId), { recursive: true, force: true })
+        throw error
+      }
+      if (disposed) {
+        rmSync(prepared.cwd, { recursive: true, force: true })
+        throw new Error(`${profile.label} runtime is closed`)
+      }
       let child: ChildLike | undefined
       let peer: ReturnType<typeof createRpcPeer> | undefined
       let acpSessionId: string | null = null
@@ -271,11 +367,7 @@ export function createAcpRuntime(
         })
         const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Timed out reading the ${profile.label} model list`)), opts.startTimeoutMs ?? 60_000) })
         const step = <T>(request: Promise<T>) => Promise.race([request, closed, timeout])
-        await step(peer.request('initialize', {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: 'vis-creative', version: '0.0.0' },
-        }))
+        await initialize(peer, prepared, step)
         const session = await step(peer.request('session/new', { cwd: prepared.cwd, mcpServers: [] }))
         acpSessionId = session?.sessionId
         const model = configOption(session?.configOptions, profile.config.model)
@@ -301,7 +393,12 @@ export function createAcpRuntime(
           models.push(profile.modelOption ? profile.modelOption(choice, result?.configOptions, model.currentValue) : modelOption(choice, result?.configOptions, model.currentValue, profile.config.effort))
         }
         if (!models.length) throw new Error(`${profile.label} refused every advertised model: ${refusal?.message ?? 'no choices'}`)
-        return models
+        return sanitize(models)
+      } catch (error) {
+        if (authRequired(error)) throw new Error(authFailure(error, prepared))
+        const message = errorMessage(error)
+        if (scrub(message) === message) throw error
+        throw error instanceof RpcRequestError ? new RpcRequestError(error.code, scrub(message)) : new Error(scrub(message))
       } finally {
         clearTimeout(timer)
         if (peer) await closeSession(peer, acpSessionId)
@@ -322,8 +419,23 @@ export function createAcpRuntime(
 
     async dispatchTurn(input) {
       if (disposed) throw new DispatchError('rejected', `${profile.label} runtime is closed`)
+      // A second dispatch while one is still preparing would replace its Stop marker, so it is refused like a running turn.
+      if (runs.has(input.sessionId) || preparing.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+      const pending = { turnId: input.turnId, stopped: false }
+      preparing.set(input.sessionId, pending)
+      let prepared: Awaited<ReturnType<typeof prepare>>
+      try {
+        prepared = await prepare(input.sessionId, input.projectContext?.skillsPath, input.workContext)
+      } catch (error) {
+        // Nothing has started yet, so the message was certainly not delivered.
+        throw error instanceof DispatchError ? error : new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)
+      } finally {
+        if (preparing.get(input.sessionId) === pending) preparing.delete(input.sessionId)
+      }
+      // Preparing may wait for a signature check; Stop, another dispatch or disposal can land meanwhile.
+      if (disposed) throw new DispatchError('rejected', `${profile.label} runtime is closed`)
+      if (pending.stopped) throw new DispatchError('rejected', STOPPED_BEFORE_START)
       if (runs.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
-      const prepared = prepare(input.sessionId, input.projectContext?.skillsPath, input.workContext)
       const { cwd, sandbox } = prepared
       const { token, tokenHash } = opts.issueToken()
       const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
@@ -334,7 +446,7 @@ export function createAcpRuntime(
         if (sandbox.notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: sandbox.notice } })
       } catch (error) {
         exit(instanceId, 'start_failed')
-        throw new DispatchError('rejected', `Cannot start ${profile.label}: ${errorMessage(error)}`)
+        throw new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)
       }
 
       let rejectClosed!: (error: Error) => void
@@ -389,11 +501,7 @@ export function createAcpRuntime(
       const step = <T>(p: Promise<T>) => Promise.race([p, closed, timeout])
       let prompt: Promise<any>
       try {
-        await step(run.peer.request('initialize', {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: 'vis-creative', version: '0.0.0' },
-        }))
+        await initialize(run.peer, prepared, step)
         const mcpServers = [{
           name: MCP_SERVER,
           command: opts.visMcp.command,
@@ -425,7 +533,8 @@ export function createAcpRuntime(
             run.acpSessionId = input.resumeId
           } catch (error) {
             // An explicit RPC error on resume permits a new session: start a new one so retries do not keep getting stuck on the same invalid ID
-            if (!(error instanceof RpcRequestError)) throw error
+            // A missing sign-in would fail the new session the same way; report it once.
+            if (!(error instanceof RpcRequestError) || authRequired(error)) throw error
             run.acpSessionId = await createSession()
           }
         } else {
@@ -462,6 +571,8 @@ export function createAcpRuntime(
         }
         run.translate = createTranslator(run.acpSessionId, run.turnId, profile.itemPrefix)
         if (disposed) throw new Error(`${profile.label} runtime is closed`)
+        // Stop during the handshake: the prompt must not reach the Agent.
+        if (run.interrupted || run.ended) throw new StoppedBeforeStart()
         report({ type: 'resume_id', sessionId: input.sessionId, resumeId: run.acpSessionId })
         markInstanceReady(db, instanceId, child.pid)
         prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: [
@@ -479,7 +590,9 @@ export function createAcpRuntime(
           throw new DispatchError('rejected', `Waiting for ${profile.label} startup exceeded ${Math.round(timeoutMs / 1000)} seconds`)
         }
         exit(instanceId, 'start_failed')
-        throw new DispatchError('rejected', `${profile.label} startup failed: ${errorMessage(error)}`)
+        if (error instanceof StoppedBeforeStart) throw new DispatchError('rejected', STOPPED_BEFORE_START)
+        if (authRequired(error)) throw new DispatchError('rejected', authFailure(error, prepared))
+        throw new DispatchError('rejected', `${profile.label} startup failed: ${scrub(errorMessage(error))}`)
       } finally {
         clearTimeout(timer)
       }
@@ -498,12 +611,17 @@ export function createAcpRuntime(
       } catch (error) {
         if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
         await stop(run)
+        // The Agent refused the prompt before running it, so this is a provable nonreceipt like any other RPC refusal.
+        if (authRequired(error)) {
+          exit(instanceId, 'start_failed')
+          throw new DispatchError('rejected', authFailure(error, prepared))
+        }
         if (error instanceof RpcRequestError && error.code !== -32000) {
           exit(instanceId, 'start_failed')
-          throw new DispatchError('rejected', `${profile.label} rejected this message: ${errorMessage(error)}`)
+          throw new DispatchError('rejected', `${profile.label} rejected this message: ${scrub(errorMessage(error))}`)
         }
         exit(instanceId, 'start_failed')
-        throw new DispatchError('unknown', `${profile.label} exited while processing the message: ${errorMessage(error)}`)
+        throw new DispatchError('unknown', `${profile.label} exited while processing the message: ${scrub(errorMessage(error))}`)
       } finally {
         startingChildren.delete(child)
         clearTimeout(admissionTimer)
@@ -520,6 +638,12 @@ export function createAcpRuntime(
       settle.then(
         result => finish(run, run.interrupted ? 'interrupted' : stopStatus(result?.stopReason)),
         error => {
+          // A sign-in that expires mid-turn is an author setup step, not a disconnect; say so in the transcript.
+          if (authRequired(error)) {
+            const message = authFailure(error, prepared)
+            if (!run.interrupted && !run.ended) report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, itemId: `${profile.itemPrefix}:${run.acpSessionId}:${run.turnId}:error`, revision: 1, kind: 'notice', payload: { code: 'agent_error', message } })
+            return finish(run, run.interrupted ? 'interrupted' : 'failed')
+          }
           // A disconnected connection means the process exited mid-turn; treat it as interrupted (0004)
           if (error instanceof RpcRequestError && error.code === -32000) return finish(run, 'interrupted')
           if (!run.interrupted && !run.ended) {
@@ -532,6 +656,7 @@ export function createAcpRuntime(
     },
 
     async interruptTurn({ sessionId, turnId }) {
+      stopPreparing(sessionId, turnId)
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId || run.ended) return
       run.interrupted = true
@@ -561,6 +686,20 @@ export function createAcpRuntime(
 }
 
 class StartTimeout extends Error {}
+class StoppedBeforeStart extends Error {}
+const STOPPED_BEFORE_START = 'Turn was stopped before it started'
+
+// The native call returns the stored spelling, the form a verified client is recorded in; elsewhere there is no Keychain.
+const nativeRealpath = process.platform === 'darwin' ? realpathSync.native : realpathSync
+
+function unchanged(client: AcpKeychainClient | undefined, command: string): boolean {
+  if (!client || command !== client.path) return false
+  try {
+    if (nativeRealpath(command) !== command || !lstatSync(command).isFile()) return false
+    const info = statSync(command)
+    return info.dev === client.dev && info.ino === client.ino && info.size === client.size && info.mtimeMs === client.mtimeMs
+  } catch { return false }
+}
 
 function stopStatus(stopReason: unknown): TurnStatus {
   if (stopReason === 'end_turn') return 'completed'
@@ -580,4 +719,36 @@ function writeIfChanged(path: string, content: string) {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function decoded(text: string): string {
+  try { return decodeURIComponent(text) } catch { return text }
+}
+
+/**
+ * Spellings of a URL's `user:password@` that a client may echo: as configured, decoded, and WHATWG- or Go-style re-encoded.
+ * Values without a scheme count too, as proxy clients accept them. Blank userinfo yields nothing, so a bare `@` never becomes secret.
+ */
+export function userinfoForms(value: string): string[] {
+  const text = value.trim()
+  const scheme = /^[a-z][a-z\d+.-]*:\/\//i.exec(text)
+  const authority = text.slice(scheme ? scheme[0].length : 0).split(/[/?#]/, 1)[0]!
+  // A password may contain an unencoded @, the host never does, so the last @ ends the userinfo.
+  const at = authority.lastIndexOf('@')
+  if (at < 0) return []
+  const userinfo = authority.slice(0, at)
+  const colon = userinfo.indexOf(':')
+  const user = decoded(colon < 0 ? userinfo : userinfo.slice(0, colon))
+  const password = decoded(colon < 0 ? '' : userinfo.slice(colon + 1))
+  if (!user.trim() && !password.trim()) return []
+  const encode = (part: string) => encodeURIComponent(toUSVString(part))
+  const forms = new Set([`${userinfo}@`, `${user}${password ? `:${password}` : ''}@`, `${encode(user)}${password ? `:${encode(password)}` : ''}@`])
+  try {
+    const url = new URL('http://host.invalid')
+    url.username = user
+    url.password = password
+    const prefix = url.href.slice('http://'.length, -'host.invalid/'.length)
+    if (prefix.endsWith('@')) forms.add(prefix)
+  } catch { /* The other spellings still apply. */ }
+  return [...forms]
 }

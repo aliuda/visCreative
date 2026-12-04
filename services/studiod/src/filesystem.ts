@@ -3,7 +3,9 @@ import { accessSync, constants, readFileSync, readdirSync, realpathSync, statSyn
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { MethodParams, MethodResult, SkillView } from '@vis/protocol'
-import { powershellString, runPowerShell, type WindowsCommandRunner } from './windows-process'
+import { VisError } from '@vis/domain'
+import { PICKER_TIMEOUT_MS, pickWindowsDirectory } from './windows-directory-picker'
+import { runPowerShell, type WindowsCommandRunner } from './windows-process'
 
 const run = promisify(execFile)
 
@@ -20,20 +22,29 @@ export function validateDirectory(path: string): MethodResult<'fs.validateDirect
   return { valid: false, error: 'Directory does not exist or is not readable and writable' }
 }
 
-export async function pickDirectory(p: MethodParams<'fs.pickDirectory'>, options: { platform?: NodeJS.Platform; runWindows?: WindowsCommandRunner } = {}): Promise<MethodResult<'fs.pickDirectory'>> {
-  const fake = process.env.VIS_PICK_DIRECTORY
-  if (fake) return fake === 'cancel' ? { cancelled: true, unsupported: false } : { path: fake, cancelled: false, unsupported: false }
-  const platform = options.platform ?? process.platform
-  if (platform === 'win32') {
-    const selected = p.defaultPath && validateDirectory(p.defaultPath).valid ? p.defaultPath : ''
-    const script = `& { $ErrorActionPreference = 'Stop'; try { Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; try { $dialog.SelectedPath = ${powershellString(selected)}; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dialog.SelectedPath))) } } finally { $dialog.Dispose() }; exit 0 } catch { exit 1 } }\n`
-    try {
-      const result = await (options.runWindows ?? runPowerShell)(['-NoProfile', '-NonInteractive', '-STA', '-Command', '-'], script)
-      if (result.exitCode !== 0) return { cancelled: false, unsupported: true }
-      const path = Buffer.from(result.stdout.trim(), 'base64').toString('utf8')
-      return path ? { path, cancelled: false, unsupported: false } : { cancelled: true, unsupported: false }
-    } catch { return { cancelled: false, unsupported: true } }
+export function createDirectoryPicker({ platform = process.platform, runWindows = runPowerShell, timeoutMs = PICKER_TIMEOUT_MS }: {
+  platform?: NodeJS.Platform
+  runWindows?: WindowsCommandRunner
+  timeoutMs?: number
+} = {}) {
+  let pending: Promise<MethodResult<'fs.pickDirectory'>> | undefined
+  return {
+    async pick(p: MethodParams<'fs.pickDirectory'>, signal: AbortSignal): Promise<MethodResult<'fs.pickDirectory'>> {
+      const fake = process.env.VIS_PICK_DIRECTORY
+      if (fake) return fake === 'cancel' ? { cancelled: true, unsupported: false } : { path: fake, cancelled: false, unsupported: false }
+      if (platform !== 'win32') return pickDirectoryOnOtherPlatforms(p, platform)
+      if (signal.aborted) return { cancelled: true, unsupported: false }
+      // Requests from different tabs may target different forms. Only the initiating request gets the selected path.
+      if (pending) throw VisError.of('busy', 'fs.picker_busy', {}, 'A folder picker is already open')
+      pending = pickWindowsDirectory(p.defaultPath ?? '', runWindows, timeoutMs, signal)
+      try { return await pending }
+      finally { pending = undefined }
+    },
+    async waitForIdle() { await pending },
   }
+}
+
+async function pickDirectoryOnOtherPlatforms(p: MethodParams<'fs.pickDirectory'>, platform: NodeJS.Platform): Promise<MethodResult<'fs.pickDirectory'>> {
   if (platform !== 'darwin') return { cancelled: false, unsupported: true }
   const escape = (value: string) => JSON.stringify(value)
   const defaultPath = p.defaultPath && validateDirectory(p.defaultPath).valid ? ` default location (POSIX file ${escape(p.defaultPath)})` : ''

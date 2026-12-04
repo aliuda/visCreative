@@ -14,7 +14,16 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
   const m = useMessages(previzMessages)
   const f = useFormat()
   const { locale } = useLocale()
-  const assets = useMemo(() => createDraftAssets(host.upload, host.assetUrl), [host.node.nodeId])
+  // The upload permission can change while the editor is open, so pictures are stored through the current host.
+  const hostRef = useRef(host)
+  hostRef.current = host
+  const messagesRef = useRef(m)
+  messagesRef.current = m
+  const canUpload = !!host.upload
+  const assets = useMemo(() => createDraftAssets((blob, name) => {
+    const upload = hostRef.current.upload
+    return upload ? upload(blob, name) : Promise.reject(new Error(messagesRef.current.uploadsOff))
+  }, host.assetUrl), [host.node.nodeId])
   const draftHost = useMemo(() => ({ ...host, prepare: assets.prepare }), [host, assets])
   const draft = usePrevizDraft(draftHost)
   const latest = useRef(draft)
@@ -69,7 +78,7 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
     draft.edit({ ...draft.doc, panels }, true)
   }
   const importFiles = async (files: File[], target?: string) => {
-    if (disabled || busy) return
+    if (disabled || busy || !hostRef.current.upload) return
     const images = files.filter(file => file.type.startsWith('image/')).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
     if (!images.length) { setError(new Error(m.imageOnly)); return }
     const replace = images.length === 1 && target && draft.doc.panels.some(panel => panel.id === target)
@@ -157,7 +166,7 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
       <strong>{host.node.title ?? m.previz}</strong><label>{m.aspect}<select aria-label={m.aspect} disabled={disabled || busy} value={draft.doc.aspectRatio} onChange={event => void changeRatio(event.target.value as PrevizAspectRatio)}>{PrevizAspectRatio.options.map(ratio => <option key={ratio}>{ratio}</option>)}</select></label>
       <span role="status" className={`vis-pv-save is-${draft.saveState}`}>{m[busy ? 'saving' : draft.saveState]}</span>
       <button disabled={disabled || busy} onClick={() => void draft.flush().catch(setError)}>{m.save}</button>
-      <button disabled={disabled || busy || !host.onRender} onClick={() => void render()}>{m.render}</button>
+      {host.onRender ? <button disabled={disabled || busy} onClick={() => void render()}>{m.render}</button> : null}
     </header>
     {draft.conflict ? <div className="vis-pv-conflict" role="alert"><span>{host.lastWriter?.() ? m.conflictBanner(host.lastWriter()!) : m.conflictUnknown}</span><button onClick={() => { draft.loadTheirs(); setShowDiff(false); setClosing(false) }}>{m.loadTheirs}</button><button onClick={() => { draft.keepMine(); setShowDiff(false); setClosing(false) }}>{m.keepMine}</button><button aria-expanded={showDiff} onClick={() => setShowDiff(!showDiff)}>{m.showDiff}</button></div> : null}
     {showDiff && draft.conflict ? <div className="vis-pv-diff" role="region" aria-label={m.showDiff}>{[{ label: m.yours, doc: draft.doc }, { label: m.theirs, doc: draft.conflict.theirs }].map(side => <section key={side.label}><strong>{side.label} · {side.doc.aspectRatio}</strong>{side.doc.panels.map((panel, index) => <div key={panel.id}><span>{m.panel(f.number(index + 1))}</span>{panel.image ? <img src={url(panel.image)} alt="" /> : null}<p>{panel.note}</p><span>{panel.durationSec === null ? '' : f.number(panel.durationSec)}</span></div>)}</section>)}</div> : null}
@@ -165,11 +174,11 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
     {closing && draft.conflict ? <div className="vis-pv-error"><button onClick={host.onClose}>{m.discard}</button></div> : null}
     <div className="vis-pv-workspace"><PanelList panels={draft.doc.panels} selected={panel?.id ?? null} disabled={disabled} busy={busy} url={url} select={setSelected} add={() => add()} remove={remove} move={move} openMenu={openMenu} importFiles={(files, target) => void importFiles(files, target)} />
       <main className="vis-pv-main" onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void importFiles([...event.dataTransfer.files], panel?.id) } }}>
-        <div className="vis-pv-tools" role="toolbar" aria-label={m.surface}><button aria-pressed={tool === 'pen'} disabled={disabled || busy} onClick={() => setTool('pen')}>{m.pen}</button><button aria-pressed={tool === 'eraser'} disabled={disabled || busy} onClick={() => setTool('eraser')}>{m.eraser}</button>
+        <div className="vis-pv-tools" role="toolbar" aria-label={m.surface}><button aria-pressed={tool === 'pen'} disabled={disabled || busy || !canUpload} onClick={() => setTool('pen')}>{m.pen}</button><button aria-pressed={tool === 'eraser'} disabled={disabled || busy || !canUpload} onClick={() => setTool('eraser')}>{m.eraser}</button>
           <label>{m.colour}<input type="color" aria-label={m.colour} value={colour} disabled={disabled || busy} onChange={event => setColour(event.target.value)} /></label><label>{m.size}<input type="range" aria-label={m.size} min={1} max={80} value={size} disabled={disabled || busy} onChange={event => setSize(Number(event.target.value))} /></label>
-          <button disabled={!draft.canUndo || disabled || busy} onClick={draft.undo}>{m.undo}</button><button disabled={disabled || busy} onClick={() => picker.current?.click()}>{m.import}</button>
+          <button disabled={!draft.canUndo || disabled || busy} onClick={draft.undo}>{m.undo}</button>{canUpload ? <button disabled={disabled || busy} onClick={() => picker.current?.click()}>{m.import}</button> : null}
         </div>
-        <div className="vis-pv-stage" onContextMenu={event => { if (panel) { event.preventDefault(); openMenu(panel.id, event.clientX, event.clientY) } }}>{panel ? <DrawingSurface key={panel.id} panel={panel} ratio={draft.doc.aspectRatio} url={url} tool={tool} colour={colour} size={size} disabled={disabled || working} sameSketch={assets.same} onBusy={value => { if (value) draft.beginEdit(); setDrawing(value) }} onError={setError} onDraw={async (sketch, adopt) => {
+        <div className="vis-pv-stage" onContextMenu={event => { if (panel) { event.preventDefault(); openMenu(panel.id, event.clientX, event.clientY) } }}>{panel ? <DrawingSurface key={panel.id} panel={panel} ratio={draft.doc.aspectRatio} url={url} tool={tool} colour={colour} size={size} disabled={disabled || working || !canUpload} sameSketch={assets.same} onBusy={value => { if (value) draft.beginEdit(); setDrawing(value) }} onError={setError} onDraw={async (sketch, adopt) => {
           const id = assets.add(sketch, 'sketch.png')
           try {
             const image = assets.add(await flatten(backdrop(panel), id, draft.doc.aspectRatio, url), 'panel.png')
@@ -189,7 +198,7 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
       insertAfter: () => add(menuIndex + 1),
       // Pictures are asset versions, so a copy can share them; only the identity is new.
       duplicate: () => insert({ ...draft.doc.panels[menuIndex]!, id: crypto.randomUUID(), rev: 1 }, menuIndex + 1),
-      importImage: () => picker.current?.click(),
+      importImage: canUpload ? () => picker.current?.click() : undefined,
       moveEarlier: () => move(menu.id, menuIndex - 1),
       moveLater: () => move(menu.id, menuIndex + 1),
       remove: () => remove(menu.id),

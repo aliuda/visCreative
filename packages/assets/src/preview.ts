@@ -1,15 +1,15 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import type { AssetKind } from '@vis/protocol'
+import { captureTool, previewAccess, probeAccess, type ToolSpawner } from './tool-spawner'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { abortError, mediaError, runMedia, tool } from './media'
 
-const run = promisify(execFile)
 const SAMPLE_RATE = 8000
-const FORMAT_VERSION = 2
-type PreviewOptions = { ffmpegPath?: string; ffprobePath?: string; signal?: AbortSignal }
+export const PREVIEW_RENDERER_VERSION = 2
+type PreviewOptions = { ffmpegPath?: string; ffprobePath?: string; signal?: AbortSignal; spawn?: ToolSpawner }
 export type AudioPeaks = { durationMs: number; binsPerSecond: number; peaks: number[] }
 export type Filmstrip = { durationMs: number; frameWidth: number; frameHeight: number; intervalMs: number; frames: number }
 export type CachedFilmstrip = Filmstrip & { path: string }
@@ -23,9 +23,9 @@ async function probe(path: string, opts: PreviewOptions) {
   const probeName = /\.exe$/i.test(ffmpeg) ? 'ffprobe.exe' : 'ffprobe'
   const ffprobe = opts.ffprobePath ?? (basename(ffmpeg) === ffmpeg ? probeName : resolve(dirname(ffmpeg), probeName))
   try {
-    const { stdout } = await run(ffprobe, [
+    const { stdout } = await captureTool('ffprobe', ffprobe, [
       '-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,pix_fmt,width,height,sample_aspect_ratio,duration:stream_tags=alpha_mode:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name', '-of', 'json', path,
-    ], { timeout: 30_000, windowsHide: true, shell: false, ...(opts.signal ? { signal: opts.signal } : {}) })
+    ], probeAccess(path, !!opts.spawn), opts.spawn, opts.signal)
     return JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string; format_name?: string } }
   } catch (error) {
     if (opts.signal?.aborted) throw abortError(opts.signal)
@@ -80,21 +80,21 @@ export async function audioPeaks(path: string, opts: PreviewOptions & { binsPerS
     }
     for (; offset + 1 < chunk.length; offset += 2) sample(chunk.readInt16LE(offset))
     if (offset < chunk.length) pending = chunk[offset]
-  })
+  }, path, opts.spawn)
   if (!samples) throw mediaError('invalid_params', 'media.no_audio', 'The source contains no decoded audio')
   return { durationMs: Math.round(samples / SAMPLE_RATE * 1000), binsPerSecond: SAMPLE_RATE / samplesPerBin, peaks: peaks.map(value => Math.round(value / 32768 * 1000) / 1000) }
 }
 
 /** Consume PCM incrementally and wait for close before callers remove temporary files. */
-function pcm(executable: string, args: string[], signal: AbortSignal, onData: (chunk: Buffer) => void): Promise<void> {
+function pcm(executable: string, args: string[], signal: AbortSignal, onData: (chunk: Buffer) => void, path: string, launch?: ToolSpawner): Promise<void> {
   if (signal.aborted) return Promise.reject(abortError(signal))
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = launch ? launch('ffmpeg', args, previewAccess(path)) : spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
     const stop = () => child.kill('SIGKILL')
     signal.addEventListener('abort', stop, { once: true })
-    child.stdout.on('data', onData)
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-65536) })
+    child.stdout?.on('data', onData)
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-65536) })
     child.once('error', error => {
       signal.removeEventListener('abort', stop)
       reject(mediaError('unavailable', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'media.tool_missing' : 'media.process_failed', `Cannot start local media processing: ${tool(error, executable)}`))
@@ -130,8 +130,8 @@ export async function filmstrip(path: string, outFile: string, opts: PreviewOpti
   await runMedia(opts.ffmpegPath ?? 'ffmpeg', [
     '-v', 'error', '-nostdin', ...alphaDecoder(video), '-i', path, '-map', `0:${video.index}`, '-an',
     '-vf', `fps=fps=1000/${intervalMs}:start_time=0:round=up,scale=-2:${frameHeight},setsar=1,tile=${frames}x1:nb_frames=${frames}:padding=0:margin=0`,
-    '-frames:v', '1', '-q:v', '3', '-f', 'image2', '-update', '1', '-y', outFile,
-  ], { signal: opts.signal ?? new AbortController().signal })
+    '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '3', '-f', 'image2', '-update', '1', '-y', outFile,
+  ], previewRun(path, outFile, opts))
   return { durationMs: Math.round(durationMs), frameWidth, frameHeight, intervalMs, frames }
 }
 
@@ -156,9 +156,26 @@ export async function poster(path: string, outFile: string, opts: PreviewOptions
   // Still images have no seekable frame; preserve the existing first-frame seek for videos.
   await runMedia(opts.ffmpegPath ?? 'ffmpeg', [
     '-v', 'error', '-nostdin', ...(opts.stillImage ? [] : ['-ss', '0.001', '-noaccurate_seek']), ...alphaDecoder(video), '-i', path, '-map', `0:${video.index}`, '-an',
-    '-vf', filter, '-frames:v', '1', '-pix_fmt', 'yuvj420p', '-q:v', '3', '-f', 'image2', '-update', '1', '-y', outFile,
-  ], { signal: opts.signal ?? new AbortController().signal })
+    '-vf', filter, '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-q:v', '3', '-f', 'image2', '-update', '1', '-y', outFile,
+  ], previewRun(path, outFile, opts))
   return { width, height }
+}
+
+function previewRun(path: string, outFile: string, opts: PreviewOptions) {
+  return { signal: opts.signal ?? new AbortController().signal,
+    ...(opts.spawn ? { launch: { spawn: opts.spawn, access: previewAccess(path, dirname(outFile)) } } : {}) }
+}
+
+export async function renderPreview(source: { path: string; kind: AssetKind }, variant: 'poster' | 'thumbnail' | 'filmstrip' | 'peaks', opts: PreviewOptions & { outPath?: string }) {
+  const { kind, path } = source
+  if (variant === 'peaks' && (kind === 'audio' || kind === 'video')) return { peaks: await audioPeaks(path, opts) }
+  if ((variant === 'thumbnail' && kind === 'image') || ((variant === 'poster' || variant === 'filmstrip') && kind === 'video')) {
+    if (!opts.outPath) throw mediaError('invalid_params', 'media.invalid_params', 'A preview output path is required')
+    if (variant === 'filmstrip') await filmstrip(path, opts.outPath, opts)
+    else await poster(path, opts.outPath, { ...opts, stillImage: variant === 'thumbnail' })
+    return { file: opts.outPath }
+  }
+  throw mediaError('invalid_params', 'media.kind_mismatch', 'The source media kind does not support this preview')
 }
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
@@ -190,7 +207,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
     ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}),
   }
   const limit = opts.limit ?? (<T>(task: () => Promise<T>) => task())
-  const keyFor = (id: string, kind: string) => `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}-${hash(id)}-${kind}-v${FORMAT_VERSION}`
+  const keyFor = (id: string, kind: string) => `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}-${hash(id)}-${kind}-v${PREVIEW_RENDERER_VERSION}`
 
   async function single<T>(key: string, task: () => Promise<T>): Promise<T> {
     if (controller.signal.aborted) throw abortError(controller.signal)

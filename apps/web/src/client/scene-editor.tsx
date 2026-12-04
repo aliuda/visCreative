@@ -24,6 +24,13 @@ type Options = {
   close(): void
 }
 
+/** Where a scene's pictures and models come from and go to, when not the local host's routes */
+export type SceneMedia = {
+  assetUrl(assetVersionId: string): string
+  /** Stores a file and returns its new version; absent while this host takes no uploads */
+  importFile?: ((file: File) => Promise<{ kind: string; assetVersionId: string }>) | undefined
+}
+
 const SceneEditor = lazy(async () => {
   const editor = await import('@vis/scene-ui')
   await import('@vis/scene-ui/scene.css')
@@ -31,7 +38,9 @@ const SceneEditor = lazy(async () => {
 })
 const pendingRenders = new WeakMap<SpaceConnection, Map<string, string>>()
 
-export function sceneEditorHost(options: Options): SceneEditorHost {
+type FullSceneHost = SceneEditorHost & Required<Pick<SceneEditorHost, 'upload' | 'importModel' | 'saveImage' | 'renderVideo' | 'sendToPanel'>>
+
+export function sceneEditorHost(options: Options, media?: SceneMedia): FullSceneHost {
   const { conn, node, nodes, locale } = options
   const spaceId = conn.getView().space!.spaceId
   const token = encodeURIComponent(conn.token)
@@ -49,6 +58,13 @@ export function sceneEditorHost(options: Options): SceneEditorHost {
   }
   const upload = async (blob: Blob, name: string, kind: 'image' | 'model') => {
     assertProject()
+    if (media) {
+      if (!media.importFile) throw new Error(sm.uploadsOff)
+      const asset = await media.importFile(blob instanceof File ? blob : new File([blob], name, { type: blob.type || 'image/png' }))
+      assertProject()
+      if (asset.kind !== kind) throw new Error(kind === 'image' ? sm.imageOnly : sm.modelOnly)
+      return asset.assetVersionId
+    }
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map(byte => byte.toString(16).padStart(2, '0')).join('')
     assertProject()
     const response = await fetch(`/upload?t=${token}&space=${encodeURIComponent(spaceId)}&name=${encodeURIComponent(name)}&requestId=scene-${kind}-${hash}&contentHash=${hash}`, { method: 'POST', body: blob })
@@ -72,7 +88,7 @@ export function sceneEditorHost(options: Options): SceneEditorHost {
     },
     ...(options.initialViewId ? { initialViewId: options.initialViewId } : {}),
     ...(options.initialTarget ? { initialTarget: options.initialTarget } : {}),
-    assetUrl: id => `/assets/${encodeURIComponent(spaceId)}/${encodeURIComponent(id)}?t=${token}`,
+    assetUrl: media ? media.assetUrl : id => `/assets/${encodeURIComponent(spaceId)}/${encodeURIComponent(id)}?t=${token}`,
     upload: (blob, name) => upload(blob, name, 'image'),
     async importModel(file) {
       assertProject()
@@ -160,12 +176,27 @@ export function sceneEditorHost(options: Options): SceneEditorHost {
   }
 }
 
-export function SceneEditorMount(options: Omit<Options, 'locale'>) {
-  const { locale } = useLocale()
+/**
+ * A cloud project's scene (W4 §6.4): the author edits it and adds the project's models. Pictures and models go through
+ * the host's uploads while they are allowed, so saving a still, sending it to a panel and importing a model follow that
+ * permission. Video renders and Agent proposals belong to local projects.
+ */
+export function hostedSceneHost(options: Options, media: SceneMedia): SceneEditorHost {
+  const { renderVideo: _render, resolveProposal: _resolve, registerDraft: _draft, proposals: _proposals, initialProposalId: _proposal, sessionName: _session, upload, importModel, saveImage, sendToPanel, ...host } = sceneEditorHost(options, media)
+  return media.importFile ? { ...host, upload, importModel, saveImage, sendToPanel } : host
+}
+
+/** The lazily loaded scene editor with its loading and close fallback */
+export function SceneEditorView({ host, close }: { host: SceneEditorHost; close(): void }) {
   const m = useMessages(sceneHostMessages)
-  const { conn, node, nodes, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close } = options
-  const host = useMemo(() => sceneEditorHost({ conn, node, nodes, locale, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close }), [conn, node, nodes, locale, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close])
   return <Suspense fallback={<div className="app-scene-loading" role="dialog" aria-modal="true" aria-label={m.scene} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') close() }}><p role="status">{m.loading}</p><button autoFocus onClick={close}>{m.close}</button></div>}>
     <SceneEditor host={host} />
   </Suspense>
+}
+
+export function SceneEditorMount(options: Omit<Options, 'locale'>) {
+  const { locale } = useLocale()
+  const { conn, node, nodes, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close } = options
+  const host = useMemo(() => sceneEditorHost({ conn, node, nodes, locale, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close }), [conn, node, nodes, locale, initialViewId, initialTarget, initialProposalId, proposals, updateProposals, close])
+  return <SceneEditorView host={host} close={close} />
 }

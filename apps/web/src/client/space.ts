@@ -9,8 +9,9 @@ import { type ConnectionStatus, connectRpc, RpcError, type RpcClient } from './r
 import { applyEvent, applyMediaProgress, dismissJobs, dismissMediaTask, recordMediaTask, emptyState, fromSnapshot, normalizeSession, type SpaceState } from './store'
 import { appendDelta, emptyTranscripts, mergePage, setMessageState, type TranscriptState, upsertItem } from './transcripts'
 import { migrateGenerationSettings } from './generationSettings'
-import { parseHostChanged, type HostInfo } from './collaboration'
+import { effectiveOf, parseHostChanged, type EffectiveCapabilities, type HostInfo } from './collaboration'
 import { createCollaborationStore, type CollaborationStore } from './collab-store'
+import { createProviderCatalogClient, type ProviderCatalogClient } from './provider-catalog'
 import { applyWorkEvent, emptyWork, fromWorkSnapshot, removeWorkItems, setWorkInboxCounts, setWorkSlots, upsertWorkItem, type WorkState } from './work'
 
 export type SpaceError = { kind: 'empty' } | { kind: 'history' | 'request'; error: unknown }
@@ -36,6 +37,10 @@ export type SpaceView = {
   userId?: string | undefined
   /** RFC 0055: why a cloud canvas connection ended; it never reconnects on its own */
   cloudEnded?: CloudCanvasEnd | undefined
+  /** W4 §5.9: the hosted role and flags from runtime.hello, replaced by runtime.hostChanged; absent on older hosts */
+  cloudCapabilities?: EffectiveCapabilities | undefined
+  /** W4 §6.4: the product commit the cloud host runs, for the browser child's reload check */
+  productCommit?: string | undefined
   space: ProjectSummary | null
   /** True after receiving the first snapshot */
   ready: boolean
@@ -57,6 +62,7 @@ export type CloudCanvasTarget = { webSocketUrl: string; ticket: string; expiresA
  * went away while the project was open (the app ends it); disconnected: anything else
  */
 export type CloudCanvasEnd = 'access_ended' | 'expired' | 'signed_out' | 'disconnected'
+export type CloudPreviewVariant = 'poster' | 'thumbnail' | 'filmstrip'
 
 const ACCESS_ENDED = new Set(['cloud.access_ended', 'cloud.role_forbidden'])
 const ACCESS_ENDED_CLOSE = 4003
@@ -79,6 +85,8 @@ function endReason(error: unknown): CloudCanvasEnd {
 
 export type SpaceConnection = {
   rpc: RpcClient
+  /** Provider catalog reads and saves; it negotiates known-model notices with the daemon once per socket */
+  providerCatalog: ProviderCatalogClient
   token: string
   getView(): SpaceView
   subscribe(listener: () => void): () => void
@@ -111,8 +119,10 @@ export type SpaceConnection = {
   onNotification?(listener: (method: string) => void): () => void
   /** Each time the socket opens, including reconnects */
   onOpen?(listener: () => void): () => void
-  /** RFC 0055: a cloud canvas's media URL for an asset version; absent on local connections */
-  mediaUrl?(assetVersionId: string): string
+  /** RFC 0055: a cloud canvas's media URL for an asset version (R11, download=1 as an attachment); absent on local connections */
+  mediaUrl?(assetVersionId: string, download?: boolean): string
+  /** W4 R12: a cloud canvas's cached preview of an asset version; empty without a media key */
+  previewUrl?(assetVersionId: string, variant: CloudPreviewVariant): string
   /** Closes the socket for good; only cloud canvas connections are closed by the app */
   close?(): void
   /**
@@ -157,10 +167,13 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   let providerRead = 0
+  // Settings renders known-model notices from this catalog. They come only on request, and an older daemon refuses the
+  // request, so the client asks once per socket and falls back. It reaches rpc lazily, like the collaboration store.
+  const providerCatalog = createProviderCatalogClient({ call: (method, params) => rpc.call(method, params) })
   async function refreshProviders() {
     const read = ++providerRead
     try {
-      const providers = await rpc.call<ProviderCatalog>('providers.list', {})
+      const providers = await providerCatalog.list()
       if (read === providerRead) set({ providers })
     }
     catch (error) { set({ error: { kind: 'request', error } }) }
@@ -481,6 +494,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   function setHost(host: HostInfo) {
+    if (host.effective && cloud) set({ cloudCapabilities: host.effective })
     const was = view.collaboration === true
     // Omitted keys keep their current value, so a host can send only the people map when someone joins.
     const next = host.collaboration ?? was
@@ -494,13 +508,22 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   function endCloud(reason: CloudCanvasEnd) {
-    if (closed) return
+    // Lost access drops every byte of the project from memory (W4 §6.4); a dropped link or sign-out keeps its snapshot.
+    const cleared = reason === 'access_ended'
+      ? { ready: false, state: emptyState(), talk: emptyTranscripts(), work: emptyWork(), cloudCapabilities: undefined }
+      : {}
+    if (closed) {
+      // A connection that already dropped still holds its dimmed snapshot, and whoever holds the connection can read it;
+      // learning later that access is gone (a refused ticket) purges it too.
+      if (reason === 'access_ended' && view.cloudEnded !== 'access_ended') set({ cloudEnded: reason, ...cleared })
+      return
+    }
     closed = true
     projectEpoch++
     mediaKey = undefined
     rpc.close()
     collaboration.reset(undefined)
-    set({ status: 'closed', cloudEnded: reason, collaboration: false, people: undefined, userId: undefined })
+    set({ status: 'closed', cloudEnded: reason, collaboration: false, people: undefined, userId: undefined, ...cleared })
   }
 
   /** The first and only handshake on a cloud canvas socket; the ticket is spent here whatever the outcome. */
@@ -517,7 +540,9 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     // The host's media key sits beside HelloResult, outside its schema, so it is read from the raw reply.
     const key = (raw as { host?: { mediaKey?: unknown } }).host?.mediaKey
     mediaKey = typeof key === 'string' && MEDIA_KEY.test(key) ? key : undefined
-    setHost({ collaboration: hello.data.capabilities?.collaboration ?? false, ...(hello.data.people ? { people: hello.data.people } : {}), ...(hello.data.userId ? { userId: hello.data.userId } : {}) })
+    const effective = effectiveOf(hello.data.capabilities)
+    if (hello.data.host?.productCommit) set({ productCommit: hello.data.host.productCommit })
+    setHost({ collaboration: hello.data.capabilities?.collaboration ?? false, ...(effective ? { effective } : {}), ...(hello.data.people ? { people: hello.data.people } : {}), ...(hello.data.userId ? { userId: hello.data.userId } : {}) })
     // Without the project snapshot there is nothing to show; end here so the author can reconnect or go back.
     await subscribe().catch(error => endCloud(endReason(error)))
   }
@@ -541,6 +566,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     onStatus: status => { if (!closed) set({ status }) },
     onOpen: () => {
       if (closed) return
+      providerCatalog.reset()
       collaboration.clearPresence()
       for (const listener of openListeners) listener()
       if (cloud) { void cloudHello(cloud); return }
@@ -554,6 +580,12 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   if (cloud && !endpoint) {
     closed = true
     view = { ...view, status: 'closed', cloudEnded: 'disconnected' }
+  }
+
+  /** The project's media base, or undefined without a key; ids become path segments, so they must be safe ones. */
+  function cloudAssetBase(assetVersionId: string): string | undefined {
+    if (!cloud || !endpoint || !mediaKey || !CloudKey.safeParse(cloud.project.spaceId).success || !CloudKey.safeParse(assetVersionId).success) return undefined
+    return `${endpoint.media}/${encodeURIComponent(cloud.project.spaceId)}`
   }
 
   function handleNotification(method: string, params: unknown) {
@@ -589,6 +621,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
 
   return {
     rpc,
+    providerCatalog,
     token,
     collaboration,
     setHost,
@@ -602,9 +635,14 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     },
     ...(cloud ? {
       // Ids become path segments, so dot segments, separators and controls are refused like any cloud key.
-      mediaUrl: (assetVersionId: string) => endpoint && mediaKey && CloudKey.safeParse(cloud.project.spaceId).success && CloudKey.safeParse(assetVersionId).success
-        ? `${endpoint.media}/${encodeURIComponent(cloud.project.spaceId)}/assets/${encodeURIComponent(assetVersionId)}/media?k=${encodeURIComponent(mediaKey)}`
-        : '',
+      mediaUrl: (assetVersionId: string, download?: boolean) => {
+        const base = cloudAssetBase(assetVersionId)
+        return base ? `${base}/assets/${encodeURIComponent(assetVersionId)}/media?k=${encodeURIComponent(mediaKey!)}${download ? '&download=1' : ''}` : ''
+      },
+      previewUrl: (assetVersionId: string, variant: CloudPreviewVariant) => {
+        const base = cloudAssetBase(assetVersionId)
+        return base ? `${base}/previews/${encodeURIComponent(assetVersionId)}/${variant}?k=${encodeURIComponent(mediaKey!)}` : ''
+      },
       close: () => {
         if (closed) return
         closed = true

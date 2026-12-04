@@ -158,6 +158,12 @@
 .vis-package-check input[type='checkbox'] { flex: none; width: auto; margin: 0; padding: 0; }
 .vis-package-path { display: flex; gap: 8px; }
 .vis-package-path > input { flex: 1; min-width: 0; font-family: var(--vis-mono); }
+.vis-package-form progress { width: 100%; height: 6px; accent-color: var(--vis-accent); }
+/* A blocked transfer and the checklist warnings must stand out in a long, text-heavy checklist. */
+.vis-package-blocked, .vis-package-form .vis-work-delete-warnings { padding: 10px 12px; border: 1px solid var(--vis-danger); border-radius: var(--vis-radius-sm); background: color-mix(in srgb, var(--vis-danger) 10%, transparent); }
+.vis-package-blocked p, .vis-package-blocked li { color: var(--vis-text); }
+.vis-package-blocked p { margin: 6px 0; }
+.vis-package-form .vis-work-delete-warnings { border-color: var(--vis-warn); background: color-mix(in srgb, var(--vis-warn) 10%, transparent); }
 
 /* RFC 0053 comments panel: a sidebar beside the workspace, mounted only for collaboration hosts. */
 .vis-comments-panel {
@@ -202,6 +208,19 @@ button.vis-comments-anchor:hover:not(:disabled) { color: var(--vis-accent); text
 .vis-comment-author { color: var(--vis-text); font-weight: 600; }
 .vis-comment-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--vis-person); }
 .vis-comment-edited { color: var(--vis-text-faint); }
+.vis-comment-via { flex: none; padding: 0 5px; border-radius: 999px; border: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px; }
+/* C019 agent changes: a compact list under the comment actions; revert is reversible, so it asks nothing first. */
+.vis-agent-changes { margin: 0 12px 8px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); font-size: 12px; }
+.vis-agent-changes > summary { padding: 6px 8px; cursor: pointer; color: var(--vis-text-dim); }
+.vis-agent-changes-body { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.vis-agent-changes-hint { margin: 0; color: var(--vis-text-faint); }
+.vis-agent-changes-grant { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--vis-text); overflow-wrap: anywhere; }
+.vis-agent-changes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.vis-agent-change { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vis-agent-change > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-agent-change time { flex: none; color: var(--vis-text-faint); }
+.vis-agent-change button, .vis-agent-changes-tools button { padding: 1px 6px; font-size: 11px; }
+.vis-agent-changes-tools { display: flex; gap: 6px; }
 .vis-comment-tools { margin-left: auto; display: inline-flex; gap: 4px; }
 .vis-comment-tools button { padding: 1px 6px; font-size: 11px; }
 .vis-comment-body { margin: 4px 0 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }

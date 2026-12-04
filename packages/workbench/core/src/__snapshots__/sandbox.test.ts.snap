@@ -13,6 +13,7 @@ exports[`Additional runtime files > codebuddy keeps its pre-runtimePaths policy 
     "TMPPREFIX": "<root>/data/spaces/own/sessions/work/.vis-tmp/zsh",
   },
   "isolation": "sandbox",
+  "keychain": false,
   "notice": undefined,
   "policy": "(version 1)
 (allow default)
@@ -34,6 +35,7 @@ exports[`Additional runtime files > codex keeps its pre-runtimePaths policy and 
     "TMPPREFIX": "<root>/data/spaces/own/sessions/work/.vis-tmp/zsh",
   },
   "isolation": "sandbox",
+  "keychain": false,
   "notice": undefined,
   "policy": "(version 1)
 (allow default)
@@ -55,6 +57,7 @@ exports[`Additional runtime files > dsh keeps its pre-runtimePaths policy and fi
     "TMPPREFIX": "<root>/data/spaces/own/sessions/work/.vis-tmp/zsh",
   },
   "isolation": "sandbox",
+  "keychain": false,
   "notice": undefined,
   "policy": "(version 1)
 (allow default)
@@ -76,6 +79,7 @@ exports[`Additional runtime files > minimax keeps its pre-runtimePaths policy an
     "TMPPREFIX": "<root>/data/spaces/own/sessions/work/.vis-tmp/zsh",
   },
   "isolation": "sandbox",
+  "keychain": false,
   "notice": undefined,
   "policy": "(version 1)
 (allow default)

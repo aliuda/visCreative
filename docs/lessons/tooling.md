@@ -1,5 +1,40 @@
 # Tooling lessons
 
+## A review deep link leaves the comments panel over the canvas
+
+- **Symptom:** the hosted-editor browser case times out clicking “Open shot previz” after the timeline download.
+- **Cause:** the preceding deep link opens the comments panel over the right side of the canvas. Browser hit testing placed the panel over the previz button even when the case passed in isolation.
+- **Instead:** verify the linked thread, then click “Close comments” before moving on to the canvas card actions.
+- **Found in:** [Hosted-editor browser acceptance](../../apps/web/e2e/browser-host.e2e.ts), Windows full-suite verification.
+
+## Scenario groups can depend on earlier browser cases
+
+- **Symptom:** filtering to the projects and workspaces group fails on an empty starting canvas and missing workspace fixtures.
+- **Cause:** the group inspects state created by earlier cases in the same browser session, outside its own describe block.
+- **Instead:** run the entire file to verify this scenario. Keep the assertions about the original project's nodes and sessions when switching projects.
+- **Found in:** [Web UI browser acceptance](../../apps/web/e2e/web.e2e.ts), Projects and workspaces.
+
+## A Windows native dialog can open behind the browser
+
+- **Symptom:** a background process blocks in a modal folder picker that the user cannot see. Repeated clicks start more pickers.
+- **Cause:** a detached Windows process can be denied keyboard focus. On Windows 11, Win32 hit testing showed the WinForms picker without an explicit owner was covered, even with `-NonInteractive` removed. Showing the console adds another window and still provides no reliable foreground activation.
+- **Instead:** keep the console hidden and give the dialog a visible HWND with a transparent topmost owner excluded from the taskbar. Hold the picker slot until the child closes. A separate watchdog runspace can monitor the parent while the STA thread is in native code. Signal that runspace before joining it on normal completion, since PowerShell otherwise waits for the watcher on exit.
+- **Found in:** [RFC 0022](../rfc/0022-windows.md#6-文件系统交互), `services/studiod/src/windows-directory-picker.ts`.
+
+## Node reads the environment proxy switch when the daemon starts
+
+- **Symptom:** an HTTPS provider works in a proxy-aware client, while studiod loses the submission response.
+- **Cause:** the proxy variables reach the Node 24 child, but its Fetch proxy support needs `NODE_USE_ENV_PROXY` enabled at startup. The Windows detached PowerShell launcher inherits the environment prepared by the desktop shell.
+- **Instead:** validate the effective HTTP and HTTPS origins before spawning either Node or the Windows launcher. An unsupported proxy setting can fall back to direct routing when proxy activation is automatic. An explicit opt-in, including `--use-env-proxy` in `NODE_OPTIONS`, needs a sanitized startup error because Node may reject the value before JavaScript starts. Preserve the opt-out and `NO_PROXY`. Generate a fresh test CA and leaf key in the CONNECT fixture so private key blocks stay out of Git history.
+- **Found in:** [RFC 0046 environment proxy](../rfc/0046-desktop-app.md#environment-proxy-at-launch) and `scripts/studiod-env.test.ts`.
+
+## Linux CI media tools need a retained build and capability checks
+
+- **Symptom:** Ubuntu CI fails before tests with a 404 downloading FFmpeg, then failure collection also exits with permission errors under `/tmp`.
+- **Cause:** the rolling FFmpeg `latest` release stopped carrying the 9.0 filename when its release branches changed. Ubuntu 24.04's FFmpeg 6.1 cannot run timeline export's `-/filter_complex` option. Separately, `find /tmp -path ...` still descends into unrelated private directories.
+- **Instead:** pin a month-end build from FFmpeg-Builds (retained for two years, unlike the 14-day daily builds) and its SHA-256, plan to refresh it before retention expires, and verify both extracted tools, the ASS/subtitles filters and a real file-based filter graph before publishing the bin directory to `GITHUB_PATH`. Scope artifact searches to expanded `/tmp/vis-*` roots and use NUL-delimited paths.
+- **Found in:** [CI workflow](../../.github/workflows/ci.yml), [public CI run](https://github.com/aliuda/visCreative/actions/runs/46272806867), [upstream retention policy](https://github.com/FFmpeg-Builds/FFmpeg-Builds#release-retention-policy), 2026-11-29.
+
 ## Windows fixture shutdown must await the daemon's Agent cleanup
 
 - **Symptom:** all session-panel browser cases pass, but teardown cannot remove an empty workspace directory held by an active fake Agent.
@@ -314,3 +349,31 @@
 - **Cause:** `resolve(projectsDir, 'C:escape')` treats `C:escape` as relative to the current directory of drive C, not to `projectsDir`. Removing only `/` and `\` leaves drive-relative names, `:` stream names (`foo:ads`) and reserved device names (`CON`, `NUL.txt`) intact.
 - **Instead:** turn any name from outside (a manifest, a request) into one segment with `safeDirectoryName`, then check `relative(parent, path)` is non-empty, does not start with `..` and is not absolute before creating or deleting anything. Claim folders with a non-recursive `mkdirSync` and retry on `EEXIST`; an `existsSync` probe followed by a recursive create lets two concurrent imports share one folder.
 - **Found in:** [RFC 0054](../rfc/0054-project-packages.md), `services/studiod/src/project-package.ts`, `space-host.ts`.
+
+## A path hashed as an identity must name the directory as stored on Windows
+
+- **Symptom:** proxy credentials saved under `C:\Users\me\.vis` were not found when studiod started with `c:\users\me\.vis`, the same NTFS directory, and the authenticated route failed closed.
+- **Cause:** Node's JavaScript `realpathSync` keeps the caller's spelling of the drive letter and every name on Windows; only `realpathSync.native` returns the spelling stored on disk (and resolves junctions). Hashing the JavaScript real path gave one directory several namespaces.
+- **Instead:** on Windows, derive an identity from `realpathSync.native`; keep POSIX on the path as given, where case matters. Test the identity with a respelled path, not only a copied directory.
+- **Found in:** [RFC 0056](../rfc/0056-outbound-http-proxy.md), `storeNamespace` in `services/studiod/src/outbound-http.ts`.
+
+## A CONNECT socket in a test proxy needs its own error handler
+
+- **Symptom:** a proxy test passed but Vitest reported unhandled `ECONNRESET` errors on Windows only.
+- **Cause:** after an `http.Server` emits `connect`, the socket is no longer the server's: its error handler is removed. When the client process exits, Windows sends a reset, and the socket emits `error` with no listener.
+- **Instead:** attach `socket.on('error', ...)` to every socket a test server hands to you (`connect`, `upgrade`, `connection`) before writing to it.
+- **Found in:** [RFC 0056](../rfc/0056-outbound-http-proxy.md), `scripts/studiod-env.test.ts`.
+
+## Windows path.relative folds case, which merges case-sensitive siblings
+
+- **Symptom:** a containment check built on `path.win32.relative(root, candidate)` accepts `...\cs\media\x.png` for the root `...\cs\Media`, although on a case-sensitive NTFS directory (`fsutil file setCaseSensitiveInfo`) those are different folders.
+- **Cause:** `win32.relative` compares components case-insensitively. Node also cannot open without following a final reparse point, nor read a handle's kernel path, so pathname checks alone can be raced.
+- **Instead:** compare components exactly, apart from the drive letter, and make the deciding check on the opened handle: `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)` then `GetFinalPathNameByHandleW`, both in the `fs-handle-path` N-API helper, which hands the handle to Node through `uv_open_osfhandle` so `fs.read` and `fs.close` work on it. Strip the `\\?\` prefix before comparing. Without the helper, refuse every upload root instead of falling back to `realpath`.
+- **Found in:** RFC C019 §9.2, `apps/cli/src/upload-containment.ts`, `apps/cli/native/fs-handle-path/`.
+
+## promisify(fs.read) resolves an object, not a byte count
+
+- **Symptom:** a copy loop typed `promisify(read) as (...) => Promise<number>` compiles only with a cast and never sees `0` at the end of the file.
+- **Cause:** `fs.read` has a custom promisified form that resolves `{ bytesRead, buffer }`.
+- **Instead:** wrap the callback form yourself, or read `bytesRead` from the result. Avoid `as` casts on promisified fs functions.
+- **Found in:** `apps/cli/src/upload-snapshot.ts`.

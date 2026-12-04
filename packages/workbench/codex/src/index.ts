@@ -3,5 +3,5 @@ export { APPROVAL_POLICY, type CodexRuntimeOptions, createCodexRuntime, MCP_SERV
 export { buildPrompt, DEVELOPER_INSTRUCTIONS, developerInstructions } from './prompt'
 export { translate } from './translate'
 
-export { codexDescriptor } from './descriptor'
+export { codexDescriptor, codexSandbox } from './descriptor'
 export { codexAvailability } from './availability'

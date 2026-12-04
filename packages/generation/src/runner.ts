@@ -12,6 +12,7 @@ import { type CanvasDeliveryPort, newId } from '@vis/domain'
 import { isMediaKind, type GenerationLimits, type JobStatus } from '@vis/protocol'
 import { and, appendEvent, desc, eq, inArray, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { ProviderError, type ProviderAdapter, type ProviderInput, type ProviderOutputRef } from './providers/types'
+import { providerTransportError, transportReasons } from './providers/transport'
 import { localRunningCount, type GenerationQuota } from './quota'
 import { isRecheckable, readJobView } from './view'
 import { sceneModelVersionIds } from './providers/render/scene'
@@ -31,6 +32,7 @@ export type RunnerDeps = {
   limits: () => GenerationLimits
   quota?: GenerationQuota
   onJobChanged: (jobId: string) => void
+  onSubmitError?: (providerType: string | undefined, error: ProviderError) => void
 }
 
 /** Next action after this step: delay before running again, or a terminal state */
@@ -259,17 +261,20 @@ export class JobRunner {
       return this.recordExternalTask(job, attempt, externalTaskId, adapter)
     } catch (error) {
       if (this.cancelled(job.id)) return { next: 'done' }
-      if (error instanceof ProviderError && error.kind === 'rejected') {
-        return this.settle(job, 'failed', { code: 'provider_rejected', message: error.message, ...(error.reason ? { data: { reason: error.reason, ...(error.params ? { params: error.params } : {}) } } : {}) }, attempt)
-      }
-      if (error instanceof ProviderError && error.kind === 'transient') {
-        // Confirmed to have had no effect: can resubmit with the same key
-        this.freshAttempts.add(attempt.id)
-        return this.retryOr(job, error, 'failed')
+      const failure = !(error instanceof ProviderError) && (adapter.type === 'openai' || adapter.type === 'gemini')
+        ? providerTransportError('timeout', 'Cannot confirm submission result; not resubmitted to avoid duplicate generation', error) : error
+      if (failure instanceof ProviderError) {
+        try { this.deps.onSubmitError?.(adapter.type, failure) } catch { /* Diagnostics cannot interrupt settlement. */ }
+        if (failure.kind === 'rejected') return this.settle(job, 'failed', providerErrorView('provider_rejected', failure), attempt)
+        if (failure.kind === 'transient') {
+          // Confirmed to have had no effect: can resubmit with the same key
+          this.freshAttempts.add(attempt.id)
+          return this.retryOr(job, failure, 'failed')
+        }
       }
       // Timeout or unknown error means unknown outcome; query later if supported, otherwise mark unknown
-      if (adapter.findTaskByIdempotencyKey) return this.retryOr(job, error, 'unknown')
-      return this.settle(job, 'unknown', { code: 'submit_unconfirmed', message: errorMessage(error) }, attempt)
+      if (adapter.findTaskByIdempotencyKey) return this.retryOr(job, failure, 'unknown')
+      return this.settle(job, 'unknown', providerErrorView('submit_unconfirmed', failure), attempt)
     }
   }
 
@@ -472,7 +477,7 @@ export class JobRunner {
     if (this.cancelled(job.id)) return { next: 'done' }
     const n = (this.retries.get(job.id) ?? 0) + 1
     if (n > this.deps.maxRetries) {
-      return this.settle(job, exhausted, { code: 'retries_exhausted', message: errorMessage(error) }, this.latestAttempt(job.id))
+      return this.settle(job, exhausted, providerErrorView('retries_exhausted', error), this.latestAttempt(job.id))
     }
     this.retries.set(job.id, n)
     return { next: 'retry', delayMs: backoffMs(n - 1) }
@@ -489,7 +494,7 @@ export class JobRunner {
     const n = (this.retries.get(job.id) ?? 0) + 1
     const windowMs = error instanceof ProviderError && error.kind === 'rejected' ? 0 : this.deps.queryFailureWindowMs
     if (n > this.deps.maxRetries && this.deps.now() - since >= windowMs) {
-      return this.settle(job, 'unknown', { code: 'retries_exhausted', message: errorMessage(error) }, this.latestAttempt(job.id))
+      return this.settle(job, 'unknown', providerErrorView('retries_exhausted', error), this.latestAttempt(job.id))
     }
     this.retries.set(job.id, n)
     return { next: 'retry', delayMs: backoffMs(Math.min(n, this.deps.maxRetries) - 1) }
@@ -546,4 +551,12 @@ export class JobRunner {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function providerErrorView(code: string, error: unknown) {
+  const message = errorMessage(error)
+  if (error instanceof ProviderError && error.reason && (code === 'provider_rejected' || transportReasons.has(error.reason))) {
+    return { code, message, data: { reason: error.reason, ...(error.params ? { params: error.params } : {}) } }
+  }
+  return { code, message }
 }

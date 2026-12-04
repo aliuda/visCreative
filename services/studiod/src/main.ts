@@ -8,6 +8,7 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 //   VIS_DSH_MODEL    Optional override for the default DeepSeek model
 //   VIS_CODEBUDDY_PATH Optional CodeBuddy executable; searches codebuddy then cbc on PATH
 //   VIS_MCODE_PATH   Optional MiniMax Code executable; searches PATH then ~/.minimax-code/bin/mcode
+//   VIS_AGY_PATH     Optional Antigravity executable; searches PATH then the official install location
 //   VIS_CLAUDE_MODEL Optional override for the default Claude model
 //   VIS_CHROME_PATH Optional Chrome for code rendering; defaults to the system Google Chrome installation
 //   VIS_FFMPEG_PATH  Optional ffmpeg (RFC 0046: the desktop app's bundled build); defaults to ffmpeg on PATH
@@ -15,11 +16,13 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 //   VIS_FONTS_DIR    Optional built-in caption fonts directory; defaults to the repository copy
 //   VIS_STUDIOD_LOG  Optional log file that receives console output (RFC 0046: the desktop app starts studiod without a terminal)
 import { dirname, join } from 'node:path'
-import { codexDescriptor, codexAvailability } from '@vis/agent-codex'
-import { deepseekDescriptor, resolveDsh } from '@vis/agent-deepseek'
-import { codebuddyDescriptor, codebuddyAvailability } from '@vis/agent-codebuddy'
-import { minimaxDescriptor, resolveMcode } from '@vis/agent-minimax'
-import { claudeDescriptor } from '@vis/agent-claude'
+import { codexDescriptor, codexAvailability, codexSandbox } from '@vis/agent-codex'
+import { deepseekDescriptor, deepseekSandbox, resolveDsh } from '@vis/agent-deepseek'
+import { codebuddyDescriptor, codebuddyAvailability, codebuddySandbox } from '@vis/agent-codebuddy'
+import { agyDescriptor, agyAvailability, agySandbox } from '@vis/agent-agy'
+import { minimaxDescriptor, minimaxSandbox, resolveMcode } from '@vis/agent-minimax'
+import { claudeDescriptor, claudeSandbox } from '@vis/agent-claude'
+import { reserveAgentRoots } from '@vis/workbench-core'
 import { registerAgents } from './agents'
 import { fileURLToPath } from 'node:url'
 import { query } from '@anthropic-ai/claude-agent-sdk'
@@ -31,6 +34,7 @@ import { codexRuntime } from './codex'
 import { deepseekRuntime } from './deepseek'
 import { minimaxRuntime } from './minimax'
 import { codebuddyRuntime } from './codebuddy'
+import { agyRuntime } from './agy'
 import { startStudiod, StudiodRunningError } from './studiod'
 import { prepareAgentCli } from './agent-cli'
 import { logToFile } from './log-file'
@@ -41,11 +45,11 @@ const STUDIOD_VERSION = '0.0.0'
 // nodeChildEnv; anything else started from here (Agents, ffmpeg, Chrome) must not inherit it.
 delete process.env.ELECTRON_RUN_AS_NODE
 
-if (process.env.VIS_STUDIOD_LOG) {
-  const write = logToFile(process.env.VIS_STUDIOD_LOG)
+const writeLog = process.env.VIS_STUDIOD_LOG ? logToFile(process.env.VIS_STUDIOD_LOG) : undefined
+if (writeLog) {
   // Without a terminal the default crash report on stderr goes nowhere.
-  process.on('uncaughtException', error => { write('fatal', error); process.exit(1) })
-  process.on('unhandledRejection', error => { write('fatal', error); process.exit(1) })
+  process.on('uncaughtException', error => { writeLog('fatal', error); process.exit(1) })
+  process.on('unhandledRejection', error => { writeLog('fatal', error); process.exit(1) })
 }
 
 const dataDir = process.env.VIS_DATA_DIR
@@ -60,11 +64,15 @@ if (!dataDir || !cliBinDir) {
 const socketPath = studiodEndpoint(dataDir)
 const binaries = mediaBinaries(process.env)
 const agentCli = prepareAgentCli(dataDir, cliBinDir)
+// Each Agent's sandbox may write its effective runtime home, such as a configured CODEX_HOME, from its first launch on. The
+// macOS Keychain exception never admits an executable there, even before that Agent has run.
+for (const agent of [codexSandbox, deepseekSandbox, minimaxSandbox, codebuddySandbox, agySandbox, claudeSandbox]) reserveAgentRoots({ agent, env: agentCli.env, dataDir })
 const agentPaths = { cliBinDir: agentCli.cliBinDir, fallbackDirs: binaries.ffmpegPath ? [dirname(binaries.ffmpegPath)] : [] }
 // Run the bundled vis with the current Node, without relying on node in PATH.
 const visMcp = { command: process.execPath, args: [join(cliBinDir, 'vis.mjs'), 'mcp'] }
 const studiod = await startStudiod({
   dataDir,
+  ...(writeLog ? { reportProviderDiagnostic: line => writeLog(undefined, line) } : {}),
   cloudApiBase,
   studiodVersion: STUDIOD_VERSION,
   media: createFfmpegMedia(binaries),
@@ -102,6 +110,9 @@ const studiod = await startStudiod({
       ...agentPaths,
       visMcp,
       ...(process.env.VIS_CODEBUDDY_PATH ? { codebuddyPath: process.env.VIS_CODEBUDDY_PATH } : {}),
+    }) },
+    { descriptor: agyDescriptor, availability: () => agyAvailability({ env: agentCli.env }), runtime: agyRuntime({
+      socketPath, dataDir, env: agentCli.env, ...agentPaths, visMcp,
     }) },
     { descriptor: claudeDescriptor, runtime: claudeRuntime({
       query,

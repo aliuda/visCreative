@@ -1,12 +1,12 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BUILTIN_FONTS, BUILTIN_FONT_FAMILIES, type TextPreset, type TimelineDoc } from '@vis/protocol'
 import { readAssFontFamily, readFontFamily } from './font-name'
-import { readFileSync } from 'node:fs'
+import type { ToolAccess, ToolSpawner } from './index'
 import { detectAssFilter, renderTimeline } from './timeline-render'
 import type { CaptionFonts } from './timeline-captions'
 import { BUILTIN_FONT_FILES } from '../../../resources/fonts/paths'
@@ -29,6 +29,12 @@ const document = (preset: TextPreset = 'subtitle'): TimelineDoc => ({ version: 1
   { id: 'caption', startMs: 0, durationMs: 2000, text: 'Hello timeline\n第一镜：清晨', style: { preset }, fadeInMs: 100, fadeOutMs: 100 },
 ] }] })
 
+function videoDocument(preset?: TextPreset) {
+  const doc = document(preset)
+  doc.tracks = [{ id: 'video', kind: 'video', muted: false, volume: 1, clips: [{ id: 'shot', startMs: 0, inMs: 0, outMs: 2000, source: { nodeId: 'shot', assetVersionId: 'source' }, volume: 1, fadeInMs: 0, fadeOutMs: 0 }] }]
+  return doc
+}
+
 describe.skipIf(!available || !assFilter)('real ASS caption rendering', () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'vis-caption-'))
@@ -41,8 +47,7 @@ describe.skipIf(!available || !assFilter)('real ASS caption rendering', () => {
   })
   afterAll(() => { vi.unstubAllEnvs(); if (dir) rmSync(dir, { recursive: true, force: true }) })
   it('burns text over a two-second video with spaces and Chinese in render and input paths', async () => {
-    const doc = document()
-    doc.tracks = [{ id: 'video', kind: 'video', muted: false, volume: 1, clips: [{ id: 'shot', startMs: 0, inMs: 0, outMs: 2000, source: { nodeId: 'shot', assetVersionId: 'source' }, volume: 1, fadeInMs: 0, fadeOutMs: 0 }] }]
+    const doc = videoDocument()
     const result = await renderTimeline(doc, new Map([['source', { kind: 'video', path: join(dir, 'source 中文.mp4'), durationMs: 2000 }]]), { fonts, encoder })
     try {
       expect(existsSync(result.path)).toBe(true)
@@ -53,6 +58,62 @@ describe.skipIf(!available || !assFilter)('real ASS caption rendering', () => {
       expect(pixels.some((value, i) => i % 3 === 0 && value > 100)).toBe(true)
     } finally { await result.dispose() }
   }, 20_000)
+  it('renders captions from numbered inputs and loads the declared fonts in a separate working directory', async () => {
+    const view = mkdtempSync(join(dir, 'tool-'))
+    const inputs = join(view, 'in')
+    const fontsDir = join(view, 'caption fonts, [read\'only]')
+    const out = join(view, 'out')
+    for (const folder of [inputs, fontsDir, out]) mkdirSync(folder)
+
+    function mapped(path: string, access: ToolAccess) {
+      if (path === access.fontsDir) return fontsDir
+      const index = access.inputs.indexOf(path)
+      if (index < 0) throw new Error('Undeclared tool input')
+      return join(inputs, String(index))
+    }
+    function bind(source: string, target: string) {
+      copyFileSync(source, target)
+      chmodSync(target, 0o444)
+    }
+    let log = ''
+    const launch: ToolSpawner = (tool, args, access) => {
+      if (!access.fontsDir) return spawn(tool, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      expect(readdirSync(out)).toEqual([])
+      for (const path of access.inputs) {
+        bind(path, mapped(path, access))
+        if (dirname(path) === access.fontsDir) bind(path, join(fontsDir, basename(path)))
+      }
+      chmodSync(inputs, 0o555)
+      chmodSync(fontsDir, 0o555)
+      const hostOutput = args.at(-1)!
+      const output = join(out, basename(hostOutput))
+      const argv = args.map((arg, i) => {
+        if (access.inputs.includes(arg)) return mapped(arg, access)
+        if (arg === hostOutput) return output
+        return args[i - 1] === '-v' ? 'info' : arg
+      })
+      const child = spawn(tool, argv, { cwd: out, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => { log += chunk })
+      child.once('close', code => {
+        chmodSync(inputs, 0o755)
+        chmodSync(fontsDir, 0o755)
+        if (code === 0) copyFileSync(output, hostOutput)
+      })
+      return child
+    }
+    launch.mapInputPath = mapped
+    const doc = videoDocument('variety')
+    const result = await renderTimeline(doc, new Map([['source', { kind: 'video', path: join(dir, 'source 中文.mp4'), durationMs: 2000 }]]), { fonts, encoder, spawn: launch, plan: 'encode-only' })
+    try {
+      expect(result.mode).toBe('encode')
+      expect(readdirSync(out)).toEqual([basename(result.path)])
+      expect(log).toMatch(/Loading font file .*font-0\.ttf/)
+      expect(log.split('\n').filter(line => line.includes('fontselect:')).join('\n')).toContain('ZCOOLKuaiLe-Regular')
+      const pixels = execFileSync('ffmpeg', ['-v', 'error', '-ss', '1', '-i', result.path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true })
+      expect(pixels.some((value, i) => i % 3 === 0 && value > 100)).toBe(true)
+    } finally { await result.dispose() }
+  }, 20_000)
+
   it('renders a default 1920×1080 text-only video and all bundled default font instances', async () => {
     for (const preset of ['subtitle', 'variety', 'cinema', 'title'] as const) {
       const id = { subtitle: 'noto-sans-sc', variety: 'zcool-kuaile', cinema: 'lxgw-wenkai', title: 'smiley-sans' } as const

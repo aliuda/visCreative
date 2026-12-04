@@ -67,6 +67,15 @@ export function writingEditorHost(conn: SpaceConnection, node: NodeView, locale:
   }
 }
 
+/**
+ * A cloud project's manuscript (W4 §6.4): the author's own edits and their history. Imports, chapter splits and Agent
+ * proposals belong to local projects, so the editor offers none of them.
+ */
+export function hostedWritingHost(conn: SpaceConnection, node: NodeView, locale: Locale, close: () => void): WritingHost {
+  const { sendSelection: _send, rejectEdits: _reject, seriesList: _series, split: _split, upload: _upload, series: _of, ...host } = writingEditorHost(conn, node, locale, close)
+  return host
+}
+
 export function WritingEditorMount({ conn, node, nodes, sourceQuote, openShot, close, proposals, session, update }: { conn: SpaceConnection; node: NodeView; nodes: NodeView[]; sourceQuote?: string | undefined; openShot(shot: PassageShot): Promise<void>; close(): void; proposals: readonly TextProposal[]; session?: SessionSummary; update(proposals: TextProposal[]): void }) {
   const { locale } = useLocale()
   const format = useFormat()

@@ -7,6 +7,7 @@ export async function captureSceneStill(draft: SceneDraft, controller: SceneView
   if (!view) throw new Error('The scene view no longer exists')
   latest.beginEdit()
   const blob = await controller.captureView(viewId)
+  if (!host.upload) throw new Error('This host takes no new pictures')
   const assetVersionId = await host.upload(blob, `${view.name.slice(0, 120)}.png`)
   latest = draft.getSnapshot()
   if (latest.conflict) return null

@@ -213,13 +213,15 @@ describe('presence state', () => {
 })
 
 describe('threads', () => {
-  it('upserts by revision and removes on comment.changed without a thread', () => {
+  it('upserts by revision and leaves threads alone on an ID-only comment.changed', () => {
     let threads = upsertThread(new Map(), thread('t1', { revision: 2 }))
     expect(upsertThread(threads, thread('t1', { revision: 1 }))).toBe(threads)
     threads = applyCommentChanged(threads, { spaceId: 's', threadId: 't1', thread: thread('t1', { revision: 3, resolvedAt: 5 }) }, 's')
     expect(threads.get('t1')!.resolvedAt).toBe(5)
     expect(applyCommentChanged(threads, { spaceId: 'other', threadId: 't1' }, 's')).toBe(threads)
-    expect(applyCommentChanged(threads, { spaceId: 's', threadId: 't1' }, 's').size).toBe(0)
+    // RFC C019 §7.5: an ID-only notification (e.g. an agent reply) is not a deletion; the store rereads the list.
+    expect(applyCommentChanged(threads, { spaceId: 's', threadId: 't1' }, 's')).toBe(threads)
+    expect(applyCommentChanged(threads, { spaceId: 's', threadId: 'agent-new' }, 's')).toBe(threads)
   })
 
   it('filters open, resolved, mentions and assignments', () => {

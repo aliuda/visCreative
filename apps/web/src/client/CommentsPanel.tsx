@@ -34,6 +34,15 @@ export type CommentsPanelProps = {
   /** Center of the current view, for a new comment with nothing selected. */
   viewCenter(): { x: number; y: number }
   actions: CommentActions
+  /** Shows the reviews waiting for me (or stops), for a review deep link; each new seq applies once */
+  reviewRequest?: { assignedToMe: boolean; seq: number } | undefined
+  /** The author switched the "assigned to me" chip, for the embedding page's address */
+  onAssignedToMe?(on: boolean): void
+  /** Hosted roles without the right to comment or request reviews see no composers for them (W4 §6.6) */
+  canComment?: boolean
+  canRequestReview?: boolean
+  /** C019: the agent changes section, for hosted editors only */
+  agentChanges?: ReactNode
   onJump(anchor: CommentAnchor): void
   onError(text: string): void
   onClose(): void
@@ -57,8 +66,19 @@ const editKey = (commentId: string) => `edit:${commentId}`
 export function CommentsPanel(props: CommentsPanelProps) {
   const m = useMessages(collabMessages)
   const { locale } = useLocale()
-  const [filter, setFilter] = useState<ThreadFilter>({ status: 'open', mentionsMe: false, assignedToMe: false })
+  const canComment = props.canComment ?? true
+  const canRequestReview = props.canRequestReview ?? true
+  const [filter, setFilter] = useState<ThreadFilter>({ status: 'open', mentionsMe: false, assignedToMe: props.reviewRequest?.assignedToMe === true && props.me !== undefined })
+  // A review link changes only the filter; the panel, its composers and their drafts stay as they are.
+  const appliedReview = useRef(props.reviewRequest?.seq)
+  useEffect(() => {
+    const request = props.reviewRequest
+    if (!request || appliedReview.current === request.seq) return
+    appliedReview.current = request.seq
+    setFilter(current => ({ ...current, assignedToMe: request.assignedToMe && props.me !== undefined }))
+  }, [props.reviewRequest, props.me])
   const [reviewing, setReviewing] = useState(false)
+  useEffect(() => { if (!canRequestReview) setReviewing(false) }, [canRequestReview])
   // Reply and edit drafts live here, above the filtered list, so a thread leaving the list (resolved live, a tab
   // switch) and coming back keeps what the author typed.
   const [draftMap, setDraftMap] = useState<ReadonlyMap<string, Draft>>(new Map())
@@ -82,15 +102,22 @@ export function CommentsPanel(props: CommentsPanelProps) {
   }
   // A thread opened from its canvas pin may be filtered out; show its tab so the click lands somewhere. Only opening a
   // thread switches tabs: resolving the open one keeps the author on the tab they were reading.
-  const threadsRef = useRef(props.threads)
-  threadsRef.current = props.threads
+  // A deep link can arrive before comment.list does, so the request stays pending until its thread is known (or the
+  // list has loaded without it); after that the tabs are the author's again.
+  const appliedOpen = useRef<number>(undefined)
   useEffect(() => {
-    const active = props.openRequest ? threadsRef.current.get(props.openRequest.threadId) : undefined
-    if (!active) return
+    const request = props.openRequest
+    if (!request || appliedOpen.current === request.seq) return
+    const active = props.threads.get(request.threadId)
+    if (!active) {
+      if (props.loaded) appliedOpen.current = request.seq
+      return
+    }
+    appliedOpen.current = request.seq
     setFilter(current => filterThreads(new Map([[active.threadId, active]]), current, props.me).length
       ? current
       : { status: active.resolvedAt !== undefined ? 'resolved' : 'open', mentionsMe: false, assignedToMe: false })
-  }, [props.openRequest?.seq])
+  }, [props.openRequest, props.threads, props.loaded, props.me])
   const fail = (error: unknown) => {
     const code = (error as { code?: unknown } | null)?.code
     props.onError(code === 'revision_conflict' ? m.conflict : m.failed(describeError(error, locale)))
@@ -109,21 +136,27 @@ export function CommentsPanel(props: CommentsPanelProps) {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </div>
-      <div className="vis-comments-actions">
-        <button className="vis-comments-text-button is-primary" onClick={startThread}>{m.newComment}</button>
-        <button className="vis-comments-text-button" disabled={!selectedNode} title={selectedNode ? m.requestReview : m.reviewNeedsNode} aria-expanded={reviewing} aria-describedby={selectedNode ? undefined : reviewHintId} onClick={() => setReviewing(!reviewing)}>{m.requestReview}</button>
-        {/* A disabled button shows no tooltip to keyboard or touch users, so the reason is written next to it. */}
-        {selectedNode ? null : <span id={reviewHintId} className="vis-comments-hint">{m.reviewNeedsNode}</span>}
-      </div>
+      {canComment || canRequestReview ? <div className="vis-comments-actions">
+        {canComment ? <button className="vis-comments-text-button is-primary" onClick={startThread}>{m.newComment}</button> : null}
+        {canRequestReview ? <>
+          <button className="vis-comments-text-button" disabled={!selectedNode} title={selectedNode ? m.requestReview : m.reviewNeedsNode} aria-expanded={reviewing} aria-describedby={selectedNode ? undefined : reviewHintId} onClick={() => setReviewing(!reviewing)}>{m.requestReview}</button>
+          {/* A disabled button shows no tooltip to keyboard or touch users, so the reason is written next to it. */}
+          {selectedNode ? null : <span id={reviewHintId} className="vis-comments-hint">{m.reviewNeedsNode}</span>}
+        </> : null}
+      </div> : null}
+      {props.agentChanges}
       {/* Open and Resolved are one exclusive choice; the chips beside it narrow either list and combine freely. */}
       <div className="vis-comments-filters" role="group" aria-label={m.filters}>
         <div className="vis-comments-tabs" role="tablist">
           {(['open', 'resolved'] as const).map(status => <button key={status} role="tab" aria-selected={filter.status === status} onClick={() => setFilter({ ...filter, status })}>{status === 'open' ? m.open : m.resolved}</button>)}
         </div>
         <button className="vis-comments-chip" aria-pressed={filter.mentionsMe} disabled={!props.me} onClick={() => setFilter({ ...filter, mentionsMe: !filter.mentionsMe })}><ChipCheck />{m.mentionsMe}</button>
-        <button className="vis-comments-chip" aria-pressed={filter.assignedToMe} disabled={!props.me} onClick={() => setFilter({ ...filter, assignedToMe: !filter.assignedToMe })}><ChipCheck />{m.assignedToMe}</button>
+        <button className="vis-comments-chip" aria-pressed={filter.assignedToMe} disabled={!props.me} onClick={() => {
+          setFilter({ ...filter, assignedToMe: !filter.assignedToMe })
+          props.onAssignedToMe?.(!filter.assignedToMe)
+        }}><ChipCheck />{m.assignedToMe}</button>
       </div>
-      {reviewing && selectedNode ? <ReviewRequestForm key={selectedNode.nodeId} target={props.nodeLabel(selectedNode)} people={props.people} me={props.me} person={person}
+      {reviewing && selectedNode && canRequestReview ? <ReviewRequestForm key={selectedNode.nodeId} target={props.nodeLabel(selectedNode)} people={props.people} me={props.me} person={person}
         onCancel={() => setReviewing(false)}
         onSubmit={async (reviewers, message) => {
           try {
@@ -133,7 +166,7 @@ export function CommentsPanel(props: CommentsPanelProps) {
             props.onActiveThread(thread.threadId)
           } catch (error) { fail(error); throw error }
         }} /> : null}
-      {props.draftAnchor ? <section className="vis-comments-new" aria-label={m.newCommentOn(anchorLabel(props.draftAnchor))}>
+      {props.draftAnchor && canComment ? <section className="vis-comments-new" aria-label={m.newCommentOn(anchorLabel(props.draftAnchor))}>
         <div className="vis-comments-anchor">{m.newCommentOn(anchorLabel(props.draftAnchor))}</div>
         <CommentComposer label={m.commentBody} submitLabel={m.send} people={props.people} person={person} autoFocus onCancel={() => props.onDraftAnchor(null)}
           onSubmit={async (body, mentions) => {
@@ -151,14 +184,14 @@ export function CommentsPanel(props: CommentsPanelProps) {
         {!props.loaded ? (props.loadError ? null : <div className="vis-comments-empty">{m.loading}</div>)
           : !shown.length ? <div className="vis-comments-empty">{m.empty}</div>
           : shown.map(thread => <ThreadCard key={thread.threadId} thread={thread} label={anchorLabel(thread.anchor)} deleted={thread.anchor.kind === 'node' && !props.nodes.has(thread.anchor.nodeId)}
-            me={props.me} people={props.people} person={person} active={thread.threadId === props.activeThreadId} actions={props.actions} send={send} drafts={drafts} fail={fail}
+            me={props.me} people={props.people} person={person} active={thread.threadId === props.activeThreadId} actions={props.actions} send={send} drafts={drafts} fail={fail} canComment={canComment}
             onSelect={() => props.onActiveThread(thread.threadId)} onJump={() => { props.onActiveThread(thread.threadId); props.onJump(thread.anchor) }} />)}
       </div>
     </aside>
   )
 }
 
-type Shared = { people: People | undefined; person(userId: string): Person; actions: CommentActions; send: Send; drafts: Drafts; fail(error: unknown): void }
+type Shared = { people: People | undefined; person(userId: string): Person; actions: CommentActions; send: Send; drafts: Drafts; fail(error: unknown): void; canComment: boolean }
 
 function ThreadCard({ thread, label, deleted, me, active, onSelect, onJump, ...shared }: Shared & {
   thread: CommentThreadView; label: string; deleted: boolean; me: string | undefined
@@ -188,14 +221,14 @@ function ThreadCard({ thread, label, deleted, me, active, onSelect, onJump, ...s
         {resolved ? <span className="vis-comment-badge is-resolved">{m.resolved}</span> : null}
         {thread.review ? <span className={`vis-comment-badge is-review is-${thread.review.status}`}>{m.reviewStatus(thread.review.status)}</span> : null}
       </div>
-      {thread.review ? <ReviewBlock thread={thread} me={me} person={person} actions={actions} send={send} fail={fail} /> : null}
+      {thread.review ? <ReviewBlock thread={thread} me={me} person={person} actions={actions} send={send} fail={fail} canComment={shared.canComment} /> : null}
       <ol className="vis-comment-list">
         {thread.comments.map(comment => <CommentItem key={comment.commentId} comment={comment} mine={comment.authorId === me} author={person(comment.authorId)} {...shared} />)}
       </ol>
-      <div className="vis-comment-thread-actions" onClick={event => event.stopPropagation()}>
+      {shared.canComment ? <div className="vis-comment-thread-actions" onClick={event => event.stopPropagation()}>
         {!resolved || replying ? <ReplyBox thread={thread} {...shared} /> : null}
         <button disabled={busy} onClick={() => void toggleResolved()}>{resolved ? m.reopen : m.resolve}</button>
-      </div>
+      </div> : null}
     </article>
   )
 }
@@ -214,9 +247,11 @@ function ReplyBox({ thread, people, person, actions, send, drafts, fail }: Share
     }} />
 }
 
-function CommentItem({ comment, mine, author, people, person, actions, send, drafts, fail }: Shared & { comment: CommentView; mine: boolean; author: Person }) {
+function CommentItem({ comment, mine: own, author, people, person, actions, send, drafts, fail, canComment }: Shared & { comment: CommentView; mine: boolean; author: Person }) {
   const m = useMessages(collabMessages)
   const format = useFormat()
+  // Editing and deleting are comment writes; a role without them reads only.
+  const mine = own && canComment
   const [busy, setBusy] = useState(false)
   // Deleting leaves a permanent placeholder, so it asks once, in place, before it runs.
   const [confirming, setConfirming] = useState(false)
@@ -237,6 +272,7 @@ function CommentItem({ comment, mine, author, people, person, actions, send, dra
       <div className="vis-comment-meta">
         <span className="vis-comment-dot" style={{ '--vis-person': author.color } as CSSProperties} aria-hidden="true" />
         <span className="vis-comment-author">{author.name}</span>
+        {comment.via === 'agent' ? <span className="vis-comment-via" title={m.viaAgentTitle}>{m.viaAgent}</span> : null}
         <time dateTime={new Date(comment.createdAt).toISOString()} title={format.dateTime(comment.createdAt)}>{format.relativeTime(Math.min(comment.createdAt, Date.now()), Date.now())}</time>
         {comment.editedAt && !deleted ? <span className="vis-comment-edited">{m.edited}</span> : null}
         {mine && !deleted && !draft && !confirming ? <span className="vis-comment-tools">
@@ -245,8 +281,9 @@ function CommentItem({ comment, mine, author, people, person, actions, send, dra
         </span> : null}
       </div>
       {mine && !deleted && !draft && confirming ? <InlineConfirm question={m.removeConfirm} confirmLabel={m.remove} cancelLabel={m.cancel} busy={busy} onConfirm={() => void remove()} onCancel={() => setConfirming(false)} /> : null}
+      {/* An edit in progress closes when the right to comment goes; its draft stays in the map should the right return. */}
       {deleted ? <p className="vis-comment-body is-placeholder">{m.deletedComment}</p>
-        : draft ? <>
+        : draft && canComment ? <>
           {stale ? <div className="vis-comment-latest" role="note" aria-label={m.latestVersion}>
             <div className="vis-comment-latest-label">{m.latestVersion}</div>
             <p className="vis-comment-body">{comment.body}</p>
@@ -266,7 +303,7 @@ function CommentItem({ comment, mine, author, people, person, actions, send, dra
   )
 }
 
-function ReviewBlock({ thread, me, person, actions, send, fail }: { thread: CommentThreadView; me: string | undefined; person(userId: string): Person; actions: CommentActions; send: Send; fail(error: unknown): void }) {
+function ReviewBlock({ thread, me, person, actions, send, fail, canComment }: { thread: CommentThreadView; me: string | undefined; person(userId: string): Person; actions: CommentActions; send: Send; fail(error: unknown): void; canComment: boolean }) {
   const m = useMessages(collabMessages)
   const review = thread.review!
   const [note, setNote] = useState('')
@@ -294,14 +331,14 @@ function ReviewBlock({ thread, me, person, actions, send, fail }: { thread: Comm
           </li>
         })}
       </ul>
-      {open && mine ? <div className="vis-review-answer">
+      {open && mine && canComment ? <div className="vis-review-answer">
         <textarea aria-label={m.answerMessage} placeholder={m.answerMessage} value={note} maxLength={COMMENT_BODY_MAX} rows={2} onChange={event => setNote(event.target.value)} />
         <div className="vis-review-buttons">
           {(['approved', 'changes_requested'] as ReviewAnswer[]).map(answer => <button key={answer} className={answer === 'approved' ? 'is-primary' : ''} disabled={busy} aria-pressed={mine.answer === answer}
             onClick={() => void run(() => send('review.answer', { threadId: thread.threadId, answer, message: note }, id => actions.answerReview(id, thread.threadId, answer, note)), true)}>{answer === 'approved' ? m.approve : m.requestChanges}</button>)}
         </div>
       </div> : null}
-      {open && review.requestedBy === me ? confirmingWithdraw
+      {open && review.requestedBy === me && canComment ? confirmingWithdraw
         ? <InlineConfirm question={m.withdrawConfirm} confirmLabel={m.withdraw} cancelLabel={m.cancel} busy={busy} onCancel={() => setConfirmingWithdraw(false)}
           onConfirm={() => { void run(() => send('review.withdraw', { threadId: thread.threadId, expectedRevision: thread.revision }, id => actions.withdrawReview(id, thread.threadId, thread.revision)), false).finally(() => setConfirmingWithdraw(false)) }} />
         : <button className="vis-review-withdraw" disabled={busy} onClick={() => setConfirmingWithdraw(true)}>{m.withdraw}</button> : null}

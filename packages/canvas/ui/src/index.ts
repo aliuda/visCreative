@@ -5,6 +5,7 @@ export {
 export type { CanvasHistorySource } from './history-state'
 
 export { Lightbox, openPreview } from './Lightbox'
+export { releaseAudioPeaks } from './peaks'
 export { VideoPlayer } from './VideoPlayer'
 export { VersionStrip, type VersionStripProps } from './VersionStrip'
 export { assetVersions, versionIndex } from './versions'

@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir, supportsNativeApprovals } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture, supportsNativeApprovals } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // Real studiod, web host, and Chrome; only Codex app-server is replaced with a local echo program.
-import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { type ChildProcess, execFile } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, sep } from 'node:path'
@@ -58,7 +58,7 @@ async function waitForExit(proc: ChildProcess, timeoutMs: number): Promise<boole
 }
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''

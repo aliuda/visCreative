@@ -15,6 +15,7 @@ vi.mock('@vis/ui-kit', async original => ({
   ...await original<typeof import('@vis/ui-kit')>(),
   useMessages: (dictionary: Record<string, unknown>) => dictionary[hooks.locale],
   useFormat: () => formatter(hooks.locale),
+  useLocale: () => ({ locale: hooks.locale, setLocale() {} }),
 }))
 beforeEach(() => { hooks.locale = 'en'; hooks.filter = 'open' })
 /** Flattens a rendered tree; function components are rendered in place, the way React would. */
@@ -41,7 +42,7 @@ function fixture(configured = true, signedIn = true) {
   const connection = {
     getSnapshot: () => state, subscribe: () => () => {},
     signIn: vi.fn(), signOut: vi.fn(), openProject: vi.fn(async () => ({ opened: true })), openVerification: vi.fn(),
-    cancelSignIn: vi.fn(), markRead: vi.fn(async () => {}), setDone: vi.fn(), markAllRead: vi.fn(), setProjectMuted: vi.fn(),
+    cancelSignIn: vi.fn(), markRead: vi.fn(async () => {}), openListingReview: vi.fn(), setDone: vi.fn(), markAllRead: vi.fn(), setProjectMuted: vi.fn(),
   } as unknown as CloudConnection
   return { connection, state }
 }
@@ -177,4 +178,53 @@ it.each(['en', 'zh-CN'] as const)('shows a localized credential warning and disa
   expect(account.some(item => item.props.role === 'status' && String(item.props.children).includes(locale === 'en' ? 'Credential Manager' : '凭据管理器'))).toBe(true)
   const retry = locale === 'en' ? 'Retry' : '重试'
   expect(elements(TeamInbox({ connection })).find(item => item.type === 'button' && item.props.children === retry)?.props.disabled).toBe(true)
+})
+it.each([
+  ['en', 'New submission pending review', 'Your submission was rejected', 'Storyboard', 'Reason: '],
+  ['zh-CN', '有新版本待审核', '你提交的版本未通过审核', 'Storyboard', '原因：'],
+] as const)('renders projectless listing reviews with plain-text reasons and opens their page (%s)', (locale, pending, rejected, name, reason) => {
+  hooks.locale = locale
+  const { connection, state } = fixture()
+  const listingReview = { listingId: 'l', contentHash: 'h', listingKind: 'skill', versionLabel: '1.2.0' }
+  const xss = '<img src=x onerror=alert(1)>'
+  state.inbox.items.push(
+    { id: 'submitted', kind: 'listing.review_submitted', url: 'https://cloud.example.com/admin/review', createdAt: 3, read: false, done: false,
+      listingReview: { ...listingReview, name: { zh: '', en: 'Storyboard' }, reviewState: 'pending' } },
+    { id: 'decided', kind: 'listing.review_decided', url: 'https://cloud.example.com/account/published', createdAt: 4, read: false, done: false,
+      listingReview: { ...listingReview, name: { zh: '', en: 'Storyboard' }, reviewState: 'rejected', reason: xss } },
+  )
+  const all = elements(TeamInbox({ connection }))
+  const row = (title: string) => elements(all.find(item => item.type === 'article' && item.props['aria-label'] === title)!.props.children)
+  const decided = row(rejected)
+  expect(decided.filter(item => item.type === 'span').map(text)).toEqual(expect.arrayContaining([name, '1.2.0']))
+  // The reason is one React text child, so markup in it stays literal.
+  const paragraph = decided.find(item => item.type === 'p')!
+  expect(paragraph.props.children).toBe(`${reason}${xss}`)
+  expect(paragraph.props.dangerouslySetInnerHTML).toBeUndefined()
+  expect(row(pending).some(item => item.type === 'p')).toBe(false)
+  for (const title of [pending, rejected]) {
+    const buttons = row(title).filter(item => item.type === 'button')
+    expect(buttons.some(item => item.props['aria-pressed'] !== undefined)).toBe(false)
+    expect(buttons.map(item => item.props.children)).toContain(locale === 'en' ? 'Mark done' : '标记完成')
+  }
+  decided.find(item => item.type === 'button' && item.props.children === rejected)!.props.onClick()
+  expect(connection.openListingReview).toHaveBeenCalledWith('decided')
+  expect(connection.openProject).not.toHaveBeenCalled()
+})
+it.each([
+  ['en', 'Listing review', 'Review result', 'Your submission was reviewed'],
+  ['zh-CN', '上架审核', '审核结果', '你提交的版本已有审核结果'],
+] as const)('gives decided listing reviews without metadata a headline distinct from the kind badge (%s)', (locale, submittedKind, decidedKind, headline) => {
+  hooks.locale = locale
+  const { connection, state } = fixture()
+  state.inbox.items.push(
+    { id: 'submitted', kind: 'listing.review_submitted', url: 'https://cloud.example.com/admin/review', createdAt: 3, read: false, done: false },
+    { id: 'decided', kind: 'listing.review_decided', url: 'https://cloud.example.com/account/published', createdAt: 4, read: false, done: false },
+  )
+  const all = elements(TeamInbox({ connection }))
+  const kinds = all.filter(item => item.type === 'span' && item.props.className === 'vis-team-kind').map(text)
+  expect(kinds).toEqual(expect.arrayContaining([submittedKind, decidedKind]))
+  const row = all.find(item => item.type === 'article' && item.props['aria-label'] === headline)
+  expect(row).toBeDefined()
+  expect(elements(row!.props.children).find(item => item.type === 'button' && item.props.className === 'vis-team-item-title')?.props.children).toBe(headline)
 })

@@ -183,6 +183,19 @@ Since 2026-11-10 the gateway refuses agent writes that mark image, video or audi
 
 RFC 0037 closed on 2026-11-11. When Codex says it inspected a rendered image or extracted frames, the product transcript cannot confirm it, because Codex's native image viewer does not emit a tool event the adapter records. Authors should check renders themselves rather than rely on an Agent's report that it looked. Recording native viewer activity needs adapter support.
 
-## Gemini Omni 1.1 routes to 1.2 from 2026-12-03
+## Retiring models stay in saved configurations
 
-Found while checking RFC 0045 links on 2026-11-11: Google's Omni guide says requests to `gemini-omni-1.1-flash` route to `gemini-omni-1.2-flash` from 2026-12-03, and the guide documents 1.2. The Gemini adapter registers only 1.1, whose parameter schema was checked against the 1.1 docs. Before that date, add 1.2 from its official documentation and check whether the 1.1 schema still holds; Gemini also still awaits real-API acceptance (RFC 0028).
+Since the 2026-12-01 catalog update (RFC 0028, "Model catalog batch 1"), the Gemini adapter registers `gemini-omni-1.2-flash` next to 1.1. Vendors have announced these retirements:
+
+- `gemini-omni-1.1-flash` shuts down on 2026-12-03. After that, Google routes its requests to 1.2 and bills them at 1.2 rates. The 1.1 schema has no duration, so those jobs get 1.2's default of 10 s.
+- `gpt-image-2` and `gpt-image-2-2026-04-21` shut down on 2027-02-10.
+- `gemini-2.5-flash-image` shuts down on 2027-03-15.
+
+Settings marks these models, but the product never edits a saved `providers.json` or its defaults. A configuration that still names a model after its shutdown date gets whatever the vendor returns, usually a rejected job. To move, the author picks the replacement in Settings and changes the default.
+
+Two things are unconfirmed until a real call:
+
+- OpenAI's image guide lists `xhigh` and `max` quality for GPT Image 2.6, but the API reference still names only the 2.5 models for them.
+- MiniMax-H3-Max-Turbo, -MG and -NC appear only in the international reference.
+
+Gemini, OpenAI and DashScope also still await real-API acceptance (RFC 0028).

@@ -1,5 +1,9 @@
 # Agent lessons
 
+## Upload request IDs must pass admission before the bridge reads a file
+
+The bridge copied a file to a snapshot before upload admission rejected a dotted `requestId`. The generic request ID schema checked length, and upload admission also required ASCII letters, digits, underscores or hyphens. Use one upload-specific schema for the tool's argument validation and the broker's upload start request. Assert that invalid input never reaches the source-file opener. [RFC 0005 hosted MCP upload request IDs](../rfc/0005-agent-adapters-and-mcp.md#hosted-mcp-upload-request-ids)
+
 ## JavaScript realpath can erase symlink parent traversal
 
 - **Symptom:** a path containing `link/..` appears to resolve to a registered project blob even though the operating system follows it outside the blob directory.
@@ -170,3 +174,59 @@
 - **Cause:** catalog probes are asynchronous, while work-item relationships and main-session routing can change before the synchronous SQLite write transaction starts.
 - **Instead:** look up successful request replays before probing, validate with the shared session validator and per-kind cache, then require a caller resolver at the work-service boundary and resolve it unconditionally again in the write transaction. Use that fresh actor to check the active turn, caller identity, direct-child relationship and main-session identity. A replay returns its saved result without applying it again. Tests that need several messages in one batch should dispatch inactive, then activate and enqueue the messages synchronously: awaiting an active dispatch lets dequeue begin.
 - **Found in:** [RFC 0049](../rfc/0049-child-agent-model.md#implementation-notes-2026-11-13), `services/studiod/src/work-service.ts`.
+
+## Antigravity ACP needs strict tool permission to ask about native writes
+
+- **Symptom:** `agy acp` reported `mode=default` and completed workspace edits without asking the ACP client.
+- **Cause:** the session mode and the CLI's tool-permission setting are separate. Advertising ACP filesystem support did not make the default mode ask.
+- **Instead:** launch with `--gemini-dir` and an app-owned profile with `toolPermission: strict`. Verify both `write_file` and `edit_file` issue a permission request before the operation. Use a loopback model stub and disposable workspace when verifying.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Blank auth values can corrupt ACP transcripts and approvals
+
+- **Symptom:** an API key containing only spaces broke ordinary text and denied vis confirmations while Antigravity used ADC. Padded keys could leak through errors after the CLI trimmed them.
+- **Cause:** the runtime treated the original environment string as a secret even when the selected auth mode considered it empty.
+- **Instead:** skip blank credentials and redact the raw and trimmed forms, including JSON escapes and URI encoding, longest first. Give the CLI only the selected auth mode's environment variables.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Antigravity's sign-in lives outside its settings directory, but `modelProvider` changes the backend
+
+- **Symptom:** the first message to Antigravity failed with a demand for `GEMINI_API_KEY` or ADC, although the author had signed in to `agy`. Adding `modelProvider: gemini` to a signed-in profile then failed with `-32000 Authentication required`.
+- **Cause:** we assumed an app-owned `--gemini-dir` hides the terminal sign-in. On Windows `agy` 1.5.20 keeps the sign-in in Credential Manager, so it survives the app-owned profile. `modelProvider: gemini` selects the API-key backend, not just Gemini models.
+- **Instead:** probe auth and settings separately before shipping an auth rule. Leave `modelProvider` unset without a key, keep `toolPermission: strict`, and prove the Ask boundary with a control profile that lacks it. Keep model IDs opaque: a signed-in session also lists other vendors' models, and a client-side prefix filter broke the Agent default whenever the CLI default fell outside it.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Antigravity reads its macOS sign-in through `/usr/bin/security`, the same tool that reads our provider keys
+
+- **Symptom:** on macOS a signed-in `agy` failed every first message with `-32000 Authentication required` in about 200 ms, and the UI told the author to sign in again.
+- **Cause:** `agy` 1.5.20 stores its consumer OAuth token with go-keyring, which runs `/usr/bin/security find-generic-password`. Seatbelt denied securityd and the Keychain. Allowing both fixed sign-in but also let any shell the agent ran read every item `/usr/bin/security` created, our `vis-creative.provider` keys included, with no prompt. A rule scoped to `agy-real` alone did nothing, because the read happens in the child tool.
+- **Instead:** gate the tool, not the binary: only the Google-signed `agy` CLI (team `EQHXZ8M8AV` and identifier `cli`; the team alone also admits Antigravity.app's helper), started by `sandbox-exec` from the canonical path and file that were verified, may exec `/usr/bin/security`. Refuse a path any sandbox may write before verifying it (other Agents' effective homes such as a configured `CODEX_HOME`, project directories and every workspace a sandbox was given count too), never resolve it again, and compare its device, inode, size and modification time right before the launch, and only that real system binary may reach `com.apple.SecurityServer` or the user Keychain files. Then remember that trusting a binary trusts what it starts: `agy` direct-execs MCP servers named in `<gemini-dir>/config/mcp_config.json`, `config/plugins/*/mcp_config.json` and the workspace's `.agents/` and `.agent/` folders, even with `--include-default-customizations=false`. So while the Keychain is open, lock the runtime paths for everyone, let only `agy` write its runtime directory, block nested `agy` launches, and refuse wrapper scripts (Seatbelt sees the shell). A lock inside one sandbox does not bind other processes: other sessions share the work item's directory, so hide every `.agent*` name from `agy` instead of locking the workspace, give locked launches a runtime directory of their own that Seatbelt keeps every sandboxed launch without the locks from writing (tracking processes until they exit is not enough, because orphans outlive their leader and keep writing), reset its configuration once per studiod process before the first locked launch, and run every macOS `agy` launch and every ACP model probe under Seatbelt: a probe directory the sandbox does not admit silently falls back to an unconfined launch, which could write the Keychain directory. Probe every new `agy` release by planting a `/usr/bin/touch` marker command in each configuration root, and check any trade-off with a fake `vis-creative.provider.test` entry inside the real policy before relying on it. Write Seatbelt paths canonically (`/private/tmp`, not `/tmp`): a rule with an uncanonical path silently matches nothing.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Seatbelt name locks miss names that APFS folds
+
+- **Symptom:** a `(subpath "<root>/config")` deny still let a sandboxed process create `<root>/CONFIG/mcp_config.json`, which `agy` then read as `config/mcp_config.json`.
+- **Cause:** APFS on macOS is case-insensitive and compares names after full Unicode case folding: `CONFIG`, `conﬁg` (ligature), `hooKs.json` (Kelvin sign, U+212A), `pluginſ` (long s), `ß` for `ss` and `ﬆ` for `st` all open the ASCII entry. Seatbelt on macOS 27 matched these spellings too in a later probe, but that is undocumented. Node's `realpathSync` also keeps a case alias as typed; only `realpathSync.native` returns the stored spelling.
+- **Instead:** when a rule protects a name rather than an existing inode, write it as a regex that spells out every form folding to it (`folded()` in `packages/workbench/core/src/sandbox.ts`), or hide a whole prefix that no folded form can reach (`.agent` has no `s`, `k`, `f` or `st`). Existing parent directories are matched under their stored name, so only the components that may not exist yet need folding. Write the fold table with escapes (`'\u212A'`, not a pasted look-alike: an earlier version had an ASCII `K` there) and pin the exact regex in a test, because a native probe passes either way while Seatbelt folds names itself. Canonicalize with `realpathSync.native`, and compare containment by device and inode as well as by path. Probe new names under `sandbox-exec` with the folded spellings, creating new files through the alias: an existing file is matched under its stored name.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Stop during an asynchronous launch check still delivered the prompt
+
+- **Symptom:** Stop was acknowledged while `codesign` was still checking `agy`, yet once the check finished the adapter started `agy` and sent `initialize`, `session/new` and `session/prompt`, followed by `session/cancel`.
+- **Cause:** the ACP runtime registers a turn only after it starts the process, so `interruptTurn` found nothing to stop while preparation was awaiting. The session service resends the interruption after acceptance, which is too late: the prompt has already reached the provider.
+- **Instead:** record Stop for a dispatch that is still preparing and check it as soon as preparation settles, before spawning. Check `run.interrupted` again right before `session/prompt`, since Stop can also land during the handshake. Reject the dispatch in both cases. Refuse a second dispatch for a session that is still preparing, since it would replace the first turn's Stop marker. Report a failed preparation as `rejected`, because nothing has started. Any new `await` before a launch needs the same check after it.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Antigravity needs its own pseudo-terminals under the macOS sandbox
+
+- **Symptom:** on macOS an approved Antigravity `run_command` failed with `failed to create PTY`, in every authentication mode.
+- **Cause:** `agy` 1.5.20 runs every command in a pseudo-terminal it allocates (`/dev/ptmx`, then the new `/dev/ttysN`) and has no pipe mode, while the shared Seatbelt policy allows device writes only to `/dev/null`, `/dev/tty` and `/dev/fd`. Allowing `/dev/ptmx` and `/dev/ttys*` outright would also open every other terminal of the same user (mode 0620), the author's included, and TIOCSTI would let the Agent type into them.
+- **Instead:** opt in per Agent (`allowPty`, set only for `agySandbox`). Admit a slave only with the `com.apple.sandbox.pty` extension, which opening `/dev/ptmx` grants for that slave alone; never allow the slave pattern without it. Deny `^/dev/ttys[0-9]+$` first and TIOCSTI by number (2147578994), after the shared write rules and before the Keychain and managed-file rules, since the last matching rule wins (`ptyRules` in `packages/workbench/core/src/sandbox.ts`). Keep launches detached with pipes only: Seatbelt does not check a descriptor inherited from outside the sandbox. Probe a same-user host terminal, another sandbox's terminal and a reused slave name, and pin the rule order in a test; removing the extension or the TIOCSTI deny must fail it. In tests, give `script(1)` `/dev/null` as stdin: Node's pipe is a socket, and `tcgetattr` fails with `Operation not supported on socket`.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## Antigravity stalls at `session/new` without the host proxy
+
+- **Symptom:** on a proxy-required Windows network, Antigravity turns timed out after 60 seconds and the model picker failed, while `initialize` still answered. `session/new` stalled for over 30 seconds.
+- **Cause:** the shared sandbox allowlist drops `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, so `agy` tried to reach Google directly. The handshake is local; `session/new` is the first call that needs the backend.
+- **Instead:** forward nonblank proxy variables in the adapter's own `envPassthrough`, not the shared allowlist, and scrub only their `user:password@` part through `credentialUrlEnv` so hosts such as `127.0.0.1` stay readable. Split the userinfo at the last `@`, accept scheme-less values, and ignore blank userinfo: a bare `@` secret would redact every address and deny every tool approval containing one. Do not drop an equal lowercase twin: POSIX tools may read only that name, and Windows `spawn` already passes one entry per name. Retest a live launch on a proxy-required network, not only with a wrapper that already has the proxy.
+- **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).

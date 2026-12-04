@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const kinds = new Set(['codex', 'deepseek', 'claude'])
+const kinds = new Set(['codex', 'deepseek', 'claude', 'agy'])
 const allowlist = new Map([
   ['services/studiod/src/main.ts', 'Production composition root registers the bundled adapters.'],
   ['services/studiod/src/codex.ts', 'Codex runtime factory binds adapter-specific launch options.'],
@@ -25,7 +25,7 @@ const errors = []
 for (const file of ['packages', 'services', 'apps'].flatMap(directory => files(join(root, directory)))) {
   const path = relative(root, file).split(sep).join('/')
   if (/\.(?:test|e2e|eval-test)\./.test(path) || path.startsWith('apps/web/e2e/') || path.includes('/fixtures/')) continue
-  if (/^packages\/workbench\/(?:codex|deepseek|claude)\//.test(path) || allowlist.has(path)) continue
+  if (/^packages\/workbench\/(?:codex|deepseek|claude|agy)\//.test(path) || allowlist.has(path)) continue
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
   const visit = node => {
     if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && kinds.has(node.text)) {

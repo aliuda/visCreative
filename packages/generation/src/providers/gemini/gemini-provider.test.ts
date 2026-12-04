@@ -298,6 +298,63 @@ describe('Gemini adapter', () => {
     } finally { await h.close() }
   })
 
+  it('sends Omni 1.2 duration as a seconds string next to the other response settings, and leaves it out for 1.1', async () => {
+    const h = await fakeGemini()
+    try {
+      const omni12 = { ...h.request, model: 'gemini-omni-1.2-flash' }
+      await h.adapter.submit(omni12, { idempotencyKey: 'omni-default' })
+      await h.adapter.submit({ ...omni12, params: { duration: 15, resolution: '1080p', aspect_ratio: '9:16' } }, { idempotencyKey: 'omni-long' })
+      await h.adapter.submit(h.request, { idempotencyKey: 'omni-legacy' })
+      expect(h.requests[0]).toMatchObject({ path: '/v1beta/interactions', revision: '2026-05-20', body: { model: 'gemini-omni-1.2-flash', background: true, store: true, response_format: { type: 'video', delivery: 'uri', aspect_ratio: '16:9', resolution: '720p', duration: '10s' } } })
+      expect(h.requests[0]?.body).not.toHaveProperty('generation_config')
+      expect(h.requests[1]?.body.response_format).toEqual({ type: 'video', delivery: 'uri', aspect_ratio: '9:16', resolution: '1080p', duration: '15s' })
+      expect(h.requests[2]?.body).toMatchObject({ model: 'gemini-omni-1.1-flash', response_format: { type: 'video', delivery: 'uri', aspect_ratio: '16:9', resolution: '720p' } })
+      expect(h.requests[2]?.body.response_format).not.toHaveProperty('duration')
+      const schema = geminiParamsSchema('video', 'gemini-omni-1.2-flash')
+      expect(schema.parse({})).toEqual({ aspect_ratio: '16:9', resolution: '720p', duration: 10 })
+      for (const duration of [3, 10, 15]) expect(schema.safeParse({ duration }).success).toBe(true)
+      for (const duration of [2, 16, 7.5, '10s']) expect(schema.safeParse({ duration }).success).toBe(false)
+      expect(geminiParamsSchema('video', 'gemini-omni-1.1-flash').safeParse({ duration: 10 }).success).toBe(false)
+    } finally { await h.close() }
+  })
+
+  it('limits Omni 1.2 first-and-last-frame videos to 10 seconds and allows six references', async () => {
+    const h = await fakeGemini()
+    try {
+      const path = join(h.dir, 'frame')
+      await writeFile(path, PNG)
+      const frame = { type: 'asset' as const, kind: 'image' as const, mime: 'image/png', path }
+      const omni12 = { ...h.request, model: 'gemini-omni-1.2-flash' }
+      await h.adapter.submit({ ...omni12, frames: { first: frame, last: frame } }, { idempotencyKey: 'frames-default' })
+      await h.adapter.submit({ ...omni12, frames: { first: frame }, params: { duration: 15 } }, { idempotencyKey: 'first-only-long' })
+      expect(h.requests[0]?.body).toMatchObject({ generation_config: { video_config: { task: 'image_to_video' } }, response_format: { duration: '10s' } })
+      expect(h.requests[1]?.body).toMatchObject({ generation_config: { video_config: { task: 'image_to_video' } }, response_format: { duration: '15s' } })
+      await expect(h.adapter.submit({ ...omni12, frames: { first: frame, last: frame }, params: { duration: 11 } }, { idempotencyKey: 'frames-long' })).rejects.toThrow('at most 10 seconds')
+      expect(h.creates()).toBe(2)
+      const image = { kind: 'image' as const, mime: 'image/png' }
+      const validate = (model: string, inputs: Parameters<NonNullable<typeof h.adapter.validateInputs>>[2], params: Record<string, unknown> = {}) => h.adapter.validateInputs!('video', model, inputs, params, 'generate')
+      expect(() => validate('gemini-omni-1.2-flash', Array(6).fill(image))).not.toThrow()
+      expect(() => validate('gemini-omni-1.2-flash', Array(7).fill(image))).toThrow('Too many')
+      expect(() => validate('gemini-omni-1.1-flash', Array(4).fill(image))).toThrow('Too many')
+      expect(() => validate('gemini-omni-1.2-flash', [{ ...image, frameRole: 'first' }, { ...image, frameRole: 'last' }], { duration: 10 })).not.toThrow()
+      expect(() => validate('gemini-omni-1.2-flash', [{ ...image, frameRole: 'first' }], { duration: 15 })).not.toThrow()
+      expect(() => validate('gemini-omni-1.1-flash', [{ ...image, frameRole: 'first' }, { ...image, frameRole: 'last' }])).not.toThrow()
+      expect(h.adapter.referenceImageLimitFor!('video', 'gemini-omni-1.2-flash')).toBe(6)
+      expect(h.adapter.frameModesFor!('video', 'gemini-omni-1.2-flash')).toEqual(['first', 'first_last'])
+    } finally { await h.close() }
+  })
+
+  it('lists Omni 1.2 ahead of 1.1 and marks only the retiring models', () => {
+    const video = geminiProviderType.knownModels.filter(model => model.kind === 'video').map(model => model.id)
+    expect(video).toEqual(['gemini-omni-1.2-flash', 'gemini-omni-1.1-flash'])
+    const notices = Object.fromEntries(geminiProviderType.knownModels.filter(model => model.notice).map(model => [model.id, model.notice]))
+    expect(Object.keys(notices)).toEqual(['gemini-2.5-flash-image', 'gemini-omni-1.1-flash'])
+    expect(notices['gemini-omni-1.1-flash']).toMatchObject({ kind: 'deprecated', text: { en: expect.stringContaining('2026-12-03'), zh: expect.stringContaining('2026-12-03') } })
+    expect(notices['gemini-2.5-flash-image']).toMatchObject({ kind: 'deprecated', text: { en: expect.stringContaining('2027-03-15'), zh: expect.stringContaining('2027-03-15') } })
+    expect(notices['gemini-2.5-flash-image']?.text.en).toContain('gemini-3.1-flash-lite-image')
+    expect(geminiProviderType.help.model?.en).toContain('gemini-omni-1.2-flash')
+  })
+
   it('rejects unknown models, unsupported controls and legacy image resolution settings', () => {
     expect(geminiParamsSchema('video', 'future').safeParse({}).success).toBe(false)
     expect(geminiParamsSchema('video', 'gemini-omni-1.1-flash').safeParse({ negative_prompt: 'blur' }).success).toBe(false)

@@ -249,3 +249,57 @@ it('reports a ticket failure to the host unless the open was cancelled', async (
   expect(openCanvasFailed).toHaveBeenCalledOnce()
   expect(openCanvas).not.toHaveBeenCalled()
 })
+it('opens a listing-review page within the click, marks it read and refuses anything but its fixed page', async () => {
+  const { connection, call, openExternal, inbox, setStatus } = fixture({ configured: true, signedIn: true, user: { id: 'user', name: 'Author' } })
+  inbox.items.push(
+    { id: 'submitted', kind: 'listing.review_submitted', url: 'https://cloud.example.com/admin/review', createdAt: 1, read: false, done: false },
+    { id: 'decided', kind: 'listing.review_decided', url: 'https://cloud.example.com/account/published', createdAt: 2, read: true, done: false },
+  )
+  await connection.refresh()
+  call.mockClear()
+  connection.openListingReview('submitted')
+  // Synchronous, so the host still sees the author's gesture.
+  expect(openExternal).toHaveBeenCalledWith('https://cloud.example.com/admin/review')
+  await vi.waitFor(() => expect(call.mock.calls).toContainEqual(['teamInbox.markRead', { id: 'submitted' }]))
+  call.mockClear()
+  connection.openListingReview('decided')
+  expect(openExternal).toHaveBeenLastCalledWith('https://cloud.example.com/account/published')
+  expect(call.mock.calls.some(([method]) => method === 'teamInbox.markRead')).toBe(false)
+  openExternal.mockClear()
+  // State modified after parsing: a different path, a query or a non-listing row never opens.
+  const items = connection.getSnapshot().inbox.items as TeamInboxItem[]
+  items[0]!.url = 'https://cloud.example.com/account/published'
+  items[1]!.url = 'https://cloud.example.com/account/published?token=x'
+  connection.openListingReview('submitted')
+  connection.openListingReview('decided')
+  connection.openListingReview('missing')
+  expect(openExternal).not.toHaveBeenCalled()
+  items[0]!.url = 'https://cloud.example.com/admin/review'
+  setStatus({ configured: true, signedIn: false })
+  await connection.refresh()
+  connection.openListingReview('submitted')
+  expect(openExternal).not.toHaveBeenCalled()
+})
+it('drops the previous account\'s notices as soon as another account appears, while its list is pending and after it fails', async () => {
+  const { connection, call, openExternal, inbox, setStatus } = fixture({ configured: true, signedIn: true, user: { id: 'a', name: 'A' } })
+  inbox.items.push({ id: 'private', kind: 'listing.review_decided', url: 'https://cloud.example.com/account/published', createdAt: 1, read: false, done: false,
+    listingReview: { listingId: 'l', contentHash: 'h', listingKind: 'skill', name: { zh: '', en: 'Storyboard' }, versionLabel: '1.0', reviewState: 'rejected', reason: 'Private to A' } })
+  await connection.refresh()
+  expect(connection.getSnapshot().inbox.items.map(item => item.id)).toEqual(['private'])
+  let rejectList!: (error: Error) => void
+  const base = call.getMockImplementation()!
+  call.mockImplementation(method => method === 'teamInbox.list' ? new Promise((_resolve, reject) => { rejectList = reject }) : base(method))
+  setStatus({ configured: true, signedIn: true, user: { id: 'b', name: 'B' } })
+  const refreshing = connection.refresh()
+  await vi.waitFor(() => expect(connection.getSnapshot().status.user?.id).toBe('b'))
+  expect(connection.getSnapshot().inbox.items).toEqual([])
+  expect(connection.getSnapshot().projects).toEqual([])
+  call.mockClear()
+  connection.openListingReview('private')
+  rejectList(new Error('offline'))
+  await refreshing
+  expect(connection.getSnapshot()).toMatchObject({ failed: true, inbox: { items: [] } })
+  connection.openListingReview('private')
+  expect(openExternal).not.toHaveBeenCalled()
+  expect(call.mock.calls.some(([method]) => method === 'teamInbox.markRead')).toBe(false)
+})

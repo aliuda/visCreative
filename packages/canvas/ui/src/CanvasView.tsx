@@ -123,6 +123,8 @@ export type CanvasActions = ScriptActions & {
   onClone(nodes: NodeView[], at: { x: number; y: number }): Promise<string[]>
   onExtendReferences(nodeIds: string[], kind: 'image' | 'video' | 'audio', at: { x: number; y: number }): Promise<string>
   onDownload(nodes: NodeView[]): void
+  /** An asset version's attachment URL, for links the browser follows natively (middle-click, Save Link As) */
+  downloadUrl?(assetVersionId: string): string
   onReference?(nodeIds: string[]): void
   /** Drop local files at a position in canvas coordinates */
   onDropFiles(files: File[], at: { x: number; y: number }): void
@@ -143,6 +145,14 @@ export type CanvasActions = ScriptActions & {
   onMediaAnalyze?(nodeId: string, slotId: string): Promise<{ durationMs: number; pointsMs: number[] }>
   /** Generation operation (generation.submit with operation); uses the node main slot as input and creates a new node for the result */
   onSubmitOperation?(nodeId: string, request: OperationRequest): Promise<void>
+  /** false: this host runs no local media operations (trim, split, ...), so the toolbar does not offer them */
+  localMediaOperations?: boolean
+  /** false: this host generates nothing from previz panels, so the panel offers no generate action */
+  previzGeneration?: boolean
+  /** false: this host cannot take new files right now, so the toolbar and canvas menu offer no upload */
+  mediaUpload?: boolean
+  /** A host without its own header (a cloud project) toggles its asset library from the toolbar */
+  library?: { open: boolean; label: string; toggle(): void } | undefined
   /** Generation operations declared by configured providers, per media kind; the toolbar shows entries from this */
   generationOperations?: Partial<Record<MediaKind, readonly GenerationOperation[]>>
   /** Import local files and add them as reference inputs of nodeId (the input panel "Upload") */
@@ -1110,7 +1120,8 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
               try { localStorage.setItem('vis.canvas.working', !showWorking ? 'shown' : 'hidden') } catch {}
             }}><Icon kind="document" /></button>
             <span className="vis-toolbar-divider" />
-            <button aria-label={m.upload} title={m.uploadMedia} onClick={() => { uploadAt.current = null; upload.current?.click() }}><Icon kind="upload" /></button>
+            {actions.mediaUpload !== false ? <button aria-label={m.upload} title={m.uploadMedia} onClick={() => { uploadAt.current = null; upload.current?.click() }}><Icon kind="upload" /></button> : null}
+            {actions.library ? <button aria-label={actions.library.label} title={actions.library.label} aria-expanded={actions.library.open} onClick={actions.library.toggle}><Icon kind="library" /></button> : null}
           </Panel>
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--vis-canvas-dot)" />
           {showMinimap ? <MiniMap<VisNode>
@@ -1247,7 +1258,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             <button role="menuitem" onClick={() => menuAction(() => actions.onCreateGenNode('image', menu.at))}>{m.generateImage}</button>
             <button role="menuitem" onClick={() => menuAction(() => actions.onCreateGenNode('audio', menu.at))}>{m.generateAudio}</button>
             <button role="menuitem" onClick={() => menuAction(() => actions.onCreateGenNode('video', menu.at))}>{m.generateVideo}</button>
-            <button role="menuitem" onClick={() => menuAction(() => { uploadAt.current = menu.at; upload.current?.click() })}>{m.uploadMenu}</button>
+            {actions.mediaUpload !== false ? <button role="menuitem" onClick={() => menuAction(() => { uploadAt.current = menu.at; upload.current?.click() })}>{m.uploadMenu}</button> : null}
             <hr />
             <button role="menuitem" disabled={!clipboard.length} onClick={() => menuAction(() => paste(clipboard, menu.at))}>{m.paste}<kbd>{MOD}V</kbd></button>
           </>}
@@ -1711,7 +1722,7 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
   }
   return (
     <>
-      {singleSelected ? <NodeOperationsToolbar nodeId={id} nodes={nodes} kind={kind} generation={generationOperations?.[kind]}
+      {singleSelected ? <NodeOperationsToolbar nodeId={id} nodes={nodes} kind={kind} generation={generationOperations?.[kind]} local={actions.localMediaOperations !== false}
         disabled={!asset || busy || processing || history.previewing} onOperation={run}
         sourceJobId={versionSource?.jobId} running={Boolean(data.deco?.running)}
         regenerateDisabled={!asset || busy || processing}
@@ -1873,5 +1884,5 @@ function NodePreview({ view, origin, onSelect, onClose, running }: { running: bo
   const versions = useCanvasHistory(view.nodeId, view.slots.find(slot => slot.slotKey === 'main')!.slotId)
   const history = useNodeVersions({ view, history: versions, actions, selected: true, nodes, selectNode, assetUrl, posterUrl, running, preview: true })
   const displayed = nodes.map(node => node.nodeId === view.nodeId ? { ...node, slots: node.slots.map(slot => slot.slotKey === 'main' ? { ...slot, content: history.content, source: history.source } : slot) } : node)
-  return <Lightbox nodes={displayed} nodeId={view.nodeId} assetUrl={assetUrl} origin={origin} onSelect={onSelect} onClose={onClose} onPreview={actions.onPreview} footer={history.toolbar ? <>{history.toolbar}{history.bar}</> : null} />
+  return <Lightbox nodes={displayed} nodeId={view.nodeId} assetUrl={assetUrl} origin={origin} onSelect={onSelect} onClose={onClose} onPreview={actions.onPreview} downloadUrl={actions.downloadUrl} onDownload={node => actions.onDownload([node])} footer={history.toolbar ? <>{history.toolbar}{history.bar}</> : null} />
 }

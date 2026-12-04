@@ -281,3 +281,27 @@ describe('Generation cancellation fence during deletion', () => {
     }
   })
 })
+
+it.runIf(process.platform === 'darwin')('reserves project directories and workspaces so the Keychain exception never admits an executable there', async () => {
+  const { keychainClientAdmissible } = await import('../../../packages/workbench/core/src/sandbox')
+  const { agySandbox } = await import('@vis/agent-agy')
+  const { mkdirSync, realpathSync, writeFileSync } = await import('node:fs')
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'vis-reserved-roots-')))
+  const dataDir = join(root, 'data')
+  const appDb = openAppDb(join(root, 'app.db'))
+  const runtime: AgentRuntimeFactory = () => ({ ensureReady: async () => {}, dispatchTurn: async () => {}, terminateTurn: async () => {}, interruptTurn: async () => {} })
+  const registry = createSpaceRegistry({ appDb, dataDir, host: { runtimes: { codex: runtime }, providers: [], defaults } })
+  const executable = (path: string) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, ''); return path }
+  try {
+    const project = join(root, 'project-outside-data')
+    registry.get(registry.create({ requestId: 'project', name: 'Project', rootPath: project }).spaceId)
+    const check = (path: string) => keychainClientAdmissible({ cwd: join(dataDir, 'spaces', 'probe'), dataDir, agent: agySandbox, env: { HOME: join(root, 'home') }, path })
+    expect(check(executable(join(project, 'tools', 'agy')))).toBe(false)
+    expect(check(executable(join(project, 'workspaces', 'other', 'agy')))).toBe(false)
+    expect(check(executable(join(root, 'bin', 'agy')))).toBe(true)
+  } finally {
+    await registry.closeAll()
+    appDb.$client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

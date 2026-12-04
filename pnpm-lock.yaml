@@ -233,6 +233,24 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  packages/hosting:
+    dependencies:
+      '@vis/assets':
+        specifier: workspace:*
+        version: link:../assets
+      '@vis/canvas-core':
+        specifier: workspace:*
+        version: link:../canvas/core
+      '@vis/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@vis/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@vis/storage':
+        specifier: workspace:*
+        version: link:../storage
+
   packages/library/core:
     dependencies:
       '@vis/assets':
@@ -396,6 +414,19 @@ importers:
         specifier: ^19.3.0
         version: 19.3.0
 
+  packages/workbench/agy:
+    dependencies:
+      '@vis/protocol':
+        specifier: workspace:*
+        version: link:../../protocol
+      '@vis/workbench-core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@vis/storage':
+        specifier: workspace:*
+        version: link:../../storage
+
   packages/workbench/claude:
     dependencies:
       '@anthropic-ai/claude-agent-sdk':
@@ -540,6 +571,9 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.310
         version: 0.3.310(@anthropic-ai/sdk@1.3.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
+      '@vis/agent-agy':
+        specifier: workspace:*
+        version: link:../../packages/workbench/agy
       '@vis/agent-claude':
         specifier: workspace:*
         version: link:../../packages/workbench/claude
@@ -567,6 +601,9 @@ importers:
       '@vis/generation':
         specifier: workspace:*
         version: link:../../packages/generation
+      '@vis/hosting':
+        specifier: workspace:*
+        version: link:../../packages/hosting
       '@vis/library-core':
         specifier: workspace:*
         version: link:../../packages/library/core
@@ -585,6 +622,9 @@ importers:
       playwright-core:
         specifier: ^1.64.1
         version: 1.64.1
+      undici:
+        specifier: 7.30.2
+        version: 7.30.2
     devDependencies:
       esbuild:
         specifier: ^0.28.2
@@ -6189,8 +6229,7 @@ snapshots:
 
   undici@6.29.1: {}
 
-  undici@7.30.2:
-    optional: true
+  undici@7.30.2: {}
 
   unified@11.0.5:
     dependencies:

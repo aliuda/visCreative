@@ -3,17 +3,22 @@ import { closeSync, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync,
 import { mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { newId, VisError } from '@vis/domain'
-import type { AssetKind } from '@vis/protocol'
-import { appendEvent, spaceSchema as s, type SpaceTx } from '@vis/storage'
+import { Id, type AssetKind } from '@vis/protocol'
+import { appendEvent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { videoFrameRate } from './frame-rate'
 
 export type StagedBlob = { hash: string; byteSize: number }
+export function newAssetIds(now = Date.now()) {
+  return { assetId: newId('asset', now), assetVersionId: newId('assetVersion', now) }
+}
 export type RegisterVersionInput = {
   staged: StagedBlob
   kind: AssetKind
   mime: string
   origin: 'import' | 'generation' | 'derived'
+  /** Append to an existing asset. Omit for a new asset, including one created with stable ids. */
   assetId?: string
+  ids?: ReturnType<typeof newAssetIds>
   displayName?: string
   sourceJobId?: string
   width?: number
@@ -32,11 +37,13 @@ export interface AssetStore {
   readonly blobsDir: string
   stageBytes(data: Uint8Array): Promise<StagedBlob>
   stageFile(sourcePath: string): Promise<StagedBlob>
-  registerVersion(tx: SpaceTx, input: RegisterVersionInput): RegisteredVersion
+  registerVersion(tx: SpaceTx & Partial<Pick<SpaceDb, 'transaction'>>, input: RegisterVersionInput): RegisteredVersion
   getVersion(tx: SpaceTx, assetVersionId: string): AssetVersionRecord | undefined
   blobPath(hash: string): string
+  /** Hydrate the blob, if needed, before a read outside a SQLite transaction. */
+  resolveBlob(hash: string): Promise<string>
   findOrphanBlobs(tx: SpaceTx): Promise<string[]>
-  /** Release staging ownership and remove an unregistered blob only when no other stage is using it. */
+  /** Release staging ownership. Only a project-local store unlinks an unused, unregistered blob. */
   discardStaged(tx: SpaceTx, staged: StagedBlob): void
 }
 
@@ -52,7 +59,11 @@ function syncDirectory(path: string) {
   }
 }
 
-export function createAssetStore(opts: { blobsDir: string; now?: () => number }): AssetStore {
+export function createAssetStore(opts: {
+  blobsDir: string; now?: () => number
+  resolveBlob?: (hash: string) => Promise<void>
+  releaseMode?: 'unlink' | 'retain'
+}): AssetStore {
   const blobsDir = resolve(opts.blobsDir)
   const tmpDir = join(blobsDir, '.tmp')
   const now = opts.now ?? Date.now
@@ -110,58 +121,82 @@ export function createAssetStore(opts: { blobsDir: string; now?: () => number })
     }
   }
 
+  function register(tx: SpaceTx, input: RegisterVersionInput): RegisteredVersion {
+    const { staged, ids } = input
+    if (ids) {
+      if (!Id.safeParse(ids.assetId).success || !Id.safeParse(ids.assetVersionId).success) throw VisError.of('invalid_params', 'runtime.invalid_params', { detail: 'Invalid asset identifiers' }, 'Invalid asset identifiers')
+      const conflict = () => VisError.of('idempotency_conflict', 'request.idempotency_conflict', {}, 'Asset identifiers already belong to a different registration')
+      if (input.assetId !== undefined && input.assetId !== ids.assetId) throw conflict()
+      const version = tx.query.assetVersions.findFirst({ where: (v, { eq }) => eq(v.id, ids.assetVersionId) }).sync()
+      if (version) {
+        if (version.assetId !== ids.assetId || version.blobHash !== staged.hash) throw conflict()
+        release(staged)
+        return { ...ids, version: version.version }
+      }
+      if (!input.assetId && tx.query.assets.findFirst({ where: (a, { eq }) => eq(a.id, ids.assetId) }).sync()) throw conflict()
+    }
+    const stat = lstatSync(blobPath(staged.hash))
+    if (!stat.isFile() || stat.size !== staged.byteSize) throw new Error(`blob ${staged.hash} does not exist or has a size mismatch`)
+    const asset = input.assetId === undefined ? undefined : tx.query.assets.findFirst({
+      where: (assets, { eq }) => eq(assets.id, input.assetId!),
+    }).sync()
+    if (input.assetId !== undefined && !asset) throw VisError.of('not_found', 'asset.not_found', { assetId: input.assetId }, `Asset ${input.assetId} does not exist`)
+    if (asset && asset.kind !== input.kind) throw VisError.of('invalid_params', 'asset.kind_mismatch', { kind: asset.kind, versionKind: input.kind }, `Asset kind is ${asset.kind}; cannot register a ${input.kind} version`)
+    const createdAt = now()
+    const assetId = asset?.id ?? ids?.assetId ?? newId('asset', createdAt)
+    const latest = tx.query.assetVersions.findFirst({
+      where: (versions, { eq }) => eq(versions.assetId, assetId),
+      orderBy: (versions, { desc }) => desc(versions.version),
+    }).sync()
+    const result = { assetId, assetVersionId: ids?.assetVersionId ?? newId('assetVersion', createdAt), version: (latest?.version ?? 0) + 1 }
+    tx.insert(s.blobs).values({ ...staged, createdAt }).onConflictDoNothing({ target: s.blobs.hash }).run()
+    if (!asset) {
+      tx.insert(s.assets).values({
+        id: assetId, kind: input.kind, origin: input.origin,
+        displayName: input.displayName ?? null, createdAt,
+      }).run()
+    }
+    tx.insert(s.assetVersions).values({
+      id: result.assetVersionId, assetId, version: result.version,
+      blobHash: staged.hash, mime: input.mime, width: input.width ?? null,
+      height: input.height ?? null, durationMs: input.durationMs ?? null,
+      fps: input.kind === 'video' ? videoFrameRate(input.fps?.toString()) ?? null : null,
+      hasAlpha: input.hasAlpha ?? null,
+      fontFamily: input.fontFamily ?? null,
+      sourceJobId: input.sourceJobId ?? null, createdAt,
+    }).run()
+    appendEvent(tx, {
+      type: 'asset.versionAdded', entityType: 'asset', entityId: assetId, payload: result,
+      ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+    }, createdAt)
+    release(staged)
+    return result
+  }
+
   return {
     blobsDir,
     blobPath,
+    async resolveBlob(hash) {
+      const path = blobPath(hash)
+      await opts.resolveBlob?.(hash)
+      return path
+    },
     stageBytes: data => stage([data]),
     stageFile: sourcePath => stage((async function* () {
       yield* createReadStream(sourcePath)
     })()),
     discardStaged(tx, staged) {
       release(staged)
+      if (opts.releaseMode === 'retain') return
       if (leases.has(staged.hash) || tx.query.blobs.findFirst({ where: (blobs, { eq }) => eq(blobs.hash, staged.hash) }).sync()) return
       try { unlinkSync(blobPath(staged.hash)) } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
     },
     registerVersion(tx, input) {
-      const { staged } = input
-      const stat = lstatSync(blobPath(staged.hash))
-      if (!stat.isFile() || stat.size !== staged.byteSize) throw new Error(`blob ${staged.hash} does not exist or has a size mismatch`)
-      const asset = input.assetId === undefined ? undefined : tx.query.assets.findFirst({
-        where: (assets, { eq }) => eq(assets.id, input.assetId!),
-      }).sync()
-      if (input.assetId !== undefined && !asset) throw VisError.of('not_found', 'asset.not_found', { assetId: input.assetId }, `Asset ${input.assetId} does not exist`)
-      if (asset && asset.kind !== input.kind) throw VisError.of('invalid_params', 'asset.kind_mismatch', { kind: asset.kind, versionKind: input.kind }, `Asset kind is ${asset.kind}; cannot register a ${input.kind} version`)
-      const createdAt = now()
-      const assetId = asset?.id ?? newId('asset', createdAt)
-      const latest = tx.query.assetVersions.findFirst({
-        where: (versions, { eq }) => eq(versions.assetId, assetId),
-        orderBy: (versions, { desc }) => desc(versions.version),
-      }).sync()
-      const result = { assetId, assetVersionId: newId('assetVersion', createdAt), version: (latest?.version ?? 0) + 1 }
-      tx.insert(s.blobs).values({ ...staged, createdAt }).onConflictDoNothing({ target: s.blobs.hash }).run()
-      if (!asset) {
-        tx.insert(s.assets).values({
-          id: assetId, kind: input.kind, origin: input.origin,
-          displayName: input.displayName ?? null, createdAt,
-        }).run()
-      }
-      tx.insert(s.assetVersions).values({
-        id: result.assetVersionId, assetId, version: result.version,
-        blobHash: staged.hash, mime: input.mime, width: input.width ?? null,
-        height: input.height ?? null, durationMs: input.durationMs ?? null,
-        fps: input.kind === 'video' ? videoFrameRate(input.fps?.toString()) ?? null : null,
-        hasAlpha: input.hasAlpha ?? null,
-        fontFamily: input.fontFamily ?? null,
-        sourceJobId: input.sourceJobId ?? null, createdAt,
-      }).run()
-      appendEvent(tx, {
-        type: 'asset.versionAdded', entityType: 'asset', entityId: assetId, payload: result,
-        ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
-      }, createdAt)
-      release(staged)
-      return result
+      if (!input.ids) return register(tx, input)
+      if (!tx.transaction) throw new Error('Stable asset registration requires a SQLite transaction')
+      return tx.transaction(inner => register(inner, input))
     },
     getVersion(tx, assetVersionId) {
       const version = tx.query.assetVersions.findFirst({

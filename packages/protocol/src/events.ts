@@ -6,7 +6,7 @@ import { MediaTaskView } from './operations'
 import { BatchView } from './batch'
 import { SessionSummary } from './session'
 import { WorkInboxCounts, WorkItemView, WorkSlotsView } from './work'
-import { CommentChanged, PresenceChanged, HostCapabilities, People, UserId } from './collaboration'
+import { CommentChanged, PresenceChanged, RuntimeCapabilities, People, UserId } from './collaboration'
 import { CloudChanged, TeamInboxChanged } from './cloud'
 
 export const EVENT_TYPES = [
@@ -115,7 +115,7 @@ export const NOTIFICATIONS = {
   // RFC 0053: sent only by collaboration hosts; neither is a stored space event and neither carries seq.
   'presence.changed': PresenceChanged,
   'comment.changed': CommentChanged,
-  'runtime.hostChanged': z.strictObject({ capabilities: HostCapabilities.optional(), people: People.optional(), userId: UserId.optional() }),
+  'runtime.hostChanged': z.strictObject({ capabilities: RuntimeCapabilities.optional(), people: People.optional(), userId: UserId.optional() }),
   'cloud.changed': CloudChanged,
   'teamInbox.changed': TeamInboxChanged,
 } as const

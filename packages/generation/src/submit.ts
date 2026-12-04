@@ -21,6 +21,7 @@ export type SubmitContext = {
   defaults: ProviderDefaults
   now: number
   limits: GenerationLimits
+  onProviderSelected?: (id: string) => void
   reserve?: (jobId: string, kind: MediaKind, byAgent: boolean) => void
   /** Creates new_node result placeholders in this transaction (RFC 0047) */
   delivery?: Pick<CanvasDeliveryPort<SpaceTx>, 'reservePlaceholder'>
@@ -49,6 +50,7 @@ export function submitJob(
     : undefined
   const providerId = params.provider ?? saved?.provider ?? ctx.defaults[params.kind]?.provider ?? ''
   if (!providerId) throw VisError.of('invalid_params', 'generation.default_provider_unavailable', { kind: params.kind }, `No default generation service is available for ${params.kind}`)
+  ctx.onProviderSelected?.(providerId)
   const adapter = ctx.source?.adapter ?? ctx.providers.get(providerId)
   if (!adapter) throw VisError.of('invalid_params', 'generation.provider_not_configured', { providerId }, `Generation service ${providerId} is not configured`)
   if (!adapter.kinds.includes(params.kind)) throw VisError.of('invalid_params', 'generation.kind_unsupported', { providerId, kind: params.kind }, `${providerId} does not support ${params.kind}`)

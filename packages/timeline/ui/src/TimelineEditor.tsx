@@ -94,13 +94,15 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const wrappedHost = useMemo(() => ({ ...host, showOnCanvas: (nodeId: string) => { void leave(nodeId) } }), [host, leave])
   const parts = { host: wrappedHost, draft, clock, placementGestures, selection, select }
   const runExport = async () => {
-    if (exporting || busy) return
+    if (exporting || busy || !latest.current.host.export) return
     setError(null)
     setToast(null)
     setExporting(true)
     try {
       if (!await afterFlush()) return
-      await latest.current.host.export(latest.current.draft.baseRevision)
+      const run = latest.current.host.export
+      if (!run) return
+      await run(latest.current.draft.baseRevision)
       setToast('done')
     } catch (cause) { setError(cause); setToast('failed') }
     finally { setExporting(false) }
@@ -177,7 +179,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
         </div> : null}
       </div>
       {busy ? <span className="vis-tl-export-progress" role="status"><progress max={1} value={host.exportTask?.progress ?? 0} />{m.exporting(format.number(Math.round((host.exportTask?.progress ?? 0) * 100)))}</span> :
-        <button className="is-primary" disabled={![...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) || !!draft.conflict} onClick={() => void runExport()}>{m.export}</button>}
+        host.export ? <button className="is-primary" disabled={![...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) || !!draft.conflict} onClick={() => void runExport()}>{m.export}</button> : null}
     </header>
     {(draft.saveError || (error && !toast)) ? <div className="vis-tl-error" role="alert">
       <span>{describeError(draft.saveError || error, locale)}</span>
@@ -205,7 +207,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     </div>
     {toast ? <div className="vis-tl-toast" role={toast === 'failed' ? 'alert' : 'status'}>
       <span>{toast === 'done' ? m.exported : describeError(error, locale)}</span>
-      {toast === 'done' ? <button disabled={!exported} onClick={() => { if (exported) void navigate(exported.nodeId) }}>{m.showOnCanvas}</button> : <button onClick={() => void runExport()}>{m.retry}</button>}
+      {toast === 'done' ? <button disabled={!exported} onClick={() => { if (exported) void navigate(exported.nodeId) }}>{m.showOnCanvas}</button> : host.export ? <button onClick={() => void runExport()}>{m.retry}</button> : null}
       <button aria-label={m.dismiss} onClick={() => setToast(null)}>×</button>
     </div> : null}
   </div></TransformEditorContext>

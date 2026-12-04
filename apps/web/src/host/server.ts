@@ -1,12 +1,12 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { WRITING_LIMITS, RequestId, type AssetVersionView, type ErrorData } from '@vis/protocol'
+import { CloudErrorEnvelope, WRITING_LIMITS, RequestId, type AssetVersionView, type ErrorData } from '@vis/protocol'
 import { WebSocketServer } from 'ws'
 import { HOST_ID_PREFIX, LinkError, openStudiodLink, type StudiodLink } from './studiod-link'
 import { builtinFontFile } from './fonts'
@@ -21,7 +21,12 @@ export type WebHostOptions = {
   /** Random port by default */
   port?: number
   maxUploadBytes?: number
+  /** How long a cloud upload to studiod may go without any traffic before it is given up (W4 §6.2) */
+  cloudUploadIdleMs?: number
 }
+
+/** studiod may hash and stage a large file after its last byte, so the idle limit is generous. */
+const CLOUD_UPLOAD_IDLE_MS = 5 * 60_000
 
 export type WebHost = {
   url: string
@@ -180,6 +185,16 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
       if (req.headers.origin && req.headers.origin !== origin()) return sendError(res, 403, 'forbidden', 'Origin mismatch', { reason: 'host.origin_mismatch' })
       return servePreview(req, res, decodeURIComponent(preview[1]!), decodeURIComponent(preview[2]!), preview[3] as 'filmstrip' | 'poster' | 'thumbnail')
     }
+    // studiod's local upload ids follow protocol LocalId (zod uuid(): version 1-8 with the RFC variant, or nil/max),
+    // in the canonical lowercase studiod emits; nothing else is forwarded.
+    const cloudUpload = url.pathname.match(/^\/cloud-uploads\/(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/)
+    if (cloudUpload) {
+      // Refused here, before anything reaches studiod: the page must be this host's own, with its startup token.
+      if (!tokenOk(url)) return cloudFail(res, 403, 'forbidden', 'Invalid token')
+      if (req.method !== 'POST') return cloudFail(res, 405, 'invalid_params', 'Only POST is supported')
+      if (req.headers.origin !== origin()) return cloudFail(res, 403, 'forbidden', 'Origin mismatch')
+      return proxyCloudUpload(req, res, cloudUpload[0])
+    }
     if (url.pathname === '/upload') {
       if (!tokenOk(url)) return sendError(res, 403, 'forbidden', 'Invalid token', { reason: 'host.invalid_token' })
       if (req.method !== 'POST') return sendError(res, 405, 'invalid_params', 'Only POST is supported', { reason: 'host.method_not_allowed', params: { method: 'POST' } })
@@ -305,6 +320,58 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     sendJson(res, 200, view)
   }
 
+  /**
+   * W4 §6.2: streams a Desktop cloud upload to studiod's sibling upload endpoint, which holds the device bearer. The
+   * body is piped, never buffered; the UI credential is attached here and the renderer never sees it. A browser that
+   * disconnects aborts the upstream stream, and studiod's own status and error envelope come back unchanged.
+   */
+  async function proxyCloudUpload(req: IncomingMessage, res: ServerResponse, path: string) {
+    let credential: string
+    // studiod replaces its credential on every start, so it is read per upload.
+    try { credential = await readFile(opts.tokenPath, 'utf8') }
+    catch { return cloudFail(res, 503, 'unavailable', 'studiod is not running') }
+    const length = req.headers['content-length']
+    const upstream = request({
+      socketPath: opts.socketPath + '.uploads', path, method: 'POST',
+      headers: { 'Authorization': `Bearer ${credential}`, 'Content-Type': 'application/octet-stream', ...(length !== undefined ? { 'Content-Length': length } : {}) },
+    })
+    // The page went away mid-upload (abort, closed window): stop the upstream stream at once.
+    res.on('close', () => { if (!res.writableFinished) upstream.destroy() })
+    // A studiod that accepts the stream and then never answers must not hold the page forever: the error path below
+    // answers 503, and the UploadClient retries or reads the status.
+    upstream.setTimeout(opts.cloudUploadIdleMs ?? CLOUD_UPLOAD_IDLE_MS, () => upstream.destroy(new Error('Upload timed out')))
+    await new Promise<void>(resolve => {
+      upstream.on('response', response => {
+        const status = response.statusCode ?? 502
+        if (status >= 200 && status <= 299) {
+          response.resume()
+          res.writeHead(204, { 'Cache-Control': 'no-store' })
+          res.end()
+          return resolve()
+        }
+        const chunks: Buffer[] = []
+        let size = 0
+        response.on('data', (chunk: Buffer) => { size += chunk.length; if (size <= MAX_ERROR_BYTES) chunks.push(chunk) })
+        response.on('error', () => { res.destroy(); resolve() })
+        response.on('end', () => {
+          let body: unknown
+          try { body = size <= MAX_ERROR_BYTES ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined } catch { body = undefined }
+          const parsed = CloudErrorEnvelope.safeParse(body)
+          const { code, message, reason, params } = parsed.success ? parsed.data.error : { code: 'unavailable', message: 'Upload interrupted', reason: 'cloud.request_failed', params: undefined }
+          cloudFail(res, status >= 400 && status <= 599 ? status : 502, code, message, reason, params)
+          resolve()
+        })
+      })
+      upstream.on('error', () => {
+        if (!res.headersSent && !res.destroyed) cloudFail(res, 503, 'unavailable', 'Upload interrupted')
+        else res.destroy()
+        resolve()
+      })
+      // A failed or aborted request body tears the upstream down with it.
+      pipeline(req, upstream).catch(() => upstream.destroy())
+    })
+  }
+
   async function serveStatic(res: ServerResponse, pathname: string) {
     // resolve removes trailing separators, which would otherwise cause false out-of-bounds results
     const root = resolve(opts.staticDir)
@@ -425,6 +492,21 @@ export function parseRange(header: string | undefined, size: number): { start: n
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   const text = JSON.stringify(body)
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(text) })
+  res.end(text)
+}
+
+/** An error body from studiod larger than this is not an envelope; it is replaced by the generic one. */
+const MAX_ERROR_BYTES = 64 * 1024
+
+/**
+ * The cloud error envelope (W4 §3.3), which UploadClient parses. The connection closes, so a refused upload stops
+ * sending its body instead of draining it into a request that is already answered.
+ */
+function cloudFail(res: ServerResponse, status: number, code: string, message: string, reason = 'cloud.request_failed', params?: unknown) {
+  if (res.destroyed) return
+  res.shouldKeepAlive = false
+  const text = JSON.stringify({ error: { code, message, reason, ...(params !== undefined ? { params } : {}) } })
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(text), 'Cache-Control': 'no-store', 'Connection': 'close' })
   res.end(text)
 }
 

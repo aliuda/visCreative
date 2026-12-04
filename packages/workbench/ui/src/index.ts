@@ -1,6 +1,7 @@
 // Session area and project / task board. Communicate with the backend only through protocol.
 export { type MentionNode, type RefChip, type RefPreview, SessionPanel, type SessionPanelProps } from './SessionPanel'
 export type { WorkspaceInput, ProjectOption, SkillOption } from './WorkspaceDialog'
+export { DirectoryPickerButton } from './DirectoryPickerButton'
 export { transcriptGenerationJobIds } from './toolGroups'
 export { WorkCard, type WorkCardProps, type WorkCardAction, type WorkCardThumbnail } from './work/WorkCard'
 export { WorkCardMenu, type WorkCardMenuProps, type WorkCardMenuHandle } from './work/WorkCardMenu'

@@ -8,6 +8,7 @@ import { boundedBody } from '../download'
 import { containsKey, isObject as object, outputUrl as validatedOutputUrl, redact, providerEndpoint, providerPaths } from '../http'
 import type { ProviderEntry } from '../registry'
 import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { providerTransportError } from '../transport'
 import { KLING_MODELS, klingModel, klingParamsSchema } from './models'
 import { sniffKlingMime } from './media'
 
@@ -75,8 +76,9 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
         headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
         ...(creating ? { body: JSON.stringify(body) } : {}),
       })
-      result = JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8')) as unknown
-    } catch { throw new ProviderError(creating ? 'timeout' : 'transient', 'Kling request result cannot be confirmed') }
+    } catch (error) { throw providerTransportError(creating ? 'timeout' : 'transient', 'Kling request result cannot be confirmed', error) }
+    try { result = JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8')) as unknown }
+    catch { throw new ProviderError(creating ? 'timeout' : 'transient', 'Kling request result cannot be confirmed') }
     if (!object(result) || typeof result.code !== 'number') throw new ProviderError(creating ? 'timeout' : 'transient', 'Kling response format cannot be confirmed')
     if (!creating && response.status === 404 && result.code === 1203) return null
     if (!response.ok || result.code !== 0) {

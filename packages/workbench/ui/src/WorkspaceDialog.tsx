@@ -1,12 +1,13 @@
 import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { isBackdropClick } from './dialogBackdrop'
-import { AgentChoices, usePreferredAgent, useAgents } from './agents'
+import { AgentChoices, AgentUsageHint, usePreferredAgent, useAgents } from './agents'
 import { dialogMessages } from './messages'
 import type { AgentKind, SeriesView, SpaceSeries } from '@vis/protocol'
 import { type KeyboardEvent, type SyntheticEvent, useEffect, useRef, useState } from 'react'
 import { SeriesFields } from './SeriesProjectDialog'
 import { nextEpisode, type ProjectSeriesInput, type SeriesProjectHost } from './series-model'
 import { seriesProjectMessages } from './series-messages'
+import { DirectoryPickerButton } from './DirectoryPickerButton'
 
 export type ProjectOption = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries | undefined }
 export type SkillOption = { name: string; description: string; path: string }
@@ -108,11 +109,11 @@ export function WorkspaceDialog(p: {
         <label className="vis-directory-radio"><input type="radio" name="directory" checked={!existing} onChange={() => { validationRead.current++; setExisting(false); setDirectoryError(null) }} />{m.createInProject}</label>
         {!existing ? <div className="vis-directory-preview" title={preview}>{preview}</div> : null}
         <label className="vis-directory-radio"><input type="radio" name="directory" checked={existing} onChange={() => setExisting(true)} />{m.useExistingDirectory}</label>
-        {existing ? <div className="vis-directory-input"><input aria-label={m.existingDirectory} placeholder={m.directoryPlaceholder} value={workDir} onChange={event => { validationRead.current++; setWorkDir(event.target.value); setDirectoryError(null) }} onBlur={() => void validateDirectory()} /><button type="button" disabled={busy} onClick={() => void p.onPickDirectory(workDir || project?.rootPath).then(path => { if (path) { validationRead.current++; setWorkDir(path); setDirectoryError(null) } }, error => setDirectoryError({ error }))}>{m.pickDirectory}</button></div> : null}
+        {existing ? <div className="vis-directory-input"><input aria-label={m.existingDirectory} placeholder={m.directoryPlaceholder} value={workDir} onChange={event => { validationRead.current++; setWorkDir(event.target.value); setDirectoryError(null) }} onBlur={() => void validateDirectory()} /><DirectoryPickerButton label={m.pickDirectory} busyLabel={m.pickingDirectory} disabled={busy} onPick={() => p.onPickDirectory(workDir || project?.rootPath).then(path => { if (path) { validationRead.current++; setWorkDir(path); setDirectoryError(null) } }, error => setDirectoryError({ error }))} /></div> : null}
         {directoryError ? <div className="vis-dialog-error" role="alert">{'message' in directoryError ? m[directoryError.message] : describeError(directoryError.error, locale)}</div> : null}
       </fieldset>
       <label>{m.optionalName}<input ref={nameInput} data-initial-focus aria-label={m.optionalWorkspaceName} placeholder={m.workspaceNamePlaceholder} maxLength={60} value={title} onChange={event => setTitle(event.target.value)} /></label>
-      <fieldset><legend>{m.agent}</legend><div className="vis-agent-segment"><AgentChoices value={agentKind} onChange={setAgentKind} /></div></fieldset>
+      <fieldset><legend>{m.agent}</legend><div className="vis-agent-segment"><AgentChoices value={agentKind} onChange={setAgentKind} /></div><AgentUsageHint agentKind={agentKind} /></fieldset>
       <fieldset><legend>{m.optionalSkills}</legend><details className="vis-dialog-skills"><summary>{skillsLoading ? m.loadingSkills : m.skillCount(format.number(skills.length))}</summary>{skillError ? <div role="alert" className="vis-dialog-error">{describeError(skillError, locale)}</div> : skills.length ? skills.map(skill => <div className="vis-dialog-skill" key={skill.path}><strong>{skill.name}</strong><span>{skill.description}</span></div>) : <p>{m.noInstalledSkills}</p>}</details></fieldset>
       </div><div className="vis-dialog-footer vis-dialog-actions"><label className="vis-create-more"><input type="checkbox" checked={createMore} disabled={busy} onChange={event => setCreateMore(event.target.checked)} />{m.createMore}</label><button className="is-primary" type="submit" disabled={busy || !project || !agents.some(agent => agent.kind === agentKind && agent.available)}>{busy ? m.creating : m.createWorkspace}<kbd aria-hidden="true">⌘↵</kbd></button></div>
     </form>
@@ -135,6 +136,7 @@ export function ProjectDialog(p: { projectsDir: string; seriesHost?: SeriesProje
   const [rootPath, setRootPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const [pickerError, setPickerError] = useState<unknown>(null)
   const initialAgent = useRef(agentKind)
   const modal = useModal(() => { if (!busy) p.onClose() }, Boolean(name || rootPath || isEpisode || agentKind !== initialAgent.current))
   useEffect(() => {
@@ -147,6 +149,7 @@ export function ProjectDialog(p: { projectsDir: string; seriesHost?: SeriesProje
     if (busy || !name.trim() || (agentKind !== null && !agents.some(agent => agent.kind === agentKind && agent.available))) return
     setBusy(true)
     setError(null)
+    setPickerError(null)
     try { await p.onCreate(name.trim(), rootPath.trim() || undefined, agentKind, isEpisode ? { series: seriesId ? { seriesId } : { name: seriesName.trim() }, episode } : undefined); if (agentKind) { try { localStorage.setItem('vis.workspace.agent', agentKind) } catch { /* Ignore unavailable preference storage */ } } p.onClose() }
     catch (error) { setError(error) }
     finally { setBusy(false) }
@@ -162,8 +165,9 @@ export function ProjectDialog(p: { projectsDir: string; seriesHost?: SeriesProje
       <label className="vis-directory-radio"><input type="radio" name="project-series" checked={isEpisode} onChange={() => setIsEpisode(true)} />{seriesCopy.newEpisode}</label>
     </fieldset>{isEpisode ? <SeriesFields items={seriesItems} selected={seriesId} name={seriesName} episode={episode}
       onSelect={id => { setSeriesId(id); setEpisode(nextEpisode(seriesItems.find(item => item.seriesId === id))) }} onName={setSeriesName} onEpisode={setEpisode} disabled={busy} /> : null}</> : null}
-    <label>{m.location}<div className="vis-directory-input"><input aria-label={m.projectLocation} value={rootPath || defaultPath} onChange={event => setRootPath(event.target.value)} /><button type="button" disabled={busy} onClick={() => void p.onPickDirectory(rootPath || p.projectsDir || undefined).then(path => { if (path) setRootPath(path) }, error => setError(error))}>{m.pickDirectory}</button></div></label>
-    <fieldset><legend>{m.firstWorkspaceAgent}</legend><div className="vis-agent-segment"><AgentChoices value={agentKind} onChange={setAgentKind} /><button type="button" aria-pressed={agentKind === null} onClick={() => setAgentKind(null)}>{m.doNotCreateYet}</button></div></fieldset>
+    <label>{m.location}<div className="vis-directory-input"><input aria-label={m.projectLocation} value={rootPath || defaultPath} onChange={event => { setRootPath(event.target.value); setPickerError(null) }} /><DirectoryPickerButton label={m.pickDirectory} busyLabel={m.pickingDirectory} disabled={busy} onPick={() => p.onPickDirectory(rootPath || p.projectsDir || undefined).then(path => { if (path) { setRootPath(path); setPickerError(null) } }, setPickerError)} /></div></label>
+    {pickerError ? <div role="alert" className="vis-dialog-error">{describeError(pickerError, locale)}</div> : null}
+    <fieldset><legend>{m.firstWorkspaceAgent}</legend><div className="vis-agent-segment"><AgentChoices value={agentKind} onChange={setAgentKind} /><button type="button" className="vis-skip-first-workspace" aria-pressed={agentKind === null} onClick={() => setAgentKind(null)}>{m.doNotCreateYet}</button></div><AgentUsageHint agentKind={agentKind} /></fieldset>
     {error ? <div role="alert" className="vis-dialog-error">{describeError(error, locale)}</div> : null}
     </div><div className="vis-dialog-footer vis-dialog-actions"><button type="button" disabled={busy} onClick={p.onClose}>{m.cancel}</button><button className="is-primary" type="submit" disabled={busy || !name.trim() || (isEpisode && !seriesId && !seriesName.trim()) || (agentKind !== null && !agents.some(agent => agent.kind === agentKind && agent.available))}>{busy ? m.creating : m.createProject}</button></div>
   </form></dialog>

@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process'
+import { captureTool, probeAccess, type ToolSpawner } from './tool-spawner'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
 import { VisError } from '@vis/domain'
 import { TimelineDoc, TIMELINE_LIMITS, FALLBACK_OUTPUT, FULL_CROP, clipDurationMs, clipTransformAt, effectiveFades, evaluateAnimated, imageMaxMs, isAnimated, isOverlayTrack, overlayTracks, sourceTimeAt, timelineDurationMs, visibleTextTracks, type Animated, type CropRect } from '@vis/protocol'
 import { abortError, runMedia, tool } from './media'
@@ -11,21 +10,30 @@ import type { VideoEncoder } from './video-encoder'
 import { streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
 import { requireFfmpeg7 } from './ffmpeg-version'
-import { detectVideoEncoder } from './encoders'
+import { detectVideoEncoder, type EncoderRunner } from './encoders'
 
-const exec = promisify(execFile)
 // Keep the browser/container rounding allowance aligned with local media operations (0021).
 const DURATION_SLACK_MS = 50
 const seconds = (ms: number) => (ms / 1000).toFixed(3)
 const assFilters = new Map<string, Promise<boolean>>()
 
+// FFmpeg parses filtergraph separators first, then ASS option separators. Paths are never shell arguments here.
+function filterPath(path: string) {
+  return path.replace(/['\\:\s]/g, '\\$&').replace(/['\\[\],;\s]/g, '\\$&')
+}
+
+function captionFilter(script: string, fontsDir: string) {
+  return `ass=${filterPath(script)}:fontsdir=${filterPath(fontsDir)}`
+}
+const localCaptionFilter = captionFilter('captions.ass', 'fonts')
+
 /** Cache capabilities by executable, as encoder detection does. */
-export function detectAssFilter(ffmpeg: string): Promise<boolean> {
-  let pending = assFilters.get(ffmpeg)
+export function detectAssFilter(ffmpeg: string, spawn?: ToolSpawner): Promise<boolean> {
+  let pending = spawn ? undefined : assFilters.get(ffmpeg)
   if (!pending) {
-    pending = exec(ffmpeg, ['-hide_banner', '-filters'], { windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
+    pending = captureTool('ffmpeg', ffmpeg, ['-hide_banner', '-filters'], { inputs: [], timeoutMs: 30_000, maxOutputBytes: 4 * 1024 ** 2 }, spawn)
       .then(({ stdout }) => /^\s*\S+\s+ass\s+V->V\b/m.test(stdout), () => false)
-    assFilters.set(ffmpeg, pending)
+    if (!spawn) assFilters.set(ffmpeg, pending)
   }
   return pending
 }
@@ -239,7 +247,7 @@ function mainPictureFilters(clip: Clip, visual: NonNullable<Source['video']>, wi
 }
 
 /** Compile a validated edit document without filesystem access or process execution. */
-export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: { encoder: VideoEncoder; fonts?: CaptionFonts }): TimelinePlan {
+export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: { encoder: VideoEncoder; fonts?: CaptionFonts; plan?: 'encode-only' }): TimelinePlan {
   const parsed = TimelineDoc.safeParse(input)
   if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
   const doc = parsed.data
@@ -259,7 +267,7 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
   const height = doc.output?.height ?? fallback?.height ?? (visual ? Math.floor(visual.height / 2) * 2 : undefined)
   if (visualOutput && (!width || !height || !fps || !Number.isFinite(fps))) invalid('output_invalid', 'Cannot determine the output size or frame rate')
   const base = { output: visualOutput ? 'video' as const : 'audio' as const, ext: visualOutput ? 'mp4' as const : 'm4a' as const, durationMs, ...(visualOutput ? { width: width!, height: height!, fps: fps! } : {}) }
-  if (copyEligible(doc, sources)) {
+  if (opts.plan !== 'encode-only' && copyEligible(doc, sources)) {
     return {
       ...base, mode: 'copy',
       args: ['-f', 'concat', '-safe', '0', '-i', 'list.txt', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart'],
@@ -400,10 +408,9 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     }
     composite = `${base}format=yuv420p`
   }
-  // Text is burned in after the picture is assembled, on top of everything else. captions.ass and fonts/
-  // live in the render's temporary directory, not in cwd; renderTimeline must point the filter there (D2).
+  // Text is burned in after the picture is assembled, on top of everything else.
   const captions = picture ? planCaptions(doc, { width: width!, height: height! }, opts.fonts) : undefined
-  if (composite) graph.push(`${composite}${captions ? ',ass=captions.ass:fontsdir=fonts' : ''}${opts.encoder.filter ? `,${opts.encoder.filter}` : ''}[video]`)
+  if (composite) graph.push(`${composite}${captions ? ',' + localCaptionFilter : ''}${opts.encoder.filter ? `,${opts.encoder.filter}` : ''}[video]`)
   // A finite silent bed retains gaps and makes every video export concatenable downstream.
   graph.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${seconds(durationMs)}[silence]`)
   graph.push(`[silence]${audios.join('')}amix=inputs=${audios.length + 1}:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=${seconds(durationMs)}[audio]`)
@@ -431,11 +438,11 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
 }
 
 /** Probe only the first visual and audio streams, matching ffmpeg's explicit stream maps. */
-export async function probeTimelineSource(path: string, opts: { ffprobePath?: string; signal?: AbortSignal } = {}): Promise<ProbedStreams> {
+export async function probeTimelineSource(path: string, opts: { ffprobePath?: string; signal?: AbortSignal; spawn?: ToolSpawner } = {}): Promise<ProbedStreams> {
   const ffprobe = opts.ffprobePath ?? 'ffprobe'
   if (opts.signal?.aborted) throw abortError(opts.signal)
   try {
-    const { stdout } = await exec(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], { windowsHide: true, timeout: 30_000, signal: opts.signal, maxBuffer: 4 * 1024 * 1024 })
+    const { stdout } = await captureTool('ffprobe', ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], probeAccess(path, !!opts.spawn), opts.spawn, opts.signal)
     type Stream = AlphaStream & { codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; time_base?: string; sample_rate?: string; channels?: number; channel_layout?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] }
     const info = JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string } }
     const v = info.streams?.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic)
@@ -469,6 +476,9 @@ export type RenderedTimeline = {
 export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<string, TimelineSource>, opts: {
   encoder: VideoEncoder
   fonts?: CaptionFonts
+  spawn?: ToolSpawner
+  plan?: 'encode-only'
+  timeoutMs?: number
   ffmpegPath?: string
   ffprobePath?: string
   signal?: AbortSignal
@@ -477,11 +487,11 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
   const signal = opts.signal ?? new AbortController().signal
   const ffmpeg = opts.ffmpegPath && /[/\\]/.test(opts.ffmpegPath) ? resolve(opts.ffmpegPath) : opts.ffmpegPath ?? 'ffmpeg'
   if (signal.aborted) throw abortError(signal)
-  await requireFfmpeg7(ffmpeg)
+  await requireFfmpeg7(ffmpeg, opts.spawn)
   if (signal.aborted) throw abortError(signal)
   const parsed = TimelineDoc.safeParse(doc)
   if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
-  if (visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg))) {
+  if (visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg, opts.spawn))) {
     throw VisError.of('unavailable', 'media.captions_unavailable', {}, 'This ffmpeg executable does not provide the ASS caption filter')
   }
   const probed = new Map<string, Source>()
@@ -492,7 +502,7 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
     const path = resolve(source.path)
     let streams = paths.get(path)
     if (!streams) {
-      streams = await probeTimelineSource(path, { ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}), signal })
+      streams = await probeTimelineSource(path, { ...opts, signal })
       paths.set(path, streams)
     }
     probed.set(clip.source.assetVersionId, { ...source, ...streams })
@@ -500,10 +510,12 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
   let encoder = opts.encoder
   let plan = planTimelineRender(parsed.data, probed, opts)
   const softwareEncoders = ['libx264', 'libopenh264']
+  const exec: EncoderRunner = (exe, args, { timeoutMs }) => captureTool('ffmpeg', exe, args, { inputs: [], timeoutMs, maxOutputBytes: 1024 ** 2 }, opts.spawn, signal)
+  const runner = opts.spawn ? { exec } : {}
   const output = plan.output === 'video' ? { width: plan.width!, height: plan.height!, fps: plan.fps! } : undefined
   if (plan.mode === 'encode' && encoder.hardware && output) {
     // A generic capability probe cannot establish the minimum/maximum frame limits of this device.
-    const compatible = await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: [encoder.name, ...softwareEncoders], output })
+    const compatible = await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: [encoder.name, ...softwareEncoders], output, ...runner })
     if (signal.aborted) throw abortError(signal)
     if (compatible.name !== encoder.name) {
       encoder = compatible
@@ -517,22 +529,36 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
     let progress = 0
     let attempts = 0
     const run = async () => {
-      for (const file of plan.files) await writeFile(join(dir, file.name), file.content, 'utf8')
+      const captions = plan.files.some(file => file.name === 'captions.ass')
+      const launch = opts.spawn && { spawn: opts.spawn, access: {
+        inputs: [...paths.keys(), ...plan.files.map(f => join(dir, f.name)), ...plan.copies.map(f => join(dir, f.name))],
+        ...(captions ? { fontsDir: join(dir, 'fonts') } : {}),
+        outputDir: dir, timeoutMs: opts.timeoutMs ?? 600_000, maxOutputBytes: 2 ** 31,
+      } }
+      for (const file of plan.files) {
+        let content = file.content
+        if (file.name === 'filter.txt' && launch?.access.fontsDir && launch.spawn.mapInputPath) {
+          // File operands embedded in the generated graph need the same mapping as the launcher's argv.
+          const script = launch.spawn.mapInputPath(join(dir, 'captions.ass'), launch.access)
+          const fonts = launch.spawn.mapInputPath(launch.access.fontsDir, launch.access)
+          content = content.replace(localCaptionFilter, () => captionFilter(script, fonts))
+        }
+        await writeFile(join(dir, file.name), content, 'utf8')
+      }
       for (const copy of plan.copies) {
         await mkdir(dirname(join(dir, copy.name)), { recursive: true })
         await copyFile(copy.path, join(dir, copy.name))
       }
-      const captions = plan.files.some(file => file.name === 'captions.ass')
-      // Relative ASS paths avoid filter escaping; media inputs remain absolute in the caption directory.
       const args = plan.args.map((arg, index) => {
         if (plan.args[index - 1] === '-/filter_complex' || (plan.mode === 'copy' && plan.args[index - 1] === '-i')) return join(dir, arg)
-        if (captions && plan.args[index - 1] === '-i') return resolve(plan.cwd ?? process.cwd(), arg)
+        if ((captions || opts.spawn) && plan.args[index - 1] === '-i') return resolve(plan.cwd ?? process.cwd(), arg)
         return arg
       })
       checkCommandBudget([...args, path], ffmpeg)
       attempts++
       await runMedia(ffmpeg, ['-v', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats', ...args, '-y', path], {
         signal,
+        ...(launch ? { launch } : {}),
         ...(captions ? { cwd: dir } : plan.cwd ? { cwd: plan.cwd } : {}),
         onTime(ms) {
           progress = Math.max(progress, Math.min(1, ms / plan.durationMs))
@@ -546,14 +572,14 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
       if (signal.aborted || !encoder.hardware || plan.mode !== 'encode' || !output) throw error
       // runMedia waits for close: the failed output is unlocked before -y replaces it on Windows.
       console.warn(`[timeline.export] encoder=${encoder.name} failed; retrying with software at ${output.width}x${output.height}`)
-      encoder = await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: softwareEncoders, output })
+      encoder = await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: softwareEncoders, output, ...runner })
       if (signal.aborted) throw abortError(signal)
       plan = planTimelineRender(parsed.data, probed, { ...opts, encoder })
       await run()
     }
     if (signal.aborted) throw abortError(signal)
     // Copy mode preserves real source lengths, which can differ from the document within its rounding allowance.
-    const rendered = await probeTimelineSource(path, { ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}), signal })
+    const rendered = await probeTimelineSource(path, { ...opts, signal })
     const fps = plan.output === 'video' ? videoFrameRate(rendered.video?.frameRate) : undefined
     console.info(`[timeline.export] mode=${plan.mode} encoder=${plan.mode === 'copy' ? 'copy' : plan.output === 'audio' ? 'aac' : encoder.name} attempts=${attempts}`)
     opts.onProgress?.(1)

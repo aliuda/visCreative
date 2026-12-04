@@ -10,6 +10,10 @@ const textReasons: Record<string, string> = {
   'This session already has an active turn': 'session.active_turn_exists',
   'DeepSeek Harness runtime is closed': 'session.dsh_runtime_closed',
   'Runtime is closed': 'session.runtime_closed',
+  'Antigravity is not signed in. Run agy in a terminal to sign in, set GEMINI_API_KEY or configure Enterprise ADC, then retry': 'session.agy_auth_required',
+  'Antigravity can reuse your agy sign-in on macOS only when visCreative starts the official Google-signed agy binary itself, not a wrapper script. Set VIS_AGY_PATH to that binary and, if you need a proxy, set HTTP_PROXY and HTTPS_PROXY for studiod, or set GEMINI_API_KEY or configure Enterprise ADC. Then restart visCreative': 'session.agy_keychain_binary',
+  'Antigravity cannot reuse your agy sign-in on macOS right now because visCreative could not lock the configuration agy starts programs from. Keep the agy binary outside your workspaces, the folders of other Agents and the visCreative data directory, then retry, or set GEMINI_API_KEY or configure Enterprise ADC': 'session.agy_keychain_unavailable',
+  'Antigravity cannot start on macOS without the visCreative sandbox, which this workspace cannot use': 'session.agy_sandbox_required',
   'Claude exited before starting': 'session.claude_exited_before_start',
   'Ark returned an invalid output URL': 'generation.ark_output_url_invalid',
   'SVG cannot be used as an Ark reference image; export it as PNG first': 'generation.svg_reference_unsupported',
@@ -99,6 +103,7 @@ const textPatterns: { pattern: RegExp; reason: string; params: string[] }[] = [
   { pattern: /^DeepSeek Harness rejected this message: (.+)$/, reason: 'session.dsh_dispatch_rejected', params: ['detail'] },
   { pattern: /^DeepSeek Harness exited while processing the message: (.+)$/, reason: 'session.dsh_dispatch_unknown', params: ['detail'] },
   { pattern: /^Cannot start Claude: (.+)$/, reason: 'session.claude_start_unavailable', params: ['detail'] },
+  { pattern: /^Cannot start Antigravity: (.+)$/, reason: 'session.agy_start_unavailable', params: ['detail'] },
   { pattern: /^Waiting for Claude startup exceeded (.+) seconds$/, reason: 'session.claude_start_timeout', params: ['seconds'] },
   { pattern: /^Claude startup failed: (.+)$/, reason: 'session.claude_start_failed', params: ['detail'] },
   { pattern: /^Invalid Ark generation parameters: (.*)$/, reason: 'generation.ark_params_invalid', params: ['detail'] },
@@ -134,12 +139,29 @@ function translateText(message: string, locale: Locale): string {
 
 /** Converts an RPC error or arbitrary exception into a sentence in the current language */
 export function describeError(error: unknown, locale: Locale): string {
+  const failure = error as { data?: { reason?: unknown; params?: unknown }; error?: { code?: unknown; message?: unknown; reason?: unknown; params?: unknown } } | null
+  const details = failure?.data ?? failure?.error
+  const reasonKey = typeof details?.reason === 'string' && details.reason.startsWith('cloud.') ? details.reason : undefined
+  if (reasonKey || (typeof failure?.error?.code === 'string' && typeof failure.error.message === 'string')) {
+    const dictionary = messagesFor(reasons, locale)
+    const key = reasonKey && Object.hasOwn(dictionary, reasonKey) ? reasonKey : 'cloud.request_failed'
+    const params = details?.params && typeof details.params === 'object' ? details.params as Params : {}
+    return (dictionary as Record<string, (p: Params) => string>)[key]!(params)
+  }
   const e = error as { message?: unknown; code?: unknown; data?: { code?: unknown; reason?: unknown; params?: unknown } } | null
   const message = typeof e?.message === 'string' ? e.message : String(error)
   const reason = typeof e?.data?.reason === 'string' ? e.data.reason : undefined
   const params = (e?.data?.params && typeof e.data.params === 'object' ? e.data.params : {}) as Params
-  const translate = reason ? (messagesFor(reasons, locale) as Record<string, ((p: Params) => string) | undefined>)[reason] : undefined
-  if (translate) return translate(typeof params.detail === 'string' ? { ...params, detail: params.detail.split('\n').map(line => translateText(line, locale)).join('\n') } : params)
+  const dictionary = messagesFor(reasons, locale)
+  const translate = reason ? (dictionary as Record<string, ((p: Params) => string) | undefined>)[reason] : undefined
+  if (translate) {
+    const detail = translate(typeof params.detail === 'string' ? { ...params, detail: params.detail.split('\n').map(line => translateText(line, locale)).join('\n') } : params)
+    const status = typeof params.httpStatus === 'number' && Number.isInteger(params.httpStatus) && params.httpStatus >= 300 && params.httpStatus <= 599
+      ? dictionary['generation.provider_http_status'](params) : ''
+    const diagnostic = `${detail}${status}`
+    return e?.code === 'submit_unconfirmed' && reason !== 'generation.submit_unconfirmed'
+      ? dictionary['generation.submit_unconfirmed']({ detail: diagnostic }) : diagnostic
+  }
   // Render diagnostics may follow the app's failure sentence on separate lines; preserve those diagnostics.
   const localized = message.split('\n').map(line => translateText(line, locale)).join('\n')
   if (localized !== message) return localized

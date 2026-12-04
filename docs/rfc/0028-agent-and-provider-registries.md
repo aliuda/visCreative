@@ -128,8 +128,10 @@ UI spec details (spacing, states, empty page) are written with step c's task, fo
 - **Kling** first: its client task id gives real `findTaskByIdempotencyKey`, which exercises the full recovery path. API-key auth (the AK/SK JWT is legacy).
 - **DashScope:** `wan2.7-*` and `wan3.0-video(-prime)` models, `X-DashScope-Async: enable`, poll about every 15 s. Region chooses the host; Wan3.0 is served only from workspace hosts, entered as a custom URL.
 - **MiniMax:** the v2 API (`MiniMax-H3` family) only; v1 Hailuo has no listing, cancel or recovery. `image-01` is synchronous.
-- **OpenAI:** `gpt-image-2.5-*` and `gpt-image-2` through the Images API; base64 output, no URLs. Background mode through the Responses API is a later improvement if it supports the image tool.
-- **Gemini API:** Nano Banana image models (synchronous) and `gemini-omni-1.1-flash` video through Interactions with `background: true`.
+- **OpenAI:** `gpt-image-2.6-*`, `gpt-image-2.5-*` and `gpt-image-2` through the Images API; base64 output, no URLs. Background mode through the Responses API is a later improvement if it supports the image tool.
+- **Gemini API:** Nano Banana image models (synchronous) and `gemini-omni-1.2-flash` / `-1.1-flash` video through Interactions with `background: true`.
+
+> The model lists above and in the implementation notes below were extended on 2026-12-01; see [Model catalog batch 1](#model-catalog-batch-1-2026-12-01).
 
 Model ids, parameters and frame modes come from each adapter's model table, as for Ark today. The research behind this table (2026-11-03, docs only) has gaps marked unverified, which each adapter's task must settle against current docs.
 
@@ -291,7 +293,7 @@ Both are built-in types with `verified: false` until real-API acceptance. Docs w
 **OpenAI Images** (`providers/openai`).
 - Endpoint and models:
   - One `global` region, `https://api.openai.com/v1`. A custom URL is allowed for compatible gateways; the availability note says the key then goes to that host.
-  - Models: `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare` and `gpt-image-2`, each also as its dated snapshot.
+  - Models: `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare` and `gpt-image-2`, each also as its dated snapshot. `gpt-image-2.6-sunburst` and `-flare` (no snapshots) were added on 2026-12-01.
   - No image inputs → `/images/generations` (JSON). Image inputs → `/images/edits` (multipart, up to 4 references).
 - Synchronous through `stageSyncOutput`, with a 5-minute timeout. No `findTaskByIdempotencyKey`, no `cancel`.
 - `sync.ts` `call` may now return a completed failure, `{ state: 'failed', error: { code, message, reason? } }`. It is persisted like `sync_output_invalid`, and the reason reaches the job's `data.reason`.
@@ -333,7 +335,7 @@ All three are built-in types with `verified: false` and, at this wave, `allowCus
 
 **DashScope** (`providers/dashscope`).
 - Hosts: `dashscope.aliyuncs.com` and `dashscope-intl.aliyuncs.com`. Keys are region-bound.
-- Models: `wan2.7-t2v`, `wan2.7-i2v`, `wan2.7-r2v` with dated snapshots; `wan2.7-image`, `wan2.7-image-pro`. Both kinds are asynchronous with `X-DashScope-Async: enable`, polled every 15 s.
+- Models: `wan2.7-t2v`, `wan2.7-i2v`, `wan2.7-r2v` with dated snapshots; `wan2.7-image`, `wan2.7-image-pro`; since 2026-12-01 also `qwen-image-3.0-pro` and `qwen-image-3.0`. Both kinds are asynchronous with `X-DashScope-Async: enable`, polled every 15 s.
 - `wan2.7-r2v` allows 15 s with image references, 10 s with video references. Video and audio references need public URLs, so they are not exposed and the adapter's range is 2–15 s.
 - Added 2026-11-08: `wan3.0-video` and `wan3.0-video-prime` (preview). One model covers text-to-video, first frame, first and last frame, and up to 10 reference images; frames and references cannot be mixed. Parameters: `resolution` 480P/720P/1080P (default 1080P), `ratio` adaptive (default) or 21:9/16:9/4:3/1:1/3:4/9:16, kept with frames, `duration` 2–30 s, `audio` (default on, same price), `prompt_extend`, `watermark`, `seed`; no `negative_prompt`. Duration -1 (the model picks) is not exposed so the billed length stays known. Prompts may run to 20,000 characters. Wan3.0 is offered only on `{WorkspaceId}.<region>.maas.aliyuncs.com`, never on `dashscope.aliyuncs.com`, so it needs the workspace host as a custom URL; the settings help says so. Video, audio, file and link inputs are not exposed. Source: https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference (checked without authenticated calls). Not yet run against the real API.
 - Moderation: `DataInspectionFailed` / `data_inspection_failed` at submit is `rejected`; in `output.code` or partial `output.results` it is `failed` with `generation.moderation_rejected`.
@@ -342,14 +344,14 @@ All three are built-in types with `verified: false` and, at this wave, `allowCus
 
 **MiniMax** (`providers/minimax`).
 - Hosts: `api.minimax.cn` (settled by the current China OpenAPI) and `api.minimax.io`.
-- Video: v2 only, `MiniMax-H3`, `-Highspeed`, `-Lite`, `-Max`; text, first and last frames, up to nine image references.
+- Video: v2 only, `MiniMax-H3`, `-Highspeed`, `-Lite`, `-Max`, and since 2026-12-01 the international-only `-Max-Turbo`, `-MG` and `-NC`; text, first and last frames, up to nine image references.
 - Images: synchronous `image-01`, base64 output, through `stageSyncOutput`. The docs publish no latency bound, so the five-minute timeout is a conservative choice.
 - Output refs hold the task id, not a URL. The adapter refreshes the URL after 55 minutes, or once after 401/403/404/410; a still-missing output is `unknown`.
 
 **Gemini** (`providers/gemini`).
 - One `global` region. The key travels only in `x-goog-api-key`, and file URIs must match the API origin and a fixed path before the key is sent.
 - Images: Nano Banana models through synchronous `generateContent`. Background mode is documented for Gemini models generally, with nothing specific to these, so images stay synchronous.
-- Video: `gemini-omni-1.1-flash` through Interactions with `background: true`. GET returns inline base64 even when URI delivery was requested, so polled bytes are validated and staged too. Files expire after 48 hours; expiry never licenses a retry.
+- Video: `gemini-omni-1.1-flash` (and `gemini-omni-1.2-flash` since 2026-12-01) through Interactions with `background: true`. GET returns inline base64 even when URI delivery was requested, so polled bytes are validated and staged too. Files expire after 48 hours; expiry never licenses a retry.
 - Cancel is confirmed only by a later read showing `cancelled`.
 - Safety follows timing: a block on the create request is `rejected`; one seen after acceptance is `failed` with the same reason and no billing claim. Whether a background create can return a block is undocumented, so that branch is defensive.
 
@@ -448,3 +450,44 @@ Sources, all checked 2026-11-08:
 Ark's `returnLastFrame` is an output retrieval option: it returns the last JPEG frame of the existing generated video, without another generation submission or additional video duration. The published video billing formula uses model rate, input/output video duration, dimensions and frame rate, with no last-frame surcharge or billing dimension; this documentation check indicates that requesting the frame does not change billing. Sources: https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh and https://docs.volcengine.com/docs/ark/model-pricing?lang=zh (checked 2026-11-08). The fake-server test checks `return_last_frame: true` in the existing video request; no real billing call was made.
 
 Boolean defaults are explicit where the vendor defaults to on: Wan2.7 image `thinking_mode` and registered Seedance 2.0 `generateAudio` both default to true. This makes their switches match the existing vendor behavior rather than showing an unset boolean as off; fake-server tests cover the default fields as well as explicit off values. Sources: the Ark video and DashScope image references above (checked 2026-11-08).
+
+## Connection and submission diagnostics
+
+The author can run `providers.test` for a saved OpenAI Images or Gemini configuration. It performs one authenticated `GET /models` on the configured base URL, with a ten-second timeout. A custom gateway needs that route to support the check. The request uses the key from the system credential store, keeps it in a header, refuses redirects and discards the response body. A successful status confirms connectivity to the model endpoint. Job creation and quota reservation belong to generation submission. [OpenAI model listing](https://developers.openai.com/api/reference/resources/models/methods/list), [Gemini model listing](https://aistudio.google.com/api-reference/models/list-models).
+
+Test connection sits below the service key controls and shows a busy state while the request runs. Switching settings sections clears the previous section's result.
+
+OpenAI image and Gemini image and video generation failures can attach an allowlisted Node or Undici transport reason and a numeric HTTP status to the job error. OpenAI and Gemini retain established classifications for explicit authentication, quota and moderation failures. A missing response, broken response stream, timeout, HTTP 408, 409, 499 or 5xx leaves an ambiguous submission `unknown` with `submit_unconfirmed`. The adapter retains its staged intent to prevent a second paid call. The UI shows the reason and status alongside the submission uncertainty.
+
+For these two families, failed connection checks, failed submission transactions and failed provider submission attempts produce a timestamped studiod diagnostic with the family, stage and allowlisted reason, plus an optional HTTP status. Provider IDs, exception text and stacks, URLs, headers and payloads stay out of these diagnostics.
+
+## Model catalog batch 1 (2026-12-01)
+
+Each vendor's live documentation was checked on 2026-12-01 with documentation requests only; no key was read and no paid call was made. Fake-server tests cover every new model's request. Existing `providers.json` files, defaults and historical jobs are unchanged: models are only added, and no saved model ID changes its schema.
+
+**Contract.** `ProviderTypeDescriptor.knownModels[]` gains an optional `notice: { kind: 'deprecated' | 'region', text: { zh, en } }`. It only informs. A notice never hides a model, blocks a request or edits configuration. A saved model entry cannot carry one, because `providers.json` model entries stay strict. Settings shows a badge (Deprecated / Region limited) on the quick-pick chip, with the text as its tooltip. A configured model with a notice keeps its editable row, and the notice text appears under it.
+
+Notices are opt-in on the wire. `providers.list` and `providers.update` take an optional `includeNotices`, and only a response to `includeNotices: true` carries them. Without the flag the catalog keeps exactly the shape it had before notices, so a strict decoder written for that shape (an older web build, CLI or script) still parses it. The web client is the only reader that opts in. The CLI, MCP and agents keep the default read. The other direction matters too: a newer web build can reach a running older daemon, because both speak protocol version 1 and the launcher reuses it. That daemon's strict params refuse the flag as an unknown key (`invalid_params`). The web client therefore asks once per socket. On that refusal it uses the default calls for the rest of the socket, for startup reads, Settings refreshes and saves alike, and it asks again after a reconnect. Any other `invalid_params` is a real error and is shown as one.
+
+| Service | Added | Checked contract |
+| --- | --- | --- |
+| Ark | Seedream quick-picks `doubao-seedream-5-0-pro-260628`, `doubao-seedream-5-0-flash-260915` | Same schema as the undated 5.0 pro/flash IDs (RFC 0039 step c above), including fast prompt optimization on pro only. The Seedream guide now names 5.0 pro and flash. |
+| OpenAI | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare` | Generations and edits only, no dated snapshots, same size rules. Quality low/medium/high/xhigh/max/auto, like 2.5. Extended quality is chosen by exact ID, so gateway aliases keep the standard range. |
+| DashScope | `qwen-image-3.0-pro`, `qwen-image-3.0` | Wan image's async endpoint, `input.messages` and task polling. Its own strict schema: optional `size` as `w*h` (512²–2048² pixels, 1:8–8:1), `n` 1–6, `prompt_extend` (default on), optional `prompt_extend_mode` direct/agent, `enable_thinking` (default on), `negative_prompt`, `watermark`, `seed`. Thinking defaults to on at the service and needs `prompt_extend`, so the switch starts on and a request with `prompt_extend` off always sends `enable_thinking: false`. Nothing is refused for that combination. No `thinking_mode`, size tiers or frames. The prompt has only a recommended 4,500-token ceiling, so there is no character cap; the 250 MB request limit still applies. Up to 3 references, each PNG, JPEG or WebP (PNG alpha allowed), 1–8000 px per side, at most 10:1 and at most 10 MB. Wan keeps its own checks. Agent mode is refused with references, which the reference says return a 400. |
+| MiniMax | `MiniMax-H3-Max-Turbo`, `-MG`, `-NC` | v2 video like the H3 family. Max-Turbo: 480P/768P, 5–15 s, `prompt_expansion_mode`. MG: 768P/2K, 4–15 s. NC: 480P/768P, 4–15 s. Only the international reference lists them, so each carries a region notice. |
+| Gemini | `gemini-omni-1.2-flash` | `response_format.duration` as `"3s"`–`"15s"`, default 10 s. The default is sent, so the billed length stays known. First-and-last-frame requests allow at most 10 s and are refused above that before the call. Up to 6 references. 1.1 keeps its old schema, with no duration and 3 references. |
+
+Deprecation notices, from the vendors' own pages:
+
+- `gemini-omni-1.1-flash`: shuts down on 2026-12-03. After that, its requests route to 1.2 and are billed at 1.2 rates.
+- `gpt-image-2`, `gpt-image-2-2026-04-21`: retire on 2027-02-10.
+- `gemini-2.5-flash-image`: retires on 2027-03-15. Google names `gemini-3.1-flash-lite-image` (already registered) as the replacement and says it is not optimized for multiple reference inputs. In visCreative it takes one reference and has no resolution control, and the notice says so. The notice also names `gemini-nano-banana-2.1`, which keeps three references. That is our pointer, not Google's replacement.
+
+**Left out or unconfirmed.**
+
+- OpenAI's guide lists `xhigh`/`max` for 2.6, but the API reference's quality enum still names only the 2.5 IDs. The adapter follows the guide, and a real call must confirm it.
+- MiniMax's international reference now lists 480P for `MiniMax-H3`, but the China reference, which was accepted on 2026-11-08, does not. The H3 schema stays 768P/2K.
+- Qwen-Image also lists BMP, TIFF and GIF inputs. The adapter keeps the PNG/JPEG/WebP subset that every DashScope model here accepts. The reference says nothing about alpha, so RGBA PNGs are sent as they are; a real call must confirm how they are read.
+- The reference does not say what the service does with `prompt_extend: false` while thinking is on. The adapter sends the documented `enable_thinking: false` instead of finding out on a paid call.
+- No Qwen-Image 3.0 prompt guide was found, so only its API reference is linked (RFC 0045).
+- Batch 2 covers Seedream 5.5 RGBA and layers, Seedance 2.5 Flash, Kling 4.0 Flash and Image 4.0, MiniMax H3 Image and `wan2.7-videoedit`.

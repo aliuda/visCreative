@@ -2,17 +2,20 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { HostingConfigSchema, type HostingConfig, type MethodResult } from '@vis/protocol'
 import { useMessages } from '@vis/ui-kit'
 import { settingsMessages } from './messages'
+import { ProxyEditor } from './ProxySettings'
 
 type Props = {
   active: boolean
   rpc: { call<T = any>(method: string, params?: any): Promise<T>; onProvidersChanged?(listener: () => void): () => void }
   agentIsolation?: 'sandbox' | 'none' | undefined
+  /** An unsaved global proxy edit: the test would still use the saved route, so it waits (RFC 0056). */
+  globalProxyDirty?: boolean
   onDirtyChange(dirty: boolean): void
   onChanged(): Promise<void>
 }
 const empty: HostingConfig = { type: 'tos', region: '', bucket: '', accessKeyId: '', prefix: 'vis-creative/refs/' }
 
-export function MediaHostingSettings({ active, rpc, agentIsolation, onDirtyChange, onChanged }: Props) {
+export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyDirty = false, onDirtyChange, onChanged }: Props) {
   const m = useMessages(settingsMessages)
   const id = useId()
   const secretInput = useRef<HTMLInputElement>(null)
@@ -26,6 +29,7 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, onDirtyChang
   const [status, setStatus] = useState<'saved' | 'secretSaved' | 'secretCleared' | 'removed' | null>(null)
   const [failed, setFailed] = useState(false)
   const [test, setTest] = useState<MethodResult<'hosting.test'> | null>(null)
+  const [proxyDirty, setProxyDirty] = useState(false)
   const dirty = JSON.stringify(draft) !== JSON.stringify(base ?? empty)
   const validation = HostingConfigSchema.safeParse(draft)
   const errors = new Set(attempted && !validation.success ? validation.error.issues.map(issue => issue.path[0]) : [])
@@ -55,7 +59,7 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, onDirtyChang
   useEffect(() => {
     if (!active && secretInput.current) { secretInput.current.value = ''; setSecretEntered(false) }
   }, [active])
-  useEffect(() => { onDirtyChange(dirty || secretEntered || busy) }, [dirty, secretEntered, busy, onDirtyChange])
+  useEffect(() => { onDirtyChange(dirty || secretEntered || busy || proxyDirty) }, [dirty, secretEntered, busy, proxyDirty, onDirtyChange])
 
   async function act(operation: () => Promise<void>) {
     if (busy || !loaded) return
@@ -147,9 +151,11 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, onDirtyChang
         <button type="button" disabled={!base || !secretEntered} onClick={() => changeSecret()}>{m.hostingSetSecret}</button>
         {hasSecret ? <button type="button" onClick={() => changeSecret(true)}>{m.hostingClearSecret}</button> : null}
       </div>
-      <button type="button" disabled={dirty || secretEntered} onClick={() => void act(async () => setTest(await rpc.call<MethodResult<'hosting.test'>>('hosting.test')))}>{m.hostingTest}</button>
-      {secretEntered ? <p className="provider-settings-hint">{m.hostingSaveSecretBeforeTest}</p> : dirty ? <p className="provider-settings-hint">{m.hostingSaveBeforeTest}</p> : null}
+      <button type="button" disabled={dirty || secretEntered || proxyDirty || globalProxyDirty} onClick={() => void act(async () => setTest(await rpc.call<MethodResult<'hosting.test'>>('hosting.test')))}>{m.hostingTest}</button>
+      {secretEntered ? <p className="provider-settings-hint">{m.hostingSaveSecretBeforeTest}</p> : dirty || proxyDirty ? <p className="provider-settings-hint">{m.hostingSaveBeforeTest}</p> : globalProxyDirty ? <p className="provider-settings-hint">{m.hostingSaveNetworkBeforeTest}</p> : null}
     </fieldset>
+    {/* Outside the fieldset: the route can be chosen before hosting is configured, and the Test button above follows it. */}
+    <ProxyEditor rpc={rpc} scope={{ kind: 'hosting' }} active={active} onDirtyChange={setProxyDirty} />
     {failed ? <p role="alert" className="provider-settings-error">{m.hostingOperationFailed}</p> : null}
     <p role="status">{busy ? m.settingsSaving : test ? test.ok ? m.hostingTestPassed : m.hostingTestFailed(steps[test.step], test.reason === 'hosting.not_configured' ? m.hostingNotConfigured : m.hostingTestRetry) : status ? statuses[status] : ''}</p>
   </section>

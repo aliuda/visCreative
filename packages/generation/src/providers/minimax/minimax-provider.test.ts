@@ -114,6 +114,21 @@ describe('MiniMax adapter', () => {
     expect(h.requests[0]?.body).not.toHaveProperty('imageMode')
     expect(h.adapter.findTaskByIdempotencyKey).toBeUndefined()
   })
+  it('sends the new international H3 models with their own settings, and prompt expansion only for Max-Turbo', async () => {
+    const h = await setup()
+    const international = createMiniMaxProvider({ ...h.options, region: 'international', baseUrl: 'https://api.minimax.io' })
+    await international.submit({ ...h.request, model: 'MiniMax-H3-Max-Turbo', params: { duration: 5, resolution: '480P', prompt_expansion_mode: 'quality' } }, { idempotencyKey: 'max-turbo' })
+    await international.submit({ ...h.request, model: 'MiniMax-H3-MG', params: { duration: 4, resolution: '2K' } }, { idempotencyKey: 'mg' })
+    await international.submit({ ...h.request, model: 'MiniMax-H3-NC', params: { duration: 4, resolution: '480P' } }, { idempotencyKey: 'nc' })
+    expect(h.hosts).toEqual(Array(3).fill('https://api.minimax.io'))
+    expect(h.requests[0]?.body).toMatchObject({ model: 'MiniMax-H3-Max-Turbo', duration: 5, resolution: '480P', ratio: '16:9', extra: { prompt_expansion_mode: 'quality' } })
+    expect(h.requests[0]?.body).not.toHaveProperty('prompt_expansion_mode')
+    expect(h.requests[1]?.body).toMatchObject({ model: 'MiniMax-H3-MG', duration: 4, resolution: '2K' })
+    expect(h.requests[2]?.body).toMatchObject({ model: 'MiniMax-H3-NC', duration: 4, resolution: '480P' })
+    for (const sent of h.requests.slice(1)) expect(sent.body).not.toHaveProperty('extra')
+    await expect(international.submit({ ...h.request, model: 'MiniMax-H3-MG', params: { prompt_expansion_mode: 'quality' } }, { idempotencyKey: 'mg-expansion' })).rejects.toMatchObject({ kind: 'rejected' })
+    expect(h.requests).toHaveLength(3)
+  })
   it('translates first and last frames and reference images', async () => {
     const h = await setup()
     const path = join(h.dir, 'a'.repeat(64))
@@ -310,14 +325,34 @@ describe('MiniMax adapter', () => {
 })
 
 describe('MiniMax parameter schemas', () => {
+  // Written out from the v2 create reference (rechecked 2026-12-01) rather than derived from the model table under test.
+  const documented: Record<string, { minDuration: number; resolutions: string[]; expansion: boolean; international: boolean }> = {
+    'MiniMax-H3': { minDuration: 4, resolutions: ['768P', '2K'], expansion: false, international: false },
+    'MiniMax-H3-Highspeed': { minDuration: 4, resolutions: ['480P', '768P'], expansion: false, international: false },
+    'MiniMax-H3-Lite': { minDuration: 4, resolutions: ['480P', '768P'], expansion: false, international: false },
+    'MiniMax-H3-Max': { minDuration: 5, resolutions: ['480P', '768P'], expansion: true, international: false },
+    'MiniMax-H3-Max-Turbo': { minDuration: 5, resolutions: ['480P', '768P'], expansion: true, international: true },
+    'MiniMax-H3-MG': { minDuration: 4, resolutions: ['768P', '2K'], expansion: false, international: true },
+    'MiniMax-H3-NC': { minDuration: 4, resolutions: ['480P', '768P'], expansion: false, international: true },
+  }
+  it('covers exactly the documented video models', () => {
+    expect(MINIMAX_MODELS.filter(model => model.kind === 'video').map(model => model.id)).toEqual(Object.keys(documented))
+  })
   it.each(MINIMAX_MODELS.filter(model => model.kind === 'video'))('constrains resolution and duration for $id', ({ id }) => {
+    const spec = documented[id]!
     const schema = minimaxParamsSchema('video', id)
-    expect(schema.safeParse({ duration: 4 }).success).toBe(id !== 'MiniMax-H3-Max')
-    expect(schema.safeParse({ resolution: '2K' }).success).toBe(id === 'MiniMax-H3')
-    expect(schema.safeParse({ resolution: '480P' }).success).toBe(id !== 'MiniMax-H3')
+    expect(schema.parse({})).toMatchObject({ duration: 5, resolution: '768P', ratio: '16:9', n: 1 })
+    expect(schema.safeParse({ duration: 4 }).success).toBe(spec.minDuration === 4)
+    expect(schema.safeParse({ duration: 5 }).success).toBe(true)
+    expect(schema.safeParse({ duration: 15 }).success).toBe(true)
+    for (const resolution of ['480P', '768P', '2K']) expect(schema.safeParse({ resolution }).success, resolution).toBe(spec.resolutions.includes(resolution))
     expect(schema.safeParse({ duration: 16 }).success).toBe(false)
     expect(schema.safeParse({ audio: false }).success).toBe(false)
-    expect(schema.safeParse({ prompt_expansion_mode: 'quality' }).success).toBe(id === 'MiniMax-H3-Max')
+    expect(schema.safeParse({ ratio: 'adaptive' }).success).toBe(false)
+    expect(schema.safeParse({ prompt_expansion_mode: 'quality' }).success).toBe(spec.expansion)
+    const known = minimaxProviderType.knownModels.find(model => model.id === id)
+    expect(known?.notice?.kind === 'region').toBe(spec.international)
+    if (spec.international) expect(known?.notice?.text).toMatchObject({ en: expect.stringContaining('api.minimax.io'), zh: expect.stringContaining('api.minimax.io') })
   })
   it.each([{ n: 10 }, { width: 512 }, { width: 513, height: 512 }, { width: 2049, height: 2048 }, { width: 1024, height: 1024, aspect_ratio: '1:1' }])('rejects invalid image settings %j', params => {
     expect(minimaxParamsSchema('image', 'image-01').safeParse(params).success).toBe(false)

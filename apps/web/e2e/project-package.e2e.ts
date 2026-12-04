@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // RFC 0054: real studiod, web host and Chrome; data, projects and packages live in temporary directories.
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { NodeView, SpaceSummary } from '@vis/protocol'
@@ -27,7 +27,7 @@ let sequence = 0
 const rid = () => `project-package-e2e-${++sequence}`
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''
@@ -196,4 +196,81 @@ describe.skipIf(!ready)('RFC 0054 project packages', () => {
       await menu.waitFor({ state: 'hidden' })
     } finally { removeTempDir(customRoot) }
   }, 60_000)
+
+  it('disables directory picking until the reply and restores it after cancellation, selection and busy errors', async () => {
+    let requests = 0
+    let respond: ((payload: object) => void) | undefined
+    await page.routeWebSocket(/\/ws(?:\?|$)/, route => {
+      const server = route.connectToServer()
+      route.onMessage(message => {
+        const request = JSON.parse(String(message))
+        if (request.method !== 'fs.pickDirectory') { server.send(message); return }
+        requests++
+        respond = payload => route.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...payload }))
+      })
+    })
+    await page.reload()
+    await switcher().click()
+    await page.getByRole('menuitem', { name: '＋ 新建项目', exact: true }).click()
+    const project = page.getByRole('dialog', { name: '新建项目', exact: true })
+    const chooseDirectory = project.getByRole('button', { name: '选择目录', exact: true })
+    const choosingDirectory = project.getByRole('button', { name: '正在选择目录…', exact: true })
+    const location = project.getByRole('textbox', { name: '项目位置', exact: true })
+    await project.getByRole('button', { name: 'Codex', exact: true }).waitFor()
+    const original = join(projectsDir, 'typed-location')
+    await location.fill(original)
+    const locationBox = (await location.boundingBox())!
+    const directoryBox = (await chooseDirectory.boundingBox())!
+    await chooseDirectory.click()
+    await expect.poll(() => requests).toBe(1)
+    expect(await choosingDirectory.isDisabled()).toBe(true)
+    expect(await choosingDirectory.getAttribute('aria-busy')).toBe('true')
+    expect(await choosingDirectory.innerText()).toBe('正在选择目录…')
+    expect(await choosingDirectory.boundingBox()).toEqual(directoryBox)
+    expect(await location.boundingBox()).toEqual(locationBox)
+    expect(await choosingDirectory.evaluate(button => getComputedStyle(button).cursor)).toBe('progress')
+    await choosingDirectory.evaluate(button => (button as HTMLButtonElement).click())
+    respond!({ result: { cancelled: true, unsupported: false } })
+    await expect.poll(() => chooseDirectory.isEnabled()).toBe(true)
+    expect(await location.inputValue()).toBe(original)
+    expect(requests).toBe(1)
+    const pickerBusy = { error: { code: -32000, message: 'A folder picker is already open', data: { code: 'busy', reason: 'fs.picker_busy' } } }
+    await chooseDirectory.click()
+    await expect.poll(() => requests).toBe(2)
+    respond!(pickerBusy)
+    const pickerAlert = project.getByRole('alert').getByText('目录选择窗口已打开，请先完成选择或取消')
+    await pickerAlert.waitFor()
+    expect(await location.evaluate(input => input.closest('label')?.nextElementSibling?.getAttribute('role'))).toBe('alert')
+    await location.fill('relative-project-location')
+    await pickerAlert.waitFor({ state: 'detached' })
+    await project.getByRole('textbox', { name: '项目名称', exact: true }).fill('Picker retry fixture')
+    await project.getByRole('button', { name: '暂不创建', exact: true }).click()
+    await chooseDirectory.click()
+    await expect.poll(() => requests).toBe(3)
+    respond!(pickerBusy)
+    await pickerAlert.waitFor()
+    await project.getByRole('button', { name: '创建项目', exact: true }).click()
+    await project.getByRole('alert').getByText('项目目录必须是绝对路径', { exact: true }).waitFor()
+    await pickerAlert.waitFor({ state: 'detached' })
+    await project.getByRole('button', { name: '取消', exact: true }).click()
+
+    const packageImport = await openImport()
+    const chooseFolder = packageImport.getByRole('button', { name: '选择…', exact: true })
+    const choosingFolder = packageImport.getByRole('button', { name: '正在选择…', exact: true })
+    const packagePath = packageImport.getByRole('textbox', { name: '项目包文件夹', exact: true })
+    const packagePathBox = (await packagePath.boundingBox())!
+    await chooseFolder.click()
+    await expect.poll(() => requests).toBe(4)
+    expect(await choosingFolder.isDisabled()).toBe(true)
+    expect(await packagePath.boundingBox()).toEqual(packagePathBox)
+    respond!(pickerBusy)
+    await packageImport.getByRole('alert').getByText('目录选择窗口已打开，请先完成选择或取消').waitFor()
+    await chooseFolder.click()
+    await expect.poll(() => requests).toBe(5)
+    respond!({ result: { path: packagesDir, cancelled: false, unsupported: false } })
+    await expect.poll(() => chooseFolder.isEnabled()).toBe(true)
+    expect(await packagePath.inputValue()).toBe(packagesDir)
+    expect(await packageImport.getByRole('alert').count()).toBe(0)
+    await packageImport.getByRole('button', { name: '取消', exact: true }).click()
+  })
 })

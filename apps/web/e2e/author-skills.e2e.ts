@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { type Browser, chromium, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture } from './platform'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const chrome = chromePath()
@@ -34,7 +34,7 @@ const evidence = (item = work) => {
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
 }
 async function start(script: string, env: Record<string, string>, pattern: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''

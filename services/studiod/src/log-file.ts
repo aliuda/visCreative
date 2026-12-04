@@ -9,12 +9,12 @@ type ConsoleLike = Pick<Console, 'log' | 'info' | 'warn' | 'error'>
  * studiod writes its own log. Console output is appended to `path` with a timestamp; nothing else changes, and the
  * rule that secrets never reach a log applies exactly as it does to the terminal.
  */
-export function logToFile(path: string, target: ConsoleLike = console): (level: string, ...args: unknown[]) => void {
+export function logToFile(path: string, target: ConsoleLike = console): (level: string | undefined, ...args: unknown[]) => void {
   mkdirSync(dirname(path), { recursive: true })
   const fd = openSync(path, 'a')
-  const write = (level: string, ...args: unknown[]) => {
+  const write = (level: string | undefined, ...args: unknown[]) => {
     // A full disk or a removed directory must not take studiod down with it.
-    try { writeSync(fd, `${new Date().toISOString()} ${level} ${format(...args)}\n`) } catch { /* drop the line */ }
+    try { writeSync(fd, `${new Date().toISOString()} ${level ? `${level} ` : ''}${format(...args)}\n`) } catch { /* drop the line */ }
   }
   target.log = (...args) => write('info', ...args)
   target.info = (...args) => write('info', ...args)

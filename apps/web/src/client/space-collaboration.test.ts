@@ -71,7 +71,8 @@ describe('local mode (no collaboration host)', () => {
 
 describe('collaboration host', () => {
   it('reads threads once the host announces collaboration and applies live presence and comment changes', async () => {
-    const { conn, opts, methods } = await setup(async () => ({ threads: [thread('t1')] }))
+    let listed = [thread('t1')]
+    const { conn, opts, methods } = await setup(async () => ({ threads: listed }))
     opts.onNotification('runtime.hostChanged', host)
     expect(conn.getView()).toMatchObject({ collaboration: true, userId: 'alice', people: host.people })
     await vi.waitFor(() => expect(conn.collaboration.getSnapshot().threadsLoaded).toBe(true))
@@ -83,8 +84,12 @@ describe('collaboration host', () => {
     expect([...conn.collaboration.getSnapshot().presence.states.keys()]).toEqual(['bob'])
     opts.onNotification('comment.changed', { spaceId: 'space', threadId: 't1', thread: thread('t1', 2, { resolvedAt: 3 }) })
     expect(conn.collaboration.getSnapshot().threads.get('t1')!.resolvedAt).toBe(3)
+    // An ID-only notification is not a deletion by itself (RFC C019 §7.5): the thread stays until the reread drops it.
+    listed = []
     opts.onNotification('comment.changed', { spaceId: 'space', threadId: 't1' })
-    expect(conn.collaboration.getSnapshot().threads.size).toBe(0)
+    expect(conn.collaboration.getSnapshot().threads.size).toBe(1)
+    await vi.waitFor(() => expect(conn.collaboration.getSnapshot().threads.size).toBe(0))
+    expect(methods().filter(method => method === 'comment.list')).toHaveLength(2)
 
     opts.onNotification('presence.changed', { spaceId: 'space', userId: 'bob', state: null })
     expect(conn.collaboration.getSnapshot().presence.states.size).toBe(0)
@@ -225,6 +230,59 @@ describe('collaboration store', () => {
     await retry
     expect(store.getSnapshot()).toMatchObject({ threadsLoaded: true, threadsError: expect.any(Error) })
     expect(store.getSnapshot().threads.size).toBe(1)
+  })
+
+  it('keeps a thread an agent replied to on an ID-only comment.changed and rereads its replies', async () => {
+    const reply = { commentId: 't1-agent', authorId: 'agent', body: 'Done', createdAt: 2, revision: 1 }
+    let lists = 0
+    const call = vi.fn(async (method: string): Promise<any> => {
+      if (method !== 'comment.list') return {}
+      lists++
+      return { threads: lists === 1 ? [thread('t1')] : [thread('t1', 2, { comments: [...thread('t1').comments, reply] })] }
+    })
+    const store = createCollaborationStore({ call })
+    store.reset('space')
+    await store.loadThreads()
+    store.onCommentChanged({ spaceId: 'space', threadId: 't1' })
+    expect(store.getSnapshot().threads.get('t1')!.revision).toBe(1)
+    await vi.waitFor(() => expect(store.getSnapshot().threads.get('t1')!.revision).toBe(2))
+    expect(store.getSnapshot().threads.get('t1')!.comments.map(comment => comment.commentId)).toEqual(['t1-c', 't1-agent'])
+    expect(lists).toBe(2)
+  })
+
+  it('shows a thread an agent created from an ID-only comment.changed, and drops one the reread no longer lists', async () => {
+    let listed = [thread('t1'), thread('gone')]
+    const call = vi.fn(async (method: string): Promise<any> => method === 'comment.list' ? { threads: listed } : {})
+    const store = createCollaborationStore({ call })
+    store.reset('space')
+    await store.loadThreads()
+    listed = [thread('t1'), thread('agent-new')]
+    store.onCommentChanged({ spaceId: 'space', threadId: 'agent-new' })
+    // Another project's notification never rereads this one.
+    store.onCommentChanged({ spaceId: 'other', threadId: 'x' })
+    await vi.waitFor(() => expect([...store.getSnapshot().threads.keys()].sort()).toEqual(['agent-new', 't1']))
+    expect(call.mock.calls.filter(([method]) => method === 'comment.list')).toHaveLength(2)
+    // A deletion announced ID-only keeps the thread until the reread confirms it is gone.
+    listed = [thread('agent-new')]
+    store.onCommentChanged({ spaceId: 'space', threadId: 't1' })
+    expect(store.getSnapshot().threads.has('t1')).toBe(true)
+    await vi.waitFor(() => expect([...store.getSnapshot().threads.keys()]).toEqual(['agent-new']))
+  })
+
+  it('coalesces a burst of ID-only notifications into one follow-up reread', async () => {
+    const answers: ((value: unknown) => void)[] = []
+    const call = vi.fn(async (method: string): Promise<any> => method === 'comment.list' ? new Promise(resolve => { answers.push(resolve) }) : {})
+    const store = createCollaborationStore({ call })
+    store.reset('space')
+    store.onCommentChanged({ spaceId: 'space', threadId: 'a' })
+    store.onCommentChanged({ spaceId: 'space', threadId: 'b' })
+    store.onCommentChanged({ spaceId: 'space', threadId: 'c' })
+    expect(answers).toHaveLength(1)
+    answers[0]!({ threads: [thread('a')] })
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    answers[1]!({ threads: [thread('a'), thread('b'), thread('c')] })
+    await vi.waitFor(() => expect([...store.getSnapshot().threads.keys()].sort()).toEqual(['a', 'b', 'c']))
+    expect(answers).toHaveLength(2)
   })
 
   it('keeps the thread state object across presence ticks', () => {

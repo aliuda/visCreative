@@ -28,7 +28,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-async function setup(history: (params: unknown) => Promise<{ versions: SlotVersionView[]; hasMore: boolean }>, workItems: WorkItemView[] = [], agents: () => Promise<unknown> = async () => ({ agents: [] })) {
+async function setup(history: (params: unknown) => Promise<{ versions: SlotVersionView[]; hasMore: boolean }>, workItems: WorkItemView[] = [], agents: () => Promise<unknown> = async () => ({ agents: [] }), providers?: (method: string, params: Record<string, unknown>) => Promise<unknown>) {
   vi.stubGlobal('location', { search: '', protocol: 'http:', host: 'localhost' })
   const preferences = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value) })
@@ -36,6 +36,7 @@ async function setup(history: (params: unknown) => Promise<{ versions: SlotVersi
   const call = vi.fn(async (method: string, params?: unknown): Promise<unknown> => {
     if (method === 'space.list') return { spaces: [{ spaceId: 'space', name: 'test', rootPath: '/projects/test' }, { spaceId: 'other', name: 'other', rootPath: '/projects/other' }], projectsDir: '/projects' }
     if (method === 'events.subscribe') return { reset: true, snapshot: { nodes: [node], sessions: [], activeJobs: [], workItems }, seq: 1 }
+    if (providers && method.startsWith('providers.')) return providers(method, (params ?? {}) as Record<string, unknown>)
     if (method === 'providers.list') return { providers: [], defaults: {}, limits: { maxConcurrent: 3, dailyImage: 50, dailyVideo: 10 } }
     if (method === 'agents.list') return agents()
     if (method === 'work.inbox') return { groups: [], counts }
@@ -71,6 +72,40 @@ it('keeps the registry loading after a failed read and retries it on reconnect w
   opts.onOpen()
   await vi.waitFor(() => expect(conn.getView().agents).toEqual([]))
   expect(agents).toHaveBeenCalledTimes(2)
+})
+
+it('reads the provider catalog with known-model notices, which the daemon omits unless asked', async () => {
+  const { conn, call } = await setup(async () => ({ versions: [], hasMore: false }))
+  await vi.waitFor(() => expect(conn.getView().providers).not.toBeNull())
+  expect(call.mock.calls.filter(([method]) => method === 'providers.list')).toEqual([['providers.list', { includeNotices: true }]])
+})
+
+it('works with a running daemon from before notices and asks again after a reconnect', async () => {
+  const catalog = { providers: [{ id: 'mock', type: 'mock', label: 'Mock', needsKey: false, available: true, hasKey: false, models: [] }], defaults: {}, limits: { maxConcurrent: 3, dailyImage: 50, dailyVideo: 10, dailyAudio: 20 } }
+  // A d16548bc daemon speaks protocol 1 too, but its strict params refuse the flag as rpc.ts reports it.
+  const detail = '(parameters): Unrecognized key: "includeNotices"'
+  let upgraded = false
+  const daemon = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if ('includeNotices' in params && !upgraded) throw Object.assign(new Error(detail), { code: 'invalid_params', data: { code: 'invalid_params', detail, reason: 'runtime.invalid_params' } })
+    return method === 'providers.update' ? { ...catalog, limits: (params.config as { limits: typeof catalog.limits }).limits } : { ...catalog, upgraded }
+  })
+  const { conn, call, opts } = await setup(async () => ({ versions: [], hasMore: false }), [], undefined, daemon)
+  const reads = () => call.mock.calls.filter(([method]) => method.startsWith('providers.')).map(([method, params]) => [method, params])
+  await vi.waitFor(() => expect(conn.getView().providers).toEqual({ ...catalog, upgraded: false }))
+  expect(conn.getView().error).toBeNull()
+  expect(reads()).toEqual([['providers.list', { includeNotices: true }], ['providers.list', {}]])
+  // Later refreshes and Settings saves on this socket go straight to the legacy calls.
+  opts.onNotification('events.providersChanged', {})
+  const config = { providers: [], defaults: {}, limits: { ...catalog.limits, dailyImage: 9 } }
+  expect((await conn.providerCatalog.update(config)).limits.dailyImage).toBe(9)
+  await vi.waitFor(() => expect(reads()).toHaveLength(4))
+  expect(reads().slice(2)).toEqual([['providers.list', {}], ['providers.update', { config }]])
+  expect(conn.getView().error).toBeNull()
+  // The daemon restarted as a newer build: the next socket asks again and gets notices.
+  upgraded = true
+  opts.onOpen()
+  await vi.waitFor(() => expect(conn.getView().providers).toEqual({ ...catalog, upgraded: true }))
+  expect(reads().slice(4)).toEqual([['providers.list', { includeNotices: true }]])
 })
 
 it('receives transient media progress without requiring an agent session or advancing the durable cursor', async () => {

@@ -64,8 +64,9 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
     {selected ? <FloatingNodeToolbar nodeId={view.nodeId} isVisible position={Position.Top} offset={toolbarOffset(view.nodeId, layoutNodes, zoom, { w: actions.onOpenTimeline ? 400 : 290, h: 44 })}>
       <div className="vis-operations-toolbar nodrag nopan" role="toolbar" aria-label={m.timeline} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         {actions.onOpenTimeline ? <button aria-label={m.open} onClick={() => actions.onOpenTimeline!(view.nodeId)}><Icon kind="timeline" size={16} />{m.open}</button> : null}
-        <button aria-label={m.export} disabled={!timelineClipCount(doc) || !actions.onMediaProcess || busy || processing || !!chosen}
-          onClick={() => void run(() => actions.onMediaProcess!(timelineExportRequest(view.nodeId, slot)))}><Icon kind="video" size={16} />{m.export}</button>
+        {/* A host that cannot export (a cloud project without timelineExport) leaves the callback out, so there is no button. */}
+        {actions.onMediaProcess ? <button aria-label={m.export} disabled={!timelineClipCount(doc) || busy || processing || !!chosen}
+          onClick={() => void run(() => actions.onMediaProcess!(timelineExportRequest(view.nodeId, slot)))}><Icon kind="video" size={16} />{m.export}</button> : null}
         <span className="vis-operation-divider" />
         <button aria-label={m.download} disabled={!exported} onClick={() => { if (exported) actions.onDownload([exported]) }}><Icon kind="download" size={16} />{m.download}</button>
       </div>

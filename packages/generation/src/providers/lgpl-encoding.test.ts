@@ -114,6 +114,7 @@ it.each(['trim', 'mock', 'render'])('%s prefers x264 over listed hardware and pr
   }
   expect(args).toEqual(expect.arrayContaining(['-c:v', 'libx264', '-crf', kind === 'render' ? '18' : '20']))
   expect(exec.mock.calls[1]![1]).toEqual(expect.arrayContaining(['-c:v', 'libx264']))
-  const cached = await detectVideoEncoder({ ffmpegPath, priority: SOFTWARE_FIRST_H264_ENCODERS })
+  const cached = await detectVideoEncoder({ ffmpegPath, exec, priority: SOFTWARE_FIRST_H264_ENCODERS })
   expect(cached.args).toEqual(expect.arrayContaining(['-crf', '20']))
+  expect(exec).toHaveBeenCalledTimes(2)
 })

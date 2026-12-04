@@ -224,9 +224,36 @@ const history = {
   result: z.union([z.object({ operationId: Id, description: z.string() }), z.object({ nothing: z.literal(true) })]),
 }
 
+// C019: an operation a delegated agent wrote through a grant, while its history entry still exists (not reverted or pruned).
+export const AgentOperationView = z.object({
+  operationId: Id,
+  grantId: Id,
+  // The person the grant acts for; absent after a package round-trip removed it
+  ownerUserId: UserId.optional(),
+  createdAt: z.int(),
+  description: z.string().max(500).optional(),
+  // Nodes the operation created or wrote, at most 20
+  nodeIds: z.array(Id).max(20),
+})
+export type AgentOperationView = z.infer<typeof AgentOperationView>
+export const AGENT_OPERATIONS_LIMIT = 50
+
 export const canvas = {
   undo: history,
   redo: history,
+  // C019 §7.3: an editor reverts one delegated-agent operation; nothing when it was already reverted or pruned.
+  revertOperation: {
+    params: z.object({ requestId: RequestId, operationId: Id }),
+    result: history.result,
+  },
+  agentOperations: {
+    params: z.object({
+      cursor: z.string().min(1).max(64).regex(/^[0-9]+_[0-9]+$/).optional(),
+      limit: z.int().min(1).max(AGENT_OPERATIONS_LIMIT).default(20),
+      grantId: Id.optional(),
+    }),
+    result: z.object({ items: z.array(AgentOperationView), nextCursor: z.string().optional() }),
+  },
   apply: {
     params: z.object({
       requestId: RequestId,

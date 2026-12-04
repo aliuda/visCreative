@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '@vis/generation'
-import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
+import { fitsPosixStudiodSockets, studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { prepareAgentCli } from './agent-cli'
-import { pickDirectory, reveal } from './filesystem'
+import { createDirectoryPicker, reveal } from './filesystem'
 import { createMemorySecretStore, createWindowsCredentialStore } from './secret-store'
 import { startStudiod, StudiodRunningError } from './studiod'
-import type { WindowsCommandRunner } from './windows-process'
+import { POWERSHELL_ARGS, powershellString, runPowerShell, type WindowsCommandRunner } from './windows-process'
 
 const dirs: string[] = []
 const temporary = () => {
@@ -20,9 +20,28 @@ const temporary = () => {
 }
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
 })
 
 describe('Local endpoint', () => {
+  it('budgets both POSIX socket paths in UTF-8 bytes, including the terminating NUL', () => {
+    expect(fitsPosixStudiodSockets('a'.repeat(95))).toBe(true)
+    expect(fitsPosixStudiodSockets('a'.repeat(96))).toBe(false)
+    expect(fitsPosixStudiodSockets(String.fromCodePoint(0x1f3ac).repeat(24))).toBe(false)
+  })
+
+  it.runIf(process.platform !== 'win32')('binds both sockets for a long data directory', async () => {
+    const dir = join(temporary(), 'long'.repeat(24))
+    const primary = studiodEndpoint(dir)
+    expect(fitsPosixStudiodSockets(primary)).toBe(true)
+    for (const path of [primary, primary + '.uploads']) {
+      const server = createServer()
+      await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
   it.runIf(process.platform === 'win32')('Windows: busy named pipes report an existing studiod and release the single-instance lock after failure', async () => {
     const dataDir = temporary()
     const server = createServer()
@@ -43,7 +62,20 @@ describe('Local endpoint', () => {
     expect(studiodEndpoint(dir)).toBe(studiodEndpoint(dir))
     expect(studiodEndpoint(dir)).not.toBe(studiodEndpoint(join(dir, 'other')))
     if (process.platform === 'win32') expect(studiodEndpoint(dir)).toMatch(/^\\\\\.\\pipe\\vis-studiod-[a-f0-9]{16}$/)
-    else expect(studiodEndpoint(dir)).toBe(join(dir, 'run', 'studiod.sock'))
+    else if (fitsPosixStudiodSockets(join(realpathSync.native(dir), 'run', 'studiod.sock'))) expect(studiodEndpoint(dir)).toBe(join(realpathSync.native(dir), 'run', 'studiod.sock'))
+  })
+
+  it('derives one endpoint for a short alias and its long target, including missing descendants', () => {
+    const root = temporary()
+    const target = join(root, 'long'.repeat(28))
+    const alias = join(root, 'a')
+    mkdirSync(target)
+    symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(studiodEndpoint(alias)).toBe(studiodEndpoint(target))
+    const nested = studiodEndpoint(join(alias, 'new'))
+    expect(nested).toBe(studiodEndpoint(join(target, 'new')))
+    mkdirSync(join(target, 'new'))
+    expect(studiodEndpoint(join(alias, 'new'))).toBe(nested)
   })
 
   it.runIf(process.platform === 'win32')('Windows: case variants, directory junctions and nonexistent child directories use the same canonical address', () => {
@@ -149,16 +181,87 @@ it.runIf(process.platform === 'win32')('Windows: reads, writes, overwrites and d
 }, 30_000)
 
 describe('Windows file interaction (fake commands)', () => {
-  it('STA dialogs receive paths via stdin and distinguish selection, cancellation and failure', async () => {
-    const path = 'C:\\工作区\\a & b'
+  it('uses an STA dialog with a topmost owner and sends the default path through stdin as data', async () => {
+    vi.stubEnv('VIS_PICK_DIRECTORY', undefined)
+    const path = "C:\\工作区\\a & b's % $()"
     const run = vi.fn<WindowsCommandRunner>().mockResolvedValue({ stdout: Buffer.from(path).toString('base64'), exitCode: 0 })
-    expect(await pickDirectory({}, { platform: 'win32', runWindows: run })).toEqual({ path, cancelled: false, unsupported: false })
-    expect(run.mock.calls[0]![0]).toEqual(['-NoProfile', '-NonInteractive', '-STA', '-Command', '-'])
-    expect(run.mock.calls[0]![1]).toContain('FolderBrowserDialog')
+    const picker = createDirectoryPicker({ platform: 'win32', runWindows: run })
+    const signal = new AbortController().signal
+    expect(await picker.pick({ defaultPath: path }, signal)).toEqual({ path, cancelled: false, unsupported: false })
+    const [args, input] = run.mock.calls[0]!
+    expect(args).toEqual(['-NoProfile', '-NonInteractive', '-STA', '-Command', '-'])
+    expect(input).toContain('System.Windows.Forms.FolderBrowserDialog')
+    expect(input).toContain('$owner.ShowInTaskbar = $false; $owner.TopMost = $true')
+    expect(input).toContain('$owner.Opacity = 0')
+    expect(input).toContain('$owner.Show(); $owner.Activate(); if ($dialog.ShowDialog($owner)')
+    expect(input).toContain('$dialog.Dispose(); $owner.Dispose()')
+    expect(input).toContain(`GetProcessById(${process.pid})`)
+    expect(input).toContain('$parentProcess.HasExited')
+    expect(input.indexOf('$watch.BeginInvoke()')).toBeLessThan(input.indexOf('$owner.Show()'))
+    expect(input).toContain('$stop.Set(); [void]$watch.EndInvoke($watchTask)')
+    expect(input).toContain(Buffer.from(path).toString('base64'))
+    expect(input).not.toContain(path)
+  })
+
+  it('distinguishes cancelling from launch failures and invalid picker output', async () => {
+    vi.stubEnv('VIS_PICK_DIRECTORY', undefined)
+    const run = vi.fn<WindowsCommandRunner>()
+    const { pick } = createDirectoryPicker({ platform: 'win32', runWindows: run })
+    const signal = new AbortController().signal
     run.mockResolvedValue({ stdout: '', exitCode: 0 })
-    expect(await pickDirectory({}, { platform: 'win32', runWindows: run })).toEqual({ cancelled: true, unsupported: false })
+    expect(await pick({ defaultPath: 'C:relative' }, signal)).toEqual({ cancelled: true, unsupported: false })
+    expect(run.mock.calls[0]![1]).not.toContain(Buffer.from('C:relative').toString('base64'))
     run.mockResolvedValue({ stdout: '', exitCode: 1 })
-    expect(await pickDirectory({}, { platform: 'win32', runWindows: run })).toEqual({ cancelled: false, unsupported: true })
+    expect(await pick({}, signal)).toEqual({ cancelled: false, unsupported: true })
+    run.mockResolvedValue({ stdout: 'unexpected output', exitCode: 0 })
+    expect(await pick({}, signal)).toEqual({ cancelled: false, unsupported: true })
+    run.mockRejectedValue(new Error('System command failed'))
+    expect(await pick({}, signal)).toEqual({ cancelled: false, unsupported: true })
+  })
+
+  it('rejects concurrent requests and holds the picker slot until the previous process closes', async () => {
+    vi.stubEnv('VIS_PICK_DIRECTORY', undefined)
+    let closeChild!: () => void
+    const child = new Promise<{ stdout: string; exitCode: number }>(resolve => {
+      closeChild = () => resolve({ stdout: '', exitCode: -1 })
+    })
+    const run = vi.fn<WindowsCommandRunner>().mockReturnValueOnce(child).mockResolvedValue({ stdout: '', exitCode: 0 })
+    const picker = createDirectoryPicker({ platform: 'win32', runWindows: run })
+    const first = new AbortController()
+    const second = new AbortController()
+    const selection = picker.pick({}, first.signal)
+    await expect(picker.pick({ defaultPath: 'D:\\another' }, second.signal)).rejects.toMatchObject({ code: 'busy', details: { reason: 'fs.picker_busy' } })
+    first.abort()
+    expect(run.mock.calls[0]![2]?.signal?.aborted).toBe(true)
+    await expect(picker.pick({}, second.signal)).rejects.toMatchObject({ code: 'busy' })
+    expect(run).toHaveBeenCalledTimes(1)
+    const idle = vi.fn()
+    const shutdown = picker.waitForIdle().then(idle)
+    await Promise.resolve()
+    expect(idle).not.toHaveBeenCalled()
+    closeChild()
+    expect(await selection).toEqual({ cancelled: true, unsupported: false })
+    await shutdown
+    expect(idle).toHaveBeenCalledOnce()
+    expect(await picker.pick({}, first.signal)).toEqual({ cancelled: true, unsupported: false })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(await picker.pick({}, second.signal)).toEqual({ cancelled: true, unsupported: false })
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts a timed-out child and reports the picker as unsupported after teardown', async () => {
+    vi.stubEnv('VIS_PICK_DIRECTORY', undefined)
+    vi.useFakeTimers()
+    const run = vi.fn<WindowsCommandRunner>((_args, _input, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('System command aborted')), { once: true })
+    }))
+    const picker = createDirectoryPicker({ platform: 'win32', runWindows: run, timeoutMs: 100 })
+    const selection = picker.pick({}, new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(run.mock.calls[0]![2]?.signal?.aborted).toBe(true)
+    expect(await selection).toEqual({ cancelled: false, unsupported: true })
+    await picker.waitForIdle()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('Explorer uses one select argument without a shell; macOS retains open behavior', async () => {
@@ -169,4 +272,22 @@ describe('Windows file interaction (fake commands)', () => {
     await reveal('/tmp/file', { platform: 'darwin', run })
     expect(run).toHaveBeenLastCalledWith('open', ['/tmp/file'])
   })
+})
+
+it.runIf(process.platform === 'win32')('Windows: abort waits for a running PowerShell child to exit', async () => {
+  const pidFile = join(temporary(), 'pid')
+  const controller = new AbortController()
+  const script = `& { [IO.File]::WriteAllText(${powershellString(pidFile)}, [string]$PID); Start-Sleep -Seconds 30 }\n`
+  const running = runPowerShell(POWERSHELL_ARGS, script, { signal: controller.signal })
+  try {
+    await expect.poll(() => existsSync(pidFile)).toBe(true)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    expect(process.kill(pid, 0)).toBe(true)
+    controller.abort()
+    await expect(running).rejects.toThrow('Windows system command failed')
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+  } finally {
+    controller.abort()
+    await running.catch(() => {})
+  }
 })

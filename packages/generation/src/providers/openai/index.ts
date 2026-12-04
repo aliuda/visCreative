@@ -1,8 +1,9 @@
 import { readFile, stat } from 'node:fs/promises'
 import type { GenerationOperation, MediaKind } from '@vis/protocol'
 import { boundedBody, OutputSizeLimitError } from '../download'
-import { isObject as object, providerPaths, redact } from '../http'
+import { isObject as object, providerEndpoint, providerPaths } from '../http'
 import { stageSyncOutput } from '../sync'
+import { providerHttpError, providerTransportError, testModelEndpoint } from '../transport'
 import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest } from '../types'
 import { imageOutput } from './image'
 import { OPENAI_ENDPOINTS, OPENAI_MAX_INPUT_BYTES, OPENAI_MAX_OUTPUT_BYTES, OPENAI_REFERENCE_LIMIT, openaiParamsSchema } from './params'
@@ -20,7 +21,7 @@ export type OpenAIProviderOptions = {
 }
 
 const mimeTypes = ['image/png', 'image/jpeg', 'image/webp']
-const unknownResult = () => new ProviderError('timeout', 'OpenAI image generation result is unknown; not resubmitted')
+const unknownResult = (error: unknown) => providerTransportError('timeout', 'OpenAI image generation result is unknown; not resubmitted', error)
 
 function validateInputs(kind: MediaKind, _model: string, inputs: ProviderInputMetadata[], _params: Record<string, unknown>, operation: GenerationOperation) {
   if (kind !== 'image' || operation !== 'generate') throw new ProviderError('rejected', 'This service supports image generation only', 'generation.provider_input_unsupported')
@@ -40,6 +41,15 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
   const endpoint = providerPaths(OPENAI_ENDPOINTS, opts.endpoints, 'OpenAI endpoint paths are invalid')
   const fetcher = opts.fetch ?? globalThis.fetch
   const maxBytes = opts.maxOutputBytes ?? OPENAI_MAX_OUTPUT_BYTES
+  async function apiKey() {
+    let key: string | undefined
+    try { key = await opts.getKey() }
+    catch { throw new ProviderError('rejected', 'Cannot read the generation service API key', 'generation.provider_key_unreadable') }
+    if (key && /[\r\n]/.test(key)) throw new ProviderError('rejected', 'The generation service API key contains invalid characters', 'generation.provider_auth_failed')
+    const secret = key?.trim()
+    if (!secret) throw new ProviderError('rejected', 'Configure an API key for this service first', 'generation.provider_auth_failed')
+    return secret
+  }
   // Each submission captures its own validated key; concurrent calls cannot overwrite one another's credentials.
   const staging = (secret: string) => stageSyncOutput({
     dataDir: opts.dataDir, providerId: opts.id, maxBytes, mimeTypes,
@@ -82,10 +92,10 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
           body, redirect: 'error',
           signal: AbortSignal.any([AbortSignal.timeout(opts.timeoutMs ?? 300_000), ...(signal ? [signal] : [])]),
         })
-      } catch { throw unknownResult() }
-      if (!response.ok && (response.status < 400 || response.status >= 500)) {
+      } catch (error) { throw unknownResult(error) }
+      if (!response.ok && (response.status < 400 || response.status >= 500 || [408, 409, 499].includes(response.status))) {
         await response.body?.cancel().catch(() => {})
-        throw unknownResult()
+        throw providerHttpError('timeout', response.status)
       }
       if (response.ok || /\bapplication\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) {
         try {
@@ -95,17 +105,19 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
         } catch (error) {
           if (response.ok) {
             if (error instanceof OutputSizeLimitError) return []
-            throw unknownResult()
+            throw unknownResult(error)
           }
           // A known 4xx rejection remains known even if its optional diagnostic body cannot be read.
         }
       } else await response.body?.cancel().catch(() => {})
       const error = object(result) && object(result.error) ? result.error : undefined
-      const message = redact(typeof error?.message === 'string' ? error.message : `Image generation request failed (HTTP ${response.status})`, secret).slice(0, 2000)
-      if (response.status === 401) throw new ProviderError('rejected', message, 'generation.provider_auth_failed')
+      if (response.status === 401) throw providerHttpError('rejected', response.status, 'generation.provider_auth_failed')
       if (error?.code === 'moderation_blocked') {
         const stage = object(error.moderation_details) ? error.moderation_details.moderation_stage : undefined
-        if (stage === 'input') throw new ProviderError('rejected', 'The request was blocked by input moderation', 'generation.moderation_rejected')
+        if (stage === 'input') {
+          if (!response.ok) throw providerHttpError('rejected', response.status, 'generation.moderation_rejected')
+          throw new ProviderError('rejected', 'The request was blocked by input moderation', 'generation.moderation_rejected')
+        }
         return {
           state: 'failed',
           error: {
@@ -117,13 +129,12 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
       if (!response.ok) {
         // Docs checked 2026-11: the error guide also names explicit credit, spend and usage limit codes.
         if (['insufficient_quota', 'credit_balance_exhausted', 'organization_spend_limit_exceeded', 'project_spend_limit_exceeded', 'organization_usage_limit_exceeded'].includes(String(error?.code))) {
-          throw new ProviderError('rejected', message, 'generation.provider_balance')
+          throw providerHttpError('rejected', response.status, 'generation.provider_balance')
         }
-        if (response.status === 403 && /verif/i.test(message)) throw new ProviderError('rejected', message, 'generation.provider_verification_required')
-        if (response.status === 413) throw new ProviderError('rejected', message, 'generation.provider_request_too_large')
-        if (response.status === 429) throw new ProviderError('transient', message)
-        if (response.status >= 400 && response.status < 500) throw new ProviderError('rejected', message, 'generation.provider_request_rejected')
-        throw unknownResult()
+        if (response.status === 403 && typeof error?.message === 'string' && /verif/i.test(error.message)) throw providerHttpError('rejected', response.status, 'generation.provider_verification_required')
+        if (response.status === 413) throw providerHttpError('rejected', response.status, 'generation.provider_request_too_large')
+        if (response.status === 429) throw providerHttpError('transient', response.status)
+        throw providerHttpError('rejected', response.status, 'generation.provider_request_rejected')
       }
       if (!object(result) || !Array.isArray(result.data) || !result.data.length || result.data.length > parsed.data.n) return []
       const outputs = []
@@ -151,15 +162,13 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
     referenceImageLimitFor: () => OPENAI_REFERENCE_LIMIT,
     validateInputs, prepareRequest,
     ...staging(''),
+    async testConnection() {
+      const base = providerEndpoint(baseUrl, [], undefined, 'OpenAI requires a valid endpoint')
+      await testModelEndpoint(fetcher, `${base}/models`, { Authorization: `Bearer ${await apiKey()}` })
+    },
     async submit(request, options) {
       options.signal?.throwIfAborted()
-      let key: string | undefined
-      try { key = await opts.getKey() }
-      catch { throw new ProviderError('rejected', 'Cannot read the generation service API key', 'generation.provider_key_unreadable') }
-      if (key && /[\r\n]/.test(key)) throw new ProviderError('rejected', 'The generation service API key contains invalid characters', 'generation.provider_auth_failed')
-      const secret = key?.trim()
-      if (!secret) throw new ProviderError('rejected', 'Configure an API key for this service first', 'generation.provider_auth_failed')
-      return staging(secret).submit(request, options)
+      return staging(await apiKey()).submit(request, options)
     },
   }
 }

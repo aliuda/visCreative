@@ -85,6 +85,10 @@ dialog.provider-settings { width: 768px; max-width: calc(100vw - 32px); max-heig
 .provider-settings-chooser-actions { display: flex; justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--vis-panel-border); }
 .provider-settings-unverified { color: var(--vis-warn); }
 .provider-settings-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.provider-settings-model-notice { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 20px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--vis-text-dim); }
+.provider-settings-model-notice.is-deprecated { color: var(--vis-warn); }
+/* Spans the whole model row grid, so it sits under the name, ID and delete button. */
+.provider-settings-model-notice-text { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .provider-settings input[type="checkbox"] { width: auto; align-self: flex-start; }
 
 .provider-settings-hosting-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }

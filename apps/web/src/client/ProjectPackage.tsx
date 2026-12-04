@@ -1,10 +1,15 @@
 // RFC 0054: export a project as a portable package, or import one as a new local project.
 import type { ExportPreview, MethodResult, SpaceSummary } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
-import { WorkDialog } from '@vis/workbench-ui'
+import { DirectoryPickerButton, WorkDialog } from '@vis/workbench-ui'
 import { useEffect, useState } from 'react'
 import { packageMessages } from './messages'
 import type { RpcClient } from './rpc'
+
+// Wave 4 §6.3: the cloud transfer and download dialogs sit beside the package dialogs, so the App.tsx mount (lane C1) can
+// import every dialog that moves a project from this module.
+export { CloudDownloadDialog, CloudTransferDialog, type CloudDownloadDialogProps, type CloudTransferDialogProps, type TransferRpc,
+  type TransferStorage, type TransferTeam } from './CloudProjectTransfer'
 
 type Rpc = Pick<RpcClient, 'call'>
 type Picker = (defaultPath?: string) => Promise<string | undefined>
@@ -90,7 +95,7 @@ export function ExportProjectDialog({ rpc, spaceId, name, defaultDir, onPickDire
         </section>
         <label>{m.targetDir}
           <span className="vis-package-path"><input aria-label={m.targetDir} value={targetDir} onChange={event => { setTargetDir(event.currentTarget.value); setError('') }} spellCheck={false} />
-            <button type="button" onClick={() => { void onPickDirectory(targetDir || undefined).then(path => { if (path) { setTargetDir(path); setError('') } }) }}>{m.chooseFolder}</button></span>
+            <DirectoryPickerButton label={m.chooseFolder} busyLabel={m.choosingFolder} disabled={busy} onPick={() => onPickDirectory(targetDir || undefined).then(path => { if (path) { setTargetDir(path); setError('') } }, failure => setError(describeError(failure, locale)))} /></span>
         </label>
       </> : null}
       {error ? <p className="vis-work-error" role="alert">{error}</p> : null}
@@ -114,7 +119,10 @@ export function ImportProjectDialog({ rpc, onPickDirectory, onClose, onImported 
   const [error, setError] = useState('')
   const [requestId, setRequestId] = useState(() => `web-${crypto.randomUUID()}`)
   // Retrying the same inputs reuses the requestId, so a lost reply never imports twice; changed inputs are a new request.
-  const changePath = (value: string) => { if (value !== path) { setPath(value); setRequestId(`web-${crypto.randomUUID()}`); setError('') } }
+  const changePath = (value: string) => {
+    if (value !== path) { setPath(value); setRequestId(`web-${crypto.randomUUID()}`) }
+    setError('')
+  }
   const changeName = (value: string) => { if (value !== name) { setName(value); setRequestId(`web-${crypto.randomUUID()}`); setError('') } }
   const submit = async () => {
     if (busy) return
@@ -131,7 +139,7 @@ export function ImportProjectDialog({ rpc, onPickDirectory, onClose, onImported 
     <form className="vis-work-form vis-package-form" onSubmit={event => { event.preventDefault(); void submit() }}>
       <label>{m.packagePath}
         <span className="vis-package-path"><input aria-label={m.packagePath} value={path} onChange={event => changePath(event.currentTarget.value)} spellCheck={false} autoFocus />
-          <button type="button" onClick={() => { void onPickDirectory(path || undefined).then(picked => { if (picked) changePath(picked) }) }}>{m.chooseFolder}</button></span>
+          <DirectoryPickerButton label={m.chooseFolder} busyLabel={m.choosingFolder} disabled={busy} onPick={() => onPickDirectory(path || undefined).then(picked => { if (picked) changePath(picked) }, failure => setError(describeError(failure, locale)))} /></span>
       </label>
       <label>{m.projectName}<input aria-label={m.projectName} value={name} maxLength={200} onChange={event => changeName(event.currentTarget.value)} /></label>
       {error ? <p className="vis-work-error" role="alert">{error}</p> : null}

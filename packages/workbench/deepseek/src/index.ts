@@ -5,4 +5,4 @@ export { AGENT_INSTRUCTIONS, agentInstructions, buildPrompt } from './prompt'
 export { createTranslator } from './translate'
 export { resolveDsh, type ResolvedDsh, type ResolveDshOptions } from './resolve-dsh'
 
-export { deepseekDescriptor } from './descriptor'
+export { deepseekDescriptor, deepseekSandbox } from './descriptor'

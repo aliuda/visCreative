@@ -1,0 +1,20 @@
+{
+  "name": "@vis/agent-agy",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Google Antigravity CLI adapter on the shared ACP runtime (RFC 0041).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@vis/protocol": "workspace:*",
+    "@vis/workbench-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@vis/storage": "workspace:*"
+  }
+}

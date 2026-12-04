@@ -1,10 +1,23 @@
-import { HostCapabilities, People, UserId, type CommentAnchor, type CommentChanged, type CommentThreadView, type PresenceChanged, type PresenceState } from '@vis/protocol'
+import { People, RuntimeCapabilities, UserId, type CommentAnchor, type CommentChanged, type CommentThreadView, type PresenceChanged, type PresenceState } from '@vis/protocol'
 
 // RFC 0053 client side: host identity, people colors, presence throttling, thread filters and @mentions.
 // Everything here is inert until a host announces collaboration: true, so local projects never reach it.
 
-/** Each key is present only when the notification carried it, so a partial update leaves the rest as it was. */
-export type HostInfo = { collaboration?: boolean; people?: People; userId?: UserId }
+/** A hosted project's role and flags (W4 §5.9): the effective variant of the handshake capabilities. */
+export type EffectiveCapabilities = Pick<Extract<RuntimeCapabilities, { role: string }>, 'role' | 'write' | 'exportReady' | 'assetUpload'>
+
+/**
+ * Each key is present only when the notification carried it, so a partial update leaves the rest as it was.
+ * effective is a hosted project's role and flags (W4 §5.9); a live downgrade may carry them without collaboration.
+ */
+export type HostInfo = { collaboration?: boolean; effective?: EffectiveCapabilities; people?: People; userId?: UserId }
+
+/** The four effective flags of a parsed handshake or downgrade, or undefined for a collaboration-only advertisement. */
+export function effectiveOf(capabilities: RuntimeCapabilities | undefined): EffectiveCapabilities | undefined {
+  return capabilities && 'role' in capabilities && capabilities.role !== undefined
+    ? { role: capabilities.role, write: capabilities.write!, exportReady: capabilities.exportReady!, assetUpload: capabilities.assetUpload! }
+    : undefined
+}
 
 const HOST_KEYS = new Set(['capabilities', 'people', 'userId'])
 
@@ -16,12 +29,14 @@ export function parseHostChanged(params: unknown): HostInfo | null {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null
   const value = params as Record<string, unknown>
   if (Object.keys(value).some(key => !HOST_KEYS.has(key))) return null
-  const capabilities = value.capabilities === undefined ? undefined : HostCapabilities.safeParse(value.capabilities)
+  const capabilities = value.capabilities === undefined ? undefined : RuntimeCapabilities.safeParse(value.capabilities)
   const people = value.people === undefined ? undefined : People.safeParse(value.people)
   const userId = value.userId === undefined ? undefined : UserId.safeParse(value.userId)
   if (capabilities?.success === false || people?.success === false || userId?.success === false) return null
+  const effective = effectiveOf(capabilities?.data)
   return {
-    ...(capabilities?.data ? { collaboration: capabilities.data.collaboration } : {}),
+    ...(capabilities?.data?.collaboration !== undefined ? { collaboration: capabilities.data.collaboration } : {}),
+    ...(effective ? { effective } : {}),
     ...(people?.data ? { people: people.data } : {}),
     ...(userId?.data ? { userId: userId.data } : {}),
   }
@@ -210,13 +225,14 @@ export function upsertThread(threads: Threads, thread: CommentThreadView): Threa
   return new Map(threads).set(thread.threadId, thread)
 }
 
+/**
+ * Applies a comment.changed that carries the thread. An ID-only one (RFC C019 §7.5: the host only names the thread, e.g.
+ * after an MCP agent created or replied to it) says nothing about the thread's state, so it is left alone here and the
+ * store rereads comment.list instead; that reread is also what removes a thread that is really gone.
+ */
 export function applyCommentChanged(threads: Threads, changed: CommentChanged, spaceId: string | undefined): Threads {
-  if (changed.spaceId !== spaceId) return threads
-  if (changed.thread) return upsertThread(threads, changed.thread)
-  if (!threads.has(changed.threadId)) return threads
-  const next = new Map(threads)
-  next.delete(changed.threadId)
-  return next
+  if (changed.spaceId !== spaceId || !changed.thread) return threads
+  return upsertThread(threads, changed.thread)
 }
 
 export type ThreadFilter = { status: 'open' | 'resolved'; mentionsMe: boolean; assignedToMe: boolean }

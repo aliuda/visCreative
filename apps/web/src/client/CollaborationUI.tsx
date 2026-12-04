@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { collabMessages } from './collab-messages'
 import { useJoinOrder, useThreadState } from './collab-store'
 import { assignColors, initials, personInfo } from './collaboration'
-import { CommentsPanel } from './CommentsPanel'
+import { AgentChanges } from './AgentChanges'
+import { CommentsPanel, type CommentActions } from './CommentsPanel'
 import type { SpaceConnection, SpaceView } from './space'
 
 // RFC 0053 glue between the connection, the canvas layer and the comments panel. Returns nothing to render unless
@@ -30,7 +31,20 @@ export function viewRequestFor(tagged: TaggedViewRequest | undefined, spaceId: s
   return spaceId !== undefined && tagged?.spaceId === spaceId ? tagged.request : undefined
 }
 
-export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, onFocusNode, onError }: {
+/** A deep link into the comments: one thread, or the review list when threadId is null and review is set. */
+export type CommentTarget = { threadId: string | null; review: boolean; seq: number }
+
+/** Comment writes refused before they reach the host when the matrix (W4 §6.6) withholds them; the host refuses them too. */
+export function gatedCommentActions(actions: CommentActions, permissions: { comment: boolean; reviewRequest: boolean }, refused: () => Error): CommentActions {
+  const refuse = () => Promise.reject(refused())
+  return {
+    ...actions,
+    ...(permissions.comment ? {} : { createThread: refuse, reply: refuse, edit: refuse, remove: refuse, resolve: refuse, reopen: refuse, answerReview: refuse, withdrawReview: refuse }),
+    ...(permissions.reviewRequest ? {} : { requestReview: refuse }),
+  }
+}
+
+export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, onFocusNode, onError, permissions, refused, target, onTargetChange }: {
   conn: SpaceConnection
   view: SpaceView
   selected: readonly string[]
@@ -39,6 +53,17 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
   nodeLabel(node: NodeView): string
   onFocusNode(nodeId: string): void
   onError(text: string): void
+  /**
+   * Hosted projects only (W4 §6.6); local projects and older hosts leave every comment action to the host. `revert`
+   * shows the C019 agent changes list; local projects have no MCP agents, so they never set it.
+   */
+  permissions?: { comment: boolean; reviewRequest: boolean; revert?: boolean } | undefined
+  /** The error a withheld comment action fails with */
+  refused?: (() => Error) | undefined
+  /** A deep link from the embedding page; each new seq applies once */
+  target?: CommentTarget | undefined
+  /** The thread the author has open now, for the embedding page's address */
+  onTargetChange?: ((target: { threadId: string | null; review: boolean }) => void) | undefined
 }): CollaborationUI {
   const m = useMessages(collabMessages)
   const format = useFormat()
@@ -55,15 +80,26 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [openRequest, setOpenRequest] = useState<{ threadId: string; seq: number }>()
   const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | null>(null)
+  // The review flag of the address, independent of the thread: the panel shows the reviews waiting for me while set.
+  const [review, setReview] = useState(false)
+  const [reviewRequest, setReviewRequest] = useState<{ assignedToMe: boolean; seq: number }>()
   // Tagged with the space it was made in, so a jump requested just before a project switch never lands in the next one.
   const [taggedViewRequest, setViewRequest] = useState<TaggedViewRequest>()
   const lastViewport = useRef<{ x: number; y: number } | null>(null)
   const spaceId = view.space?.spaceId
   const viewRequest = viewRequestFor(taggedViewRequest, spaceId)
   useEffect(() => {
-    setPlacing(false); setActiveThreadId(null); setDraftAnchor(null); setViewRequest(undefined); setOpenRequest(undefined); setCommentsOpen(false)
+    setPlacing(false); setActiveThreadId(null); setDraftAnchor(null); setViewRequest(undefined); setOpenRequest(undefined); setCommentsOpen(false); setReview(false); setReviewRequest(undefined)
     lastViewport.current = null
+    // The embedding page's latest target applies again once the project is back, as after a reconnect.
+    appliedTarget.current = undefined
   }, [spaceId, enabled])
+  const canComment = permissions?.comment ?? true
+  const canRequestReview = permissions?.reviewRequest ?? true
+  const onTogglePlacing = useCallback((next: boolean) => setPlacing(next && canComment), [canComment])
+  useEffect(() => { if (!canComment) setPlacing(false) }, [canComment])
+  const actions = useMemo(() => permissions ? gatedCommentActions(conn.collaboration, permissions, refused ?? (() => new Error('Not allowed'))) : conn.collaboration,
+    [conn, permissions?.comment, permissions?.reviewRequest, refused])
 
   const colors = useMemo(() => assignColors([...(me ? [me] : []), ...joinOrder], people), [me, joinOrder, people])
   const person = useCallback((userId: string) => personInfo(userId, people, colors, m.formerMember), [people, colors, m.formerMember])
@@ -84,11 +120,44 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
     setDraftAnchor(anchor)
     setCommentsOpen(true)
   }, [])
+  // Never reused, even after the request is cleared: the panel applies each number once, so a repeat would be skipped.
+  const openSeq = useRef(0)
   const onOpenThread = useCallback((threadId: string) => {
     setActiveThreadId(threadId)
-    setOpenRequest(previous => ({ threadId, seq: (previous?.seq ?? 0) + 1 }))
+    setOpenRequest({ threadId, seq: ++openSeq.current })
     setCommentsOpen(true)
   }, [])
+  // Each deep link applies once, after collaboration is on. Its thread and its review flag are separate: a thread opens
+  // that thread, the flag filters the panel to the reviews waiting for me, and a link may carry both.
+  const appliedTarget = useRef<number>(undefined)
+  // The commit that applies a deep link still renders the state from before it; reporting that would undo the link.
+  const applying = useRef(false)
+  useEffect(() => {
+    if (!enabled || !target || appliedTarget.current === target.seq) return
+    appliedTarget.current = target.seq
+    applying.current = true
+    setReview(target.review)
+    setReviewRequest({ assignedToMe: target.review, seq: target.seq })
+    if (target.threadId) onOpenThread(target.threadId)
+    else {
+      setActiveThreadId(null)
+      setOpenRequest(undefined)
+      if (target.review) setCommentsOpen(true)
+    }
+  }, [enabled, target, onOpenThread])
+  // The author's own chip choice, kept under the same seq so a panel reopened later starts from it and nothing reapplies.
+  const onAssignedToMe = useCallback((on: boolean) => {
+    setReview(on)
+    setReviewRequest(previous => ({ assignedToMe: on, seq: previous?.seq ?? 0 }))
+  }, [])
+  const reportTarget = useRef(onTargetChange)
+  reportTarget.current = onTargetChange
+  useEffect(() => {
+    if (!enabled) return
+    if (!applying.current) reportTarget.current?.({ threadId: commentsOpen ? activeThreadId : null, review: commentsOpen && review })
+  }, [enabled, commentsOpen, activeThreadId, review])
+  // Only that one commit is skipped; the next one renders the link and reports it.
+  useEffect(() => { applying.current = false })
 
   const identify = useCallback((userId: string): CollaboratorIdentity => {
     const info = person(userId)
@@ -106,16 +175,19 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
     }
   }), [snapshot.threads, person, activeThreadId])
 
-  // Attribution comes from the main slot's writer; local writes have no userId and get no label.
+  // Attribution comes from the main slot's writer; local writes have no userId and get no label. A delegated agent
+  // (agent writer with a userId and no session, C019) names the member it acts for, marked as via agent.
   const attribution = useMemo(() => {
     const labels = new Map<string, string>()
     if (!enabled) return labels
     for (const node of view.state.nodes.values()) {
       const slot = node.slots.find(candidate => candidate.slotKey === 'main') ?? node.slots[0]
-      const userId = slot?.writer?.actor === 'user' ? slot.writer.userId : undefined
+      const writer = slot?.writer
+      const delegated = writer?.actor === 'agent' && !writer.sessionId
+      const userId = writer?.actor === 'user' || delegated ? writer?.userId : undefined
       if (!slot || !userId) continue
       const version = view.state.histories.get(slot.slotId)?.find(candidate => candidate.revision === slot.revision)
-      const name = person(userId).name
+      const name = delegated ? m.byViaAgent(person(userId).name) : person(userId).name
       labels.set(node.nodeId, version ? m.lastChangedByAt(name, format.relativeTime(Math.min(version.createdAt, Date.now()), Date.now())) : m.lastChangedBy(name))
     }
     return labels
@@ -129,9 +201,9 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
   }, [me, person])
   const canvas = useMemo((): CanvasCollaboration | undefined => enabled ? {
     joinOrder, presence: conn.collaboration.presence, identify, pins, attribution, showCursors, onToggleCursors, openCount, commentsOpen, onToggleComments,
-    placing, onTogglePlacing: setPlacing, onPlace, onOpenThread, onPresence, editing, viewRequest,
+    placing, onTogglePlacing, onPlace, onOpenThread, onPresence, editing, viewRequest,
     ...(meView ? { me: meView } : {}),
-  } : undefined, [enabled, joinOrder, conn, identify, pins, attribution, showCursors, onToggleCursors, openCount, commentsOpen, onToggleComments, placing, onPlace, onOpenThread, onPresence, editing, viewRequest, meView])
+  } : undefined, [enabled, joinOrder, conn, identify, pins, attribution, showCursors, onToggleCursors, openCount, commentsOpen, onToggleComments, placing, onTogglePlacing, onPlace, onOpenThread, onPresence, editing, viewRequest, meView])
 
   const versionAuthor = useMemo(() => enabled ? (userId: string) => person(userId).name : undefined, [enabled, person])
 
@@ -141,10 +213,17 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
   }, [onFocusNode, spaceId])
 
   const selectedNodeId = selected.length === 1 ? selected[0]! : null
-  const panel = enabled && commentsOpen ? <CommentsPanel key={spaceId} threads={snapshot.threads} loaded={snapshot.threadsLoaded} loadError={snapshot.threadsError}
+  const nodes = view.state.nodes
+  const changeNodeLabel = useCallback((nodeId: string) => {
+    const node = nodes.get(nodeId)
+    return node ? nodeLabel(node) : undefined
+  }, [nodes, nodeLabel])
+  const ownerName = useCallback((userId: string | undefined) => userId ? person(userId).name : m.formerMember, [person, m.formerMember])
+  const agentChanges = permissions?.revert ? <AgentChanges actions={conn.collaboration} ownerName={ownerName} nodeLabel={changeNodeLabel} onError={onError} /> : null
+  const panel = enabled && commentsOpen ? <CommentsPanel key={spaceId} agentChanges={agentChanges} reviewRequest={reviewRequest} onAssignedToMe={onAssignedToMe} canComment={canComment} canRequestReview={canRequestReview} threads={snapshot.threads} loaded={snapshot.threadsLoaded} loadError={snapshot.threadsError}
     people={people} me={me} colors={colors} nodes={view.state.nodes} nodeLabel={nodeLabel} selectedNodeId={selectedNodeId}
     activeThreadId={activeThreadId} openRequest={openRequest} onActiveThread={setActiveThreadId} draftAnchor={draftAnchor} onDraftAnchor={setDraftAnchor}
-    viewCenter={() => lastViewport.current ?? { x: 0, y: 0 }} actions={conn.collaboration} onJump={onJump} onError={onError}
+    viewCenter={() => lastViewport.current ?? { x: 0, y: 0 }} actions={actions} onJump={onJump} onError={onError}
     onClose={onClosePanel} /> : null
 
   return { canvas, versionAuthor, panel }

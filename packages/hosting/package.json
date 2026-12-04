@@ -1,0 +1,23 @@
+{
+  "name": "@vis/hosting",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Server-side project package and timeline export interfaces",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "node": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@vis/protocol": "workspace:*",
+    "@vis/domain": "workspace:*",
+    "@vis/storage": "workspace:*",
+    "@vis/canvas-core": "workspace:*",
+    "@vis/assets": "workspace:*"
+  }
+}

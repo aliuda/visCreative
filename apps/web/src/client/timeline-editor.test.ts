@@ -39,7 +39,7 @@ describe('Timeline editor host', () => {
     expect(refreshNodes).toHaveBeenCalledWith(['timeline'])
     onApply.mockRejectedValueOnce(new RpcError('unavailable', 'Disconnected'))
     await expect(host.commit(doc, 4)).rejects.toThrow('Disconnected')
-    await host.export(5)
+    await host.export!(5)
     expect(onMediaProcess).toHaveBeenCalledWith({ operation: 'timeline.export', nodeId: 'timeline', slotId: 'main', expectedRevision: 5, params: {} })
   })
   it('uses authenticated preview routes and closes before focusing exports', async () => {
@@ -56,7 +56,7 @@ describe('Timeline editor host', () => {
     const { host, view, onApply, onMediaProcess } = fixture()
     view.space.spaceId = 'other'
     await expect(host.commit(doc, 4)).rejects.toThrow('project')
-    await expect(host.export(4)).rejects.toThrow('project')
+    await expect(host.export!(4)).rejects.toThrow('project')
     expect(onApply).not.toHaveBeenCalled()
     expect(onMediaProcess).not.toHaveBeenCalled()
   })

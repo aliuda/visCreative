@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // Real studiod, web host, and Chrome; project and app data use temporary directories and Codex is a local fake program only.
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { NodeView, SpaceSummary, WorkItemView } from '@vis/protocol'
@@ -27,7 +27,7 @@ let sequence = 0
 const rid = () => `project-delete-e2e-${++sequence}`
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''

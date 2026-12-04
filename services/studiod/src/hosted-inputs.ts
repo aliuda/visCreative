@@ -5,12 +5,15 @@ import type { SecretStore } from './secret-store'
 import { redactHostingText } from './hosting-redaction'
 import { presignTosGet, sha256, signTosRequest } from './tos-signing'
 import { uploadTosFile, type UploadRequest } from './tos-upload'
+import type { OutboundHttp } from './outbound-http'
 
 export type HostingOptions = {
   dataDir: string
   secrets: SecretStore
   /** Test transport injection keeps signed production URLs away from real services. */
   fetch?: typeof fetch | undefined
+  /** RFC 0056: production proxy routing for both the Fetch requests and the streaming upload. */
+  outbound?: Pick<OutboundHttp, 'fetchFor' | 'uploadAgent'> | undefined
   now?: () => Date
   uploadRequest?: UploadRequest | undefined
   uploadStallMs?: number
@@ -26,7 +29,7 @@ export const hostingFailure = (reason: HostingErrorReason = 'hosting.upload_fail
 const notConfigured = () => VisError.of('unavailable', 'hosting.not_configured', {}, 'Media hosting is not configured')
 
 export function createTosClient(opts: InputsOptions) {
-  const request = opts.fetch ?? fetch
+  const request = opts.fetch ?? opts.outbound?.fetchFor({ kind: 'hosting' }) ?? fetch
   async function credentials() {
     const config = opts.getConfig()
     if (!config) throw notConfigured()
@@ -103,7 +106,11 @@ export function createHostedInputs(opts: InputsOptions): HostedInputs {
         const object = `${auth.config.prefix}${sha256(key)}/${ordinal}.${extension}`
         // An injected fetch must never fall through to a real upload during tests.
         if (opts.fetch && !opts.uploadRequest) throw hostingFailure()
-        await uploadTosFile({ ...auth, key: object, path: input.path, mime: input.mime, date: opts.now?.() ?? new Date(), signal, request: opts.uploadRequest, stallMs: opts.uploadStallMs })
+        const outbound = opts.outbound
+        await uploadTosFile({
+          ...auth, key: object, path: input.path, mime: input.mime, date: opts.now?.() ?? new Date(), signal, request: opts.uploadRequest, stallMs: opts.uploadStallMs,
+          ...(outbound ? { agent: (url: URL) => outbound.uploadAgent({ kind: 'hosting' }, url) } : {}),
+        })
         return tos.presign(auth, object, ttlSeconds)
       } catch (error) {
         if (signal?.aborted) throw new DOMException('Media hosting operation aborted', 'AbortError')

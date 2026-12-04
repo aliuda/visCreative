@@ -39,7 +39,7 @@ it('passes space tokens, probe location and registered credential boundaries thr
   const host = openSpaceHost('minimax-factory', dir, { runtimes: agents, providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
   try {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ db: host.db, requestApproval: expect.any(Function) }), expect.objectContaining({
-      dataDir: dir, probeDir: join(dir, 'agents', 'minimax-probes'), mcodePath: '/fake/mcode',
+      dataDir: dir, probeDir: join(dir, 'probes', minimax.minimaxDescriptor.kind), mcodePath: '/fake/mcode',
       forbiddenPaths: minimax.minimaxDescriptor.forbiddenPaths, issueToken: expect.any(Function),
     }))
   } finally {

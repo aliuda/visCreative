@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Local builds of native helpers (apps/cli/scripts/build-fs-handle-path.mjs)
+apps/cli/native/*/build/
 out/
 *.tsbuildinfo
 .DS_Store

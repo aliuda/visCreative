@@ -4,7 +4,7 @@ import { GENERATION_MAX_WAIT_MS, type GenerationLimits, type GenerationTarget, t
 import { and, eq, isNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import type { ProviderAdapter } from './providers/types'
 import { DEFAULT_GENERATION_LIMITS, localDate, paidJobCount, type GenerationQuota } from './quota'
-import { JobRunner } from './runner'
+import { JobRunner, type RunnerDeps } from './runner'
 import { type ProviderDefaults, type SubmitCaller, type SubmitContext, submitJob } from './submit'
 import { readJobView, TERMINAL_STATUSES } from './view'
 
@@ -14,6 +14,8 @@ export type GenerationServiceDeps = {
   delivery: CanvasDeliveryPort<SpaceTx>
   providers: ProviderAdapter[]
   resolveProvider?: (id: string, configuration: unknown) => ProviderAdapter | undefined
+  mapSubmitError?: (providerId: string, error: unknown) => unknown
+  onSubmitError?: RunnerDeps['onSubmitError']
   defaults: ProviderDefaults
   now?: () => number
   pollIntervalMs?: number
@@ -76,6 +78,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     limits: () => limits,
     ...(deps.quota ? { quota: deps.quota } : {}),
     onJobChanged: notify,
+    ...(deps.onSubmitError ? { onSubmitError: deps.onSubmitError } : {}),
   })
 
   const schedule = (jobId: string, delayMs: number) => {
@@ -148,10 +151,12 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
 
   function submitIdempotent(request: { requestId: string; method: string; params: unknown }, build: (tx: SpaceTx, ctx: SubmitContext) => MethodResult<'generation.submit'>) {
     let reservedJobId: string | undefined
+    let selectedProvider: string | undefined
     let result: MethodResult<'generation.submit'>
     try {
       result = runIdempotent(db, request, tx => build(tx, {
         providers, defaults, now: now(), limits, delivery: deps.delivery,
+        ...(request.method === 'generation.submit' && deps.mapSubmitError ? { onProviderSelected: id => { selectedProvider = id } } : {}),
         ...(deps.quota ? { reserve: (jobId, kind, byAgent) => {
           deps.quota!.reserve({ jobId, kind, now: now(), byAgent })
           reservedJobId = jobId
@@ -159,6 +164,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
       }), now)
     } catch (error) {
       if (reservedJobId) deps.quota?.rollback(reservedJobId)
+      if (selectedProvider !== undefined && deps.mapSubmitError) throw deps.mapSubmitError(selectedProvider, error)
       throw error
     }
     if (!schedules.has(result.jobId) && readJobView(db, result.jobId)?.status === 'queued') {

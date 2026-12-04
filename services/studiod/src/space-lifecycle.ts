@@ -174,10 +174,11 @@ export function createSpaceLifecycle(deps: {
         unresolvedMessages: host.db.select().from(s.workMessages).where(and(isNull(s.workMessages.resolvedBy), inArray(s.workMessages.kind, ['question', 'blocked', 'escalation']))).all().length,
       }
     },
-    delete(params: MethodParams<'space.delete'>): Promise<MethodResult<'space.delete'>> {
+    delete(params: MethodParams<'space.delete'>, guard?: () => void): Promise<MethodResult<'space.delete'>> {
       return serial(async () => {
         let plan = replay('space.delete', params) as DeleteRecord | undefined
         if (!plan) {
+          guard?.()
           const project = row(params.spaceId)
           if (project.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
           const host = deps.open(project.id)!

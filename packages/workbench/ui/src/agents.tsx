@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { DEFAULT_AGENT_KIND, type AgentView } from '@vis/protocol'
-import { useLocale } from '@vis/ui-kit'
+import { useLocale, useMessages } from '@vis/ui-kit'
+import Markdown from 'react-markdown'
 import { AgentIcon } from './AgentIcon'
+import { agentUsageMessages } from './messages'
 
 export const EMPTY_AGENTS: readonly AgentView[] = []
 export const AgentsContext = createContext<readonly AgentView[] | undefined>(undefined)
@@ -36,4 +38,16 @@ export function AgentChoices({ value, onChange }: { value: string | null; onChan
     <AgentIcon kind={agent.kind} />{agent.label}
     {!agent.available ? <small>{agent.install.hint[locale === 'zh-CN' ? 'zh' : 'en']}</small> : null}
   </button>)
+}
+
+export function AgentUsageHint({ agentKind, open = false }: { agentKind: string | null; open?: boolean }) {
+  const m = useMessages(agentUsageMessages)
+  const { locale } = useLocale()
+  const language = locale === 'zh-CN' ? 'zh' : 'en'
+  const hint = useAgents().find(agent => agent.kind === agentKind && agent.available)?.usageHint
+  if (!hint) return null
+  return <details key={agentKind} className="vis-agent-config-hint" open={open}>
+    <summary>{hint.summary[language]} <span>{m.setup}</span></summary>
+    <Markdown skipHtml allowedElements={['p', 'code']} unwrapDisallowed>{hint.setup[language]}</Markdown>
+  </details>
 }

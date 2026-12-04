@@ -82,8 +82,9 @@ macOS 上 `sandbox-exec` 阻止 Agent 读取密钥、studiod 令牌和数据库�
 - `sandbox.ts`：`prepareSandbox` 在 Windows 上返回 `{ env, policy: undefined, notice: undefined, isolation: 'none' }`，**不再退回只读**。macOS 上缺少沙箱时退回只读的行为不变。
 - 环境变量白名单补上 Windows 必需的变量：`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`SystemRoot`、`ComSpec`、`PATHEXT`、`TEMP`、`TMP`。缺少这些变量时，Node、PowerShell 和 Git 都会出问题。
 - **事先提醒**（不做 mock 默认值，也不需要额外确认）：
-  - 设置 › 生成服务：在 Windows 上，密钥输入框上方常驻一条提示：「Windows 上 Agent 没有隔离沙箱，理论上能读取本机保存的 API Key。只在信任的项目里使用 Agent。」
+  - 设置 › 生成服务：在 Windows 上，密钥输入框上方常驻一条提示：「Windows 上 Agent 没有隔离沙箱，理论上能读取本机保存的 API Key 和密码。只在信任的项目里使用 Agent。」
   - 设置 › 通用 › 安全与额度：同样的说明。
+  - Note (RFC 0056): the global Settings › Network proxy page shows the same notice, since proxy credentials go to the same credential store; the service and hosting proxy editors sit on pages that already show it.
   - 文案放在 `messages.ts`，中英文都有。隔离方式从 `providers.list` 的结果里取：新增 `agentIsolation: 'sandbox' | 'none'`（浏览器拿不到 `runtime.hello` 的结果，握手由 web 宿主代做）。
 - README 的安全部分写清楚两个平台的区别。
 
@@ -109,6 +110,10 @@ studiod 的 `prepareAgentCli(dataDir, cliBinDir, sourceEnv?)` 返回 `{ cliBinDi
 - 选择目录：Windows 上用 `powershell.exe` 调用 `System.Windows.Forms.FolderBrowserDialog`（脚本从 stdin 传入，开 STA 线程），返回选择的路径。取消时返回 `cancelled: true`。
 - 在文件管理器中显示：Windows 上用 `explorer.exe /select,<path>`。
 - 路径比较统一用 `path.relative` 和 `path.sep`，不手写 `/`。Windows 上不区分大小写，路径包含关系检查前先统一大小写（`canonical()` 在 win32 上转小写后再比较）。这关系到 0015 的 `auto` 审批，属于安全相关，要专门写测试。
+
+Web folder picker follow-up: the Windows dialog has a transparent topmost WinForms owner without a taskbar button. Windows can reserve keyboard focus for the current foreground app, and the owned dialog still appears above ordinary windows. Only one Windows picker can run per daemon. A second request returns `busy` with reason `fs.picker_busy`, so only the initiating form receives the selected path. While awaiting the reply, the UI disables the picker button, exposes its visible busy label as its accessible name, and keeps the path field at the same width. Picker errors appear below the path field. The daemon terminates the PowerShell child when the requesting connection closes or after five minutes, and waits for the child to close during shutdown. An independent PowerShell runspace watches the daemon's process handle and exits if the daemon is forcibly terminated. Startup failures and timeouts return `unsupported: true`, allowing manual path entry.
+
+In the new project dialog, editing Location or submitting Create project clears a previous picker error.
 
 自动审批实施：在处理每一个 `.` / `..` 之前先解析此前路径，避免 Windows `realpath` 预先折叠 junction 后面的 `..`。不存在的目标逐级检查父路径，断链、循环和非目录父路径保持询问；已有路径通过 native realpath 展开 8.3 别名，统一长路径前缀，最终包含关系比较时忽略大小写。测试覆盖混合分隔符、大小写、`\\?\`、8.3 别名及 junction 穿越。文件系统检查不能消除检查后链接被其他进程替换的竞态，自动审批不等于 OS 沙箱。
 

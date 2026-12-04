@@ -66,6 +66,7 @@
 .vis-team-item-title { display: block; width: 100%; margin: 0; padding: 0; font-size: 13px; font-weight: 600; line-height: 1.4; text-align: left; overflow-wrap: anywhere; color: var(--vis-text); background: none; border: 0; }
 button.vis-team-item-title { cursor: pointer; }
 button.vis-team-item-title:hover:not(:disabled) { color: var(--vis-accent); text-decoration: underline; }
+.vis-team-item-reason { margin: 0; font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vis-text); }
 .vis-team-item-meta { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; font-size: 12px; color: var(--vis-text-dim); }
 .vis-team-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .vis-team-item-actions button { padding: 3px 8px; font-size: 12px; }

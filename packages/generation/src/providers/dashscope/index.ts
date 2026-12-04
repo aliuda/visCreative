@@ -8,7 +8,8 @@ import { boundedBody } from '../download'
 import { containsKey, isObject as object, outputUrl, redact, providerEndpoint, providerPaths } from '../http'
 import type { ProviderEntry } from '../registry'
 import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
-import { DASHSCOPE_MODELS, dashscopeModel, dashscopeParamsSchema } from './models'
+import { providerTransportError } from '../transport'
+import { DASHSCOPE_MODELS, dashscopeModel, dashscopeParamsSchema, QWEN_IMAGE_INPUT, type DashScopeInputRules } from './models'
 import { pngHasAlpha, sniffDashScopeMime } from './media'
 
 export const DASHSCOPE_ENDPOINTS = [
@@ -23,7 +24,8 @@ export const DASHSCOPE_REGIONS = [
   { id: 'singapore', label: { zh: '新加坡', en: 'Singapore' }, baseUrl: 'https://dashscope-intl.aliyuncs.com/api/v1' },
 ] as const
 export const DASHSCOPE_MAX_OUTPUT_BYTES = 256 * 1024 * 1024
-const MAX_INPUT_BYTES = 20_000_000
+// The input image checks every Wan model has used since the first wave: up to 20 MB, 240–8000 px per side, 1:8–8:1, no PNG alpha.
+const WAN_INPUT: DashScopeInputRules = { maxBytes: 20_000_000, minSide: 240, maxSide: 8000, maxRatio: 8, alpha: false }
 const MAX_REQUEST_BYTES = 250 * 1024 * 1024
 const inflight = new Map<string, Promise<{ externalTaskId: string }>>()
 const taskIdSchema = z.string().regex(/^(?:image|video):[a-zA-Z0-9_-]{1,256}$/)
@@ -56,7 +58,7 @@ function validateInputs(kind: MediaKind, id: string, inputs: ProviderInputMetada
   if (inputs.some(input => input.kind !== 'image' || !['image/png', 'image/jpeg', 'image/webp'].includes(input.mime))) throw new ProviderError('rejected', 'DashScope accepts PNG, JPEG and WebP image inputs only', 'generation.provider_input_unsupported')
   const frames = inputs.filter(input => input.frameRole)
   const references = inputs.filter(input => !input.frameRole)
-  if (frames.length && (model.mode === 'text' || model.mode === 'image')) throw new ProviderError('rejected', 'This DashScope model does not support frames', 'generation.provider_input_unsupported')
+  if (frames.length && (model.mode === 'text' || model.mode === 'image' || model.mode === 'qwen-image')) throw new ProviderError('rejected', 'This DashScope model does not support frames', 'generation.provider_input_unsupported')
   if (frames.length && (frames.filter(input => input.frameRole === 'first').length !== 1 || frames.filter(input => input.frameRole === 'last').length > (model.mode === 'frames' || model.mode === 'unified' ? 1 : 0))) throw new ProviderError('rejected', 'DashScope frame roles do not match the model', 'generation.provider_input_unsupported')
   if (model.mode === 'frames') {
     if (frames.length ? references.length > 0 : references.length !== 1) throw new ProviderError('rejected', 'DashScope image-to-video needs a first frame, with an optional last frame', 'generation.provider_input_unsupported')
@@ -65,6 +67,8 @@ function validateInputs(kind: MediaKind, id: string, inputs: ProviderInputMetada
   } else if (references.length > model.references || (model.mode === 'reference' && !references.length)) {
     throw new ProviderError('rejected', 'DashScope reference count does not match the model', 'generation.provider_input_unsupported')
   }
+  // The reference says agent mode with an input image returns a 400; refusing before the call keeps the error specific.
+  if (model.mode === 'qwen-image' && references.length && params.prompt_extend_mode === 'agent') throw new ProviderError('rejected', 'Qwen-Image agent prompt extension supports text-to-image only', 'generation.provider_input_unsupported')
   const customPixels = typeof params.size === 'string' && params.size.includes('*') ? params.size.split('*').map(Number).reduce((width, height) => width * height) : undefined
   if (model.mode === 'image' && inputs.length && (params.size === '4K' || (customPixels !== undefined && customPixels > 2048 ** 2))) throw new ProviderError('rejected', 'DashScope output above 2K requires text-to-image without references', 'generation.provider_input_unsupported')
 }
@@ -92,7 +96,7 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
         headers: { Authorization: `Bearer ${secret}`, ...(creating ? { 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable' } : {}) },
         ...(creating ? { body: JSON.stringify(options.body) } : {}),
       })
-    } catch { throw new ProviderError(creating ? 'timeout' : 'transient', 'DashScope request result cannot be confirmed') }
+    } catch (error) { throw providerTransportError(creating ? 'timeout' : 'transient', 'DashScope request result cannot be confirmed', error) }
     let result: unknown
     try { result = JSON.parse(Buffer.from(await boundedBody(response, 2 * 1024 * 1024)).toString('utf8')) }
     catch {
@@ -137,9 +141,10 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
     const req = prepareRequest(original)
     const model = dashscopeModel(req.kind, req.model)
     if (!(req.kind === 'image' ? opts.imageModels : opts.videoModels).some(model => model.id === req.model)) throw new ProviderError('rejected', 'DashScope model is not configured', 'generation.provider_input_unsupported')
-    // Wan3.0 documents 20,000 characters and truncates beyond it; earlier models stop at 5000
-    const promptLimit = model.mode === 'unified' ? 20_000 : 5000
-    if (!req.prompt.trim() || Array.from(req.prompt).length > promptLimit) throw new ProviderError('rejected', `DashScope prompt must contain 1 to ${promptLimit} characters`, 'generation.provider_input_unsupported')
+    // Wan3.0 documents 20,000 characters and truncates beyond it; earlier Wan models stop at 5000. Qwen-Image only recommends
+    // at most 4,500 tokens, so its prompt just has to be nonempty and the request size limit below still applies.
+    const promptLimit = model.mode === 'qwen-image' ? undefined : model.mode === 'unified' ? 20_000 : 5000
+    if (!req.prompt.trim() || (promptLimit !== undefined && Array.from(req.prompt).length > promptLimit)) throw new ProviderError('rejected', promptLimit === undefined ? 'DashScope prompt must not be empty' : `DashScope prompt must contain 1 to ${promptLimit} characters`, 'generation.provider_input_unsupported')
     const parsed = model.schema.safeParse(req.params)
     if (!parsed.success) throw new ProviderError('rejected', 'Invalid DashScope parameters', 'generation.provider_input_unsupported')
     const params: Record<string, unknown> = parsed.data
@@ -149,25 +154,32 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
     ]
     validateInputs(req.kind, req.model, inputs.map(({ input, role }) => ({ kind: input.type === 'asset' ? input.kind : 'image', mime: input.type === 'asset' ? input.mime : '', ...(role ? { frameRole: role } : {}) })), params, req.operation)
     const images: { url: string; type: string }[] = []
+    const rules = model.mode === 'qwen-image' ? QWEN_IMAGE_INPUT : WAN_INPUT
+    const tooLarge = () => new ProviderError('rejected', `DashScope input exceeds ${rules.maxBytes / 1_000_000} MB`, 'generation.provider_input_too_large')
     for (const { input, role } of inputs) {
       if (input.type !== 'asset') throw new ProviderError('rejected', 'DashScope requires image assets', 'generation.provider_input_unsupported')
       try {
         const info = await stat(input.path)
-        if (!info.isFile() || info.size > MAX_INPUT_BYTES) throw new ProviderError('rejected', 'DashScope input exceeds 20 MB', 'generation.provider_input_too_large')
+        if (!info.isFile() || info.size > rules.maxBytes) throw tooLarge()
         const bytes = await readFile(input.path, { signal })
-        if (bytes.length > MAX_INPUT_BYTES) throw new ProviderError('rejected', 'DashScope input exceeds 20 MB', 'generation.provider_input_too_large')
-        if (sniffDashScopeMime(bytes) !== input.mime || (input.mime === 'image/png' && pngHasAlpha(bytes))) throw new ProviderError('rejected', 'DashScope input format is invalid or has a PNG alpha channel', 'generation.provider_input_unsupported')
+        if (bytes.length > rules.maxBytes) throw tooLarge()
+        if (sniffDashScopeMime(bytes) !== input.mime || (!rules.alpha && input.mime === 'image/png' && pngHasAlpha(bytes))) throw new ProviderError('rejected', 'DashScope input format is invalid or has a PNG alpha channel', 'generation.provider_input_unsupported')
         const media = await probeBytes(bytes, input.mime)
-        if (media.mime !== input.mime || !media.width || !media.height || media.width < 240 || media.height < 240 || media.width > 8000 || media.height > 8000 || media.width / media.height < 1 / 8 || media.width / media.height > 8) throw new ProviderError('rejected', 'DashScope input dimensions are invalid', 'generation.provider_input_unsupported')
+        const [short, long] = [Math.min(media.width ?? 0, media.height ?? 0), Math.max(media.width ?? 0, media.height ?? 0)]
+        if (media.mime !== input.mime || !short || short < rules.minSide || long > rules.maxSide || long / short > rules.maxRatio) throw new ProviderError('rejected', 'DashScope input dimensions are invalid', 'generation.provider_input_unsupported')
         images.push({ url: `data:${input.mime};base64,${bytes.toString('base64')}`, type: role ? `${role}_frame` : model.mode === 'frames' ? 'first_frame' : 'reference_image' })
       } catch (error) {
         if (error instanceof ProviderError) throw error
         throw new ProviderError('rejected', 'Cannot read DashScope input image', 'generation.provider_input_unsupported')
       }
     }
-    if (req.kind === 'image') return {
-      path: endpoint('image'),
-      body: { model: req.model, input: { messages: [{ role: 'user', content: [...images.map(({ url }) => ({ image: url })), { text: req.prompt }] }] }, parameters: params },
+    if (req.kind === 'image') {
+      // Qwen-Image thinking requires prompt_extend, so a request with extension off always sends thinking off.
+      const parameters = model.mode === 'qwen-image' && params.prompt_extend === false ? { ...params, enable_thinking: false } : params
+      return {
+        path: endpoint('image'),
+        body: { model: req.model, input: { messages: [{ role: 'user', content: [...images.map(({ url }) => ({ image: url })), { text: req.prompt }] }] }, parameters },
+      }
     }
     const { n: _n, negative_prompt, ...parameters } = params
     // Wan2.7 frame models take the ratio from the frame; Wan3.0 accepts one with frames (adaptive by default)

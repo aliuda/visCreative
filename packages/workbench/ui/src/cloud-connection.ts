@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import {
-  CloudStatus, CloudSignIn, CloudPoll, cloud, TeamInboxView, parseVerificationUri,
+  CloudStatus, CloudSignIn, CloudPoll, cloud, TeamInboxView, parseVerificationUri, listingReviewUrl,
   type CloudMethodName, type CloudProject, type TeamInboxItem, type CloudCanvasTicket, type MethodParams, type MethodResult,
 } from '@vis/protocol'
 
@@ -80,7 +80,10 @@ export class CloudConnection {
             this.#set({ status, projects: [], inbox: emptyInbox(), failed: false })
             continue
           }
-          this.#set({ status, signOutRequested: false })
+          // A different account must never see the previous one's projects or notices, even while its own lists load or fail.
+          const switched = this.#state.status.user !== undefined && this.#state.status.user.id !== status.user?.id
+          if (switched) ++this.#sessionEpoch
+          this.#set({ status, signOutRequested: false, ...(switched ? { projects: [], inbox: emptyInbox() } : {}) })
           const [projects, inbox] = await Promise.all([
             this.host.call('cloud.listProjects', {}).then(value => cloud.listProjects.result.parse(value).projects),
             this.host.call('teamInbox.list', { filter: 'all' }).then(value => TeamInboxView.parse(value)),
@@ -173,6 +176,17 @@ export class CloudConnection {
   }
   /** Drops any ticket still in flight; called when the author goes back to local work. */
   cancelOpen = () => { ++this.#openEpoch }
+  /**
+   * Opens a listing-review notice's website page. It runs inside the click so the browser keeps the user gesture, reads
+   * the notice from the current account's list rather than a stale row, and opens only the fixed page for its kind.
+   */
+  openListingReview = (id: string) => {
+    const item = this.#state.status.signedIn && !this.#disposed ? this.#state.inbox.items.find(candidate => candidate.id === id) : undefined
+    const url = item?.url && listingReviewUrl(item.kind, item.url)
+    if (!item || !url || url !== item.url) return
+    this.host.openExternal(url)
+    if (!item.read) void this.markRead(item.id)
+  }
   markRead = (id: string) => this.#action('teamInbox.markRead', { id })
   setDone = (id: string, done: boolean) => this.#action('teamInbox.setDone', { id, done })
   markAllRead = () => this.#action('teamInbox.markAllRead', {})

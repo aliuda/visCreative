@@ -18,6 +18,21 @@ export function mediaSlot(node: NodeView) {
   return node.kind !== 'text' ? node.slots.find(s => s.slotKey === 'main' && s.content.type === 'asset') : undefined
 }
 
+/**
+ * The preview's Download link: the canvas's own download when given, so a host can answer with an attachment. When
+ * that refuses at once (the project is reconnecting) or none is given, the plain link downloads instead.
+ */
+export function downloadLink(href: string, node: NodeView, onDownload?: ((node: NodeView) => void) | undefined) {
+  if (!onDownload) return { href, download: true }
+  return {
+    href, download: true,
+    onClick: (event: { preventDefault(): void }) => {
+      try { onDownload(node) } catch { return }
+      event.preventDefault()
+    },
+  }
+}
+
 export function readingOrder(nodes: NodeView[]) {
   const sorted = nodes.filter(n => mediaSlot(n)).sort((a, b) => a.y - b.y || a.x - b.x)
   const result: NodeView[] = []
@@ -29,8 +44,12 @@ export function readingOrder(nodes: NodeView[]) {
   }
   return result
 }
-export function Lightbox({ nodes, nodeId, assetUrl, onSelect, onClose, origin, footer, details, onPreview }: {
+export function Lightbox({ nodes, nodeId, assetUrl, downloadUrl, onSelect, onClose, origin, footer, details, onPreview, onDownload }: {
   nodes: NodeView[]; nodeId: string; assetUrl(id: string): string
+  /** The attachment URL of a version for the Download link; the image and player keep the inline assetUrl */
+  downloadUrl?: ((id: string) => string) | undefined
+  /** Downloads the shown version the way the canvas does (a host may need an attachment URL); a plain link otherwise */
+  onDownload?: ((node: NodeView) => void) | undefined
   onSelect(id: string): void; onClose(): void; origin?: DOMRect | undefined
   footer?: ReactNode; details?: ReactNode
   onPreview?: PreviewLoader | undefined
@@ -135,7 +154,7 @@ export function Lightbox({ nodes, nodeId, assetUrl, onSelect, onClose, origin, f
     <header className="vis-preview-header">
       <span><Icon kind={node.kind} size={16} /> {label(node)} <span className="vis-preview-dimensions">{dimensions}</span></span>
       <span className="vis-preview-count">{format.number(index + 1)} / {format.number(ordered.length)}</span>
-      <div className="vis-canvas-toolbar"><button aria-label={m.details} title={m.details} aria-pressed={showDetails} onClick={() => { setShowDetails(!showDetails); try { localStorage.setItem('vis.preview.details', String(!showDetails)) } catch {} }}>ⓘ</button><a aria-label={m.download} title={m.download} href={assetUrl(assetId)} download>↓</a><IconButton label={m.closePreview} title={m.closePreviewHint} onClick={onClose}><CloseIcon /></IconButton></div>
+      <div className="vis-canvas-toolbar"><button aria-label={m.details} title={m.details} aria-pressed={showDetails} onClick={() => { setShowDetails(!showDetails); try { localStorage.setItem('vis.preview.details', String(!showDetails)) } catch {} }}>ⓘ</button><a aria-label={m.download} title={m.download} {...downloadLink(downloadUrl?.(assetId) || assetUrl(assetId), node, onDownload)}>↓</a><IconButton label={m.closePreview} title={m.closePreviewHint} onClick={onClose}><CloseIcon /></IconButton></div>
     </header>
     <div className="vis-preview-body">
       <div className="vis-preview-main">

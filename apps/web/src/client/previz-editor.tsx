@@ -48,6 +48,31 @@ export function previzEditorHost(options: { conn: SpaceConnection; node: NodeVie
   }
 }
 
+/**
+ * A hosted project's previz pictures (W4 §6.4): keyed media URLs from its connection, and new pictures through the
+ * project's UploadClient instead of the local import route. Without importFile (no upload permission or transport) the
+ * editor gets no upload, so it offers no import or drawing.
+ */
+export function hostedPrevizMedia(conn: SpaceConnection, importFile: ((file: File) => Promise<{ kind: string; assetVersionId: string }>) | undefined, changed: () => Error): Pick<PrevizEditorHost, 'assetUrl' | 'upload'> {
+  const spaceId = conn.getView().space?.spaceId
+  // An upload that outlives its project (closed, reconnected, access ended) hands nothing to the editor.
+  const assertProject = () => {
+    if (!spaceId || !conn.getView().ready || conn.getView().cloudEnded || conn.getView().space?.spaceId !== spaceId) throw changed()
+  }
+  const assetUrl = (id: string) => conn.mediaUrl?.(id) ?? ''
+  if (!importFile) return { assetUrl }
+  return {
+    assetUrl,
+    async upload(blob, name) {
+      assertProject()
+      const asset = await importFile(blob instanceof File ? blob : new File([blob], name, { type: blob.type || 'image/png' }))
+      assertProject()
+      if (asset.kind !== 'image') throw new Error('Previz pictures require an image')
+      return asset.assetVersionId
+    },
+  }
+}
+
 export function PrevizEditorMount({ conn, node, nodes, close, render, initialPanelId, openScene }: { render(): void; initialPanelId?: string | undefined; conn: SpaceConnection; node: NodeView; nodes: readonly NodeView[]; close(): void; openScene(sceneNodeId: string, viewId: string, panelId: string): void }) {
   const { locale } = useLocale()
   const host = useMemo(() => previzEditorHost({ conn, node, nodes, locale, close }), [conn, node, nodes, locale, close])

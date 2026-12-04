@@ -15,6 +15,11 @@ export type LibraryCoreHost = {
   onEvent(listener: (event: SpaceEvent) => void): () => void
   onClose(): void
   sessions(): Promise<LibrarySession[]>
+  /**
+   * false: a host without project settings or library runs (a cloud project). The panel shows only its media tab, offers
+   * no labeling run, and reads no settings. Absent means true.
+   */
+  settings?: boolean | undefined
   sendLibraryTask(task: LibraryTask): Promise<void>
   openSession(sessionId: string): void
 }

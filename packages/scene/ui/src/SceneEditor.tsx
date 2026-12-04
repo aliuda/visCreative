@@ -189,10 +189,12 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
     const frame = await captureSceneStill(current.current, controller, host, viewId)
     if (!frame) return
     if (target) {
+      if (!host.sendToPanel) return
       await host.sendToPanel(target, frame)
       setNotice(m.frameSent)
       dismissSend()
     } else {
+      if (!host.saveImage) return
       await host.saveImage(frame.assetVersionId, frame.name)
       setNotice(m.imageSaved)
     }
@@ -295,6 +297,7 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
           <div className="vis-sc-add">
             <button ref={addButton} aria-expanded={adding} disabled={disabled || draft.doc.objects.length >= SCENE_LIMITS.objects} onClick={() => setAdding(value => !value)}>{m.add}</button>
             {adding ? <AddMenu host={host} disabled={disabled || draft.doc.objects.length >= SCENE_LIMITS.objects} add={add} dismiss={dismissAdd} importing={file => run(async () => {
+              if (!host.importModel) return
               const assetVersionId = await host.importModel(file)
               add({ type: 'model', assetVersionId }, file.name.replace(/\.glb$/i, '') || file.name)
               dismissAdd()
@@ -304,15 +307,16 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
           {(['translate', 'rotate', 'scale'] as const).map(tool => <button key={tool} aria-pressed={viewport.tool === tool} disabled={disabled} onClick={() => controller.setTool(tool)}>{m[tool]}</button>)}
           <button disabled={!viewport.selectedId || busy || viewport.dragging} onClick={() => controller.frameSelection()}>{m.frame}</button>
           <span className="vis-sc-tool-spacer" />
-          <button disabled={disabled || !!preview || motion.playing || !view || viewport.status !== 'ready'} onClick={() => void output()}>{m.saveImage}</button>
-          <button ref={sendButton} disabled={disabled || !!preview || motion.playing || !view || viewport.status !== 'ready'} onClick={() => setSending(true)}>{m.sendTo}</button>
-          <button disabled={disabled || !!preview || motion.playing || !view || draft.doc.durationS === undefined || draft.saveState !== 'saved'} title={draft.saveState !== 'saved' ? m.saveBeforeRender : undefined} onClick={() => void run(async () => {
+          {host.upload && host.saveImage ? <button disabled={disabled || !!preview || motion.playing || !view || viewport.status !== 'ready'} onClick={() => void output()}>{m.saveImage}</button> : null}
+          {host.upload && host.sendToPanel ? <button ref={sendButton} disabled={disabled || !!preview || motion.playing || !view || viewport.status !== 'ready'} onClick={() => setSending(true)}>{m.sendTo}</button> : null}
+          {host.renderVideo ? <button disabled={disabled || !!preview || motion.playing || !view || draft.doc.durationS === undefined || draft.saveState !== 'saved'} title={draft.saveState !== 'saved' ? m.saveBeforeRender : undefined} onClick={() => void run(async () => {
             const latest = current.current.getSnapshot()
             if (!view || latest.saveState !== 'saved' || latest.doc.durationS === undefined) return
             // The local MP4 encoder uses 4:2:0 chroma and requires even dimensions.
+            if (!host.renderVideo) return
             await host.renderVideo({ viewId: view.id, revision: latest.baseRevision, ...captureDimensions(view.aspectRatio, 1920, 2), fps: 24, prompt: m.renderPrompt(host.node.title ?? m.scene, view.name) })
             setNotice(m.videoSubmitted)
-          })}>{m.renderVideo}</button>
+          })}>{m.renderVideo}</button> : null}
         </div>
         {notice ? <p className="vis-sc-output-notice" role="status">{notice}</p> : null}
       </main>
@@ -328,7 +332,7 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
           })
         }} />} draft={draft} controller={controller} timeS={motion.timeS} disabled={disabled || motion.playing} remove={remove} />
     </div>
-    {sending ? <SendDialog host={host} busy={busy} send={target => output(target)} dismiss={dismissSend} /> : null}
+    {sending && host.upload && host.sendToPanel ? <SendDialog host={host} busy={busy} send={target => output(target)} dismiss={dismissSend} /> : null}
   </div>
 }
 

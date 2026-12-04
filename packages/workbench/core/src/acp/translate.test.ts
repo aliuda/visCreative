@@ -12,6 +12,7 @@ it('keeps the original raw-input path when later updates supply a different loca
 it.each([
   { rawInput: { path: '/project/path.png', file_path: '/project/file.png' }, locations: [{ path: '/project/location.png' }], path: '/project/path.png' },
   { rawInput: { file_path: '/project/file.png' }, locations: [{ path: '/project/location.png' }], path: '/project/file.png' },
+  { rawInput: { Path: '/project/native.png' }, locations: [{ path: '/project/location.png' }], path: '/project/native.png' },
   { locations: [{ path: '/project/location.png' }], path: '/project/location.png' },
 ])('captures an image path supplied by a later tool update: $path', ({ path, ...input }) => {
   const translate = createTranslator('session', 'turn', 'acp')

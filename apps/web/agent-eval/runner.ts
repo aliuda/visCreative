@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { MethodResult, SpaceEvent, TranscriptItem, WorkMessageView } from '@vis/protocol'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
+import { studiodChildEnv } from '../../../runtime/studiod-env'
 import { resolveDsh } from '../../../packages/workbench/deepseek/src/resolve-dsh'
 import { resolveMcode } from '../../../packages/workbench/minimax/src/resolve'
 import { resolveCodebuddy } from '../../../packages/workbench/codebuddy/src/resolve'
@@ -384,7 +385,7 @@ export async function main(args: string[], root: string) {
     assertMockConfiguration(JSON.parse(readFileSync(join(options.dataDir, 'providers.json'), 'utf8')))
     const env: NodeJS.ProcessEnv = { ...process.env, VIS_DATA_DIR: options.dataDir, VIS_CLI_BIN_DIR: join(root, 'apps/cli/dist'), VIS_PROJECTS_DIR: options.projectsDir }
     if (options.dryRun) env.VIS_CODEX_PATH = join(root, 'apps/web/e2e/fake-codex.mjs')
-    daemon = spawn(process.execPath, [studiodPath], { cwd: root, env, stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' })
+    daemon = spawn(process.execPath, [studiodPath], { cwd: root, env: studiodChildEnv(env), stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' })
     daemon.stdin.end()
     daemon.stdout?.on('data', data => { log += data.toString() })
     daemon.stderr?.on('data', data => { log += data.toString() })

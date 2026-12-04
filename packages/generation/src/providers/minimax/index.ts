@@ -9,6 +9,7 @@ import { containsKey, isObject as object, outputUrl, redact, providerEndpoint, p
 import type { ProviderEntry } from '../registry'
 import { stageSyncOutput } from '../sync'
 import { ProviderError, type DownloadedOutput, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { providerTransportError } from '../transport'
 import { MINIMAX_IMAGE_MAX_OUTPUT_BYTES, MINIMAX_IMAGE_TIMEOUT_MS, MINIMAX_MAX_OUTPUT_BYTES, MINIMAX_MODELS, minimaxParamsSchema } from './models'
 import { minimaxMime } from './media'
 
@@ -99,7 +100,7 @@ export function createMiniMaxProvider(opts: MiniMaxOptions): ProviderAdapter {
     let response: Response
     try {
       response = await fetcher(`${baseUrl}${path}`, { method: creating ? 'POST' : 'GET', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, ...(creating ? { body: JSON.stringify(body) } : {}), redirect: 'error', signal: signalFor(signal) })
-    } catch { throw creating ? unknown() : new ProviderError('transient', 'MiniMax query could not be completed') }
+    } catch (error) { throw creating ? providerTransportError('timeout', 'MiniMax submission result is unknown; not resubmitted', error) : providerTransportError('transient', 'MiniMax query could not be completed', error) }
     if (response.status >= 500 || response.status === 408) {
       await response.body?.cancel().catch(() => {})
       throw creating ? unknown() : new ProviderError('transient', 'MiniMax service result cannot be confirmed')

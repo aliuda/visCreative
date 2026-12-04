@@ -14,7 +14,8 @@ export type ChildLike = {
 export type SpawnFn = (command: string, args: string[], options: { cwd: string; env: Record<string, string | undefined> }) => ChildLike
 
 export class RpcRequestError extends Error {
-  constructor(readonly code: number, message: string) {
+  /** The request method that the Agent answered with this error, when it answered one of ours. */
+  constructor(readonly code: number, message: string, readonly method?: string) {
     super(message)
   }
 }
@@ -30,7 +31,7 @@ export function createRpcPeer(io: { input: Readable; output: Writable }, handler
   onRequest: ServerRequestHandler
   onClose(): void
 }) {
-  const pending = new Map<number | string, { resolve(v: any): void; reject(e: Error): void }>()
+  const pending = new Map<number | string, { method: string; resolve(v: any): void; reject(e: Error): void }>()
   let nextId = 0
   let buffer = ''
   let closed = false
@@ -63,7 +64,7 @@ export function createRpcPeer(io: { input: Readable; output: Writable }, handler
     const entry = pending.get(msg.id)
     if (!entry) return
     pending.delete(msg.id)
-    if (msg.error) entry.reject(new RpcRequestError(msg.error.code ?? -32603, msg.error.message ?? 'Agent process returned an error'))
+    if (msg.error) entry.reject(new RpcRequestError(msg.error.code ?? -32603, msg.error.message ?? 'Agent process returned an error', entry.method))
     else entry.resolve(msg.result)
   }
 
@@ -91,7 +92,7 @@ export function createRpcPeer(io: { input: Readable; output: Writable }, handler
       if (closed) return Promise.reject(new RpcRequestError(-32000, 'Agent process connection is closed'))
       const id = ++nextId
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject })
+        pending.set(id, { method, resolve, reject })
         write({ jsonrpc: '2.0', id, method, params })
       })
     },

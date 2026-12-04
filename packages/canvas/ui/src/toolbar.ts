@@ -14,9 +14,9 @@ export const COMMON_OPERATIONS = {
   audio: ['audio.trim', 'audio.split'],
 } as const
 
-export function toolbarEntries(kind: MediaKind, generation: readonly GenerationOperation[] = []) {
+export function toolbarEntries(kind: MediaKind, generation: readonly GenerationOperation[] = [], local = true) {
   const entries: ToolbarEntry[] = [
-    ...LOCAL_TOOLBAR_ENTRIES[kind].filter(entry => LocalOperation.safeParse(entry.operation).success),
+    ...(local ? LOCAL_TOOLBAR_ENTRIES[kind] : []).filter(entry => LocalOperation.safeParse(entry.operation).success),
     ...[...new Set(generation)].filter(operation => GenerationOperation.safeParse(operation).success && operationKind(operation) === kind).map(operation => ({ operation })),
   ]
   const common = new Set<string>(COMMON_OPERATIONS[kind])

@@ -21,7 +21,7 @@ export function createTranslator(acpSessionId: string, turnId: string, itemPrefi
   const toolPaths = new Map<string, string>()
   const base = (id: string) => `${itemPrefix}:${acpSessionId}:${id}`
   const rememberPath = (update: any) => {
-    const path = [update.rawInput?.path, update.rawInput?.file_path, update.locations?.[0]?.path].find(value => typeof value === 'string' && value)
+    const path = [update.rawInput?.path, update.rawInput?.file_path, update.rawInput?.Path, update.locations?.[0]?.path].find(value => typeof value === 'string' && value)
     if (path) toolPaths.set(update.toolCallId, path)
   }
 

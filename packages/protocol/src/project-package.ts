@@ -16,8 +16,13 @@ export const PROJECT_PACKAGE_FORMAT_VERSION = 1
 /** Directory suffix of an exported package; import accepts any directory with a valid manifest. */
 export const PROJECT_PACKAGE_SUFFIX = '.visproject'
 
+const MAX_TEXT_UNITS = 64 * 1024 ** 2
 export const PROJECT_PACKAGE_LIMITS = Object.freeze({
   maxDatabaseBytes: 2 * 1024 ** 3,
+  // SQLite measures UTF-8 bytes. Each portable UTF-16 code unit needs at most three, plus room for row metadata.
+  maxRowBytes: 3 * MAX_TEXT_UNITS + 4 * 1024 ** 2,
+  // Allows one descriptor for every hash in an 8 MiB manifest, with room for alternate kind/MIME combinations.
+  maxBlobMetadataTuples: 100_000,
   maxNodes: 100_000,
   maxManifestBytes: 8 * 1024 ** 2,
   maxBlobs: 200_000,
@@ -182,7 +187,7 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
   node_inputs: { node_id: Id, ordinal: nat, input_node_id: Id },
   slots: { id: Id, node_id: Id, slot_key: text(64).min(1), content_type: PACKAGE_CONTENT_TYPE, current_revision: nat, accepted_binding_id: localNull, deleted_at: mustBeNull },
   slot_revisions: {
-    slot_id: Id, revision: int.min(1), asset_version_id: nullable(Id), text_body: nullable(text(64 * 1024 ** 2)),
+    slot_id: Id, revision: int.min(1), asset_version_id: nullable(Id), text_body: nullable(text(MAX_TEXT_UNITS)),
     script_doc: nullableJson(ScriptDoc.transform(doc => ({ ...doc, sessionId: null }))), timeline_doc: nullableJson(TimelineDoc),
     previz_doc: nullableJson(PrevizDoc), scene_doc: nullableJson(SceneDoc), operation_id: Id, actor_user_id: localNull, created_at: nat,
   },

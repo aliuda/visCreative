@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { cloud } from '@vis/protocol'
 import { CloudAccount, readBoundedText } from './cloud-account'
 import { createMemorySecretStore, type SecretStore } from './secret-store'
 import { cloudServer } from './testing/cloud-server'
@@ -51,7 +52,13 @@ it('approves device sign-in, restores secure credentials, lists team projects, e
   await signIn()
   expect(await account.call('cloud.status', {})).toEqual({ configured: true, signedIn: true, user: { id: 'person', name: 'Author' } })
   expect(set).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/), server.token)
-  expect(await account.call('cloud.listProjects', {})).toEqual({ projects: [{ id: 'project', name: 'Film', teamId: 'team', teamName: 'Studio', role: 'editor' }] })
+  const projects = [{ id: 'project', name: 'Film', teamId: 'team', teamName: 'Studio', role: 'editor' }]
+  const legacyResult = cloud.listProjects.result.omit({ teams: true })
+  expect(legacyResult.parse(await account.call('cloud.listProjects', {}))).toEqual({ projects })
+  expect(legacyResult.parse(await account.call('cloud.listProjects', { includeTeams: false }))).toEqual({ projects })
+  expect(await account.call('cloud.listProjects', { includeTeams: true })).toEqual({
+    projects, teams: [{ id: 'team', name: 'Studio', role: 'editor', writable: true }],
+  })
   expect(await account.call('cloud.canvasTicket', { projectId: 'project' })).toEqual({ ticket: server.ticket, webSocketUrl: `${server.base.replace('http:', 'ws:')}/v1/canvas/ws`, expiresAt: server.now() + 60000 })
   expect(server.requests.find(request => request.path === '/v1/canvas/tickets')).toMatchObject({ method: 'POST', body: { projectId: 'project' }, authorized: true })
   await account.close()
@@ -62,6 +69,45 @@ it('approves device sign-in, restores secure credentials, lists team projects, e
   expect(server.revoked).toBe(true)
   expect(await store.has(set.mock.calls[0]![0])).toBe(false)
   expect(await account.call('cloud.status', {})).toEqual({ configured: true, signedIn: false })
+})
+
+it('lists every cloud membership for upload even when there are no live projects', async () => {
+  await account.close()
+  const deletedAt = new Date(server.now()).toISOString()
+  const replies = new Map<string, unknown>([
+    ['/v1/teams', { items: [
+      { id: 'personal', name: 'Personal', myRole: 'owner', kind: 'personal', projectCount: 0, deletedAt: null },
+      { id: 'studio', name: 'Studio', myRole: 'admin', kind: 'shared', projectCount: 0, deletedAt: null },
+      { id: 'review', name: 'Review', myRole: 'reviewer', kind: 'shared', projectCount: 0, deletedAt: null },
+      { id: 'view', name: 'Read only', myRole: 'viewer', kind: 'shared', projectCount: 0, deletedAt: null },
+      { id: 'deleted', name: 'Deleted', myRole: 'owner', kind: 'shared', projectCount: 0, deletedAt },
+    ] }],
+    ['/v1/teams/personal/projects', { items: [], usage: { projectCount: 0, projectLimit: 10, storageBytes: 0, storageReservedBytes: 4, storageLimitBytes: 200 } }],
+    ['/v1/teams/studio/projects', { items: [{ id: 'old', name: 'Old', deletedAt }], usage: { projectCount: 1, projectLimit: 10, storageBytes: null, storageReservedBytes: null, storageLimitBytes: null } }],
+    ['/v1/teams/review/projects', { items: [] }],
+    ['/v1/teams/view/projects', { items: [] }],
+  ])
+  const paths: string[] = []
+  const request: typeof fetch = (input, init) => {
+    const path = new URL(String(input)).pathname
+    if (!path.startsWith('/v1/teams')) return fetch(input, init)
+    paths.push(path)
+    return Promise.resolve(replies.has(path) ? Response.json(replies.get(path)) : new Response(null, { status: 404 }))
+  }
+  account = new CloudAccount({ apiBase: server.base, secrets: store, now: server.now, fetch: request })
+  await account.initialize()
+  await signIn()
+  expect(await account.call('cloud.listProjects', { includeTeams: true })).toEqual({
+    projects: [],
+    teams: [
+      { id: 'personal', name: 'Personal', role: 'owner', writable: true, storage: { usedBytes: 0, reservedBytes: 4, limitBytes: 200 } },
+      { id: 'studio', name: 'Studio', role: 'admin', writable: true, storage: { usedBytes: null, reservedBytes: null, limitBytes: null } },
+      { id: 'review', name: 'Review', role: 'reviewer', writable: false },
+      { id: 'view', name: 'Read only', role: 'viewer', writable: false },
+      { id: 'deleted', name: 'Deleted', role: 'owner', writable: false },
+    ],
+  })
+  expect(paths).toEqual([...replies.keys()])
 })
 
 it('keeps credentials scoped to the configured host', async () => {
@@ -95,6 +141,58 @@ it('normalizes project-free team notifications and RFC 3339 read/done timestamps
   await account.call('teamInbox.setDone', { id: 'invitation', done: true })
   expect((await account.call('teamInbox.list', { filter: 'done' })).items.find(item => item.id === 'invitation')?.done).toBe(true)
 })
+
+const at = '2026-12-01T09:00:00Z'
+const listingRow = (id: string, kind: string, listingReview?: unknown) => ({
+  id, kind, count: 1, createdAt: at, updatedAt: at, readAt: null, doneAt: null, deepLink: 'https://evil.example/steal?token=1', ...(listingReview ? { listingReview } : {}),
+})
+const review = { listingId: 'listing', contentHash: 'hash', listingKind: 'skill', name: { zh: '分镜', en: 'Storyboard' }, versionLabel: '1.2.0' }
+
+it('opts in to listing reviews, skips unknown kinds and pins click-through to fixed pages on the API origin', async () => {
+  server.items.push(
+    listingRow('submitted', 'listing.review_submitted', { ...review, reviewState: 'pending', extra: 'dropped' }),
+    listingRow('decided', 'listing.review_decided', { ...review, reviewState: 'rejected', reason: '<img src=x onerror=alert(1)>' }),
+    listingRow('bare', 'listing.review_decided'),
+    listingRow('future', 'template.review_future'),
+  )
+  await signIn()
+  await vi.waitFor(() => expect(server.activeStreams).toBe(1))
+  const view = await account.call('teamInbox.list', { filter: 'all' })
+  expect(view.items.map(item => item.id).sort()).toEqual(['bare', 'decided', 'mention', 'review', 'submitted'])
+  const byId = new Map(view.items.map(item => [item.id, item]))
+  expect(byId.get('submitted')).toEqual({
+    id: 'submitted', kind: 'listing.review_submitted', listingReview: { ...review, reviewState: 'pending' },
+    url: `${server.base}/admin/review`, createdAt: Date.parse(at), read: false, done: false,
+  })
+  expect(byId.get('decided')).toMatchObject({ url: `${server.base}/account/published`, listingReview: { reviewState: 'rejected', reason: '<img src=x onerror=alert(1)>' } })
+  expect(byId.get('bare')).toEqual({ id: 'bare', kind: 'listing.review_decided', url: `${server.base}/account/published`, createdAt: Date.parse(at), read: false, done: false })
+  expect(byId.get('review')).not.toHaveProperty('url')
+  await account.call('teamInbox.markRead', { id: 'submitted' })
+  await account.call('teamInbox.setDone', { id: 'submitted', done: true })
+  await account.call('teamInbox.setDone', { id: 'submitted', done: false })
+  await account.call('teamInbox.markAllRead', {})
+  await account.call('teamInbox.setProjectMuted', { projectId: 'project', muted: true })
+  const inbox = server.requests.filter(request => request.path.startsWith('/v1/inbox') && !request.path.startsWith('/v1/inbox/muted'))
+  expect(inbox.map(request => request.path)).toEqual(expect.arrayContaining([
+    '/v1/inbox', '/v1/inbox/stream', '/v1/inbox/submitted/read', '/v1/inbox/submitted/done', '/v1/inbox/submitted/undone', '/v1/inbox/read-all',
+  ]))
+  expect(inbox.every(request => request.listingReviews === '1')).toBe(true)
+  expect(server.requests.filter(request => request.path.startsWith('/v1/inbox/muted')).every(request => request.listingReviews === undefined)).toBe(true)
+})
+
+it.each([
+  ['a malformed known listing row', listingRow('bad', 'listing.review_decided', { ...review, reviewState: 'maybe' })],
+  ['a submission carrying a rejection reason', listingRow('bad', 'listing.review_submitted', { ...review, reviewState: 'rejected', reason: 'No' })],
+  ['an approved decision carrying a reason', listingRow('bad', 'listing.review_decided', { ...review, reviewState: 'approved', reason: 'No' })],
+  ['a listing row without a display name', listingRow('bad', 'listing.review_submitted', { ...review, name: undefined, reviewState: 'pending' })],
+  ['a listing row attached to a project', { ...listingRow('bad', 'listing.review_submitted'), project: { id: 'project', name: 'Film' } }],
+  ['a non-string kind', listingRow('bad', 7 as unknown as string)],
+])('fails the page on %s', async (_name, row) => {
+  server.items.push(row)
+  await signIn()
+  await expect(account.call('teamInbox.list', { filter: 'all' })).rejects.toMatchObject({ details: { reason: 'cloud.request_failed' } })
+})
+
 
 it('enforces the polling interval, shares concurrent polls and obeys slow_down', async () => {
   await account.call('cloud.signInStart', {})

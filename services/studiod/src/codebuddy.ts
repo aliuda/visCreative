@@ -14,7 +14,8 @@ export function codebuddyRuntime(opts: { socketPath: string; cliBinDir?: string;
     visMcp: opts.visMcp,
     ...(opts.codebuddyPath ? { codebuddyPath: opts.codebuddyPath } : {}),
     workDir,
-    probeDir: join(dir, 'agents', 'codebuddy-probes'),
+    // A private workspace the macOS sandbox admits, so discovery runs under Seatbelt like the turns.
+    probeDir: join(dir, 'probes', codebuddyDescriptor.kind),
     issueToken: () => issueAgentToken(spaceId),
   })
   return Object.assign(factory, { descriptor: codebuddyDescriptor })

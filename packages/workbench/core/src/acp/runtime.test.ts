@@ -10,7 +10,7 @@ import { agentInstructions, turnPrompt } from '../instructions'
 import type { AgentEvent, DispatchInput } from '../runtime-port'
 import * as sandbox from '../sandbox'
 import type { AcpAgentProfile } from './profile'
-import { createAcpRuntime, type AcpRuntimeOptions } from './runtime'
+import { createAcpRuntime, userinfoForms, type AcpRuntimeOptions } from './runtime'
 
 const HANG = Symbol('pending response')
 type Handler = (params: any, id: number) => unknown
@@ -151,6 +151,90 @@ it('appends configured media after the user PATH in ACP Agent processes', async 
   runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, profile)
   await runtime.dispatchTurn(input())
   expect(env!.PATH).toBe(['/app/cli', '/usr/bin', '/app/ffmpeg'].join(delimiter))
+})
+
+it('maps Authentication required to the profile sentence only when the profile opts in', async () => {
+  handlers['session/new'] = () => ({ error: { code: -32000, message: 'Authentication required' } })
+  await expect(runtime.dispatchTurn(input())).rejects.toMatchObject({ kind: 'rejected', message: 'Test ACP startup failed: Authentication required' })
+  runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, { ...profile, authRequiredMessage: 'Sign in to Test ACP and retry' })
+  await expect(runtime.dispatchTurn(input())).rejects.toMatchObject({ kind: 'rejected', message: 'Sign in to Test ACP and retry' })
+  // The same code with another meaning keeps the Agent's diagnostic.
+  handlers['session/new'] = () => ({ error: { code: -32000, message: 'Authentication service unavailable' } })
+  await expect(runtime.dispatchTurn(input())).rejects.toMatchObject({ message: 'Test ACP startup failed: Authentication service unavailable' })
+})
+
+it.each([
+  ['unencoded @ in the password', 'http://user:p@ss@127.0.0.1:7890', ['user:p@ss@', 'user:p%40ss@']],
+  ['unencoded : in the password', 'http://user:p:ss@127.0.0.1:7890', ['user:p:ss@', 'user:p%3Ass@']],
+  ['a space in the password', 'http://user:proxy pass@127.0.0.1:7890', ['user:proxy pass@', 'user:proxy%20pass@']],
+  ['a bare % in the password', 'http://user:100%pass@127.0.0.1:7890', ['user:100%pass@', 'user:100%25pass@']],
+  ['an encoded password', 'http://user:proxy%20pass@127.0.0.1:7890', ['user:proxy%20pass@', 'user:proxy pass@']],
+  ['an empty password', 'http://user:@127.0.0.1:7890', ['user:@', 'user@']],
+  ['no scheme', 'user:pass@127.0.0.1:7890', ['user:pass@']],
+] as const)('lists every echoable spelling of proxy credentials with %s', (_, url, expected) => {
+  const forms = userinfoForms(url)
+  for (const form of expected) expect(forms).toContain(form)
+  expect(forms.every(form => form.endsWith('@') && !form.includes('127.0.0.1'))).toBe(true)
+})
+
+it.each(['http://@127.0.0.1:7890', 'http://:@127.0.0.1:7890', 'http://   @127.0.0.1:7890', 'http://%20:%20@127.0.0.1:7890', 'http://127.0.0.1:7890', 'socks5://127.0.0.1:7891/path@x', ''])(
+  'treats %j as having no credentials', url => {
+    expect(userinfoForms(url)).toEqual([])
+  })
+
+it('scrubs proxy credentials only, keeps unrelated @ readable and approvable, and ignores blank userinfo', async () => {
+  options.env = { ...options.env, HTTP_PROXY: 'http://user:p@ss@127.0.0.1:7890', HTTPS_PROXY: 'http://@127.0.0.1:7891', ALL_PROXY: 'scheme-less:secret@127.0.0.1:7892' }
+  runtime = createAcpRuntime({ db, report: event => events.push(event), requestApproval: approval }, options, { ...profile, credentialUrlEnv: ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'] })
+  const turn = input()
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  server.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'Via http://user:p%40ss@127.0.0.1:7890 and scheme-less:secret@127.0.0.1:7892 for me@example.com' } })
+  await expect.poll(() => events).toContainEqual(expect.objectContaining({ kind: 'assistant_text', payload: { text: 'Via http://[redacted]127.0.0.1:7890 and [redacted]127.0.0.1:7892 for me@example.com' } }))
+  const leaked = server.permission({ kind: 'read', title: 'Fetch through http://user:p@ss@127.0.0.1:7890' })
+  await expect.poll(() => server.answers.get(leaked)).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  expect(approval).not.toHaveBeenCalled()
+  const unrelated = server.permission({ kind: 'read', title: 'Read notes from me@example.com' })
+  await expect.poll(() => server.answers.get(unrelated)).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+  expect(approval).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ summary: 'Read notes from me@example.com' }))
+})
+
+it.skipIf(process.platform !== 'win32')('matches credential variables case-insensitively on Windows', async () => {
+  options.env = { ...options.env, HTTP_PROXY: 'http://user:pass@127.0.0.1:7890' }
+  runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, { ...profile, credentialUrlEnv: ['http_proxy'] })
+  await runtime.dispatchTurn(input())
+  servers[0]!.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'http://user:pass@127.0.0.1:7890' } })
+  await expect.poll(() => events).toContainEqual(expect.objectContaining({ kind: 'assistant_text', payload: { text: 'http://[redacted]127.0.0.1:7890' } }))
+})
+
+it('reports a missing sign-in on resume without falling back to a new session', async () => {
+  runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, { ...profile, authRequiredMessage: 'Sign in to Test ACP and retry' })
+  handlers['session/resume'] = () => ({ error: { code: -32000, message: 'Authentication required' } })
+  await expect(runtime.dispatchTurn({ ...input(), resumeId: 'old-session' })).rejects.toMatchObject({ kind: 'rejected', message: 'Sign in to Test ACP and retry' })
+  expect(servers[0]!.requests('session/new')).toEqual([])
+  expect(servers[0]!.requests('session/prompt')).toEqual([])
+})
+
+it('fails an accepted turn with the sign-in sentence instead of treating it as a disconnect', async () => {
+  runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, { ...profile, authRequiredMessage: 'Sign in to Test ACP and retry' })
+  const turn = input()
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  server.send({ id: server.requests('session/prompt')[0]!.id, error: { code: -32000, message: 'Authentication required' } })
+  await expect.poll(() => events).toContainEqual({ type: 'turn_ended', sessionId: turn.sessionId, turnId: turn.turnId, status: 'failed' })
+  expect(events).toContainEqual(expect.objectContaining({ sessionId: turn.sessionId, turnId: turn.turnId, kind: 'notice', payload: { code: 'agent_error', message: 'Sign in to Test ACP and retry' } }))
+})
+
+it('keeps model IDs opaque, including an Agent default from another model family', async () => {
+  const models = (currentValue: string) => [{ id: 'model', type: 'select', currentValue, options: [{ value: 'family-a/one', name: 'One' }, { value: 'family-b/two', name: 'Two' }] }]
+  handlers['session/new'] = () => ({ sessionId: 'native-session', configOptions: models('family-b/two') })
+  handlers['session/set_config_option'] = params => ({ configOptions: models(params.value) })
+  runtime = createAcpRuntime({ db, report: event => events.push(event) }, options, { ...profile, config: { model: 'model' } })
+  const catalog = await runtime.agentOptions('test-acp')
+  expect(catalog.map(model => [model.id, model.isDefault])).toEqual([['family-a/one', false], ['family-b/two', true]])
+  await runtime.dispatchTurn(input())
+  const server = servers.at(-1)!
+  expect(server.requests('session/set_config_option')).toEqual([])
+  expect(server.requests('session/prompt')).toHaveLength(1)
 })
 
 it('accepts the first update and replays the pre-acceptance backlog in order with profile item IDs', async () => {

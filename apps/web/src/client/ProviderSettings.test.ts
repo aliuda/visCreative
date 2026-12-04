@@ -1,9 +1,12 @@
 import type { ProviderCatalog } from '@vis/canvas-ui'
+import type { ProviderConfig } from '@vis/protocol'
 import { LocaleProvider } from '@vis/ui-kit'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { createProviderCatalogClient } from './provider-catalog'
 import { ProviderSettings } from './ProviderSettings'
+import { RpcError } from './rpc'
 
 const catalog: ProviderCatalog = { videoReferences: 'hosting_required', providerTypes: [{
   type: 'volcengine-ark', label: { zh: '火山方舟', en: 'Volcengine Ark' }, needsKey: true,
@@ -23,7 +26,7 @@ const catalog: ProviderCatalog = { videoReferences: 'hosting_required', provider
   limits: { maxConcurrent: 3, dailyImage: 50, dailyVideo: 10, dailyAudio: 20 },
 }
 const render = (value = catalog, initialSection?: 'guardrails') => renderToStaticMarkup(createElement(ProviderSettings, {
-  catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, onClose() {}, onUpdated() {}, ...(initialSection ? { initialSection } : {}),
+  catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, ...(initialSection ? { initialSection } : {}),
 }))
 
 describe('Audio service settings and agent generation limits', () => {
@@ -46,7 +49,7 @@ describe('Audio service settings and agent generation limits', () => {
   })
   it('English settings show the general entry, service forms, and guardrails while preserving user model names', () => {
     const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
-      catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'guardrails',
+      catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'guardrails',
     }) }))
     for (const text of ['General', 'Close settings', 'Safety and limits', 'Agent daily audio limit', 'Default audio model']) expect(html).toContain(text)
     expect(html).toContain('Mock music')
@@ -93,10 +96,147 @@ describe('Audio service settings and agent generation limits', () => {
 })
 
 
+describe('Quick-pick model notices', () => {
+  const retiring = { kind: 'deprecated' as const, text: { zh: 'OpenAI 将于 2027-02-10 停用此模型。', en: 'OpenAI retires this model on 2027-02-10.' } }
+  const international = { kind: 'region' as const, text: { zh: '仅国际地区提供。', en: 'International region only.' } }
+  const type = (kind: 'image' | 'video', knownModels: ProviderCatalog['providerTypes'][number]['knownModels']) => ({
+    type: kind === 'image' ? 'openai' : 'minimax', label: { zh: '服务', en: 'Service' }, needsKey: true, kinds: [kind], regions: [], allowCustomBaseUrl: true, knownModels,
+    help: { consoleUrl: 'https://example.invalid', key: { zh: '', en: '' } }, verified: false,
+  })
+  // A configuration saved before the catalog update: a retiring model, kept as the image default.
+  const saved: ProviderCatalog = { ...catalog, defaults: { image: { provider: 'openai', model: 'gpt-image-2' } }, providerTypes: [type('image', [
+    { id: 'gpt-image-2.6-sunburst', kind: 'image', label: 'gpt-image-2.6-sunburst' },
+    { id: 'gpt-image-2', kind: 'image', label: 'gpt-image-2', notice: retiring },
+    { id: 'gpt-image-2-2026-04-21', kind: 'image', label: 'gpt-image-2-2026-04-21', notice: retiring },
+  ])], providers: [{ id: 'openai', type: 'openai', label: 'OpenAI', baseUrl: 'https://example.invalid/v1', needsKey: true, available: true, hasKey: true, models: [
+    { id: 'gpt-image-2', label: 'My GPT Image 2', kind: 'image', paramsSchema: {} },
+  ] }, catalog.providers[0]!] }
+  const regional: ProviderCatalog = { ...catalog, defaults: {}, providerTypes: [type('video', [
+    { id: 'MiniMax-H3', kind: 'video', label: 'MiniMax-H3' },
+    { id: 'MiniMax-H3-NC', kind: 'video', label: 'MiniMax-H3-NC', notice: international },
+  ])], providers: [{ id: 'minimax', type: 'minimax', label: 'MiniMax', baseUrl: 'https://example.invalid', needsKey: true, available: true, hasKey: false, models: [] }] }
+  const english = (value: ProviderCatalog) => renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
+    catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {},
+  }) }))
+  const chip = (html: string, label: string) => html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>.*?</button>`))?.[0]
+  // The accessible name stays "Add model …" for selectors; the notice reaches screen readers as the description.
+  const described = (button: string | undefined, notice: string) => {
+    const id = button?.match(/aria-describedby="([^"]+)"/)?.[1]
+    expect(id).toBeTruthy()
+    expect(button).toContain(`<span id="${id}" hidden="">${notice}</span>`)
+  }
+
+  it('badges a retiring quick-pick and keeps a saved retiring model editable with its notice, in Chinese', () => {
+    const html = render(saved)
+    const retiring = chip(html, '添加模型 gpt-image-2-2026-04-21')
+    expect(retiring?.replace(/ aria-describedby="[^"]+"/, '').replace(/<span id="[^"]+" hidden="">[^<]*<\/span>/, '')).toBe('<button type="button" aria-label="添加模型 gpt-image-2-2026-04-21" title="OpenAI 将于 2027-02-10 停用此模型。">+ gpt-image-2-2026-04-21 <span class="provider-settings-model-notice is-deprecated">已弃用</span></button>')
+    described(retiring, 'OpenAI 将于 2027-02-10 停用此模型。')
+    expect(chip(html, '添加模型 gpt-image-2.6-sunburst')).toBe('<button type="button" aria-label="添加模型 gpt-image-2.6-sunburst">+ gpt-image-2.6-sunburst</button>')
+    // Already configured, so no chip; the saved row keeps its own name and ID, editable, with the notice under it.
+    expect(chip(html, '添加模型 gpt-image-2')).toBeUndefined()
+    expect(html).toMatch(/<input id="[^"]+-image-0-id" class="provider-settings-model-id"[^>]*value="gpt-image-2"/)
+    expect(html).toContain('value="My GPT Image 2"')
+    expect(html).not.toMatch(/<input[^>]*value="gpt-image-2"[^>]*disabled/)
+    expect(html).toContain('<p class="provider-settings-hint provider-settings-model-notice-text"><span class="provider-settings-model-notice is-deprecated">已弃用</span> OpenAI 将于 2027-02-10 停用此模型。</p>')
+    expect(html).toContain('aria-label="删除图片模型 My GPT Image 2"')
+  })
+
+  it('shows the same notices in English', () => {
+    const html = english(saved)
+    expect(chip(html, 'Add model gpt-image-2-2026-04-21')).toContain('title="OpenAI retires this model on 2027-02-10."')
+    expect(chip(html, 'Add model gpt-image-2-2026-04-21')).toContain('<span class="provider-settings-model-notice is-deprecated">Deprecated</span>')
+    described(chip(html, 'Add model gpt-image-2-2026-04-21'), 'OpenAI retires this model on 2027-02-10.')
+    expect(html).toContain('<span class="provider-settings-model-notice is-deprecated">Deprecated</span> OpenAI retires this model on 2027-02-10.</p>')
+    expect(html).not.toContain('已弃用')
+    expect(html).not.toContain('停用此模型')
+  })
+
+  it('marks region-limited quick-picks in both languages and leaves plain models unmarked', () => {
+    const zh = render(regional)
+    expect(chip(zh, '添加模型 MiniMax-H3-NC')).toContain('title="仅国际地区提供。">+ MiniMax-H3-NC <span class="provider-settings-model-notice is-region">地区限制</span>')
+    described(chip(zh, '添加模型 MiniMax-H3-NC'), '仅国际地区提供。')
+    expect(chip(zh, '添加模型 MiniMax-H3')).toBe('<button type="button" aria-label="添加模型 MiniMax-H3">+ MiniMax-H3</button>')
+    const en = english(regional)
+    expect(chip(en, 'Add model MiniMax-H3-NC')).toContain('title="International region only."')
+    expect(chip(en, 'Add model MiniMax-H3-NC')).toContain('<span class="provider-settings-model-notice is-region">Region limited</span>')
+    expect(zh).not.toContain('provider-settings-model-notice-text')
+  })
+
+  it('opens with the catalog of a daemon from before notices: plain quick-picks and saved rows in both languages', () => {
+    const legacy: ProviderCatalog = { ...saved, providerTypes: saved.providerTypes.map(type => ({ ...type, knownModels: type.knownModels.map(({ notice: _notice, ...model }) => model) })) }
+    for (const [html, add] of [[render(legacy), '添加模型'], [english(legacy), 'Add model']] as const) {
+      expect(chip(html, `${add} gpt-image-2-2026-04-21`)).toBe(`<button type="button" aria-label="${add} gpt-image-2-2026-04-21">+ gpt-image-2-2026-04-21</button>`)
+      expect(html).toContain('value="My GPT Image 2"')
+      expect(html).not.toContain('provider-settings-model-notice')
+    }
+  })
+})
+
+describe('Catalog reads and saves against a daemon from before notices', () => {
+  // What rpc.ts surfaces when a d16548bc daemon (same protocol version 1) meets a param key it does not know.
+  const refusal = (detail = '(parameters): Unrecognized key: "includeNotices"') => new RpcError('invalid_params', detail, { code: 'invalid_params', detail, reason: 'runtime.invalid_params' })
+  const config = (dailyImage: number): ProviderConfig => ({ providers: [], defaults: {}, limits: { ...catalog.limits, dailyImage } })
+  const legacyDaemon = () => vi.fn(async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+    if ('includeNotices' in params) throw refusal()
+    if (method === 'providers.list') return catalog
+    if (method === 'providers.update') return { ...catalog, limits: (params.config as ProviderConfig).limits }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const sent = (call: ReturnType<typeof vi.fn>) => call.mock.calls.map(([method, params]) => [method, Object.keys(params as object).sort().join(',')])
+
+  it('saves first, then refreshes and saves again with the legacy calls, asking for notices once per socket', async () => {
+    const call = legacyDaemon()
+    const client = createProviderCatalogClient({ call })
+    expect((await client.update(config(7))).limits.dailyImage).toBe(7)
+    expect(await client.list()).toBe(catalog)
+    expect((await client.update(config(8))).limits.dailyImage).toBe(8)
+    expect(sent(call)).toEqual([
+      ['providers.update', 'config,includeNotices'], ['providers.update', 'config'],
+      ['providers.list', ''], ['providers.update', 'config'],
+    ])
+    // A reconnect may reach a restarted, newer daemon, so the client asks again.
+    client.reset()
+    await client.list()
+    expect(sent(call).slice(4)).toEqual([['providers.list', 'includeNotices'], ['providers.list', '']])
+  })
+
+  it('passes other invalid params on, and keeps only the outcome of a request sent on the current socket', async () => {
+    const invalid = refusal('config.providers.0.label: Too small: expected string to have >=1 characters')
+    const current = vi.fn(async (_method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+      if ((params.config as ProviderConfig | undefined)?.limits?.dailyImage === 0) throw invalid
+      return catalog
+    })
+    const client = createProviderCatalogClient({ call: current })
+    await expect(client.update(config(0))).rejects.toBe(invalid)
+    expect(sent(current)).toEqual([['providers.update', 'config,includeNotices']])
+    await client.list()
+    expect(sent(current).at(-1)).toEqual(['providers.list', 'includeNotices'])
+
+    // An older daemon reports the unknown key next to a real config error: the retry returns the config error itself.
+    const both = refusal(`${invalid.message}; (parameters): Unrecognized key: "includeNotices"`)
+    const older = vi.fn(async (_method: string, params: Record<string, unknown> = {}): Promise<unknown> => { throw 'includeNotices' in params ? both : invalid })
+    await expect(createProviderCatalogClient({ call: older }).update(config(0))).rejects.toBe(invalid)
+    expect(sent(older)).toEqual([['providers.update', 'config,includeNotices'], ['providers.update', 'config']])
+
+    // A refusal that arrives after the socket was replaced says nothing about the new daemon, so the client asks it afresh.
+    let refuse!: () => void
+    const late = vi.fn((_method: string, params: Record<string, unknown> = {}): Promise<unknown> => 'includeNotices' in params && late.mock.calls.length === 1
+      ? new Promise((_, reject) => { refuse = () => reject(refusal()) })
+      : Promise.resolve(catalog))
+    const reconnecting = createProviderCatalogClient({ call: late })
+    const before = reconnecting.list()
+    reconnecting.reset()
+    refuse()
+    expect(await before).toBe(catalog)
+    await reconnecting.list()
+    expect(sent(late)).toEqual([['providers.list', 'includeNotices'], ['providers.list', 'includeNotices'], ['providers.list', 'includeNotices']])
+  })
+})
+
 describe('Media hosting settings', () => {
   it('renders independent hosting controls, write-only secrets, disclosure and lifecycle guidance in English', () => {
     const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
-      catalog: { ...catalog, agentIsolation: 'none' }, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'hosting',
+      catalog: { ...catalog, agentIsolation: 'none' }, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'hosting',
     }) }))
     for (const text of ['Media hosting', 'Hosting region', 'Bucket', 'Access key ID', 'Object prefix', 'Secret access key', 'Save hosting secret', 'Test media hosting', 'Save media hosting', 'A referenced clip leaves this machine', 'Anyone holding the signed link', 'after 3 days', 'Agents on Windows run without an isolation sandbox']) expect(html).toContain(text)
     expect(html).toMatch(/type="password" autoComplete="off" spellCheck="false"/)
@@ -105,7 +245,7 @@ describe('Media hosting settings', () => {
 
   it('provides the same media hosting disclosure and separate save action in Chinese', () => {
     const html = renderToStaticMarkup(createElement(ProviderSettings, {
-      catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'hosting',
+      catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'hosting',
     }))
     for (const text of ['媒体托管', '保存媒体托管', '测试媒体托管', '引用的视频会离开本机', '在 3 天后删除对象前缀下的文件']) expect(html).toContain(text)
   })

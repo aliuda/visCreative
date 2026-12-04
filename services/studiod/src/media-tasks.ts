@@ -1,3 +1,5 @@
+import { readMediaTask } from '@vis/hosting'
+export { readMediaTask } from '@vis/hosting'
 import { refreshReviews } from './reviews'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { copyFile, rename, rm, stat } from 'node:fs/promises'
@@ -77,20 +79,6 @@ export function createMediaLimiter(slots: MediaScheduler, owner: object, isStopp
 }
 
 const scheduler = new MediaScheduler()
-
-export function readMediaTask(tx: SpaceTx, taskId: string): MediaTaskView {
-  const task = tx.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()
-  if (!task) throw VisError.of('not_found', 'media.task_not_found', {}, 'Local media task does not exist')
-  return {
-    taskId: task.id, ...(task.sessionId ? { sessionId: task.sessionId } : {}), status: task.status, operation: task.operation, nodeId: task.nodeId, slotId: task.slotId, createdAt: task.createdAt,
-    ...(task.progress !== null ? { progress: task.progress } : {}),
-    ...(task.assetVersionIds ? { assetVersionIds: task.assetVersionIds } : {}),
-    ...(task.nodeIds ? { nodeIds: task.nodeIds } : {}),
-    ...(task.download ? { download: task.download } : {}),
-    ...(task.operationId ? { operationId: task.operationId } : {}),
-    ...(task.error ? { error: task.error } : {}),
-  }
-}
 
 export function readActiveMediaTasks(tx: SpaceTx): MediaTaskView[] {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running']))

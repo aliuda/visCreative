@@ -29,6 +29,8 @@ export function PrevizNodeContent({ node, doc, actions, thumbnailUrl, assetUrl, 
   const strip = useRef<HTMLDivElement>(null)
   const popover = useRef<HTMLDivElement>(null)
   const [dialog, setDialog] = useState<'link' | 'batch' | null>(null)
+  // A host without these callbacks (a hosted project) never offers the control, rather than showing one that does nothing.
+  const batchable = Boolean(actions.onPlanScriptBatch && actions.onStartScriptBatch)
   const [error, setError] = useState<unknown>(null)
   const [saving, setSaving] = useState(false)
   const [extracting, setExtracting] = useState(false)
@@ -120,11 +122,11 @@ export function PrevizNodeContent({ node, doc, actions, thumbnailUrl, assetUrl, 
       </div>
       {blockoutContent?.type === 'asset' ? <div className="vis-previz-blockout" role="region" aria-label={m.blockout} onDoubleClick={event => event.stopPropagation()}>
         <div className="vis-previz-blockout-player nodrag nopan"><VideoPlayer key={blockoutContent.assetVersionId} src={assetUrl(blockoutContent.assetVersionId)} posterSrc={posterUrl(blockoutContent.assetVersionId)} compact previewWithinPlayer /></div>
-        <div><span>{m.blockout}</span><button disabled={extracting || saving || !actions.onPrevizExtract} onClick={() => extract(blockoutContent.assetVersionId)}>{extracting ? m.extracting : m.extract}</button></div>
+        <div><span>{m.blockout}</span>{actions.onPrevizExtract ? <button disabled={extracting || saving} onClick={() => extract(blockoutContent.assetVersionId)}>{extracting ? m.extracting : m.extract}</button> : null}</div>
       </div> : null}
       <footer><span>{m.summary(f.number(doc.panels.length))} · {doc.aspectRatio}</span><div>
-        {doc.panels.length ? <><button className="nodrag nopan" disabled={!scripts.length || saving} onClick={() => setDialog('link')}>{m.linkOrder}</button><button className="nodrag nopan" disabled={!doc.panels.some(panel => panelShot(panel, scripts))} onClick={() => setDialog('batch')}>{m.batch}</button></> : null}
-        <button className="nodrag nopan" onClick={() => actions.onPrevizDraft?.(node.nodeId, m.renderDraft)}>{m.render}</button>
+        {doc.panels.length ? <><button className="nodrag nopan" disabled={!scripts.length || saving} onClick={() => setDialog('link')}>{m.linkOrder}</button>{batchable ? <button className="nodrag nopan" disabled={!doc.panels.some(panel => panelShot(panel, scripts))} onClick={() => setDialog('batch')}>{m.batch}</button> : null}</> : null}
+        {actions.onPrevizDraft ? <button className="nodrag nopan" onClick={() => actions.onPrevizDraft?.(node.nodeId, m.renderDraft)}>{m.render}</button> : null}
         <button className="nodrag nopan" aria-label={m.open} onClick={() => actions.onOpenPreviz?.(node.nodeId, panel?.id)}>{m.open}</button>
       </div></footer>
       {extracted || error ? <div className="vis-previz-message">{extracted ? <p role="status">{m.extracted(f.number(doc.panels.length))}</p> : null}{error ? <p role="alert">{describeError(error, locale)}</p> : null}</div> : null}
@@ -197,7 +199,7 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
   </div>
   return <PromptPanel view={view} nodes={nodes} text={text} saving={saving} generation={generation} assetUrl={thumbnailUrl} posterUrl={thumbnailUrl}
-    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last }} picking={false} onPick={() => {}} onChange={value => { setText(value); request.current = `previz-panel-${crypto.randomUUID()}` }} onCommit={async () => true} onReset={onClose}
+    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last || actions.previzGeneration === false }} picking={false} onPick={() => {}} onChange={value => { setText(value); request.current = `previz-panel-${crypto.randomUUID()}` }} onCommit={async () => true} onReset={onClose}
     actions={{ ...actions, onGenerate: async () => {
       setError(null)
       try { await actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'generate', prompt: text, requestId: request.current, ...(generation.choice ? { choice: generation.choice } : {}) }); request.current = `previz-panel-${crypto.randomUUID()}` }

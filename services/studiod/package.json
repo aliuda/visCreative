@@ -9,11 +9,12 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",
-    "start": "node dist/studiod.mjs",
+    "start": "node ../../runtime/start-studiod.mjs dist/studiod.mjs",
     "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/studiod.mjs --external:better-sqlite3 --external:@anthropic-ai/claude-agent-sdk --external:playwright-core --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" && node ../../scripts/copy-studiod-assets.mjs && node --check dist/studiod.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.310",
+    "@vis/agent-agy": "workspace:*",
     "@vis/agent-claude": "workspace:*",
     "@vis/agent-codebuddy": "workspace:*",
     "@vis/agent-codex": "workspace:*",
@@ -23,12 +24,14 @@
     "@vis/canvas-core": "workspace:*",
     "@vis/domain": "workspace:*",
     "@vis/generation": "workspace:*",
+    "@vis/hosting": "workspace:*",
     "@vis/library-core": "workspace:*",
     "@vis/protocol": "workspace:*",
     "@vis/storage": "workspace:*",
     "@vis/workbench-core": "workspace:*",
     "better-sqlite3": "^13.0.3",
-    "playwright-core": "^1.64.1"
+    "playwright-core": "^1.64.1",
+    "undici": "7.30.2"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

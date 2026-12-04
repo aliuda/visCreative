@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
-import { createAssetStore, type AssetStore, type RegisterVersionInput } from './index'
+import { createAssetStore, newAssetIds, type AssetStore, type RegisterVersionInput } from './index'
 
 const now = 1_800_000_000_000
 const bytes = Buffer.from('素材内容')
@@ -26,6 +26,62 @@ describe('AssetStore', () => {
   async function input(): Promise<RegisterVersionInput> {
     return { staged: await store.stageBytes(bytes), kind: 'image', mime: 'image/png', origin: 'import' }
   }
+
+  it('retains shared bytes after success, a failed registration and an outer rollback in a second project', async () => {
+    const first = createAssetStore({ blobsDir: dir, releaseMode: 'retain' })
+    const second = createAssetStore({ blobsDir: dir, releaseMode: 'retain' })
+    const other = openSpaceDb(':memory:')
+    try {
+      const staged = await first.stageBytes(bytes)
+      const metadata = { kind: 'image', mime: 'image/png', origin: 'import' } as const
+      first.registerVersion(db, { staged, ...metadata })
+      first.discardStaged(db, staged)
+      const another = await second.stageBytes(bytes)
+      expect(() => second.registerVersion(other, { staged: another, ...metadata, assetId: 'missing' })).toThrow()
+      second.discardStaged(other, another)
+      expect(readFileSync(first.blobPath(staged.hash))).toEqual(bytes)
+      const rollback = await second.stageBytes(bytes)
+      expect(() => other.transaction(tx => {
+        second.registerVersion(tx, { staged: rollback, ...metadata, ids: newAssetIds() })
+        throw new Error('rollback')
+      })).toThrow('rollback')
+      second.discardStaged(other, rollback)
+      expect(readEventsAfter(other, 0)).toEqual([])
+      expect(readFileSync(first.blobPath(staged.hash))).toEqual(bytes)
+    } finally { other.$client.close() }
+  })
+
+  it('resolves a validated hash before returning its synchronous Desktop path', async () => {
+    const staged = await store.stageBytes(bytes)
+    const path = store.blobPath(staged.hash)
+    unlinkSync(path)
+    const hashes: string[] = []
+    const hosted = createAssetStore({ blobsDir: store.blobsDir, resolveBlob: async hash => {
+      hashes.push(hash)
+      await hosted.stageBytes(bytes)
+    } })
+    await expect(hosted.resolveBlob('../invalid')).rejects.toThrow()
+    expect(await hosted.resolveBlob(staged.hash)).toBe(path)
+    expect(hashes).toEqual([staged.hash])
+    expect(readFileSync(path)).toEqual(bytes)
+  })
+
+  it('replays stable identifiers once, rejects collisions and rolls back a late registration failure', async () => {
+    const ids = newAssetIds()
+    const data = { ...await input(), ids }
+    expect(() => store.registerVersion(db, { ...data, sourceJobId: 'missing-job' })).toThrow()
+    expect(db.select().from(s.assets).all()).toEqual([])
+    expect(db.select().from(s.blobs).all()).toEqual([])
+    const result = store.registerVersion(db, data)
+    expect(result).toEqual({ ...ids, version: 1 })
+    expect(store.registerVersion(db, { ...data, staged: await store.stageBytes(bytes) })).toEqual(result)
+    const different = await store.stageBytes(Buffer.from('different'))
+    for (const collision of [{ ...data, staged: different }, { ...data, ids: { ...ids, assetVersionId: 'another-version' } },
+      { ...data, ids: { ...ids, assetId: 'another-asset' } }]) {
+      expect(() => store.registerVersion(db, collision)).toThrow(expect.objectContaining({ code: 'idempotency_conflict' }))
+    }
+    expect(readEventsAfter(db, 0)).toHaveLength(1)
+  })
 
   it('discards failed staging without deleting a concurrent staging lease or registered content', async () => {
     const a = await store.stageBytes(Buffer.from('shared staging'))

@@ -1,5 +1,10 @@
 import { spawn } from 'node:child_process'
+import { unsafeNativeDebug } from './native-debug'
 import { POWERSHELL_ARGS, powershellString, runPowerShell, type WindowsCommandRunner } from './windows-process'
+
+// Node's stream debug output prints every chunk read from the credential command's stdout, and its child_process output
+// prints the command's environment. A daemon started directly with such NODE_DEBUG sections never runs the command.
+const debugRefusal = () => new Error('Credential store access is disabled while NODE_DEBUG could print credentials')
 
 export interface SecretStore {
   get(providerId: string): Promise<string | undefined>
@@ -21,6 +26,7 @@ export function createMemorySecretStore(): SecretStore {
 export type SecurityCommandRunner = (args: string[], input?: string) => Promise<{ stdout: string; exitCode: number }>
 
 const runSecurity: SecurityCommandRunner = (args, input) => new Promise((resolve, reject) => {
+  if (unsafeNativeDebug()) { reject(debugRefusal()); return }
   const child = spawn('/usr/bin/security', args, { stdio: ['pipe', 'pipe', 'ignore'] })
   let stdout = ''
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
@@ -30,7 +36,7 @@ const runSecurity: SecurityCommandRunner = (args, input) => new Promise((resolve
   child.stdin.end(input)
 })
 
-type CredentialService = 'vis-creative.provider' | 'vis-creative.provider.test' | 'vis-creative.hosting' | 'vis-creative.hosting.test' | 'vis-creative.cloud' | 'vis-creative.cloud.test'
+type CredentialService = 'vis-creative.provider' | 'vis-creative.provider.test' | 'vis-creative.hosting' | 'vis-creative.hosting.test' | 'vis-creative.cloud' | 'vis-creative.cloud.test' | 'vis-creative.proxy' | 'vis-creative.proxy.test'
 const SERVICE: CredentialService = 'vis-creative.provider'
 const NOT_FOUND = 44
 
@@ -43,7 +49,7 @@ export function createWindowsCredentialStore(options: {
   run?: WindowsCommandRunner
   resource?: CredentialService
 } = {}): SecretStore {
-  const run = options.run ?? runPowerShell
+  const run: WindowsCommandRunner = options.run ?? ((args, input) => unsafeNativeDebug() ? Promise.reject(debugRefusal()) : runPowerShell(args, input))
   const resource = options.resource ?? SERVICE
 
   async function execute(operation: 'get' | 'set' | 'delete' | 'has', id: string, secret?: string) {

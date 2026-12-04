@@ -1006,8 +1006,32 @@ describe('Ark video references', () => {
     expect(hosted.release).toHaveBeenCalledTimes(1)
   })
 
+  it('offers the dated Seedream 5.0 pro and flash IDs as image quick-picks on the existing single-image schema', async () => {
+    const images = arkProviderType.knownModels.filter(model => model.kind === 'image')
+    expect(images.map(model => model.id)).toEqual(['doubao-seedream-5-0-pro-260628', 'doubao-seedream-5-0-flash-260915'])
+    for (const model of images) {
+      expect(model.docs?.map(doc => doc.kind)).toEqual(['prompt_guide', 'api_reference'])
+      expect(model.notice).toBeUndefined()
+      const schema = arkParamsSchema('image', model.id)
+      expect(schema).toBe(arkParamsSchema('image', model.id.replace(/-\d{6}$/, '')))
+      expect(schema.parse({})).toMatchObject({ n: 1 })
+      expect(schema.safeParse({ n: 2 }).success).toBe(false)
+      for (const size of ['1K', '1.5K', '2K', '1280x720', '2048x2048']) expect(schema.safeParse({ size }).success).toBe(true)
+      for (const size of ['4K', '1024x512']) expect(schema.safeParse({ size }).success).toBe(false)
+      expect(schema.safeParse({ outputFormat: 'webp' }).success).toBe(false)
+    }
+    expect(arkParamsSchema('image', 'doubao-seedream-5-0-pro-260628').safeParse({ optimizePromptMode: 'fast' }).success).toBe(true)
+    expect(arkParamsSchema('image', 'doubao-seedream-5-0-flash-260915').safeParse({ optimizePromptMode: 'fast' }).success).toBe(false)
+    const h = await setup()
+    const provider = createArkProvider({ ...h.options, imageModels: images.map(({ id, label }) => ({ id, label })) })
+    await provider.submit({ ...imageRequest, model: images[1]!.id, params: { size: '2K', outputFormat: 'jpeg' } }, { idempotencyKey: 'seedream-flash-pick' })
+    expect(h.requests[0]?.path).toBe('/api/v3/images/generations')
+    expect(h.requests[0]?.body).toMatchObject({ model: 'doubao-seedream-5-0-flash-260915', size: '2K', output_format: 'jpeg' })
+    expect(h.requests[0]?.body).not.toHaveProperty('sequential_image_generation_options')
+  })
+
   it('registers Seedance 2.5 parameters with its supported duration, resolution and defaults', () => {
-    expect(arkProviderType.knownModels.map(model => model.id)).toEqual(models)
+    expect(arkProviderType.knownModels.filter(model => model.kind === 'video').map(model => model.id)).toEqual(models)
     const schema = arkParamsSchema('video', models[3]!)
     expect(schema.parse({})).toMatchObject({ generateAudio: true })
     for (const duration of [-1, 4, 30]) for (const resolution of ['480p', '720p', '1080p']) expect(schema.safeParse({ duration, resolution }).success).toBe(true)

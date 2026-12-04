@@ -147,6 +147,8 @@ Others' presence shows as an avatar strip (click to jump to that person's viewpo
 
 **Attribution.** When a node's main slot was last written by a host user, hovering it shows "Last changed by {name}", with the time when the slot's history is loaded. Slot version tooltips add "By {name}" for host-user versions. Agent versions keep naming their session, and local writes add nothing.
 
+For a member's delegated agent, node and version attribution show the member's name followed by “(via agent)”. Editors can open **Agent changes** in the comments panel to revert a change. **Undo** restores a reverted change. If the first history read fails, the panel shows the error and **Refresh** retries the read.
+
 **Comment pins.** Open threads pin to their anchor: node, slot and slot-item anchors pin to the node's top-right corner and follow it, and canvas anchors pin to their point. A thread whose node is deleted loses its pin and stays in the panel as "On a deleted node" / "所属节点已删除". The pin returns when the node does (for example, after undo). Resolved threads have no pin. "Add comment" places a pin on the next node or empty spot that is clicked; Escape cancels.
 
 **Comments panel.** Lists threads with Open / Resolved tabs and "Mentions me" / "Assigned to me" filters (an open review that names me as a reviewer), with jump to anchor. It supports creating, replying, editing and deleting your own comments (a deleted comment keeps its place with a localized placeholder), resolving and reopening.

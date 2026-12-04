@@ -37,7 +37,12 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
           slots: [{ slotId: nodeId + '-main', slotKey: 'main', contentType: 'text', revision: 1, content: { type: 'text', body: title + ' body' }, ...(writer ? { writer } : {}) }] })
         let host
         let store
-        function Harness({ collaboration }) {
+        function Harness({ collaboration, options }) {
+          // W4 deep links and hosted permissions, driven the way the browser child drives them.
+          const [target, setTarget] = useState(options.target)
+          const [permissions, setPermissions] = useState(options.permissions)
+          window.setTarget = next => setTarget(previous => ({ ...next, seq: (previous?.seq ?? 0) + 1 }))
+          window.setPermissions = setPermissions
           const [nodes, setNodes] = useState([card('n1', 'Opening', 100, 120, { actor: 'user', userId: 'bob' }), card('n2', 'Closing', 520, 120), card('n3', 'Agent card', 100, 420, { actor: 'agent', sessionId: 's1' })])
           const [selected, setSelected] = useState([])
           const [focus, setFocus] = useState()
@@ -46,7 +51,8 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
           const view = { space: { spaceId: 'space', name: 'p', rootPath: '/p' }, state: { nodes: nodeMap, histories: new Map(), sessions: new Map() },
             ...(collaboration ? { collaboration: true, people, userId: 'alice' } : {}) }
           const ui = useCollaborationUI({ conn: { collaboration: store }, view, selected, editing: null, nodeLabel: node => node.title ?? node.nodeId,
-            onFocusNode: nodeId => setFocus(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })), onError: text => window.errors.push(text) })
+            onFocusNode: nodeId => setFocus(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })), onError: text => window.errors.push(text),
+            target, onTargetChange: next => window.reports.push(next), ...(permissions ? { permissions, refused: () => new Error('read only') } : {}) })
           const actions = { onLayout: async () => {}, onMove: async () => {}, onDelete() {}, onCreateText() {}, onCreateGenNode() {}, onSetInputs: async () => {},
             onExtend: async () => '', onGenerate: async () => {}, onDownload() {}, onTextCommit: async () => 'ok', onSelectionChange: ids => setSelected(ids) }
           return <div style={{ display: 'flex', width: '100%', height: '100vh' }}>
@@ -56,13 +62,33 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
             {ui.panel}
           </div>
         }
-        window.mount = (collaboration, locale = 'en') => {
+        window.mount = (collaboration, locale = 'en', options = {}) => {
           window.calls = []
           window.errors = []
+          window.reports = []
+          let releaseList
+          const listGate = options.delayList ? new Promise(resolve => { releaseList = resolve }) : undefined
+          window.releaseList = () => releaseList?.()
+          let failFirstAgentRead = options.failFirstAgentRead
           host = createMockCollaborationHost({ now: () => 1_700_000_000_000 })
           window.host = host
           store = createCollaborationStore({ call: async (method, params) => {
             window.calls.push([method, params])
+            if (method === 'comment.list' && listGate) await listGate
+            // C019 agent changes: a canned list; a revert removes its row, a second revert of the same one is nothing
+            if (method === 'canvas.agentOperations') {
+              if (failFirstAgentRead) {
+                failFirstAgentRead = false
+                throw new Error('Agent history unavailable')
+              }
+              return { items: window.agentOps ?? [] }
+            }
+            if (method === 'canvas.revertOperation') {
+              if (window.revertConflict) throw Object.assign(new Error('changed'), { code: 'revision_conflict' })
+              const before = (window.agentOps ?? []).length
+              window.agentOps = (window.agentOps ?? []).filter(item => item.operationId !== params.operationId)
+              return window.agentOps.length < before ? { operationId: params.requestId } : { nothing: true }
+            }
             try { return host.handle(method, params, 'alice') }
             catch (error) { throw Object.assign(new Error(error.message), { code: error.code, data: error.data }) }
           } }, { intervalMs: 100 })
@@ -70,7 +96,7 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
           store.reset(collaboration ? 'space' : undefined)
           if (collaboration) store.loadThreads()
           // As in the app, the locale provider sits above everything that reads messages.
-          root.render(<LocaleProvider locale={locale} setLocale={() => {}}><Harness collaboration={collaboration} /></LocaleProvider>)
+          root.render(<LocaleProvider locale={locale} setLocale={() => {}}><Harness collaboration={collaboration} options={options} /></LocaleProvider>)
         }
         window.unmount = () => root.render(<></>)
         // Another person's activity, as the host would push it.
@@ -96,8 +122,8 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
   afterEach(() => { expect(pageErrors).toEqual([]) })
   afterAll(async () => { await browser?.close() }, 30_000)
 
-  const mount = async (collaboration: boolean, locale: 'en' | 'zh-CN' = 'en') => {
-    await page.evaluate(([on, lang]) => (window as any).mount(on, lang), [collaboration, locale] as const)
+  const mount = async (collaboration: boolean, locale: 'en' | 'zh-CN' = 'en', options: Record<string, unknown> = {}) => {
+    await page.evaluate(([on, lang, opts]) => (window as any).mount(on, lang, opts), [collaboration, locale, options] as const)
     await page.getByText('Opening', { exact: true }).waitFor()
   }
   const comments = () => page.getByRole('complementary', { name: 'Comments' })
@@ -252,6 +278,78 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     await page.getByText('Last changed by Bob', { exact: true }).waitFor()
     await page.getByText('Agent card', { exact: true }).hover()
     await expect.poll(() => page.getByText(/Last changed by/).count()).toBe(0)
+  })
+
+  it('attributes a delegated agent write to the member it acts for, via agent (C019)', async () => {
+    await mount(true)
+    await page.evaluate(() => (window as any).setNodes((nodes: any[]) => nodes.map(node => node.nodeId === 'n2'
+      ? { ...node, slots: [{ ...node.slots[0], writer: { actor: 'agent', userId: 'bob' } }] } : node)))
+    await page.getByText('Closing', { exact: true }).hover()
+    await page.getByText('Last changed by Bob (via agent)', { exact: true }).waitFor()
+  })
+
+  it('marks a comment an agent sent for a member as via agent (C019)', async () => {
+    await mount(true)
+    await page.evaluate(() => {
+      const w = window as any
+      const { thread } = w.host.handle('comment.create', { requestId: crypto.randomUUID(), anchor: { kind: 'node', nodeId: 'n1' }, body: 'Drafted by my agent' }, 'bob')
+      const marked = { ...thread, comments: thread.comments.map((comment: any) => ({ ...comment, via: 'agent' })) }
+      w.store.onCommentChanged({ spaceId: 'space', threadId: thread.threadId, thread: marked })
+    })
+    await page.getByRole('button', { name: /Comments \(1 open\)/ }).click()
+    const meta = comments().locator('.vis-comment-meta')
+    await meta.getByText('via agent', { exact: true }).waitFor()
+    expect(await meta.getByText('Bob', { exact: true }).count()).toBe(1)
+  })
+
+  it('lists agent changes by grant for editors only and reverts one in a click (C019)', async () => {
+    const op = (operationId: string, grantId: string, createdAt: number, extra: Record<string, unknown> = {}) => ({ operationId, grantId, ownerUserId: 'bob', createdAt, nodeIds: ['n1'], ...extra })
+    await page.evaluate(ops => { (window as any).agentOps = ops }, [
+      op('op_3', `mg_${'a'.repeat(22)}aaa1`, 1_700_000_000_000, { description: 'Draft shot list' }),
+      op('op_2', `mg_${'b'.repeat(22)}bbb2`, 1_699_999_990_000),
+      op('op_1', `mg_${'a'.repeat(22)}aaa1`, 1_699_999_980_000, { nodeIds: ['n1', 'n2'] }),
+    ])
+    await mount(true, 'en', { permissions: { comment: true, reviewRequest: true, revert: true } })
+    await page.getByRole('button', { name: /Comments/ }).first().click()
+    await comments().getByText('Agent changes', { exact: true }).click()
+    const first = comments().getByRole('region', { name: "Bob's agent · aaa1" })
+    await first.getByText('Draft shot list', { exact: true }).waitFor()
+    expect(await first.getByText('2 nodes', { exact: true }).count()).toBe(1)
+    expect(await comments().getByRole('region', { name: "Bob's agent · bbb2" }).getByText('Opening', { exact: true }).count()).toBe(1)
+    await first.getByRole('button', { name: 'Revert Draft shot list' }).click()
+    await comments().getByText('Change reverted. Use Undo to bring it back.').waitFor()
+    await expect.poll(() => first.getByText('Draft shot list', { exact: true }).count()).toBe(0)
+    expect((await calls()).find(([method]) => method === 'canvas.revertOperation')![1]).toEqual({ requestId: expect.stringMatching(/^web-/), operationId: 'op_3' })
+
+    // A conflict explains itself and keeps the row
+    await page.evaluate(() => { (window as any).revertConflict = true })
+    await first.getByRole('button', { name: 'Revert 2 nodes' }).click()
+    await expect.poll(() => page.evaluate(() => (window as any).errors.at(-1))).toMatch(/cannot be reverted automatically/)
+    expect(await first.getByText('2 nodes', { exact: true }).count()).toBe(1)
+    await page.evaluate(() => { (window as any).revertConflict = false })
+
+    // Viewers and commenters never see the list
+    await page.evaluate(() => (window as any).setPermissions({ comment: true, reviewRequest: false, revert: false }))
+    await expect.poll(() => comments().getByText('Agent changes', { exact: true }).count()).toBe(0)
+  })
+
+  it('shows the first agent history read error and replaces it with the list on Refresh', async () => {
+    await page.evaluate(() => {
+      const w = window as any
+      w.agentOps = [{
+        operationId: 'op_1', grantId: 'mg_' + 'a'.repeat(26), ownerUserId: 'bob',
+        createdAt: 1_700_000_000_000, nodeIds: ['deleted'],
+      }]
+    })
+    await mount(true, 'en', { permissions: { comment: true, reviewRequest: true, revert: true }, failFirstAgentRead: true })
+    await page.getByRole('button', { name: /Comments/ }).first().click()
+    await comments().getByText('Agent changes', { exact: true }).click()
+    const error = comments().getByText('Action failed: Agent history unavailable', { exact: true })
+    await error.waitFor()
+    expect(await comments().getByText('Loading agent changes…').count()).toBe(0)
+    await comments().getByRole('button', { name: 'Refresh' }).click()
+    await comments().getByRole('button', { name: 'Revert 1 node', exact: true }).waitFor()
+    expect(await error.count()).toBe(0)
   })
 
   it('renders comment bodies as plain text, never as HTML', async () => {
@@ -512,5 +610,100 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     await panel.getByText('前成员', { exact: true }).waitFor()
     await panel.getByRole('button', { name: '跳到 已删除节点' }).waitFor()
     expect(await panel.getByText('ghost').count()).toBe(0)
+  })
+
+  describe('hosted deep links and permissions (W4)', () => {
+    const reports = () => page.evaluate(() => (window as any).reports as { threadId: string | null; review: boolean }[])
+    const create = (body: string, nodeId = 'n1') => page.evaluate(([text, id]) => (window as any).hostWrite('comment.create', { anchor: { kind: 'node', nodeId: id }, body: text }, 'bob'), [body, nodeId] as const)
+
+    it('keeps an unsent comment when the page switches to the review list', async () => {
+      await mount(true)
+      await create('First pass')
+      await page.getByRole('button', { name: /Comments \(1 open\)/ }).click()
+      await comments().getByRole('button', { name: 'New comment' }).click()
+      await comments().getByRole('combobox', { name: 'Comment' }).fill('Not sent yet')
+      await page.evaluate(() => (window as any).setTarget({ threadId: null, review: true }))
+      await expect.poll(() => comments().getByRole('button', { name: 'Needs my review' }).getAttribute('aria-pressed')).toBe('true')
+      expect(await comments().getByRole('combobox', { name: 'Comment' }).inputValue()).toBe('Not sent yet')
+    })
+
+    it('opens a thread link with its review flag and reports only that, never the flag dropped', async () => {
+      await mount(true)
+      const threadId = await create('First pass')
+      await page.evaluate(() => { (window as any).reports.length = 0 })
+      await page.evaluate(id => (window as any).setTarget({ threadId: id, review: true }), threadId)
+      await comments().getByRole('article', { name: 'Comments on Opening' }).waitFor()
+      await page.waitForTimeout(200)
+      // Applying the link may echo it (the child drops echoes); it never reports the thread without its review flag.
+      expect(await reports()).toEqual([{ threadId, review: true }])
+    })
+
+    it('switches a cold-loaded link to a resolved thread to the Resolved tab once the list arrives, then leaves the tabs alone', async () => {
+      await mount(true, 'en', { delayList: true })
+      const threadId = await page.evaluate(() => {
+        const w = window as any
+        const { thread } = w.host.handle('comment.create', { requestId: crypto.randomUUID(), anchor: { kind: 'node', nodeId: 'n1' }, body: 'Settled already' }, 'bob')
+        w.host.handle('comment.resolve', { requestId: crypto.randomUUID(), threadId: thread.threadId, expectedRevision: thread.revision }, 'bob')
+        return thread.threadId as string
+      })
+      await page.evaluate(id => (window as any).setTarget({ threadId: id, review: false }), threadId)
+      await comments().waitFor()
+      expect(await comments().getByText('Settled already').count()).toBe(0)
+      await page.evaluate(() => (window as any).releaseList())
+      await comments().getByText('Settled already').waitFor()
+      expect(await comments().getByRole('tab', { name: 'Resolved' }).getAttribute('aria-selected')).toBe('true')
+      await comments().getByRole('tab', { name: 'Open' }).click()
+      await page.waitForTimeout(200)
+      expect(await comments().getByRole('tab', { name: 'Open' }).getAttribute('aria-selected')).toBe('true')
+    })
+
+    it('shows read-only roles no composers, and takes them away on a live downgrade', async () => {
+      await mount(true, 'en', { permissions: { comment: true, reviewRequest: true } })
+      await create('First pass')
+      await page.getByRole('button', { name: /Comments \(1 open\)/ }).click()
+      const thread = comments().getByRole('article', { name: 'Comments on Opening' })
+      await thread.getByRole('button', { name: 'Reply', exact: true }).waitFor()
+      expect(await comments().getByRole('button', { name: 'New comment' }).count()).toBe(1)
+      await page.evaluate(() => (window as any).setPermissions({ comment: false, reviewRequest: false }))
+      await expect.poll(() => comments().getByRole('button', { name: 'New comment' }).count()).toBe(0)
+      expect(await comments().getByRole('button', { name: 'Request review' }).count()).toBe(0)
+      expect(await thread.getByRole('button', { name: 'Reply', exact: true }).count()).toBe(0)
+      expect(await thread.getByRole('button', { name: 'Resolve' }).count()).toBe(0)
+      // The thread itself stays readable.
+      await thread.getByText('First pass').waitFor()
+    })
+
+    it('closes an edit in progress on a live downgrade, and brings its draft back with the right', async () => {
+      await mount(true, 'en', { permissions: { comment: true, reviewRequest: true } })
+      await create('First pass')
+      await page.getByRole('button', { name: /Comments \(1 open\)/ }).click()
+      const thread = comments().getByRole('article', { name: 'Comments on Opening' })
+      await thread.getByRole('button', { name: 'Reply', exact: true }).click()
+      await thread.getByRole('combobox', { name: 'Reply' }).fill('Mine')
+      await thread.getByRole('button', { name: 'Reply', exact: true }).click()
+      await thread.getByText('Mine', { exact: true }).waitFor()
+      await thread.getByRole('button', { name: 'Edit', exact: true }).click()
+      await thread.getByRole('combobox', { name: 'Comment' }).fill('Mine, half revised')
+      await page.evaluate(() => (window as any).setPermissions({ comment: false, reviewRequest: false }))
+      await expect.poll(() => thread.getByRole('button', { name: 'Save', exact: true }).count()).toBe(0)
+      expect(await thread.getByRole('combobox', { name: 'Comment' }).count()).toBe(0)
+      await thread.getByText('Mine', { exact: true }).waitFor()
+      await page.evaluate(() => (window as any).setPermissions({ comment: true, reviewRequest: true }))
+      await expect.poll(() => thread.getByRole('combobox', { name: 'Comment' }).inputValue()).toBe('Mine, half revised')
+    })
+
+    it('reopens the same resolved thread after a detour through the review list', async () => {
+      await mount(true)
+      const threadId = await create('Settled already')
+      await page.evaluate(id => (window as any).hostWrite('comment.resolve', { threadId: id, expectedRevision: 1 }, 'bob'), threadId)
+      await page.evaluate(id => (window as any).setTarget({ threadId: id, review: false }), threadId)
+      await comments().getByText('Settled already').waitFor()
+      await page.evaluate(() => (window as any).setTarget({ threadId: null, review: true }))
+      await expect.poll(() => comments().getByRole('button', { name: 'Needs my review' }).getAttribute('aria-pressed')).toBe('true')
+      await comments().getByRole('tab', { name: 'Open' }).click()
+      await page.evaluate(id => (window as any).setTarget({ threadId: id, review: false }), threadId)
+      await expect.poll(() => comments().getByRole('tab', { name: 'Resolved' }).getAttribute('aria-selected')).toBe('true')
+      await comments().getByText('Settled already').waitFor()
+    })
   })
 })

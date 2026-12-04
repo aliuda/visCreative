@@ -32,16 +32,19 @@ const profiles: Record<string, VideoEncoder> = {
   libopenh264: { name: 'libopenh264', hardware: false, args: ['-b:v', '8M', '-maxrate', '12M', '-pix_fmt', 'yuv420p'] },
 }
 
-const detections = new Map<string, Promise<VideoEncoder>>()
+const runnerCaches = new WeakMap<EncoderRunner, Map<string, Promise<VideoEncoder>>>()
 
 /** Cache the trial as well as its result so simultaneous exports never probe twice. */
 export function detectVideoEncoder(opts: { ffmpegPath?: string; platform?: NodeJS.Platform; exec?: EncoderRunner; priority?: readonly string[]; output?: { width: number; height: number; fps: number } } = {}): Promise<VideoEncoder> {
   const ffmpeg = opts.ffmpegPath ?? 'ffmpeg'
+  const runner = opts.exec ?? execute
+  const detections = runnerCaches.get(runner) ?? new Map<string, Promise<VideoEncoder>>()
+  runnerCaches.set(runner, detections)
   const output = opts.output ?? { width: 256, height: 256, fps: 30 }
   const key = JSON.stringify([ffmpeg, opts.priority ?? null, output.width, output.height, output.fps])
   const existing = detections.get(key)
   if (existing) return existing
-  const detection = detect(ffmpeg, opts.platform ?? process.platform, opts.exec ?? execute, opts.priority, output).catch(error => {
+  const detection = detect(ffmpeg, opts.platform ?? process.platform, runner, opts.priority, output).catch(error => {
     if (detections.get(key) === detection) detections.delete(key)
     throw error
   })

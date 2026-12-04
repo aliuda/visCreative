@@ -130,9 +130,23 @@ All three are registered for `ui` only. An Agent caller is refused by the method
 
 ## Implementation notes
 
+### Server-side package contract
+
+The server-side package build and rebuild interfaces are exported by `@vis/hosting`. A host building a package clears user identities (`actorPolicy: 'clear'`). The build contract defaults to `copyBlobs: true`. A host serving bytes separately can select `copyBlobs: false` and use the manifest's hash and size for each file.
+
+On rebuild, `actorPolicy: { kind: 'local' }` clears user identities. With `{ kind: 'author', userId }`, user writes belong to that author. Agent writes retain their actor kind and have no session. Blob handling is either `{ mode: 'copy', blobsDir }` or `{ mode: 'external', present(sha256, size) }`. The latter requires every declared blob to be present at its declared size. The host validates the rebuilt database with the importer's checks and reads each blob's kind and MIME from the validated rows.
+
+For inventory, `@vis/hosting` re-exports `inspectProject` from `@vis/storage`. It accepts an open project database or a path and reads one snapshot. It reports the stored migration level, distinct actor user IDs, and each referenced hash with its size, kinds and number of asset versions. Archived assets and older versions count. Hosts can apply stricter file limits on import. For example, cloud fonts are limited to 30 MiB and binary GLB models to 32 MiB.
+
+Build takes a live project database path and writes a new package at `outDir`. Rebuild publishes a new file at `outDbPath`. Copy mode writes the verified bytes to `blobsDir` and verifies existing files by hash and size. External mode reads a package containing only the manifest and database and checks each digest against the caller's inventory. After an isolated rebuild, the receiving process calls `validateRebuiltProject` on its private copy with the expected actor policy and exact manifest blob set. It returns the distinct hash, size, kind and MIME combinations from the checked rows. Both rebuild and adoption validate portable rows one at a time. SQLite checks the combined byte length of each row against a 196 MiB limit before passing it to the validator. This allows up to 192 MiB of UTF-8 for a text revision of 64 Mi UTF-16 code units, plus room for its metadata. Adoption accepts up to 100,000 distinct blob descriptors, including alternate kinds and MIME values for the same hash. SQLite checks cross-row relationships, and adoption verifies the autoincrement state against a fresh database. The importer bounds manifest reads on an open regular-file handle and copies database and blob bytes through checked handles. The storage migration level is available as `SUPPORTED_STORAGE_MIGRATION`.
+
+The server package also accepts a product database and asset store for timeline exports. `enqueueTimelineExport` records a queued task at the selected slot revision. After a host grants execution, `runTimelineExport` renders with the supplied tool launcher and the encode-only plan. The host persists the output bytes and passes the staged digest and reserved asset IDs to `finishTimelineExport`. A duplicate completion releases its staged blob lease and returns the recorded result. `failTimelineExport` records the reason on a refused or interrupted task.
+
+### Desktop package implementation
+
 - `packages/protocol/src/project-package.ts`: manifest, preview, method schemas, limits and per-column row schemas.
 - `packages/storage/src/open.ts`: `latestSpaceMigration`, `openSpaceDbAtMigration` (a space.db migrated only up to a level) and `openSqliteFile`.
-- `services/studiod/src/project-package.ts`: export, validation and rebuild. `project-package-privacy.ts`: the checklist. `space-host.ts` registers imports; `gateway.ts` routes the methods.
+- `packages/hosting/src/project-package.ts` implements export, validation and rebuild. `services/studiod/src/project-package.ts` exposes the Desktop entry points. `project-package-privacy.ts`: the checklist. `space-host.ts` registers imports; `gateway.ts` routes the methods.
 - A test fails when a migration adds a table or a column that is not classified as portable or local, so new storage forces a decision here.
 
 ## Not in this RFC

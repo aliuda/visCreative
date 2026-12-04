@@ -76,6 +76,7 @@ button {
 }
 button:hover { border-color: var(--vis-border-strong); }
 button:disabled { opacity: 0.5; cursor: default; }
+button[aria-busy="true"]:disabled { opacity: 0.78; cursor: progress; }
 
 /* 全站唯一的主按钮样式（0019）；每个对话框最多一个 */
 button.is-primary { background: var(--vis-accent); border-color: var(--vis-accent); color: var(--vis-on-accent); font-weight: 600; }

@@ -6,6 +6,7 @@ import type { MediaKind, ReferenceInputs } from '@vis/protocol'
 import { z } from 'zod'
 import { MAX_PRESIGN_SECONDS, ProviderError } from '../types'
 import type { HostedInputs, ProviderAdapter, ProviderInput, ProviderInputMetadata, ProviderRequest } from '../types'
+import { providerTransportError } from '../transport'
 import { replaceRecord } from './persistence'
 import { boundedBody } from '../download'
 import { containsKey, isObject, outputUrl as validatedOutputUrl, providerPaths, redact } from '../http'
@@ -203,9 +204,10 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
         redirect: 'error',
       })
       result = await response.json().catch(() => undefined)
-    } catch {
+    } catch (error) {
       if (method !== 'POST') checkAbort(signal)
-      throw new ProviderError(method === 'POST' ? 'timeout' : 'transient', method === 'POST' ? 'Ark submission result is unknown; not resubmitted' : 'Ark query temporarily failed')
+      // The sanitized cause keeps proxy and network diagnostics (RFC 0056) without changing the retry classification.
+      throw providerTransportError(method === 'POST' ? 'timeout' : 'transient', method === 'POST' ? 'Ark submission result is unknown; not resubmitted' : 'Ark query temporarily failed', error)
     }
     if (!response.ok) {
       const error = vendorError(isObject(result) ? result.error : undefined, key, `HTTP_${response.status}`, `Ark request failed (HTTP ${response.status})`, secrets, opts.hosted)

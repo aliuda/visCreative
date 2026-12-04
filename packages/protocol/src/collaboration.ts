@@ -23,6 +23,24 @@ export type People = z.infer<typeof People>
 export const HostCapabilities = z.object({ collaboration: z.boolean() })
 export type HostCapabilities = z.infer<typeof HostCapabilities>
 
+export const EffectiveCapabilities = z.object({
+  role: z.enum(['owner', 'admin', 'editor', 'reviewer', 'viewer']),
+  write: z.boolean(), exportReady: z.boolean(), assetUpload: z.boolean(),
+})
+// A partial effective set must never be accepted as a legacy collaboration-only advertisement.
+const CollaborationOnly = HostCapabilities.extend({
+  role: z.never().optional(), write: z.never().optional(),
+  exportReady: z.never().optional(), assetUpload: z.never().optional(),
+})
+export const HelloCapabilities = z.union([
+  EffectiveCapabilities.extend({ collaboration: z.literal(true) }), CollaborationOnly,
+])
+// A live downgrade can replace the four effective flags without repeating the handshake flag.
+export const RuntimeCapabilities = z.union([
+  EffectiveCapabilities.extend({ collaboration: z.boolean().optional() }), CollaborationOnly,
+])
+export type RuntimeCapabilities = z.infer<typeof RuntimeCapabilities>
+
 // -- Presence (ephemeral, never stored, no seq) ----------------------
 
 export const PresenceState = z.strictObject({
@@ -68,6 +86,8 @@ export const CommentView = z.object({
   editedAt: z.int().optional(),
   deletedAt: z.int().optional(),
   revision: Revision,
+  // C019 §7.5: written by authorId's delegated agent through a grant; the grant itself stays with the host.
+  via: z.literal('agent').optional(),
 })
 export type CommentView = z.infer<typeof CommentView>
 

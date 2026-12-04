@@ -13,9 +13,9 @@ import { createWebHost, type WebHost } from '../../web/src/host/server'
 import { openStudiodLink, type StudiodLink } from '../../web/src/host/studiod-link'
 import { startOnStablePort } from './host-port'
 import { appLayout } from './layout'
-import { desktopMessages } from './messages'
+import { describeStudiodStartError, desktopMessages } from './messages'
 import { navigationTarget, permissionAllowed } from './navigation'
-import { ensureStudiod, startStudiodProcess, studiodLogPath, StudiodStartError, type StudiodProbe } from './studiod-process'
+import { ensureStudiod, startStudiodProcess, studiodLogPath, type StudiodProbe } from './studiod-process'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const layout = appLayout({
@@ -71,8 +71,7 @@ function describeStartError(error: unknown): string {
   const m = desktopMessages(app.getLocale())
   const log = studiodLogPath(layout.dataDir)
   if (error instanceof IncompatibleStudiodError) return m.incompatibleRunning(error.version)
-  if (error instanceof StudiodStartError) return error.reason === 'timeout' ? m.startTimeout(log) : m.startExited(log)
-  return error instanceof Error ? error.message : String(error)
+  return describeStudiodStartError(error, m, log) ?? (error instanceof Error ? error.message : String(error))
 }
 
 function fail(error: unknown) {

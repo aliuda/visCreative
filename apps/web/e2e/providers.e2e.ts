@@ -42,6 +42,8 @@ const network: string[] = []
 const logs: string[] = []
 const pageErrors: string[] = []
 let keyWrites = 0
+let connectionStatus = 503
+let connectionTestGate: Promise<void> | undefined
 
 async function assertNoSecret() {
   expect(await page.content()).not.toContain(SECRET)
@@ -69,7 +71,10 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown> : {}
       requests.push({ path: req.url!, body, authenticated: req.headers.authorization === `Bearer ${SECRET}` })
       res.setHeader('Content-Type', 'application/json')
-      if (req.url === '/api/v3/images/generations') {
+      if (req.method === 'GET' && req.url === '/connection/models') {
+        await connectionTestGate
+        res.writeHead(connectionStatus).end(JSON.stringify(connectionStatus === 200 ? { data: [] } : { error: { message: `Authorization: Bearer ${SECRET}` } }))
+      } else if (req.url === '/api/v3/images/generations') {
         res.end(JSON.stringify({ data: [{ url: `${origin}/image.png`, size: '1x1' }] }))
       } else if (req.method === 'POST' && req.url === '/api/v3/contents/generations/tasks') {
         res.end(JSON.stringify({ id: 'e2e-video-task' }))
@@ -162,7 +167,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     await dialog.getByRole('dialog', { name: '选择生成服务' }).getByRole('button', { name: /火山方舟/ }).click()
     await dialog.getByLabel('名称', { exact: true }).fill('本机测试方舟')
     const catalog = await admin.call('providers.list')
-    const isolationNotice = dialog.getByText('Windows 上 Agent 没有隔离沙箱，理论上能读取本机保存的 API Key。只在信任的项目里使用 Agent。', { exact: true })
+    const isolationNotice = dialog.getByText('Windows 上 Agent 没有隔离沙箱，理论上能读取本机保存的 API Key 和密码。只在信任的项目里使用 Agent。', { exact: true })
     if (process.platform === 'win32') expect(catalog.agentIsolation).toBe('none')
     if (catalog.agentIsolation === 'none') {
       expect(await isolationNotice.filter({ visible: true }).count()).toBe(1)
@@ -490,6 +495,195 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     await popup.press('Escape')
     expect(pageErrors).toEqual([])
     await assertNoSecret()
+  })
+
+  it('checks a saved OpenAI connection and shows a localized HTTP failure without starting a generation job', async () => {
+    const path = join(dir, 'providers.json')
+    const config = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { providers: [], defaults: {} }
+    const service = { id: 'openai-connection', type: 'openai', label: 'OpenAI connection fixture', baseUrl: `${origin}/connection`, imageModels: [{ id: 'gpt-image-2', label: 'GPT Image' }], videoModels: [], audioModels: [] }
+    await admin.call('providers.update', { config: { ...config, providers: [...config.providers, service] } })
+    const jobs = (await admin.call('generation.usage')).jobs.length
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+    const provider = dialog.getByRole('button', { name: /^OpenAI connection fixture/ })
+    await provider.click()
+    const test = dialog.getByRole('button', { name: '测试连接', exact: true })
+    const key = dialog.getByLabel('API Key', { exact: true })
+    const keySection = dialog.getByRole('region', { name: '服务密钥', exact: true })
+    const clearKey = dialog.getByRole('button', { name: '清除密钥', exact: true })
+    const testLayout = async () => {
+      const button = (await test.boundingBox())!
+      const section = (await keySection.boundingBox())!
+      return { x: button.x - section.x, y: button.y - section.y, width: button.width }
+    }
+    expect(await test.isDisabled()).toBe(true)
+    const initialLayout = await testLayout()
+    expect(initialLayout.width).toBeLessThan((await keySection.boundingBox())!.width)
+    await key.fill(SECRET)
+    await dialog.getByRole('button', { name: '保存密钥', exact: true }).click()
+    await clearKey.waitFor()
+    expect(await testLayout()).toEqual(initialLayout)
+    const name = dialog.getByLabel('名称', { exact: true })
+    await name.fill('Unsaved name')
+    await dialog.getByText('请先保存设置，再测试连接。', { exact: true }).waitFor()
+    expect(await test.isDisabled()).toBe(true)
+    await name.fill(service.label)
+    await key.fill('unsaved-fixture-key')
+    await dialog.getByText('请先保存输入的 API Key，再测试连接。', { exact: true }).waitFor()
+    expect(await test.isDisabled()).toBe(true)
+    await key.fill('')
+    const pending = Promise.withResolvers<void>()
+    connectionTestGate = pending.promise
+    try {
+      await test.click()
+      await dialog.getByRole('status').filter({ hasText: '正在测试连接…' }).waitFor()
+      expect(await test.isDisabled()).toBe(true)
+      expect(await test.getAttribute('aria-busy')).toBe('true')
+      expect(await test.evaluate(button => {
+        const { cursor, opacity } = getComputedStyle(button)
+        return { cursor, opacity }
+      })).toEqual({ cursor: 'progress', opacity: '0.78' })
+    } finally {
+      connectionTestGate = undefined
+      pending.resolve()
+    }
+    const failure = dialog.getByText('连接测试失败：生成服务返回了错误响应（HTTP 503）', { exact: true })
+    await failure.waitFor()
+    expect(await test.getAttribute('aria-busy')).toBe('false')
+    await dialog.getByRole('button', { name: '媒体托管', exact: true }).click()
+    await dialog.getByRole('heading', { name: '媒体托管', exact: true }).waitFor()
+    await failure.waitFor({ state: 'detached' })
+    await provider.click()
+    connectionStatus = 200
+    await test.click()
+    const success = dialog.getByText('连接测试成功', { exact: true })
+    await success.waitFor()
+    await dialog.getByRole('button', { name: '默认模型与额度', exact: true }).click()
+    await dialog.getByRole('heading', { name: '默认模型', exact: true }).waitFor()
+    await success.waitFor({ state: 'detached' })
+    await provider.click()
+    page.once('dialog', confirmation => confirmation.accept())
+    await clearKey.click()
+    await clearKey.waitFor({ state: 'detached' })
+    expect(await test.isDisabled()).toBe(true)
+    expect(await testLayout()).toEqual(initialLayout)
+    expect(requests.filter(request => request.path === '/connection/models')).toEqual([
+      { path: '/connection/models', body: {}, authenticated: true },
+      { path: '/connection/models', body: {}, authenticated: true },
+    ])
+    expect((await admin.call('generation.usage')).jobs).toHaveLength(jobs)
+    await assertNoSecret()
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  })
+
+  it('shows every known-model notice on chips and saved models in both languages while other clients get the catalog without them', async () => {
+    const path = join(dir, 'providers.json')
+    const config = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { providers: [], defaults: {} }
+    const noticed = builtinProviderTypes.flatMap(type => type.knownModels.filter(model => model.notice).map(model => ({ type: type.type, ...model, notice: model.notice! })))
+    expect(noticed).toHaveLength(7)
+    // One saved model keeps its notice in the model list instead of on a chip.
+    const saved = noticed.find(model => model.id === 'gpt-image-2')!
+    const services = [...new Set(noticed.map(model => model.type))].map(type => ({
+      id: `notice-${type}`, type, label: `Notice ${type}`, baseUrl: `${origin}/notice-${type}`,
+      imageModels: type === saved.type ? [{ id: saved.id, label: 'Saved GPT Image 2' }] : [], videoModels: [], audioModels: [],
+    }))
+    await admin.call('providers.update', { config: { ...config, providers: [...config.providers, ...services] } })
+    const bytes = readFileSync(path, 'utf8')
+    // The CLI and agents use the default read, which keeps the shape strict decoders written before notices accept.
+    expect(JSON.stringify(await admin.call('providers.list'))).not.toContain('"notice"')
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const language = page.getByRole('combobox', { name: '语言', exact: true })
+    let preference: string | undefined
+    try {
+      for (const locale of ['zh', 'en'] as const) {
+        const zh = locale === 'zh'
+        if (!zh) {
+          await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '语言', exact: true }).click()
+          preference = await language.inputValue()
+          await language.selectOption('en')
+        }
+        const dialog = page.getByRole('dialog', { name: zh ? '设置' : 'Settings', exact: true })
+        const badge = (kind: 'deprecated' | 'region') => kind === 'deprecated' ? (zh ? '已弃用' : 'Deprecated') : (zh ? '地区限制' : 'Region limited')
+        for (const service of services) {
+          await dialog.getByRole('button', { name: new RegExp(`^${service.label}`) }).click()
+          for (const model of noticed.filter(model => model.type === service.type)) {
+            const text = model.notice.text[locale]
+            if (model === saved) {
+              expect(await dialog.getByRole('button', { name: `${zh ? '添加模型' : 'Add model'} ${model.label}`, exact: true }).count()).toBe(0)
+              expect(await dialog.getByText(`${badge(model.notice.kind)} ${text}`, { exact: true }).isVisible()).toBe(true)
+              continue
+            }
+            const chip = dialog.getByRole('button', { name: `${zh ? '添加模型' : 'Add model'} ${model.label}`, exact: true })
+            expect(await chip.getAttribute('title')).toBe(text)
+            expect(await chip.textContent()).toContain(badge(model.notice.kind))
+            expect(await chip.evaluate(button => document.getElementById(button.getAttribute('aria-describedby')!)?.textContent)).toBe(text)
+          }
+        }
+      }
+      expect(pageErrors).toEqual([])
+      // Viewing notices never rewrites the stored configuration.
+      expect(readFileSync(path, 'utf8')).toBe(bytes)
+    } finally {
+      if (preference !== undefined) {
+        await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Language', exact: true }).click()
+        await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(preference)
+      }
+      await page.getByRole('button', { name: '关闭设置', exact: true }).click()
+      await admin.call('providers.update', { config })
+    }
+  })
+
+  it('keeps Settings, saving and generation working against a running daemon from before notices', async () => {
+    const path = join(dir, 'providers.json')
+    const config = JSON.parse(readFileSync(path, 'utf8'))
+    // Mock as the image default, so Generate depends only on the catalog having loaded.
+    await admin.call('providers.update', { config: { ...config, defaults: { ...config.defaults, image: { provider: 'mock', model: 'mock-image-1' } } } })
+    const legacy = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
+    legacy.setDefaultTimeout(10_000)
+    legacy.on('pageerror', error => pageErrors.push(error.message))
+    const sent: [string, string[]][] = []
+    // A d16548bc studiod also speaks protocol 1, so a running one is reused, and its strict params refuse the flag with this reply.
+    const detail = '(parameters): Unrecognized key: "includeNotices"'
+    await legacy.routeWebSocket(/\/ws(?:\?|$)/, route => {
+      const server = route.connectToServer()
+      route.onMessage(message => {
+        const request = JSON.parse(String(message))
+        const catalog = request.method === 'providers.list' || request.method === 'providers.update'
+        if (catalog) sent.push([request.method, Object.keys(request.params ?? {}).sort()])
+        if (catalog && 'includeNotices' in (request.params ?? {})) route.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: detail, data: { code: 'invalid_params', detail, reason: 'runtime.invalid_params' } } }))
+        else server.send(message)
+      })
+    })
+    try {
+      await legacy.goto(host.url)
+      await legacy.waitForSelector('.react-flow__pane')
+      await expect.poll(() => sent).toEqual([['providers.list', ['includeNotices']], ['providers.list', []]])
+      await legacy.getByRole('button', { name: '设置', exact: true }).click()
+      const dialog = legacy.getByRole('dialog', { name: '设置', exact: true })
+      await dialog.getByRole('button', { name: /^OpenAI connection fixture/ }).click()
+      // The catalog has no notices, so quick-picks and saved rows show none.
+      const chip = dialog.getByRole('button', { name: '添加模型 gpt-image-2-2026-04-21', exact: true })
+      expect(await chip.getAttribute('title')).toBeNull()
+      expect(await dialog.getByText('已弃用', { exact: true }).count()).toBe(0)
+      await dialog.getByLabel('名称', { exact: true }).fill('OpenAI on an older daemon')
+      await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
+      await dialog.getByText('配置已保存', { exact: true }).waitFor()
+      expect((await admin.call('providers.list')).providers.some((p: any) => p.label === 'OpenAI on an older daemon')).toBe(true)
+      // The save and the refresh it triggers go straight to the legacy calls.
+      await expect.poll(() => sent.slice(2)).toEqual([['providers.update', ['config']], ['providers.list', []]])
+      await legacy.getByRole('button', { name: '关闭设置', exact: true }).click()
+      const before = new Set((await admin.call('canvas.get')).nodes.map((node: any) => node.nodeId))
+      await legacy.getByRole('button', { name: '生图', exact: true }).click()
+      const created = async () => (await admin.call('canvas.get')).nodes.find((node: any) => !before.has(node.nodeId))
+      await expect.poll(created).toBeTruthy()
+      await legacy.locator(`.react-flow__node[data-id="${(await created()).nodeId}"] .vis-node-label`).click()
+      await legacy.getByRole('textbox', { name: '提示词', exact: true }).fill('A blue flower')
+      await expect.poll(() => legacy.getByRole('button', { name: '生成', exact: true }).isEnabled()).toBe(true)
+      expect(pageErrors).toEqual([])
+    } finally {
+      await legacy.close()
+      await admin.call('providers.update', { config })
+    }
   })
 })
 

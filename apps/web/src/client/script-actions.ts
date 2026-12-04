@@ -73,7 +73,10 @@ export function withScriptDecorations(nodes: readonly NodeView[], sessions: Read
   return reuseNodeDecorations(decorations, previous)
 }
 
-export function scriptCanvasActions(conn: SpaceConnection, call: <T = any>(method: string, params?: unknown) => Promise<T>, apply: (ops: CanvasOp[], description?: string) => Promise<{ idMap: Record<string, string> }>, locale: () => Locale): ScriptActions {
+/** Where a reference image goes: the canvas's own import transport, which a cloud workspace binds to its UploadClient. */
+type ImportImage = (file: File, spaceId: string) => Promise<{ kind: string; assetVersionId: string }>
+
+export function scriptCanvasActions(conn: SpaceConnection, call: <T = any>(method: string, params?: unknown) => Promise<T>, apply: (ops: CanvasOp[], description?: string) => Promise<{ idMap: Record<string, string> }>, locale: () => Locale, importFile: ImportImage): ScriptActions {
   const read = async (nodeId: string) => {
     const result = await call<{ nodes: NodeView[] }>('canvas.get', { nodeIds: [nodeId] })
     const node = result.nodes.find(node => node.nodeId === nodeId)
@@ -98,14 +101,10 @@ export function scriptCanvasActions(conn: SpaceConnection, call: <T = any>(metho
       const node = await read(scriptNodeId)
       const asset = scriptDoc(node)?.assets.find(asset => asset.id === assetId)
       if (!asset) throw new RpcError('not_found', 'The script asset no longer exists', { reason: 'canvas.node_not_found', params: { nodeId: scriptNodeId } })
-      let imported: MethodResult<'asset.import'> | undefined
+      let imported: { kind: string; assetVersionId: string } | undefined
       if (file) {
-        const projectId = conn.getView().space?.spaceId
-        const response = await fetch(`/upload?t=${encodeURIComponent(conn.token)}&space=${encodeURIComponent(projectId ?? '')}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })
-        const result = await response.json()
-        if (!response.ok) throw new RpcError(result.error?.data?.code ?? result.error?.code ?? 'unavailable', result.error?.message ?? `HTTP ${response.status}`, result.error?.data)
-        imported = result
-        if (imported?.kind !== 'image') throw new RpcError('invalid_params', 'Reference assets require an image', { reason: 'asset.kind_mismatch', params: { kind: imported?.kind ?? '', versionKind: 'image' } })
+        imported = await importFile(file, conn.getView().space?.spaceId ?? '')
+        if (imported.kind !== 'image') throw new RpcError('invalid_params', 'Reference assets require an image', { reason: 'asset.kind_mismatch', params: { kind: imported?.kind ?? '', versionKind: 'image' } })
       }
       const { idMap } = await apply([{
         op: 'node.create', tempId: 'n', kind: 'image', title: asset.name.slice(0, 60),

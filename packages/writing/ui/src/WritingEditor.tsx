@@ -191,8 +191,8 @@ export function WritingEditor({ host }: { host: WritingHost }) {
       <div><span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span><h1>{host.node.title ?? m.manuscript}</h1></div>
       <span className={`vis-writing-save is-${draft.state}`} role="status"><i aria-hidden="true" />{draft.state === 'saved' ? m.saved : draft.state === 'unsaved' ? m.unsaved : draft.state === 'conflict' ? '' : m.saving}</span>
       {draft.error ? <button onClick={() => void draft.flush().catch(setError)}>{m.retry}</button> : null}
-      <button disabled={locked} onClick={() => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }}>{m.import}</button>
-      <button disabled={locked || !chapters.length || !host.split} onClick={() => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }}>{m.split}</button>
+      {host.upload ? <button disabled={locked} onClick={() => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }}>{m.import}</button> : null}
+      {host.split ? <button disabled={locked || !chapters.length} onClick={() => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }}>{m.split}</button> : null}
       <button aria-pressed={showHistory} onClick={() => { setShowHistory(!showHistory); setChosen(null); if (!showHistory) void loadHistory() }}>{m.history}</button>
     </header>
     {edits.length > 0 && <div className="vis-writing-review-bar"><span>{m.reviewCount(f.number(edits.length))}</span>
@@ -214,9 +214,9 @@ export function WritingEditor({ host }: { host: WritingHost }) {
         if (!editor) return
         const from = Math.min(chapter.from, editor.state.doc.length)
         editor.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 28 }) }); editor.focus()
-      }}>{chapter.title}</button><details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details></div>} />
+      }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details> : null}</div>} />
     <main className="vis-writing-main">
-      {selection && !locked && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} />}
+      {selection && !locked && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} />}
       <SourceMarkers editor={editorView} body={draft.body} shots={host.shots ?? []} open={openSource} />
       <div ref={mount} className="vis-writing-codemirror" /></main>
       {showHistory && <aside className="vis-writing-history" aria-label={m.history}><header><h2>{m.history}</h2><button aria-label={m.cancel} onClick={() => setShowHistory(false)}><CloseIcon /></button></header>
@@ -242,7 +242,7 @@ export function WritingEditor({ host }: { host: WritingHost }) {
       </section>
     </div>}
     {splitting && <SplitDialog host={host} body={draft.body} revision={draft.revision} close={() => { setSplitting(false); view.current?.focus() }} />}
-    {importing && <WritingImportDialog blocked={draft.conflict} upload={host.upload} close={() => { setImporting(false); view.current?.focus() }} insert={async preview => {
+    {importing && host.upload && <WritingImportDialog blocked={draft.conflict} upload={host.upload} close={() => { setImporting(false); view.current?.focus() }} insert={async preview => {
       if (latest.current.conflict) return
       const editor = view.current
       if (!editor) return

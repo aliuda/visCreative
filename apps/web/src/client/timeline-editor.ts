@@ -28,6 +28,33 @@ export function useTimelineEditorNodes(node: NodeView | undefined, nodes: readon
   }, [node, nodes])
 }
 
+type TimelineMedia = Pick<TimelineEditorHost, 'assetUrl' | 'filmstripUrl' | 'fontUrl'> & { hosted: boolean }
+
+/**
+ * Where the timeline editor reads media. A hosted project's connection carries its own keyed URLs (W4 R11 media, R12
+ * filmstrips); a local one uses studiod's routes with the session token. Peaks come over the socket either way.
+ */
+export function timelineMedia(conn: SpaceConnection, spaceId: string): TimelineMedia {
+  if (conn.mediaUrl) {
+    const media = conn.mediaUrl
+    return {
+      hosted: true,
+      assetUrl: id => media(id),
+      filmstripUrl: id => conn.previewUrl?.(id, 'filmstrip') ?? '',
+      // Built-in fonts are served by the local host only; a hosted preview falls back to the default face.
+      fontUrl: font => 'builtin' in font ? '' : media(font.assetVersionId),
+    }
+  }
+  const prefix = (assetVersionId: string) => `${encodeURIComponent(spaceId)}/${encodeURIComponent(assetVersionId)}`
+  const token = encodeURIComponent(conn.token)
+  return {
+    hosted: false,
+    assetUrl: id => `/assets/${prefix(id)}?t=${token}`,
+    filmstripUrl: id => `/previews/${prefix(id)}/filmstrip?t=${token}`,
+    fontUrl: font => 'builtin' in font ? `/fonts/${encodeURIComponent(font.builtin)}?t=${token}` : `/assets/${prefix(font.assetVersionId)}?t=${token}`,
+  }
+}
+
 export function timelineEditorHost(options: {
   conn: SpaceConnection
   node: NodeView
@@ -40,8 +67,8 @@ export function timelineEditorHost(options: {
 }): TimelineEditorHost {
   const { conn, node, nodes, actions, locale } = options
   const spaceId = conn.getView().space!.spaceId
-  const prefix = (assetVersionId: string) => `${encodeURIComponent(spaceId)}/${encodeURIComponent(assetVersionId)}`
   const token = encodeURIComponent(conn.token)
+  const { hosted, ...media } = timelineMedia(conn, spaceId)
   const info = metadata.get(conn) ?? new Map<string, Promise<AssetInfo>>()
   metadata.set(conn, info)
   const assertProject = () => {
@@ -50,14 +77,13 @@ export function timelineEditorHost(options: {
   const task = [...conn.getView().state.mediaTasks.values()].filter(task => task.nodeId === node.nodeId && task.operation === 'timeline.export').sort((a, b) => b.createdAt - a.createdAt)[0]
   return {
     node, nodes, exportTask: task,
-    assetUrl: id => `/assets/${prefix(id)}?t=${token}`,
-    filmstripUrl: id => `/previews/${prefix(id)}/filmstrip?t=${token}`,
+    ...media,
     listFonts: async () => {
       assertProject()
       return (await conn.rpc.call<MethodResult<'font.list'>>('font.list', {})).fonts
     },
-    fontUrl: font => 'builtin' in font ? `/fonts/${encodeURIComponent(font.builtin)}?t=${token}` : `/assets/${prefix(font.assetVersionId)}?t=${token}`,
-    uploadFont: () => new Promise((resolve, reject) => {
+    // A hosted project takes files only through its UploadClient, never through the local import route.
+    uploadFont: () => hosted ? Promise.reject(new Error(messagesFor(actionMessages, locale).cloudFontUpload)) : new Promise((resolve, reject) => {
       const picker = document.createElement('input')
       picker.type = 'file'
       picker.accept = '.ttf,.otf'

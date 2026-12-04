@@ -1,0 +1,17 @@
+{
+  "ffmpegMajor": 7,
+  "encoders": ["aac", "libx264", "mjpeg", "pcm_s16le"],
+  "filters": [
+    "adelay", "afade", "aformat", "alimiter", "amix", "anull", "anullsrc", "apad",
+    "aresample", "asetpts", "asplit", "ass", "atempo", "atrim", "color", "colorchannelmixer",
+    "concat", "crop", "fade", "format", "fps", "geq", "loop", "null", "overlay", "pad",
+    "premultiply", "scale", "setpts", "setsar", "settb", "split", "tile", "tpad", "trim",
+    "volume", "xfade"
+  ],
+  "decoders": [
+    "aac", "flac", "gif", "h264", "hevc", "libvpx-vp9", "mjpeg", "mp3", "opus",
+    "mpeg4", "pcm_s16le", "png", "prores", "vorbis", "vp8", "vp9", "webp"
+  ],
+  "demuxers": ["aac", "flac", "gif", "image2", "jpeg_pipe", "matroska", "mov", "mp3", "ogg", "png_pipe", "wav", "webp_pipe"],
+  "fontFamilies": ["Noto Sans SC", "Smiley Sans", "LXGW WenKai", "ZCOOL KuaiLe"]
+}

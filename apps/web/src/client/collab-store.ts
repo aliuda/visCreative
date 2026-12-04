@@ -1,4 +1,4 @@
-import type { CommentAnchor, CommentChanged, CommentThreadView, PresenceChanged, PresenceState, ReviewAnswer } from '@vis/protocol'
+import type { AgentOperationView, CommentAnchor, CommentChanged, CommentThreadView, PresenceChanged, PresenceState, ReviewAnswer } from '@vis/protocol'
 import { useSyncExternalStore } from 'react'
 import { applyCommentChanged, applyPresence, createPresenceSender, emptyPresence, upsertThread, type Presence, type PresenceSender, type Threads } from './collaboration'
 import type { RpcClient } from './rpc'
@@ -17,6 +17,7 @@ export type CollaborationSnapshot = {
 export type ThreadState = Pick<CollaborationSnapshot, 'threads' | 'threadsLoaded' | 'threadsError'>
 
 type ThreadResult = { thread: CommentThreadView }
+export type AgentOperationsPage = { items: AgentOperationView[]; nextCursor?: string }
 
 export type CollaborationStore = {
   getSnapshot(): CollaborationSnapshot
@@ -45,6 +46,10 @@ export type CollaborationStore = {
   requestReview(requestId: string, nodeId: string, reviewerIds: string[], message: string): Promise<CommentThreadView>
   answerReview(requestId: string, threadId: string, answer: ReviewAnswer, message: string): Promise<CommentThreadView>
   withdrawReview(requestId: string, threadId: string, expectedRevision: number): Promise<CommentThreadView>
+  /** C019: revertable canvas changes by delegated MCP agents, newest first; a local host always answers none. */
+  agentOperations(params: { cursor?: string; limit?: number }): Promise<AgentOperationsPage>
+  /** Reverts one agent change onto my own Undo stack; `nothing` when it was already reverted or retired. */
+  revertOperation(requestId: string, operationId: string): Promise<{ nothing: true } | { operationId: string }>
   dispose(): void
 }
 
@@ -86,7 +91,26 @@ export function createCollaborationStore(rpc: Pick<RpcClient, 'call'>, opts: { i
   }
   const withMentions = (mentions: string[]) => mentions.length ? { mentions } : {}
 
-  return {
+  // ID-only comment.changed notifications reread the list. A burst coalesces into one follow-up reread instead of
+  // restarting it each time, because only the newest comment.list may land and constant restarts would never land.
+  let refreshing = false
+  let refreshAgain = false
+  function refreshThreads() {
+    if (refreshing) { refreshAgain = true; return }
+    refreshing = true
+    void (async () => {
+      try {
+        do {
+          refreshAgain = false
+          if (spaceId) await store.loadThreads()
+        } while (refreshAgain)
+      } finally {
+        refreshing = false
+      }
+    })()
+  }
+
+  const store: CollaborationStore = {
     getSnapshot: () => snapshot,
     getThreadState: () => threadState,
     presence: { subscribe, getStates: () => snapshot.presence.states },
@@ -109,7 +133,13 @@ export function createCollaborationStore(rpc: Pick<RpcClient, 'call'>, opts: { i
       if (presence !== snapshot.presence) set({ presence })
     },
     onCommentChanged(changed) {
-      if (changed.spaceId === spaceId) touched?.add(changed.threadId)
+      if (changed.spaceId !== spaceId) return
+      if (!changed.thread) {
+        // Not marked as touched: the thread we hold must not override the fresh list, or a deleted one would linger.
+        refreshThreads()
+        return
+      }
+      touched?.add(changed.threadId)
       const threads = applyCommentChanged(snapshot.threads, changed, spaceId)
       if (threads !== snapshot.threads) set({ threads })
     },
@@ -145,11 +175,14 @@ export function createCollaborationStore(rpc: Pick<RpcClient, 'call'>, opts: { i
     requestReview: (requestId, nodeId, reviewerIds, message) => write('review.request', { requestId, nodeId, reviewerIds, ...(message.trim() ? { message } : {}) }),
     answerReview: (requestId, threadId, answer, message) => write('review.answer', { requestId, threadId, answer, ...(message.trim() ? { message } : {}) }),
     withdrawReview: (requestId, threadId, expectedRevision) => write('review.withdraw', { requestId, threadId, expectedRevision }),
+    agentOperations: params => rpc.call<AgentOperationsPage>('canvas.agentOperations', params),
+    revertOperation: (requestId, operationId) => rpc.call<{ nothing: true } | { operationId: string }>('canvas.revertOperation', { requestId, operationId }),
     dispose() {
       sender.dispose()
       listeners.clear()
     },
   }
+  return store
 }
 
 /** Threads only: presence ticks return the same object, so the comments panel and the app do not re-render. */

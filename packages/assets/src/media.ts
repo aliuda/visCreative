@@ -1,17 +1,15 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { extname, join } from 'node:path'
-import { promisify } from 'node:util'
+import { dirname, extname, join } from 'node:path'
 import { VisError } from '@vis/domain'
-import { LOCAL_OPERATION_PARAMS, operationKind, type LocalOperation, type MediaKind } from '@vis/protocol'
+import { LOCAL_OPERATION_PARAMS, MEDIA_TOOL_REQUIREMENTS, operationKind, type LocalOperation, type MediaKind } from '@vis/protocol'
 import { probeSvg } from './svg'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
 import { detectVideoEncoder, SOFTWARE_FIRST_H264_ENCODERS, type EncoderRunner } from './encoders'
-
-const run = promisify(execFile)
+import { captureTool, probeAccess, type ToolLaunch, type ToolSpawner } from './tool-spawner'
 
 const MIME_BY_EXT: Record<string, string> = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
@@ -21,7 +19,7 @@ const MIME_BY_EXT: Record<string, string> = {
 
 export type MediaInfo = { kind: MediaKind; mime: string; width?: number; height?: number; durationMs?: number; fps?: number; hasAlpha?: boolean }
 type VideoStream = AlphaStream & { width: number; height: number }
-type StreamInfo = { kind: MediaKind; video?: VideoStream; durationMs?: number; fps?: number; hasAudio: boolean }
+type StreamInfo = { kind: MediaKind; video?: VideoStream; durationMs?: number; fps?: number; hasAudio: boolean; format: string; brand: string }
 export type ExtractedFrame = { atMs: number; data: Uint8Array; mime: string; width: number; height: number }
 export type MediaRunOptions = { signal?: AbortSignal; onProgress?: (progress: number) => void }
 export type ProcessedMedia = { outputs: (MediaInfo & { path: string })[]; dispose(): Promise<void> }
@@ -41,47 +39,89 @@ export function mimeOf(path: string): string | undefined {
   return MIME_BY_EXT[extname(path).toLowerCase()]
 }
 
-export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: string; encoderRunner?: EncoderRunner } = {}): MediaTools {
+/** Distinguish visuals and audio by streams, not extension; also works for asset blobs. */
+async function readStreams(path: string, ffprobe: string, spawn?: ToolSpawner, signal?: AbortSignal): Promise<StreamInfo> {
+  let out: string
+  try {
+    ;({ stdout: out } = await captureTool('ffprobe', ffprobe, ['-v', 'error', '-read_intervals', '%+#1', '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate:stream_tags=alpha_mode:stream_disposition=attached_pic:stream_side_data=rotation:frame_side_data=rotation:format=duration,format_name:format_tags=major_brand', '-of', 'json', path], probeAccess(path, !!spawn), spawn, signal))
+  } catch (error) {
+    if (signal?.aborted) throw abortError(signal)
+    const detail = tool(error, ffprobe)
+    throw VisError.of('invalid_params', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'asset.media_probe_tool_missing' : 'asset.media_probe_failed', { tool: ffprobe, detail }, `Cannot read media file: ${detail}`)
+  }
+  const info = JSON.parse(out) as { streams?: (AlphaStream & { codec_type?: string; width?: number; height?: number; duration?: string; avg_frame_rate?: string; r_frame_rate?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] })[]; frames?: { side_data_list?: { rotation?: number }[] }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } }
+  const video = info.streams?.find(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1)
+  const audio = info.streams?.find(stream => stream.codec_type === 'audio')
+  if (!video && !audio) throw VisError.of('invalid_params', 'asset.no_media_stream', {}, 'File contains no image, video or audio streams')
+  if (video && (!video.width || !video.height)) throw VisError.of('invalid_params', 'asset.dimensions_unreadable', {}, 'Cannot read visual dimensions')
+  const duration = [info.format?.duration, audio?.duration, video?.duration].map(Number).find(value => Number.isFinite(value) && value > 0)
+  // ffmpeg autorotates before filters; bounds must use the same orientation as browser pixels.
+  const rotation = [...(video?.side_data_list ?? []), ...(info.frames?.flatMap(frame => frame.side_data_list ?? []) ?? [])].find(data => data.rotation !== undefined)?.rotation ?? 0
+  const swapped = Math.abs(rotation % 180) === 90
+  const fps = videoFrameRate(video?.avg_frame_rate, video?.r_frame_rate)
+  return {
+    kind: video ? (['image2', 'apng', 'png_pipe', 'jpeg_pipe', 'webp_pipe', 'gif'].includes(info.format?.format_name ?? '') ? 'image' : 'video') : 'audio',
+    format: info.format?.format_name ?? '', brand: info.format?.tags?.major_brand?.trim() ?? '',
+    hasAudio: !!audio,
+    ...(video ? { video: { ...video, width: (swapped ? video.height : video.width)!, height: (swapped ? video.width : video.height)! } } : {}),
+    ...(duration !== undefined ? { durationMs: Math.round(duration * 1000) } : {}),
+    ...(fps !== undefined ? { fps } : {}),
+  }
+}
+
+function mediaInfo({ kind, video, durationMs, fps }: StreamInfo, mime: string): MediaInfo {
+  if (!video) return { kind: 'audio', mime: mime.replace(/^video\//, 'audio/'), ...(durationMs !== undefined ? { durationMs } : {}) }
+  return { kind, mime, width: video.width, height: video.height, ...(kind === 'video' ? { hasAlpha: streamHasAlpha(video) } : {}), ...(kind === 'video' && durationMs !== undefined ? { durationMs } : {}), ...(kind === 'video' && fps !== undefined ? { fps } : {}) }
+}
+
+async function fileHeader(path: string) {
+  const file = await open(path, 'r')
+  try {
+    const buffer = Buffer.alloc(4096)
+    const { bytesRead } = await file.read(buffer)
+    return buffer.subarray(0, bytesRead)
+  } finally { await file.close() }
+}
+
+/** Determine the MIME from the bytes, including files stored under a content hash. */
+export async function probeMedia(path: string, kind: MediaKind, opts: { spawn?: ToolSpawner; signal?: AbortSignal } = {}): Promise<MediaInfo> {
+  if (kind === 'image' && /^\s*(?:<|$)/u.test((await fileHeader(path)).toString('utf8'))) return probeSvg(path)
+  const info = await readStreams(path, 'ffprobe', opts.spawn, opts.signal)
+  if (info.kind !== kind) throw mediaError('invalid_params', 'asset.extension_mismatch', 'File content does not match its media kind')
+  let mime: string | undefined
+  if (kind === 'image') {
+    // Hosted inspection accepts only the image demuxers in the shared media-tool fixture.
+    const images: Record<string, string> = { png: 'image/png', mjpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+    if (MEDIA_TOOL_REQUIREMENTS.demuxers.includes(info.format)) mime = images[info.video?.codec_name ?? '']
+  } else if (info.format.split(',').includes('mov')) {
+    mime = kind + (info.brand === 'qt' ? '/quicktime' : '/mp4')
+  } else if (kind === 'video' && info.format.split(',').includes('matroska')) {
+    // The shared demuxer reports both names. EBML's DocType element identifies WebM.
+    const webm = (await fileHeader(path)).includes(Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]))
+    mime = kind + (webm ? '/webm' : '/x-matroska')
+  } else if (kind === 'audio') mime = MIME_BY_EXT['.' + info.format]
+  if (typeof mime !== 'string' || !mime.startsWith(kind + '/')) throw mediaError('invalid_params', 'asset.extension_mismatch', 'Unsupported media container or codec')
+  return mediaInfo(info, mime)
+}
+
+export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: string; encoderRunner?: EncoderRunner; spawn?: ToolSpawner } = {}): MediaTools {
   const ffmpeg = opts.ffmpegPath ?? 'ffmpeg'
   const ffprobe = opts.ffprobePath ?? 'ffprobe'
+  const inspectEncoder: EncoderRunner = (exe, args, { timeoutMs }) => captureTool('ffmpeg', exe, args, { inputs: [], timeoutMs, maxOutputBytes: 1024 ** 2 }, opts.spawn)
+  const encoderRunner = opts.spawn ? inspectEncoder : opts.encoderRunner
+  const launch = (path: string, output?: string) => ({
+    ...(opts.spawn ? { launch: { spawn: opts.spawn, access: { inputs: [path], ...(output ? { outputDir: dirname(output) } : {}), timeoutMs: 600_000, maxOutputBytes: 2 ** 31 } } } : {}),
+  })
 
-  /** Distinguish visuals and audio by streams, not extension; also works for asset blobs. */
-  async function streams(path: string, signal?: AbortSignal): Promise<StreamInfo> {
-    let out: string
-    try {
-      ;({ stdout: out } = await run(ffprobe, ['-v', 'error', '-read_intervals', '%+#1', '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,r_frame_rate:stream_tags=alpha_mode:stream_disposition=attached_pic:stream_side_data=rotation:frame_side_data=rotation:format=duration,format_name', '-of', 'json', path], { timeout: 30_000, ...(signal ? { signal } : {}), windowsHide: true }))
-    } catch (error) {
-      if (signal?.aborted) throw abortError(signal)
-      const detail = tool(error, ffprobe)
-      throw VisError.of('invalid_params', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'asset.media_probe_tool_missing' : 'asset.media_probe_failed', { tool: ffprobe, detail }, `Cannot read media file: ${detail}`)
-    }
-    const info = JSON.parse(out) as { streams?: (AlphaStream & { codec_type?: string; width?: number; height?: number; duration?: string; avg_frame_rate?: string; r_frame_rate?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] })[]; frames?: { side_data_list?: { rotation?: number }[] }[]; format?: { duration?: string; format_name?: string } }
-    const video = info.streams?.find(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1)
-    const audio = info.streams?.find(stream => stream.codec_type === 'audio')
-    if (!video && !audio) throw VisError.of('invalid_params', 'asset.no_media_stream', {}, 'File contains no image, video or audio streams')
-    if (video && (!video.width || !video.height)) throw VisError.of('invalid_params', 'asset.dimensions_unreadable', {}, 'Cannot read visual dimensions')
-    const duration = [info.format?.duration, audio?.duration, video?.duration].map(Number).find(value => Number.isFinite(value) && value > 0)
-    // ffmpeg autorotates before filters; bounds must use the same orientation as browser pixels.
-    const rotation = [...(video?.side_data_list ?? []), ...(info.frames?.flatMap(frame => frame.side_data_list ?? []) ?? [])].find(data => data.rotation !== undefined)?.rotation ?? 0
-    const swapped = Math.abs(rotation % 180) === 90
-    const fps = videoFrameRate(video?.avg_frame_rate, video?.r_frame_rate)
-    return {
-      kind: video ? (['image2', 'apng', 'png_pipe', 'jpeg_pipe', 'webp_pipe', 'gif'].includes(info.format?.format_name ?? '') ? 'image' : 'video') : 'audio',
-      hasAudio: !!audio,
-      ...(video ? { video: { ...video, width: (swapped ? video.height : video.width)!, height: (swapped ? video.width : video.height)! } } : {}),
-      ...(duration !== undefined ? { durationMs: Math.round(duration * 1000) } : {}),
-      ...(fps !== undefined ? { fps } : {}),
-    }
-  }
-
+  const streams = (path: string, signal?: AbortSignal) => readStreams(path, ffprobe, opts.spawn, signal)
   async function probe(path: string, expectedMime?: string, signal?: AbortSignal): Promise<MediaInfo> {
     const mime = mimeOf(path) ?? expectedMime
     if (!mime) throw VisError.of('invalid_params', 'asset.unsupported_extension', { extension: extname(path) }, `Unsupported file type: ${extname(path) || '(no extension)'}`)
     if (mime === 'image/svg+xml') return probeSvg(path)
-    const { kind, video, durationMs, fps } = await streams(path, signal)
+    const info = await streams(path, signal)
+    const { kind } = info
     if ((mime.startsWith('image/') && kind !== 'image') || (mime.startsWith('audio/') && kind !== 'audio') || (mime.startsWith('video/') && kind === 'image')) throw VisError.of('invalid_params', 'asset.extension_mismatch', {}, 'File content does not match its extension')
-    if (!video) return { kind: 'audio', mime: mime.replace(/^video\//, 'audio/'), ...(durationMs !== undefined ? { durationMs } : {}) }
-    return { kind, mime, width: video.width, height: video.height, ...(kind === 'video' ? { hasAlpha: streamHasAlpha(video) } : {}), ...(kind === 'video' && durationMs !== undefined ? { durationMs } : {}), ...(kind === 'video' && fps !== undefined ? { fps } : {}) }
+    return mediaInfo(info, mime)
   }
 
   return {
@@ -104,7 +144,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
       const crop = (x: number, y: number, w: number, h: number) => plans.push({ args: [...decoder, '-i', path, '-vf', `crop=${w}:${h}:${x}:${y}:exact=1`, '-frames:v', '1'], ext: 'png' })
       const trim = async (start: number, end: number, video: boolean) => {
         range(start, end)
-        const encoder = video ? await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: SOFTWARE_FIRST_H264_ENCODERS, ...(opts.encoderRunner ? { exec: opts.encoderRunner } : {}) }) : undefined
+        const encoder = video ? await detectVideoEncoder({ ffmpegPath: ffmpeg, priority: SOFTWARE_FIRST_H264_ENCODERS, ...(encoderRunner ? { exec: encoderRunner } : {}) }) : undefined
         plans.push({ args: [...(encoder?.inputArgs ?? []), ...decoder, '-i', path, '-ss', seconds(start), '-t', seconds(end - start), ...(video ? ['-map', '0:v:0', '-map', '0:a?', ...(encoder!.filter ? ['-vf', encoder!.filter] : []), '-c:v', encoder!.name, ...encoder!.args, '-c:a', 'aac'] : ['-vn', '-c:a', 'pcm_s16le'])], ext: video ? 'mp4' : 'wav', durationMs: end - start })
       }
       const clampEnd = (end: number) => end > durationMs && end <= durationMs + 50 ? durationMs : end
@@ -137,7 +177,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
         }
         case 'video.exportMov': {
           let encoders: string
-          try { ({ stdout: encoders } = await run(ffmpeg, ['-hide_banner', '-encoders'], { signal, timeout: 30_000, windowsHide: true })) }
+          try { ({ stdout: encoders } = await captureTool('ffmpeg', ffmpeg, ['-hide_banner', '-encoders'], { inputs: [], timeoutMs: 30_000, maxOutputBytes: 1024 ** 2 }, opts.spawn, signal)) }
           catch (error) {
             if (signal.aborted) throw abortError(signal)
             throw mediaError('unavailable', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'media.tool_missing' : 'media.process_failed', 'Cannot inspect local media encoders')
@@ -167,12 +207,12 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
         for (const [i, plan] of plans.entries()) {
           const file = join(dir, `${i}.${plan.ext}`)
           await runMedia(ffmpeg, ['-v', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats', ...plan.args, '-y', file], {
-            signal,
+            signal, ...launch(path, file),
             onTime: ms => options.onProgress?.((i + Math.min(1, ms / (plan.durationMs || 1))) / plans.length),
           })
           // A timestamp after the final frame but before container EOF still refers to the last displayed frame.
           if (operation === 'video.frame' && !existsSync(file)) {
-            await runMedia(ffmpeg, ['-v', 'error', '-nostdin', '-sseof', '-1', ...decoder, '-i', path, '-an', '-update', '1', '-fps_mode', 'passthrough', '-y', file], { signal })
+            await runMedia(ffmpeg, ['-v', 'error', '-nostdin', '-sseof', '-1', ...decoder, '-i', path, '-an', '-update', '1', '-fps_mode', 'passthrough', '-y', file], { signal, ...launch(path, file) })
           }
           const outputInfo = await probe(file, undefined, signal)
           outputs.push({ ...outputInfo, path: file })
@@ -196,7 +236,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
       const pointsMs: number[] = []
       let start: number | undefined
       await runMedia(ffmpeg, ['-v', 'info', '-nostdin', '-i', path, '-af', `silencedetect=noise=${threshold}dB:d=${min / 1000}`, '-f', 'null', '-'], {
-        signal,
+        signal, ...launch(path),
         onLine(line) {
           const opening = /silence_start: ([\d.]+)/.exec(line)
           if (opening) start = Number(opening[1]) * 1000
@@ -226,7 +266,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
         for (const [i, atMs] of times.entries()) {
           const file = join(dir, `${i}.jpg`)
           try {
-            await run(ffmpeg, ['-v', 'error', '-ss', (atMs / 1000).toFixed(3), ...alphaDecoder(info.video), '-i', path, '-frames:v', '1', '-vf', scale, '-q:v', '3', '-y', file])
+            await captureTool('ffmpeg', ffmpeg, ['-v', 'error', '-ss', (atMs / 1000).toFixed(3), ...alphaDecoder(info.video), '-i', path, '-frames:v', '1', '-vf', scale, '-q:v', '3', '-y', file], { inputs: [path], outputDir: dir, timeoutMs: opts.spawn ? 60_000 : 0, maxOutputBytes: 50 * 1024 ** 2 }, opts.spawn)
           } catch (error) {
             const detail = tool(error, ffmpeg)
             throw VisError.of('unavailable', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'asset.frame_tool_missing' : 'asset.frame_extraction_failed', { tool: ffmpeg, detail }, `Frame extraction failed: ${detail}`)
@@ -260,27 +300,28 @@ export function abortError(signal: AbortSignal) {
 }
 
 /** Read both pipes continuously; retain a bounded diagnostic tail and wait for exit before deleting temporary files. */
-export function runMedia(executable: string, args: string[], opts: { signal: AbortSignal; cwd?: string; onTime?: (ms: number) => void; onLine?: (line: string) => void }): Promise<void> {
+export function runMedia(executable: string, args: string[], opts: { signal: AbortSignal; cwd?: string; launch?: ToolLaunch; onTime?: (ms: number) => void; onLine?: (line: string) => void }): Promise<void> {
   if (opts.signal.aborted) return Promise.reject(abortError(opts.signal))
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.cwd ? { cwd: opts.cwd } : {}) })
+    const child = opts.launch ? opts.launch.spawn('ffmpeg', args, opts.launch.access)
+      : spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.cwd ? { cwd: opts.cwd } : {}) })
     let stderr = ''
     let pendingOut = ''
     let pendingErr = ''
     const stop = () => child.kill('SIGKILL')
     opts.signal.addEventListener('abort', stop, { once: true })
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
       pendingOut += chunk
       const lines = pendingOut.split(/\r?\n/)
-      pendingOut = lines.pop()!
+      pendingOut = lines.pop()!.slice(-65536)
       for (const line of lines) {
         const time = /^out_time_us=(\d+)$/.exec(line)
         if (time) opts.onTime?.(Number(time[1]) / 1000)
       }
     })
-    child.stderr.on('data', (chunk: string) => {
+    child.stderr?.on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-65536)
       pendingErr += chunk
       const lines = pendingErr.split(/\r?\n/)

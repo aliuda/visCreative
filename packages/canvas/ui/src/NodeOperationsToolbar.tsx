@@ -23,11 +23,13 @@ function OperationIcon({ entry, kind }: { entry: ToolbarEntry; kind: MediaKind }
   return paths ? <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{paths}</svg> : <Icon kind={kind} size={16} />
 }
 
-export function NodeOperationsToolbar({ nodeId, nodes, kind, generation, disabled, regenerateDisabled = disabled, sourceJobId, running, onRegenerate, onOperation, onDownload, onExportMov, onFullscreen, onCreateTimeline }: {
+export function NodeOperationsToolbar({ nodeId, nodes, kind, generation, local = true, disabled, regenerateDisabled = disabled, sourceJobId, running, onRegenerate, onOperation, onDownload, onExportMov, onFullscreen, onCreateTimeline }: {
   nodeId: string
   nodes: readonly NodeView[]
   kind: MediaKind
   generation?: readonly GenerationOperation[] | undefined
+  /** Whether local media operations are offered at all */
+  local?: boolean
   disabled: boolean
   regenerateDisabled?: boolean | undefined
   sourceJobId?: string | undefined
@@ -57,7 +59,7 @@ export function NodeOperationsToolbar({ nodeId, nodes, kind, generation, disable
     observer.observe(root.current)
     return () => observer.disconnect()
   }, [])
-  const entries = toolbarEntries(kind, generation)
+  const entries = toolbarEntries(kind, generation, local)
   const regenerate = () => {
     if (!sourceJobId || !onRegenerate || regeneratePending.current) return
     regeneratePending.current = true

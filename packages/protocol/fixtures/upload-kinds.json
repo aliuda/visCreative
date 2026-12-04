@@ -1,0 +1,22 @@
+{
+  ".svg": "image",
+  ".png": "image",
+  ".jpg": "image",
+  ".jpeg": "image",
+  ".webp": "image",
+  ".gif": "image",
+  ".mp4": "video",
+  ".m4v": "video",
+  ".mov": "video",
+  ".webm": "video",
+  ".mkv": "video",
+  ".mp3": "audio",
+  ".wav": "audio",
+  ".m4a": "audio",
+  ".aac": "audio",
+  ".ogg": "audio",
+  ".flac": "audio",
+  ".ttf": "font",
+  ".otf": "font",
+  ".glb": "model"
+}

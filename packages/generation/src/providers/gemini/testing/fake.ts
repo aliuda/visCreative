@@ -91,7 +91,7 @@ export async function fakeGemini(scenario: Scenario = 'normal', kind: 'image' | 
   const options = {
     id: 'gemini-fixture', label: 'Gemini fixture', baseUrl: GEMINI_BASE_URL, dataDir: dir,
     imageModels: GEMINI_MODELS.filter(model => model.kind === 'image').map(({ id, label }) => ({ id, label })),
-    videoModels: [{ id: 'gemini-omni-1.1-flash', label: 'Omni' }], audioModels: [],
+    videoModels: [{ id: 'gemini-omni-1.1-flash', label: 'Omni' }, { id: 'gemini-omni-1.2-flash', label: 'Omni 1.2' }], audioModels: [],
     getKey: async () => SECRET, fetch: fetcher, timeoutMs: 5000, maxImageBytes: 1024, maxVideoBytes: 256 * 1024,
     media: { ...createFfmpegMedia(), probe: async (path: string) => ({ kind: path.endsWith('.mp4') ? 'video' as const : 'image' as const, mime: path.endsWith('.mp4') ? 'video/mp4' : 'image/png', width: 640, height: 480 }) },
   }

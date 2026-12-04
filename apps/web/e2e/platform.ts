@@ -1,5 +1,12 @@
+import { spawn } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { studiodChildEnv } from '../../../runtime/studiod-env'
+
+export function spawnNodeFixture(script: string, env: NodeJS.ProcessEnv) {
+  const childEnv = { ...process.env, ...env }
+  return spawn(process.execPath, [script], { env: basename(script) === 'studiod.mjs' ? studiodChildEnv(childEnv) : childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+}
 
 // Linux deliberately denies native permission expansion without an isolation sandbox; canvas/work-item RPCs still run.
 export const supportsNativeApprovals = process.platform === 'darwin' || process.platform === 'win32'

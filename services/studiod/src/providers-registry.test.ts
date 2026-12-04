@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createFfmpegMedia } from '@vis/assets'
 import { builtinProviderTypes, createMockProvider, operationSpecOf, type ProviderType } from '@vis/generation'
-import { ProviderConfigSchema, providers } from '@vis/protocol'
+import { ProviderConfigSchema, ProviderTypeDescriptor, providers } from '@vis/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createProviderManager } from './providers'
 import { createMemorySecretStore } from './secret-store'
@@ -81,6 +81,31 @@ it('lists descriptors and validates settings and unknown types before saving', a
   await expect(manager.update({ ...config, providers: [{ ...config.providers[0]!, settings: { label: 3 } }] })).rejects.toMatchObject({ message: 'Generation service settings are invalid' })
   expect(readFileSync(join(opts.dataDir, 'providers.json'), 'utf8')).toBe(before)
   expect((await manager.list()).providerTypes).toBe((await manager.list()).providerTypes)
+})
+
+it('sends known-model notices only on request, so a strict decoder from before them parses the default catalog', async () => {
+  const { opts } = setup()
+  const manager = createProviderManager({ ...opts, providerTypes: builtinProviderTypes })
+  // The d16548bc result schema: the current one minus the notice key on known models, which is the only result change since.
+  const knownModelBefore = ProviderTypeDescriptor.shape.knownModels.element.omit({ notice: true })
+  expect(Object.keys(knownModelBefore.shape).sort()).toEqual(['docs', 'id', 'kind', 'label'])
+  const before = providers.list.result.extend({ providerTypes: ProviderTypeDescriptor.extend({ knownModels: knownModelBefore.array() }).array() })
+  const noticed = (catalog: Awaited<ReturnType<typeof manager.list>>) => catalog.providerTypes.flatMap(type => type.knownModels.filter(model => model.notice).map(model => `${type.type}/${model.id}`)).sort()
+  const all = ['gemini/gemini-2.5-flash-image', 'gemini/gemini-omni-1.1-flash', 'minimax/MiniMax-H3-MG', 'minimax/MiniMax-H3-Max-Turbo', 'minimax/MiniMax-H3-NC', 'openai/gpt-image-2', 'openai/gpt-image-2-2026-04-21']
+  for (const catalog of [await manager.list(), await manager.list({}), await manager.list({ includeNotices: false })]) {
+    expect(before.safeParse(catalog).error?.issues ?? []).toEqual([])
+    expect(JSON.stringify(catalog)).not.toContain('"notice"')
+  }
+  const withNotices = providers.list.result.parse(await manager.list({ includeNotices: true }))
+  expect(noticed(withNotices)).toEqual(all)
+  // The copied decoder really is strict: it refuses the opted-in response.
+  expect(before.safeParse(withNotices).error?.issues.map(issue => issue.code)).toEqual(Array(all.length).fill('unrecognized_keys'))
+  // Stripping keeps one stable descriptor list per manager, as the full list already is.
+  expect((await manager.list()).providerTypes).toBe((await manager.list()).providerTypes)
+  // providers.update returns the same catalog and follows the same flag.
+  const config = ProviderConfigSchema.parse({ providers: [], defaults: {} })
+  expect(before.safeParse(await manager.update(config)).success).toBe(true)
+  expect(noticed(await manager.update(config, { includeNotices: true }))).toEqual(all)
 })
 
 it('keeps unavailable entries and their defaults while allowing unrelated edits or removal', async () => {

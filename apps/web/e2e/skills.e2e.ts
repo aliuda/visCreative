@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // Real studiod, web host, and Chrome; projects, import sources, and app data use temporary directories, with local fake Codex.
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
@@ -83,7 +83,7 @@ function storedZip(files: Record<string, string>): Buffer {
 }
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''

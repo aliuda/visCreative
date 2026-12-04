@@ -1,7 +1,7 @@
 import { ulid, VisError } from '@vis/domain'
 import { ASSET_REF_PATTERN, assetRefs, EMPTY_SCRIPT, PROMPT_FIELDS, PROMPT_REF_PATTERN, PROMPT_SOURCE_FIELDS, SCRIPT_LIMITS, ScriptDocInput, ScriptOp, ShotFields,
   type ScriptAsset, type ScriptDoc, type Shot } from '@vis/protocol'
-import type { Actor } from './apply'
+import type { ApplyActor as Actor } from './apply'
 
 function invalid(reason: string, message: string): never {
   throw VisError.of('invalid_params', `script.${reason}`, {}, `${message}. See guide "script".`)

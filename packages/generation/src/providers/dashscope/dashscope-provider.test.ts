@@ -208,6 +208,77 @@ describe('DashScope adapter', () => {
     expect(fixture.createCalls()).toBe(creates)
   })
 
+  it.each(['qwen-image-3.0-pro', 'qwen-image-3.0'])('sends %s through the async image endpoint with its own parameters and no Wan thinking_mode', async model => {
+    const fixture = await setup('image')
+    const path = join(fixture.dir, 'input.png')
+    await writeFile(path, PNG)
+    const input = { type: 'asset' as const, kind: 'image' as const, mime: 'image/png', path }
+    const url = `data:image/png;base64,${PNG.toString('base64')}`
+    const qwen = { ...fixture.request, model }
+    const { externalTaskId } = await fixture.adapter.submit(qwen, { idempotencyKey: `${model}-defaults` })
+    expect(fixture.requests[0]).toMatchObject({ path: '/api/v1/services/aigc/image-generation/generation', async: true })
+    // Thinking is sent on by default, as the service runs it, so the composer's switch and the request agree.
+    expect(fixture.requests[0]?.body).toEqual({ model, input: { messages: [{ role: 'user', content: [{ text: qwen.prompt }] }] }, parameters: { n: 1, prompt_extend: true, enable_thinking: true, watermark: false } })
+    await fixture.adapter.submit({ ...qwen, params: { size: '2048*1024', n: 6, prompt_extend_mode: 'agent', enable_thinking: false, negative_prompt: 'blur', seed: 9 } }, { idempotencyKey: `${model}-text` })
+    expect(fixture.requests[1]?.body.parameters).toEqual({ size: '2048*1024', n: 6, prompt_extend: true, prompt_extend_mode: 'agent', enable_thinking: false, negative_prompt: 'blur', watermark: false, seed: 9 })
+    await fixture.adapter.submit({ ...qwen, params: { prompt_extend_mode: 'direct' }, inputs: [input, input, input] }, { idempotencyKey: `${model}-references` })
+    expect(fixture.requests[2]?.body.input).toEqual({ messages: [{ role: 'user', content: [{ image: url }, { image: url }, { image: url }, { text: qwen.prompt }] }] })
+    // Thinking requires prompt_extend, so turning extension off sends thinking off, even when the stored switch is still on.
+    await fixture.adapter.submit({ ...qwen, params: { prompt_extend: false } }, { idempotencyKey: `${model}-no-extend` })
+    expect(fixture.requests[3]?.body.parameters).toEqual({ n: 1, prompt_extend: false, enable_thinking: false, watermark: false })
+    await fixture.adapter.submit({ ...qwen, params: { prompt_extend: false, enable_thinking: true } }, { idempotencyKey: `${model}-no-extend-thinking` })
+    expect(fixture.requests[4]?.body.parameters).toEqual({ n: 1, prompt_extend: false, enable_thinking: false, watermark: false })
+    for (const sent of fixture.requests) expect(sent.body.parameters).not.toHaveProperty('thinking_mode')
+    expect(await fixture.adapter.getTask(externalTaskId)).toEqual({ state: 'succeeded', outputs: [{ outputIndex: 0, ref: fixture.output.ref }] })
+    expect(await fixture.adapter.download({ outputIndex: 0, ref: fixture.output.ref })).toMatchObject({ mime: 'image/png' })
+  })
+
+  it('validates Qwen-Image 3.0 sizes, counts, references and prompt-extension rules before a paid create', async () => {
+    const fixture = await setup('image')
+    for (const model of ['qwen-image-3.0-pro', 'qwen-image-3.0']) {
+      const schema = dashscopeParamsSchema('image', model)
+      expect(schema.parse({})).toEqual({ n: 1, prompt_extend: true, enable_thinking: true, watermark: false })
+      // The composer reads the switch from the JSON Schema default, which must match the service's effective default.
+      expect(schema.toJSONSchema({ io: 'input', unrepresentable: 'any' })).toMatchObject({ properties: { enable_thinking: { type: 'boolean', default: true }, prompt_extend: { default: true } } })
+      // A stored choice keeps the switch on after extension is turned off; the adapter sends it off instead of refusing the job.
+      for (const params of [{ size: '512*512' }, { size: '2048*2048' }, { size: '2896*362' }, { n: 6 }, { enable_thinking: false }, { prompt_extend: false }, { prompt_extend: false, enable_thinking: true }, { prompt_extend: false, prompt_extend_mode: 'direct' }]) expect(schema.safeParse(params).success, JSON.stringify(params)).toBe(true)
+      for (const params of [{ size: '1K' }, { size: '2K' }, { size: '511*511' }, { size: '2048*2049' }, { size: '4096*256' }, { size: '1024x1024' }, { n: 0 }, { n: 7 }, { prompt_extend_mode: 'smart' }, { thinking_mode: true }, { seed: -1 }]) expect(schema.safeParse(params).success, JSON.stringify(params)).toBe(false)
+      expect(fixture.adapter.referenceImageLimitFor!('image', model)).toBe(3)
+      expect(fixture.adapter.frameModesFor!('image', model)).toEqual([])
+      const image = { kind: 'image' as const, mime: 'image/png' }
+      const validate = (inputs: Parameters<NonNullable<typeof fixture.adapter.validateInputs>>[2], params: Record<string, unknown> = {}) => fixture.adapter.validateInputs!('image', model, inputs, params, 'generate')
+      expect(() => validate([])).not.toThrow()
+      expect(() => validate([], { prompt_extend_mode: 'agent' })).not.toThrow()
+      expect(() => validate(Array(3).fill(image), { prompt_extend_mode: 'direct' })).not.toThrow()
+      expect(() => validate(Array(4).fill(image))).toThrow('reference count')
+      expect(() => validate([image], { prompt_extend_mode: 'agent' })).toThrow('text-to-image only')
+      expect(() => validate([{ ...image, frameRole: 'first' }])).toThrow('frames')
+    }
+    const path = join(fixture.dir, 'input.png')
+    await writeFile(path, PNG)
+    const input = { type: 'asset' as const, kind: 'image' as const, mime: 'image/png', path }
+    const qwen = { ...fixture.request, model: 'qwen-image-3.0' }
+    await expect(fixture.adapter.submit({ ...qwen, params: { prompt_extend_mode: 'agent' }, inputs: [input] }, { idempotencyKey: 'qwen-agent-reference' })).rejects.toThrow('text-to-image only')
+    await truncate(path, 10_000_001)
+    await expect(fixture.adapter.submit({ ...qwen, inputs: [input] }, { idempotencyKey: 'qwen-large' })).rejects.toMatchObject({ reason: 'generation.provider_input_too_large', message: expect.stringContaining('10 MB') })
+    // The 10 MB Qwen limit leaves Wan's 20 MB limit unchanged.
+    await fixture.adapter.submit({ ...fixture.request, inputs: [input] }, { idempotencyKey: 'wan-same-input' })
+    expect(fixture.createCalls()).toBe(1)
+    expect(fixture.requests[0]?.body.model).toBe('wan2.7-image-pro')
+  })
+
+  it('gives Qwen-Image prompts no character cap while Wan keeps its 5000-character limit', async () => {
+    const fixture = await setup('image')
+    // 1,001 short words, 5,004 characters: well under Qwen's recommended 4,500 tokens.
+    const prompt = Array(1001).fill('calm').join(' ')
+    expect(prompt.length).toBeGreaterThan(5000)
+    for (const model of ['qwen-image-3.0-pro', 'qwen-image-3.0']) await fixture.adapter.submit({ ...fixture.request, model, prompt }, { idempotencyKey: `${model}-long-prompt` })
+    expect(fixture.requests.map(request => (request.body.input as { messages: [{ content: { text?: string }[] }] }).messages[0].content.at(-1)?.text)).toEqual([prompt, prompt])
+    await expect(fixture.adapter.submit({ ...fixture.request, model: 'qwen-image-3.0', prompt: '  ' }, { idempotencyKey: 'qwen-empty' })).rejects.toThrow('must not be empty')
+    await expect(fixture.adapter.submit({ ...fixture.request, prompt }, { idempotencyKey: 'wan-long-prompt' })).rejects.toThrow('5000')
+    expect(fixture.createCalls()).toBe(2)
+  })
+
   it('rejects input size, alpha, dimensions and invalid prompts before a paid create', async () => {
     const fixture = await setup('image')
     const path = join(fixture.dir, 'input.png')
@@ -378,4 +449,28 @@ describe('DashScope adapter', () => {
     await adapter.submit({ ...fixture.request, inputs: [{ type: 'asset', kind: 'image', mime: 'image/png', path }] }, { idempotencyKey: 'real-probe' })
     expect(fixture.creates()).toBe(1)
   }, 30_000)
+
+  it('checks Qwen-Image references against its own limits with real media tools and leaves Wan unchanged', async () => {
+    const fixture = await setup('image')
+    const adapter = createDashScopeProvider({ ...fixture.options, media: createFfmpegMedia() })
+    const image = async (name: string, size: string, pixelFormat: string) => {
+      const path = join(fixture.dir, name)
+      await promisify(execFile)('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=size=${size}`, '-frames:v', '1', '-pix_fmt', pixelFormat, path])
+      return { type: 'asset' as const, kind: 'image' as const, mime: name.endsWith('.png') ? 'image/png' : 'image/jpeg', path }
+    }
+    // Below Wan's 240 px minimum, at Qwen's 10:1 limit (beyond Wan's 8:1), and with an alpha channel Wan refuses.
+    const small = await image('small.jpg', '128x128', 'yuvj420p')
+    const wide = await image('wide.png', '3000x300', 'rgb24')
+    const alpha = await image('alpha.png', '512x512', 'rgba')
+    const qwen = { ...fixture.request, model: 'qwen-image-3.0' }
+    await adapter.submit({ ...qwen, inputs: [small, wide, alpha] }, { idempotencyKey: 'qwen-real-inputs' })
+    expect(fixture.creates()).toBe(1)
+    const tooWide = await image('too-wide.png', '3300x300', 'rgb24')
+    const tooLong = await image('too-long.png', '1000x8001', 'rgb24')
+    for (const input of [tooWide, tooLong]) await expect(adapter.submit({ ...qwen, model: 'qwen-image-3.0-pro', inputs: [input] }, { idempotencyKey: input.path })).rejects.toThrow('dimensions')
+    await expect(adapter.submit({ ...fixture.request, inputs: [small] }, { idempotencyKey: 'wan-small' })).rejects.toThrow('dimensions')
+    await expect(adapter.submit({ ...fixture.request, inputs: [wide] }, { idempotencyKey: 'wan-wide' })).rejects.toThrow('dimensions')
+    await expect(adapter.submit({ ...fixture.request, inputs: [alpha] }, { idempotencyKey: 'wan-alpha' })).rejects.toThrow('alpha')
+    expect(fixture.creates()).toBe(1)
+  }, 60_000)
 })

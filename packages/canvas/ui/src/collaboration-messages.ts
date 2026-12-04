@@ -17,6 +17,8 @@ export const collaborationMessages = defineMessages({
   reviewPin: (author: string, status: string) => `${author} 的审阅请求：${status}`,
   reviewStatus: (status: 'open' | 'complete' | 'withdrawn') => ({ open: '进行中', complete: '已完成', withdrawn: '已撤回' })[status],
   versionBy: (name: string) => `作者：${name}`,
+  versionViaAgent: '通过 Agent',
+  versionByViaAgent: (name: string) => `${name}（通过 Agent）`,
 }, {
   strip: 'Collaborators',
   you: (name: string) => `You (${name})`,
@@ -33,4 +35,6 @@ export const collaborationMessages = defineMessages({
   reviewPin: (author: string, status: string) => `Review request by ${author}: ${status}`,
   reviewStatus: (status: 'open' | 'complete' | 'withdrawn') => ({ open: 'Open', complete: 'Complete', withdrawn: 'Withdrawn' })[status],
   versionBy: (name: string) => `By ${name}`,
+  versionViaAgent: 'Via agent',
+  versionByViaAgent: (name: string) => `${name} (via agent)`,
 })

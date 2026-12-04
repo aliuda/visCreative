@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { parseVerificationUri, type TeamInboxItem } from '@vis/protocol'
-import { useFormat, useMessages } from '@vis/ui-kit'
+import { Fragment, useEffect, useState } from 'react'
+import { isListingReviewKind, parseVerificationUri, type TeamInboxItem } from '@vis/protocol'
+import { useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { type CloudConnection, teamInboxVisible, teamUnreadCount, useCloudConnection } from './cloud-connection'
 import { cloudMessages } from './cloud-messages'
 import './cloud.css'
@@ -82,12 +82,21 @@ export function TeamInbox({ connection, onClose }: { connection: CloudConnection
   const [filter, setFilter] = useState<'open' | 'done'>('open')
   const m = useMessages(cloudMessages)
   const format = useFormat()
+  const { locale } = useLocale()
   if (!state.status.configured || !state.status.signedIn) return null
-  const labels = {
+  const labels: Record<TeamInboxItem['kind'], string> = {
     'review.requested': m.review, 'review.answered': m.answer, 'review.completed': m.reviewCompleted,
     'comment.mention': m.mention, 'comment.reply': m.reply, 'team.invitation': m.invitation,
     'team.join_request': m.joinRequest, 'team.role_changed': m.roleChanged,
+    'listing.review_submitted': m.listingSubmitted, 'listing.review_decided': m.listingDecided,
   }
+  const listingTitle = (item: TeamInboxItem) => {
+    if (item.kind === 'listing.review_submitted') return m.listingPending
+    const reviewState = item.listingReview?.reviewState
+    return reviewState === 'approved' ? m.listingApproved : reviewState === 'rejected' ? m.listingRejected : m.listingReviewed
+  }
+  // The listing name in the UI language, falling back to the other language when that one is empty.
+  const listingName = ({ name }: NonNullable<TeamInboxItem['listingReview']>) => (locale === 'en' ? name.en || name.zh : name.zh || name.en) || undefined
   const muted = state.inbox.mutedProjectIds
   // The badge uses the same visibility rule as the list, so it never counts a notification the list hides.
   const unread = teamUnreadCount(state.inbox)
@@ -122,8 +131,11 @@ export function TeamInbox({ connection, onClose }: { connection: CloudConnection
     {items.length ? <ul className="vis-team-list">{items.map(item => {
       const projectId = item.projectId
       const isMuted = projectId ? muted.includes(projectId) : false
-      const title = item.title ?? labels[item.kind]
+      const listing = isListingReviewKind(item.kind)
+      const review = item.listingReview
+      const title = listing ? listingTitle(item) : item.title ?? labels[item.kind]
       const where = item.projectName ?? item.teamName
+      const context = (listing ? [review && listingName(review), review?.versionLabel] : [where]).filter(Boolean)
       return <li key={item.id}>
         <article className={`vis-team-item${item.read ? '' : ' is-unread'}`} aria-label={title}>
           <div className="vis-team-item-head">
@@ -131,10 +143,11 @@ export function TeamInbox({ connection, onClose }: { connection: CloudConnection
             <span className="vis-team-kind">{labels[item.kind]}</span>
           </div>
           {projectId ? <button type="button" className="vis-team-item-title" title={m.openProject(where ?? projectId)} disabled={state.busy} onClick={() => { void open(item) }}>{title}</button>
+            : listing ? <button type="button" className="vis-team-item-title" title={m.openSite} disabled={state.busy} onClick={() => connection.openListingReview(item.id)}>{title}</button>
             : <strong className="vis-team-item-title">{title}</strong>}
+          {review?.reviewState === 'rejected' && review.reason ? <p className="vis-team-item-reason">{m.reason(review.reason)}</p> : null}
           <div className="vis-team-item-meta">
-            {where ? <span>{where}</span> : null}
-            {where ? <span aria-hidden="true">·</span> : null}
+            {context.map((part, index) => <Fragment key={index}><span>{part}</span><span aria-hidden="true">·</span></Fragment>)}
             <time dateTime={new Date(item.createdAt).toISOString()} title={format.dateTime(item.createdAt)}>{format.relativeTime(Math.min(item.createdAt, now), now)}</time>
           </div>
           <div className="vis-team-item-actions">

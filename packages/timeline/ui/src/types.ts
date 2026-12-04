@@ -20,7 +20,8 @@ export type TimelineEditorHost = {
   /** canvas.apply timeline.set; 'conflict' on revision_conflict, rejects on any other error */
   commit(doc: TimelineDoc, expectedRevision: number): Promise<'ok' | 'conflict'>
   /** media.process timeline.export of the given committed revision */
-  export(expectedRevision: number): Promise<void>
+  /** Renders the timeline to a video; without it the editor offers no export, as when the host cannot export right now */
+  export?(expectedRevision: number): Promise<void>
   download(node: NodeView): void
   rename?(title: string): Promise<void>
   /** Close the editor and focus the node on the canvas */

@@ -31,8 +31,20 @@ const rid = () => `web-${crypto.randomUUID()}`
 type PreparedRender = { params: MethodParams<'generation.submit'>; revision: number }
 const renderRequestsByConnection = new WeakMap<SpaceConnection, Map<string, Promise<PreparedRender>>>()
 
+/** What an imported file became: a model or font has no node to place, so only media kinds are placed on the canvas. */
+export type ImportedFile = { kind: string; assetVersionId: string; width?: number; height?: number }
+export type ImportFile = (file: File, spaceId: string) => Promise<ImportedFile>
+
+/** The local web host's import route; cloud workspaces pass their own transport instead. */
+export async function importToLocalHost(conn: SpaceConnection, file: File, spaceId: string): Promise<ImportedFile> {
+  const res = await fetch(`/upload?t=${encodeURIComponent(conn.token)}&space=${encodeURIComponent(spaceId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })
+  const json = await res.json()
+  if (!res.ok) throw new RpcError(json.error?.data?.code ?? json.error?.code ?? 'rpc_error', json.error?.message ?? `HTTP ${res.status}`, json.error?.data ?? json.error)
+  return json
+}
+
 /** Canvas user actions -> canvas.apply / upload; failures notify the user through notify */
-export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'id'>) => void, locale: Locale | (() => Locale) = 'zh-CN', dismissNotice: (key: string) => void = () => {}): CanvasActions {
+export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'id'>) => void, locale: Locale | (() => Locale) = 'zh-CN', dismissNotice: (key: string) => void = () => {}, importFile: ImportFile = (file, spaceId) => importToLocalHost(conn, file, spaceId)): CanvasActions {
   const getLocale = () => typeof locale === 'function' ? locale() : locale
   const m = () => messagesFor(actionMessages, getLocale())
   const format = () => formatter(getLocale())
@@ -73,6 +85,13 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
       conn.dismissJobs([jobId])
     } catch (error) { fail(() => m().regenerate)(error) }
   })
+  // An asset version as an attachment. A cloud canvas downloads from its host with the connection's media key (R11
+  // download=1); empty when it has none.
+  const downloadUrl = (assetVersionId: string) => {
+    const spaceId = conn.getView().space?.spaceId
+    if (conn.mediaUrl) return conn.mediaUrl(assetVersionId, true)
+    return spaceId ? `/assets/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetVersionId)}?t=${encodeURIComponent(conn.token)}&download=1` : ''
+  }
   let renderRequests = renderRequestsByConnection.get(conn)
   if (!renderRequests) {
     renderRequests = new Map()
@@ -80,7 +99,7 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
   }
 
   return {
-    ...scriptCanvasActions(conn, call, apply, getLocale),
+    ...scriptCanvasActions(conn, call, apply, getLocale, importFile),
     ...previzCanvasActions(call, apply, () => conn.getView().providers),
     onPreview: (assetVersionId, kind) => call<MediaPreview>('media.preview', { assetVersionId, kind }),
     async onAssembleScriptTimeline(scriptNodeId) {
@@ -181,11 +200,9 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
         const spaceId = projectId!
         const uploaded: { kind: NodeKind; assetVersionId: string; width?: number; height?: number }[] = []
         for (const file of files) {
-          const res = await fetch(`/upload?t=${encodeURIComponent(conn.token)}&space=${encodeURIComponent(spaceId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })
-          const json = await res.json()
+          const json = await importFile(file, spaceId)
           assertCurrentProject()
-          if (!res.ok) throw new RpcError(json.error?.data?.code ?? json.error?.code ?? 'rpc_error', json.error?.message ?? `HTTP ${res.status}`, json.error?.data ?? json.error)
-          if (isMediaKind(json.kind)) uploaded.push(json)
+          if (isMediaKind(json.kind)) uploaded.push({ ...json, kind: json.kind })
           else if (json.kind === 'model') notify({ kind: 'info', text: m().modelImported(file.name) })
         }
         if (!uploaded.length) return
@@ -446,6 +463,8 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
       } catch (error) { return fail(() => m().extendNodes)(error) }
     },
 
+    downloadUrl,
+
     onDownload(nodes) {
       assertCurrentProject()
       const spaceId = conn.getView().space?.spaceId
@@ -459,7 +478,9 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
           link.href = blobUrl
           link.download = m().textFilename(new Date().toISOString().slice(0, 10))
         } else if (content?.type === 'asset') {
-          link.href = `/assets/${encodeURIComponent(spaceId)}/${encodeURIComponent(content.assetVersionId)}?t=${encodeURIComponent(conn.token)}&download=1`
+          const href = downloadUrl(content.assetVersionId)
+          if (!href) continue
+          link.href = href
           link.download = ''
         } else continue
         document.body.append(link)
@@ -519,9 +540,7 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
       if (!spaceId) return
       files.forEach((file, i) => {
         void (async () => {
-          const res = await fetch(`/upload?t=${encodeURIComponent(conn.token)}&space=${encodeURIComponent(spaceId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })
-          const json = await res.json()
-          if (!res.ok) throw new RpcError(json.error?.data?.code ?? json.error?.code ?? 'rpc_error', json.error?.message ?? `HTTP ${res.status}`, json.error?.data ?? json.error)
+          const json = await importFile(file, spaceId)
           if (json.kind === 'model') notify({ kind: 'info', text: m().modelImported(file.name) })
           if (!isMediaKind(json.kind)) return
           const w = json.kind === 'audio' ? 360 : MEDIA_WIDTH

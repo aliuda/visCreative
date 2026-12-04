@@ -254,7 +254,7 @@ describe('A single turn', () => {
   })
 
   it('The sandbox, native thread, and approvals share the session\'s persisted working directory', async () => {
-    const prepare = vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    const prepare = vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => 'allow_once' as const)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -393,7 +393,7 @@ describe('A single turn', () => {
   })
 
   it('Without an approval callback, reject command, file, permission, and all MCP requests; error on others', async () => {
-    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     const sid = newSession()
     send(sid, 'A')
     await sessions.idle()
@@ -421,7 +421,7 @@ describe('A single turn', () => {
   })
 
   it.each(['allow_once', 'allow_session', 'deny'] as const)('Native approval mapping for the isolation sandbox: %s', async decision => {
-    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => decision)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -470,7 +470,7 @@ describe('A single turn', () => {
   })
 
   it('Automatic approval evidence includes every file and move destination; grantRoot or cwd cannot stand in for unknown changes', async () => {
-    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => 'deny' as const)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -495,7 +495,7 @@ describe('A single turn', () => {
   })
 
   it('Extra command permissions and external environments are not auto-approved by cwd; invalid cwd has no fallback', async () => {
-    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: {}, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => 'deny' as const)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -615,7 +615,7 @@ describe('Model catalog probing', () => {
 
   it('Use the same isolation and configuration as real turns, paginate and filter hidden models, and create no thread or runtime instance', async () => {
     runtimeOptions.dataDir = join(tmpdir(), 'vis-test-data')
-    const prepare = vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: { PATH: '/usr/bin' }, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox' })
+    const prepare = vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: { PATH: '/usr/bin' }, policy: 'test-secure-sandbox', notice: undefined, isolation: 'sandbox', keychain: false })
     handlers['model/list'] = p => p.cursor === 'next'
       ? { data: [{ ...model, id: 'model-b', displayName: '模型 B', isDefault: false, supportedReasoningEfforts: [], defaultReasoningEffort: 'none' }], nextCursor: null }
       : { data: [model, { ...model, id: 'hidden', hidden: true }], nextCursor: 'next' }

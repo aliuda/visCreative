@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // Real studiod, web host, and Chrome; only Codex app-server is replaced with a local echo program.
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -34,7 +34,7 @@ let sequence = 0
 const rid = () => `work-board-e2e-${++sequence}`
 
 async function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<string> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   processes.push(proc)
   return new Promise((resolve, reject) => {
     let output = ''

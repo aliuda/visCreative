@@ -2,7 +2,8 @@ import { type CanvasDeliveryPort, type DeliveryOutcome, VisError } from '@vis/do
 import type { CanvasOp, MethodParams, MethodResult } from '@vis/protocol'
 import { runIdempotent, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { type Actor, applyOps } from './apply'
-import { changeHistory } from './undo'
+import { agentOperations, changeHistory, revertOperation } from './undo'
+import { applyDelegateEdit, type Delegate, type DelegateEditInput } from './delegate'
 import { deliverOutput, releasePlaceholders, reservePlaceholder } from './delivery'
 import { readNodes, readSlotHistory, readSnapshotNodes } from './views'
 import { planOrganize } from '@vis/canvas-layout'
@@ -15,6 +16,14 @@ export interface CanvasService extends Required<CanvasDeliveryPort<SpaceTx>> {
   /** caller.userId comes from the host's authenticated user (collaboration contract); local single-author projects omit it. */
   undo(params: MethodParams<'canvas.undo'>, caller?: HistoryCaller): MethodResult<'canvas.undo'>
   redo(params: MethodParams<'canvas.redo'>, caller?: HistoryCaller): MethodResult<'canvas.redo'>
+  /** C019 §7.3: caller is the reverting editor; a revert lands on that editor's Undo stack. */
+  revertOperation(params: MethodParams<'canvas.revertOperation'>, caller?: HistoryCaller): MethodResult<'canvas.revertOperation'>
+  agentOperations(params: MethodParams<'canvas.agentOperations'>): MethodResult<'canvas.agentOperations'>
+  /**
+   * C019 §7.2: a hosted delegate write. requestId must already be namespaced by the host (sha256 of ['mcp', grantId, requestId]),
+   * so it can never replay or collide with a person's request.
+   */
+  applyDelegate(delegate: Delegate, input: DelegateEditInput, opts?: { maxEditNodes?: number }): MethodResult<'canvas.apply'>
   /**
    * Gateway checks and stamps run inside the write transaction after idempotency replay, for new requests only.
    * Returning ops replaces the request's ops; replay still uses the original request fingerprint.
@@ -42,6 +51,20 @@ export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onC
     },
     redo(params, caller) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.redo', params }, tx => { const result = changeHistory(tx, 'redo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
+    },
+    revertOperation(params, caller) {
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.revertOperation', params }, tx => { const result = revertOperation(tx, params, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
+    },
+    agentOperations(params) {
+      return db.transaction(tx => agentOperations(tx, params))
+    },
+    applyDelegate(delegate, input, opts) {
+      // A method name of its own: even a colliding ID could never replay a person's canvas.apply result
+      return runIdempotent(db, { requestId: input.requestId, method: 'cloud.canvas_edit', params: { grantId: delegate.grantId, description: input.description, ops: input.ops } }, tx => {
+        const result = applyDelegateEdit(tx, delegate, input, now(), opts)
+        deps.onChanged?.(tx)
+        return result
+      }, now)
     },
     apply(actor, params, prepare) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.apply', params }, tx => {

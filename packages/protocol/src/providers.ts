@@ -164,6 +164,10 @@ export const ModelDocLink = z.strictObject({
 })
 export type ModelDocLink = z.infer<typeof ModelDocLink>
 const ModelDocs = z.array(ModelDocLink).max(6)
+// A vendor fact about a quick-pick model: an announced retirement or a region that serves it. Settings shows it; it never
+// hides the model, blocks a request or rewrites a saved configuration, so a deprecated ID stays selectable and editable.
+export const ModelNotice = z.strictObject({ kind: z.enum(['deprecated', 'region']), text: z.strictObject({ zh: z.string().trim().min(1), en: z.string().trim().min(1) }) })
+export type ModelNotice = z.infer<typeof ModelNotice>
 
 export const ProviderTypeDescriptor = z.strictObject({
   type: Id.regex(/^[a-z][a-z0-9-]*$/),
@@ -175,7 +179,7 @@ export const ProviderTypeDescriptor = z.strictObject({
   regions: z.array(z.strictObject({ id: Id, label: LocalizedText, baseUrl: ProviderBaseUrl })),
   allowCustomBaseUrl: z.boolean(),
   endpoints: z.array(z.strictObject({ id: EndpointId, label: LocalizedText, path: ProviderEndpointPath, requiredFor: z.array(MediaKind).optional() })).optional(),
-  knownModels: z.array(z.strictObject({ id: z.string().min(1), kind: MediaKind, label: z.string().min(1), docs: ModelDocs.optional() })),
+  knownModels: z.array(z.strictObject({ id: z.string().min(1), kind: MediaKind, label: z.string().min(1), docs: ModelDocs.optional(), notice: ModelNotice.optional() })),
   // 0045: pages for a media kind that cover models outside knownModels, such as custom endpoint IDs
   modelDocs: z.partialRecord(MediaKind, ModelDocs).optional(),
   help:z.strictObject({ consoleUrl: z.url(), key: LocalizedText, model: LocalizedText.optional() }),
@@ -194,6 +198,7 @@ const ProviderCatalog = z.strictObject({
     settings: z.record(z.string(), z.unknown()).optional(),
     endpoints: z.record(EndpointId, ProviderEndpointPath).optional(),
     needsKey: z.boolean(),
+    canTestConnection: z.boolean().optional(),
     available: z.boolean(),
     unavailableReason: z.string().optional(),
     hasKey: z.boolean(),
@@ -232,14 +237,18 @@ const ProviderCatalog = z.strictObject({
 
 const KeyStatus = z.strictObject({ providerId: Id, hasKey: z.boolean() })
 
+// Notices arrived after strict decoders of this catalog shipped, so they are opt-in: a response without the flag keeps the
+// earlier shape and an older strict decoder still parses it.
+const includeNotices = z.boolean().optional().describe('Include known-model deprecation and region notices; omitted by default')
 export const providers = {
-  list: { params: z.strictObject({}), result: ProviderCatalog },
-  update: { params: z.strictObject({ config: ProviderConfigSchema }), result: ProviderCatalog },
+  list: { params: z.strictObject({ includeNotices }), result: ProviderCatalog },
+  update: { params: z.strictObject({ config: ProviderConfigSchema, includeNotices }), result: ProviderCatalog },
   setKey: {
     params: z.strictObject({ providerId: Id, apiKey: z.string().trim().min(1) }),
     result: KeyStatus,
   },
   clearKey: { params: z.strictObject({ providerId: Id }), result: KeyStatus },
+  test: { params: z.strictObject({ providerId: Id }), result: z.strictObject({ ok: z.literal(true) }) },
 } as const
 
 const HostingStatus = z.strictObject({ config: HostingConfigSchema.nullable(), hasSecret: z.boolean() })

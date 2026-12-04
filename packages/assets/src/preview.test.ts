@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { audioPeaks, createPreviewCache, filmstrip, poster } from './preview'
+import { audioPeaks, createPreviewCache, filmstrip, poster, renderPreview } from './preview'
+import { probeMedia, type ToolSpawner } from './index'
 
 vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof childProcess>()
@@ -196,6 +197,30 @@ describe.skipIf(!available)('Streaming media previews', () => {
     }
     await expect(filmstrip(video, join(dir, 'invalid.jpg'), { maxFrames: 0 })).rejects.toMatchObject({ details: { reason: 'media.invalid_params' } })
     expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('declares only the source and output directory to injected preview tools', async () => {
+    const outPath = join(dir, 'preview-output')
+    for (const [kind, path, variant] of [['image', image, 'thumbnail'], ['video', video, 'poster'], ['video', video, 'filmstrip'], ['audio', audio, 'peaks']] as const) {
+      const calls: string[] = []
+      const spawn: ToolSpawner = (tool, args, access) => {
+        calls.push(tool)
+        expect(access.inputs).toEqual([path])
+        expect(access.timeoutMs).toBe(tool === 'ffmpeg' ? 60_000 : 20_000)
+        expect(access.outputDir).toBe(tool === 'ffmpeg' && variant !== 'peaks' ? dir : undefined)
+        expect(access.maxOutputBytes).toBeGreaterThan(0)
+        return childProcess.spawn(tool, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      }
+      expect((await probeMedia(path, kind, { spawn })).kind).toBe(kind)
+      const result = await renderPreview({ path, kind }, variant, { spawn, outPath })
+      if (variant === 'peaks') expect(result.peaks?.peaks.length).toBeGreaterThan(0)
+      else {
+        expect(result.file).toBe(outPath)
+        expect(readFileSync(outPath).readUInt16BE(0)).toBe(0xffd8)
+      }
+      expect(calls).toEqual(['ffprobe', 'ffprobe', 'ffmpeg'])
+    }
+    await expect(probeMedia(video, 'audio')).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
   it('caches peaks, shares a generation, uses the injected limiter and sanitizes IDs without collisions', async () => {

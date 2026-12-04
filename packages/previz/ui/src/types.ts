@@ -5,7 +5,8 @@ export type PrevizEditorHost = {
   node: NodeView
   nodes: readonly NodeView[]
   assetUrl(id: string): string
-  upload(blob: Blob, name: string): Promise<string>
+  /** Stores a new picture (an import or a drawing); without it the editor offers neither, as for a hosted role or host without uploads */
+  upload?(blob: Blob, name: string): Promise<string>
   commit(doc: PrevizDoc, expectedRevision: number): Promise<'ok' | 'conflict'>
   lastWriter?(): string | undefined
   onRender?(): void

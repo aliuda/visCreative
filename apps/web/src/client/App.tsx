@@ -24,6 +24,7 @@ import { nodeDecorations, sortedNodes } from './store'
 import { useWorkUI } from './WorkUI'
 import { ProjectDeleteDialog } from './ProjectDelete'
 import { ExportProjectDialog, ImportProjectDialog } from './ProjectPackage'
+import { CloudDownloadButton, CloudDownloadEntry, CloudTransferEntry } from './cloud-transfer-entry'
 import { withScriptDecorations, type ScriptRequestRecord } from './script-actions'
 import { WritingEditorMount, CanvasWritingImport } from './writing-editor'
 import '@vis/writing-ui/writing.css'
@@ -41,23 +42,14 @@ import { createScriptSettingsHost, createSettingsHost } from './library-settings
 import { createSeriesProjectHost } from './series-project-host'
 import type { ProjectSeriesInput } from '@vis/workbench-ui'
 import type { CloudCanvasTicket } from '@vis/protocol'
+import { DESKTOP_HOST } from './cloud-capabilities'
+import { kindLabels, refLabel } from './node-labels'
+import { createDesktopUploadClient } from './upload-client'
 
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
-const kindLabels = (m: typeof messages['en']): Record<NodeView['kind'], string> => ({ text: m.text, image: m.image, video: m.video, audio: m.audio, frame: m.frame, script: m.script, timeline: m.timeline, previz: m.previz, scene: m.scene })
 let noticeId = 0
 const rid = () => `web-${crypto.randomUUID()}`
-
-function refLabel(node: NodeView | undefined, m: typeof messages['en']): string {
-  if (!node) return m.deletedNode
-  if (node.title) return node.title
-  const c = (node.slots.find(slot => slot.slotKey === 'main') ?? node.slots[0])?.content
-  if (c?.type === 'text') {
-    const line = c.body.replace(/\s+/g, ' ').trim()
-    return line ? m.textRef(line.length > 14 ? `${line.slice(0, 14)}…` : line) : m.emptyText
-  }
-  return kindLabels(m)[node.kind]
-}
 
 export function nodeRefPreview(node: NodeView | undefined, assetUrl: (id: string) => string, m: typeof messages['en'], nodes: readonly NodeView[] = [], locale: Locale = 'en'): RefPreview {
   const label = refLabel(node, m)
@@ -235,6 +227,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     }
   }, [conn, notify])
   const cloudState = useCloudConnection(cloud ?? INERT_CLOUD)
+  // W4 §6.2: Desktop uploads to a cloud project through studiod, which holds the device bearer; the renderer never does.
+  const cloudProjectId = cloudCanvas?.projectId
+  const cloudUploads = useMemo(() => cloudProjectId ? createDesktopUploadClient(conn.rpc, cloudProjectId, { token: conn.token }) : undefined, [conn, cloudProjectId])
   const cloudSignedIn = !!cloud && cloudState.status.configured && cloudState.status.signedIn
   // Losing the account ends any open cloud project at once: its socket, media key and collaboration go immediately.
   // Pressing Sign out closes it with a notice. Losing the account any other way (a device revoked on the web, an
@@ -250,6 +245,11 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       notify({ kind: 'info', text: cm.current.signedOutClosed(name) })
     } else cloudCanvas.conn.end?.('signed_out')
   }, [cloudSignedIn, cloudCanvas, signOutRequested, closeCloudCanvas, notify])
+  // W4 §6.3: moving the local project into a cloud team, or downloading the open cloud project, through studiod.
+  const [cloudPackage, setCloudPackage] = useState<{ kind: 'upload'; spaceId: string; name: string } | { kind: 'download'; projectId: string; name: string } | null>(null)
+  const closeCloudPackage = useCallback(() => setCloudPackage(null), [])
+  // Both need the account; a transfer already running carries on in studiod and its dialog resumes it when reopened.
+  useEffect(() => { if (!cloudSignedIn) setCloudPackage(null) }, [cloudSignedIn])
   const teamUnread = teamUnreadCount(cloudState.inbox)
   const [teamOpen, setTeamOpen] = useState(false)
   useEffect(() => { if (!cloudSignedIn) setTeamOpen(false) }, [cloudSignedIn])
@@ -692,6 +692,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
         {work.inboxButton}
         {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
+        {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
+          onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
+        {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
+          onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
         {view.ready && !cloudCanvas ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
         {deco.unanchored.problems.length
           ? (
@@ -707,7 +711,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
       </header>
       <main className="app-main">
-        {cloudCanvas ? <CloudCanvasWorkspace key={cloudCanvas.projectId + ':' + cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} notify={notify} nodeLabel={node => refLabel(node, currentMessages.current)} onReconnect={reconnectCloud} reconnecting={cloudState.busy} onReturnLocal={closeCloudCanvas}
+        {/* One workspace per project, not per connection: a reconnect keeps open editors and their drafts. */}
+        {cloudCanvas ? <CloudCanvasWorkspace key={cloudCanvas.projectId} conn={cloudCanvas.conn} host={DESKTOP_HOST} uploadClient={cloudUploads} notify={notify} nodeLabel={node => refLabel(node, currentMessages.current)} onReconnect={reconnectCloud} reconnecting={cloudState.busy} onReturnLocal={closeCloudCanvas}
           signedIn={cloudSignedIn} {...(cloud ? { onSignIn: () => { void cloud.signIn() } } : {})}
           signIn={cloud && (cloudState.signIn || cloudState.pollStatus === 'denied' || cloudState.pollStatus === 'expired') ? <CloudAccountPanel connection={cloud} /> : undefined} /> : <>
         <div className="app-workspace" data-canvas-surface>
@@ -827,7 +832,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)
@@ -835,6 +840,20 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         if (project.skippedSkills?.length) notify({ kind: 'info', text: sm.skipped(project.skippedSkills.join(', ')) })
         void conn.refreshProjects().then(() => selectLocalProject(project.spaceId)).catch(fail(() => currentMessages.current.refreshProjects))
       }} /> : null}
+      {cloud && cloudPackage?.kind === 'upload' ? <CloudTransferEntry key={cloudPackage.spaceId} rpc={conn.rpc} spaceId={cloudPackage.spaceId} name={cloudPackage.name} onClose={closeCloudPackage}
+        current={!cloudCanvas && view.space?.spaceId === cloudPackage.spaceId}
+        onTeamsFailed={error => { closeCloudPackage(); fail(() => currentMessages.current.loadTeams)(error) }}
+        // The moved project went to Recently deleted; the project list reconciles and leaves it if it is still open.
+        onSourceTrashed={() => { void conn.refreshProjects().catch(fail(() => currentMessages.current.refreshProjects)) }}
+        onOpenCloudProject={projectId => {
+          closeCloudPackage()
+          void cloud.refresh().then(() => cloud.openProject(projectId))
+            .catch(error => notify({ kind: 'error', text: cm.current.openFailed(describeError(error, currentLocale.current)) }))
+        }} /> : null}
+      {/* Bound to the open cloud project: leaving it, losing access or a downgrade closes the dialog (the download carries on). */}
+      {cloudPackage?.kind === 'download' && cloudCanvas?.projectId === cloudPackage.projectId ? <CloudDownloadEntry key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} rpc={conn.rpc}
+        projectId={cloudPackage.projectId} name={cloudPackage.name} onClose={closeCloudPackage}
+        onOpenLocalSpace={(id: string) => { closeCloudPackage(); void conn.refreshProjects().then(() => selectLocalProject(id)).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}
       {deletingProject ? <ProjectDeleteDialog name={deletingProject.name} plan={deletingProject.plan} loading={deletingProject.loading} busy={deletingProject.busy} error={deletingProject.error} onClose={() => { if (!deletingProject.busy) setDeletingProject(null) }} onDelete={() => { void deleteProject() }} /> : null}
 
       <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />
@@ -847,7 +866,7 @@ const EMPTY: ReadonlyMap<string, TranscriptItem> = new Map()
 const INERT_CLOUD = new CloudConnection({ call: () => Promise.reject(new Error('Cloud account not ready')), openExternal: () => {}, openCanvas: () => {} })
 const connIds = new WeakMap<SpaceConnection, number>()
 let nextConnId = 0
-/** Remounts the cloud workspace for each new connection, so nothing from a previous one carries over. */
+/** Remounts per-connection pieces (status, download entry), so nothing from a previous connection carries over. */
 function cloudCanvasConnId(conn: SpaceConnection): number {
   let id = connIds.get(conn)
   if (id === undefined) { id = ++nextConnId; connIds.set(conn, id) }

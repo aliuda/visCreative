@@ -1,13 +1,15 @@
 import { CloseIcon, IconButton, describeError, type Locale, messagesFor, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { defaultParams, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
-import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
+import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { MySkills } from './MySkills'
 import { MediaHostingSettings } from './MediaHostingSettings'
+import { ProxyEditor } from './ProxySettings'
 import { mySkillsMessages } from './messages'
 import { RecentlyDeleted } from './RecentlyDeleted'
-import { settingsMessages } from './messages'
+import { proxyMessages, settingsMessages } from './messages'
 import { localizedProvider } from './providerLabels'
+import type { ProviderCatalogClient } from './provider-catalog'
 import './provider-settings.css'
 
 type Provider = ProviderConfig['providers'][number]
@@ -21,8 +23,10 @@ type Props = {
   spaceId?: string
   onSkillsUsed?(): void
   draftId?: string | undefined
-  initialSection?: 'guardrails' | 'mySkills' | 'hosting'
+  initialSection?: 'guardrails' | 'mySkills' | 'hosting' | 'network'
   rpc: { call<T = any>(method: string, params?: any): Promise<T>; onSkillsChanged?(listener: () => void): () => void; onProvidersChanged?(listener: () => void): () => void }
+  /** The connection's catalog client, which knows whether this daemon sends known-model notices */
+  providerCatalog: Pick<ProviderCatalogClient, 'list' | 'update'>
   onClose(): void
   onUpdated(catalog: ProviderCatalog): void
   onProjectsChanged?(): Promise<void>
@@ -57,11 +61,14 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, slots, projects = [], spaceId, onSkillsUsed, initialSection, draftId, rpc, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, slots, projects = [], spaceId, onSkillsUsed, initialSection, draftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
+  const proxyText = useMessages(proxyMessages)
   const skillMessages = useMessages(mySkillsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
   const [hostingDirty, setHostingDirty] = useState(false)
+  const [proxyDirty, setProxyDirty] = useState(false)
+  const [networkDirty, setNetworkDirty] = useState(false)
   const { locale, setLocale } = useLocale()
   const format = useFormat()
   const kindLabel = { image: m.settingsImage, video: m.settingsVideo, audio: m.settingsAudio }
@@ -90,6 +97,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   const chooser = useRef<HTMLDivElement>(null)
   const [choosingType, setChoosingType] = useState(false)
   const text = (value: Record<'zh' | 'en', string>) => value[locale === 'zh-CN' ? 'zh' : 'en']
+  const noticeBadge = (notice: ModelNotice) => <span className={`provider-settings-model-notice is-${notice.kind}`}>{notice.kind === 'deprecated' ? m.settingsModelDeprecated : m.settingsModelRegion}</span>
   useEffect(() => { if (choosingType) chooser.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [choosingType])
   const [knownCatalog, setKnownCatalog] = useState(catalog)
   const currentCatalog = useRef(knownCatalog)
@@ -98,15 +106,15 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   const [draft, setDraft] = useState(() => configuration(catalog))
   const [latest, setLatest] = useState<ProviderCatalog | null>(null)
   const [selectedId, setSelectedId] = useState(catalog.providers[0]?.id ?? '')
-  const [section, setSection] = useState<'providers' | 'defaults' | 'guardrails' | 'recentlyDeleted' | 'general' | 'appearance' | 'mySkills' | 'hosting'>(initialSection ?? 'providers')
+  const [section, setSection] = useState<'providers' | 'defaults' | 'guardrails' | 'recentlyDeleted' | 'general' | 'appearance' | 'mySkills' | 'hosting' | 'network'>(initialSection ?? 'providers')
   const [knownSlots, setKnownSlots] = useState(slots)
   const [slotLimits, setSlotLimits] = useState<Record<string, number | null>>({})
   const [keyEntered, setKeyEntered] = useState(false)
-  const [busy, setBusy] = useState<'config' | 'key' | 'slots' | null>(null)
+  const [busy, setBusy] = useState<'config' | 'key' | 'slots' | 'test' | null>(null)
   const [attempted, setAttempted] = useState(false)
-  const [error, setError] = useState<{ key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed'; details: Record<Locale, string> } | 'slotInvalid' | null>(null)
-  const [status, setStatus] = useState<'settingsSaved' | 'settingsSlotSaved' | 'settingsKeyCleared' | 'settingsKeySaved' | 'settingsLoaded' | null>(null)
-  function reportError(key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed', error: unknown, secret = '') {
+  const [error, setError] = useState<{ key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed' | 'settingsTestFailed'; details: Record<Locale, string> } | 'slotInvalid' | null>(null)
+  const [status, setStatus] = useState<'settingsSaved' | 'settingsSlotSaved' | 'settingsKeyCleared' | 'settingsKeySaved' | 'settingsLoaded' | 'settingsTestPassed' | null>(null)
+  function reportError(key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed' | 'settingsTestFailed', error: unknown, secret = '') {
     const detail = (locale: Locale) => {
       const texts = messagesFor(settingsMessages, locale)
       return safeError(error, key === 'settingsKeyClearFailed' || key === 'settingsKeySaveFailed' ? texts.settingsKeyRetry : texts.settingsConnectionRetry, locale, texts.settingsHidden, secret)
@@ -179,7 +187,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
 
   function close() {
     if (languageBusy) return
-    if ((dirty || keyEntered || slotsDirty || skillsDirty || hostingDirty) && !window.confirm(m.settingsDiscard)) return
+    if ((dirty || keyEntered || slotsDirty || skillsDirty || hostingDirty || proxyDirty || networkDirty) && !window.confirm(m.settingsDiscard)) return
     clearInput()
     onClose()
   }
@@ -256,7 +264,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     if (latest && !window.confirm(m.settingsOverwrite)) return
     setBusy('config')
     try {
-      accept(await rpc.call<ProviderCatalog>('providers.update', { config: validation.data }))
+      accept(await providerCatalog.update(validation.data))
       setStatus('settingsSaved')
     } catch (error) {
       reportError('settingsSaveFailed', error)
@@ -342,6 +350,19 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     }
   }
 
+  async function testConnection() {
+    if (!savedProvider?.canTestConnection || !savedProvider.hasKey || dirty || keyEntered || busy) return
+    setBusy('test')
+    setError(null)
+    setStatus(null)
+    try {
+      await rpc.call('providers.test', { providerId: savedProvider.id })
+      setStatus('settingsTestPassed')
+    } catch (error) {
+      reportError('settingsTestFailed', error)
+    } finally { setBusy(null) }
+  }
+
   function trapFocus(event: KeyboardEvent<HTMLDialogElement>) {
     event.stopPropagation()
     if (event.key !== 'Tab') return
@@ -386,8 +407,8 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   }
 
   return (
-    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (choosingType) closeChooser(); else close() }} onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !dirty && !keyEntered && !slotsDirty && !skillsDirty && !hostingDirty) close() }}>
-      <form noValidate onSubmit={event => { event.preventDefault(); if (section !== 'mySkills' && section !== 'hosting') void save() }}>
+    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (choosingType) closeChooser(); else close() }} onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !dirty && !keyEntered && !slotsDirty && !skillsDirty && !hostingDirty && !proxyDirty && !networkDirty) close() }}>
+      <form noValidate onSubmit={event => { event.preventDefault(); if (section !== 'mySkills' && section !== 'hosting' && section !== 'network') void save() }}>
         <header className="vis-dialog-header provider-settings-header">
           <h1 id={`${prefix}-title`}>{section === 'providers' || section === 'defaults' ? m.settingsProviders : m.settingsTitle}</h1>
           <IconButton type="button" label={m.settingsClose} disabled={languageBusy} onClick={close}><CloseIcon /></IconButton>
@@ -430,8 +451,9 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
               <span className={`provider-settings-dot${serviceStatus(provider) === 'configured' ? ' is-configured' : ''}`} role="img" aria-label={statusLabel[serviceStatus(provider)]} />
             </button>)}
             <button ref={addButton} type="button" disabled={Boolean(busy)} aria-expanded={choosingType} onClick={() => setChoosingType(true)}>{m.settingsAddService}</button>
-            <button type="button" aria-pressed={section === 'defaults'} className={section === 'defaults' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('defaults') }}>{m.settingsDefaultsLimits}</button>
-            <button type="button" aria-pressed={section === 'hosting'} className={section === 'hosting' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('hosting') }}>{m.hostingTitle}</button>
+            <button type="button" aria-pressed={section === 'defaults'} className={section === 'defaults' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('defaults'); setError(null); setStatus(null) }}>{m.settingsDefaultsLimits}</button>
+            <button type="button" aria-pressed={section === 'hosting'} className={section === 'hosting' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('hosting'); setError(null); setStatus(null) }}>{m.hostingTitle}</button>
+            <button type="button" aria-pressed={section === 'network'} className={section === 'network' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('network'); setError(null); setStatus(null) }}>{proxyText.navTitle}</button>
             <h2>{m.settingsData}</h2>
             <button type="button" aria-pressed={section === 'recentlyDeleted'} className={section === 'recentlyDeleted' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => {
               clearInput()
@@ -441,9 +463,13 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
             }}>{m.recentlyDeleted}</button>
           </nav>
           <div className="provider-settings-content">
+            <div hidden={section !== 'network'}>
+              {/* The service and hosting pages already show the notice above their own key fields. */}
+              <ProxyEditor rpc={rpc} scope={{ kind: 'global' }} active={section === 'network'} agentIsolation={knownCatalog.agentIsolation} onDirtyChange={setNetworkDirty} />
+            </div>
             <div hidden={section !== 'hosting'}>
-              <MediaHostingSettings active={section === 'hosting'} rpc={rpc} agentIsolation={knownCatalog.agentIsolation} onDirtyChange={setHostingDirty} onChanged={async () => {
-                const next = await rpc.call<ProviderCatalog>('providers.list')
+              <MediaHostingSettings active={section === 'hosting'} rpc={rpc} agentIsolation={knownCatalog.agentIsolation} globalProxyDirty={networkDirty} onDirtyChange={setHostingDirty} onChanged={async () => {
+                const next = await providerCatalog.list()
                 setKnownCatalog(next)
                 onUpdated(next)
               }} />
@@ -539,13 +565,23 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                     <button type="button" disabled={!savedProvider || !keyEntered} onClick={() => void changeKey()}>{m.settingsSaveKey}</button>
                     {savedProvider?.hasKey ? <button type="button" onClick={() => void changeKey(true)}>{m.settingsClearKey}</button> : null}
                   </div>
+                  {savedProvider?.canTestConnection ? <button type="button" aria-busy={busy === 'test'} disabled={!savedProvider.hasKey || dirty || keyEntered || proxyDirty || networkDirty || Boolean(busy)} onClick={() => void testConnection()}>{m.settingsTestConnection}</button> : null}
+                  {savedProvider?.canTestConnection && (dirty || keyEntered || proxyDirty || networkDirty) ? <p className="provider-settings-hint">{keyEntered ? m.settingsSaveKeyBeforeTest : dirty || proxyDirty ? m.settingsSaveBeforeTest : m.settingsSaveNetworkBeforeTest}</p> : null}
                 </section> : null}
+                {savedProvider && !readOnly ? <ProxyEditor key={savedProvider.id} rpc={rpc} scope={{ kind: 'provider', providerId: savedProvider.id }} active={section === 'providers'} onDirtyChange={setProxyDirty} /> : null}
                 {descriptor ? <p className="provider-settings-hint">{text(descriptor.help.key)} <a href={descriptor.help.consoleUrl} target="_blank" rel="noreferrer noopener">{m.settingsConsole}</a></p> : null}
                 {descriptor?.help.model ? <p className="provider-settings-hint">{text(descriptor.help.model)}</p> : null}
                 {(descriptor?.kinds ?? ['image', 'video', 'audio'] as const).filter(kind => !readOnly || provider[`${kind}Models`].length > 0).map(kind => <fieldset className="provider-settings-models" key={kind}>
                   <legend>{m.settingsModels(kindLabel[kind])}</legend>
-                  {!readOnly ? <div className="provider-settings-model-chips">{descriptor?.knownModels.filter(model => model.kind === kind && !provider[`${kind}Models`].some(added => added.id === model.id)).map(model => <button key={model.id} type="button" aria-label={m.settingsAddKnownModel(model.label)} onClick={() => edit({ ...provider, [`${kind}Models`]: [...provider[`${kind}Models`], { id: model.id, label: model.label }] })}>{m.settingsKnownModelChip(model.label)}</button>)}</div> : null}
-                  {provider[`${kind}Models`].map((model, index) => <div className="provider-settings-model" key={index}>
+                  {!readOnly ? <div className="provider-settings-model-chips">{descriptor?.knownModels.filter(model => model.kind === kind && !provider[`${kind}Models`].some(added => added.id === model.id)).map(model => {
+                    // The aria-label replaces the visible badge in the accessible name, so the notice is the description instead; a directly referenced hidden node still counts.
+                    const noticeId = model.notice ? `${prefix}-${kind}-${model.id}-notice` : undefined
+                    return <button key={model.id} type="button" aria-label={m.settingsAddKnownModel(model.label)} aria-describedby={noticeId} title={model.notice ? text(model.notice.text) : undefined} onClick={() => edit({ ...provider, [`${kind}Models`]: [...provider[`${kind}Models`], { id: model.id, label: model.label }] })}>{m.settingsKnownModelChip(model.label)}{model.notice ? <> {noticeBadge(model.notice)}<span id={noticeId} hidden>{text(model.notice.text)}</span></> : null}</button>
+                  })}</div> : null}
+                  {provider[`${kind}Models`].map((model, index) => {
+                    // A notice is shown for what is saved; it never edits or removes the model, and the author decides when to switch.
+                    const notice = descriptor?.knownModels.find(known => known.kind === kind && known.id === model.id)?.notice
+                    return <div className="provider-settings-model" key={index}>
                     <div className="provider-settings-field">
                       <label htmlFor={`${prefix}-${kind}-${index}-label`}>{m.settingsModelLabel}</label>
                       <input id={`${prefix}-${kind}-${index}-label`} required value={model.label} {...errorProps(`${fieldPath}.${kind}Models.${index}.label`)} onChange={event => edit({ ...provider, [`${kind}Models`]: provider[`${kind}Models`].map((item, i) => i === index ? { ...item, label: event.currentTarget.value } : item) })} />
@@ -557,7 +593,9 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                       {fieldError(`${fieldPath}.${kind}Models.${index}.id`)}
                     </div>
                     {!readOnly ? <button type="button" aria-label={m.settingsRemoveModel(kindLabel[kind], model.label || format.number(index + 1))} onClick={() => edit({ ...provider, [`${kind}Models`]: provider[`${kind}Models`].filter((_, i) => i !== index) })}>{m.delete}</button> : null}
-                  </div>)}
+                    {notice ? <p className="provider-settings-hint provider-settings-model-notice-text">{noticeBadge(notice)} {text(notice.text)}</p> : null}
+                  </div>
+                  })}
                   {!readOnly ? <button type="button" onClick={() => edit({ ...provider, [`${kind}Models`]: [...provider[`${kind}Models`], { id: '', label: '' }] })}>{m.settingsCustomModel}</button> : null}
                 </fieldset>)}
                 </fieldset>
@@ -628,10 +666,10 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
         <div className="provider-settings-messages">
           {error ? <p className="provider-settings-error" role="alert">{error === 'slotInvalid' ? m.settingsSlotInvalid : m[error.key](error.details[locale])}</p> : null}
           {attempted && !validation.success ? <p className="provider-settings-error" role="alert">{m.settingsValidationError(draft.providers.some((_, index) => index !== providerIndex && Object.keys(errors).some(path => path.startsWith(`providers.${index}.`))))}</p> : null}
-          <span role="status">{busy ? m.settingsSaving : (status ? m[status] : dirty || slotsDirty ? m.settingsUnsaved : '')}</span>
+          <span role="status">{busy === 'test' ? m.settingsTesting : busy ? m.settingsSaving : (status ? m[status] : dirty || slotsDirty ? m.settingsUnsaved : '')}</span>
         </div>
         {/* Recently deleted actions take effect immediately without Save configuration */}
-        {section === 'mySkills' || section === 'recentlyDeleted' || section === 'general' || section === 'appearance' || section === 'hosting' ? null : <footer className="vis-dialog-footer provider-settings-footer">
+        {section === 'mySkills' || section === 'recentlyDeleted' || section === 'general' || section === 'appearance' || section === 'hosting' || section === 'network' ? null : <footer className="vis-dialog-footer provider-settings-footer">
           <button type="button" disabled={languageBusy} onClick={close}>{m.cancel}</button>
           <button type="submit" className="is-primary" disabled={Boolean(busy) || !dirty}>{m.settingsSaveConfig}</button>
         </footer>}

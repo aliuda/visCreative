@@ -6,6 +6,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appendEvent, currentSeq, readEventsAfter } from './events'
+import { inspectProject } from './inspect-project'
+import { latestSpaceMigration, openSpaceDbAtMigration } from './open'
 import { openAppDb, openSpaceDb, type SpaceDb } from './open'
 import * as s from './schema/space'
 import * as app from './schema/app'
@@ -24,6 +26,34 @@ describe('openSpaceDb', () => {
   let dir: string
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'vis-storage-')) })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('inspects referenced hashes, version counts and distinct actors without writing', () => {
+    const path = join(dir, 'inventory.db')
+    const db = openSpaceDb(path)
+    const sha256 = 'a'.repeat(64)
+    try {
+      db.insert(s.blobs).values([sha256, 'b'.repeat(64)].map(hash => ({ hash, byteSize: 8, createdAt: now }))).run()
+      db.insert(s.assets).values({ id: 'picture', kind: 'image', origin: 'import', archivedAt: now, createdAt: now }).run()
+      for (const version of [1, 2]) {
+        db.insert(s.assetVersions).values({ id: 'v' + version, assetId: 'picture', version, blobHash: sha256, mime: 'image/png', createdAt: now }).run()
+        db.insert(s.operations).values({ id: 'op' + version, actorKind: 'user', actorUserId: 'author', createdAt: now }).run()
+      }
+      db.insert(s.assets).values({ id: 'sound', kind: 'audio', origin: 'import', createdAt: now }).run()
+      db.insert(s.assetVersions).values({ id: 'sound-v1', assetId: 'sound', version: 1, blobHash: sha256, mime: 'audio/mp4', createdAt: now }).run()
+      db.$client.pragma('query_only = ON')
+      const expected = { storageMigration: latestSpaceMigration(), actorUserIds: ['author'], blobs: [{ sha256, size: 8, kinds: ['audio', 'image'], referenceCount: 3 }] }
+      expect(inspectProject(db)).toEqual(expected)
+      expect(inspectProject(path)).toEqual(expected)
+    } finally { db.$client.close() }
+  })
+
+  it('reports the stored migration of an older database without upgrading it', () => {
+    const path = join(dir, 'older.db')
+    openSpaceDbAtMigration(path, 35).$client.close()
+    const before = readFileSync(path)
+    expect(inspectProject(path)).toEqual({ storageMigration: 35, blobs: [], actorUserIds: [] })
+    expect(readFileSync(path)).toEqual(before)
+  })
 
   it('sets WAL, synchronous=FULL and foreign keys, and allows repeated opening', () => {
     const file = join(dir, 'space.db')

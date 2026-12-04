@@ -10,7 +10,7 @@ import { createSpaceLifecycle } from './space-lifecycle'
 import { accessSync, constants, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { importProjectPackage, PackageRefused, packageError, safeDirectoryName } from './project-package'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { type AssetStore, createAssetStore, type MediaTools } from '@vis/assets'
 import { createMediaTaskService, type MediaTaskService } from './media-tasks'
 import { createMediaPreviewService, type MediaPreviewService } from './media-previews'
@@ -18,10 +18,10 @@ import { type CanvasService, createCanvasService, createOrganizeProposalService,
 import { createEntityService, createSeriesEntityService, detachSeriesEntities, createSeriesLibrary, type EntityService, type SeriesEntityService, type SeriesLibrary } from '@vis/library-core'
 import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
-import { createGenerationService, type GenerationService, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
+import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
 import { type AppDb, appSchema, asc, desc, eq, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema } from '@vis/storage'
 import { PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
-import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, type SessionService } from '@vis/workbench-core'
+import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
 import { createWorkDeletionService } from './work-deletion'
@@ -91,6 +91,8 @@ export type SpaceHostOptions = {
   workSlots?: WorkSlots
   quotaForSpace?: (spaceId: string) => GenerationQuota
   resolveProvider?: (id: string, configuration: unknown) => ProviderAdapter | undefined
+  mapSubmitError?: (providerId: string, error: unknown) => unknown
+  onSubmitError?: GenerationServiceDeps['onSubmitError']
   now?: () => number
   watchdog?: import('@vis/workbench-core').TurnWatchdogOptions
   agentOptionsCache?: AgentOptionsCache
@@ -158,6 +160,10 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       if (session.workItemId) db.update(spaceSchema.workItems).set({ workDir }).where(eq(spaceSchema.workItems.id, session.workItemId)).run()
     }
   }
+  // Sessions of this project may be given these directories to write, so the macOS Keychain exception never admits an
+  // executable inside them, even before a session there has run in this process.
+  reserveWritableRoots([rootPath, ...db.select({ workDir: spaceSchema.sessions.workDir }).from(spaceSchema.sessions).all().map(row => row.workDir),
+    ...db.select({ workDir: spaceSchema.workItems.workDir }).from(spaceSchema.workItems).all().map(row => row.workDir)].filter((path): path is string => Boolean(path)))
   const workDir = (sessionId: string) => {
     const session = db.select().from(spaceSchema.sessions).where(eq(spaceSchema.sessions.id, sessionId)).get()
     if (!session) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
@@ -186,6 +192,8 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     ...(opts.quotaForSpace ? { quota: opts.quotaForSpace(spaceId) } : {}),
     ...(opts.limits ? { limits: opts.limits } : {}),
     ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}),
+    ...(opts.mapSubmitError ? { mapSubmitError: opts.mapSubmitError } : {}),
+    ...(opts.onSubmitError ? { onSubmitError: opts.onSubmitError } : {}),
     ...(opts.pollIntervalMs ? { pollIntervalMs: opts.pollIntervalMs } : {}),
   })
   const scriptBatches = createScriptBatchService({ db, canvas, generation, mediaTasks, providers: opts.providers, defaults: opts.defaults, now })
@@ -262,7 +270,9 @@ export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecyc
   list(): SpaceSummary[]
   create(params: string | MethodParams<'space.create'>): SpaceSummary
   /** RFC 0054: validate an untrusted package and register it as a new standalone project. */
-  importPackage(params: MethodParams<'space.importPackage'>): Promise<SpaceSummary>
+  spaceStateToken(spaceId: string): string
+  importedPackage(requestId: string, packageHash: string): SpaceSummary | undefined
+  importPackage(params: MethodParams<'space.importPackage'>, packageHash?: string): Promise<SpaceSummary>
   /** Return the open instance for a registered space, or undefined if unregistered. */
   get(spaceId: string): SpaceHost | undefined
   readTexts(spaceId: string): ReturnType<typeof readSeriesTexts>
@@ -356,9 +366,22 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
         return result
       }, { behavior: 'immediate' })
     },
-    async importPackage(params) {
+    spaceStateToken(spaceId) {
+      const host = registry.get(spaceId)
+      if (!host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+      const state = host.db.$client.prepare('SELECT (SELECT MAX(seq) FROM events) AS seq, (SELECT id FROM operations ORDER BY rowid DESC LIMIT 1) AS operationId, (SELECT MAX(revision) FROM slot_revisions) AS revision').get()
+      const project = appDb.select({ name: a.spaces.name }).from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
+      return fingerprint('space.state', { spaceId, state, name: project?.name })
+    },
+    importedPackage(requestId, packageHash) {
+      const row = appDb.select().from(a.idempotencyKeys).where(eq(a.idempotencyKeys.requestId, requestId)).get()
+      if (!row) return undefined
+      if (row.fingerprint !== fingerprint('space.importPackage', { requestId, packageHash })) throw VisError.of('idempotency_conflict', 'request.id_conflict', { requestId }, 'Import request changed')
+      return row.result as SpaceSummary
+    },
+    async importPackage(params, packageHash) {
       lifecycle.assertCanCreate()
-      const fp = fingerprint('space.importPackage', params)
+      const fp = fingerprint('space.importPackage', packageHash ? { requestId: params.requestId, packageHash } : params)
       const replay = (existing: { fingerprint: string; result: unknown }) => {
         if (existing.fingerprint !== fp) throw VisError.of('idempotency_conflict', 'request.id_conflict', { requestId: params.requestId }, `requestId ${params.requestId} has already been used for a different request`)
         return existing.result as SpaceSummary
@@ -370,8 +393,8 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
       const id = newId('space', at)
       const dir = join('spaces', id)
       const finalDir = resolve(deps.dataDir, dir)
-      // Rebuild beside the other projects under a hidden name, so a crash mid-import never looks like a project.
-      const staging = resolve(deps.dataDir, 'spaces', `.import-${id}`)
+      // Cloud imports can hold an unvalidated copy until the rebuild completes. Keep it inside the protected spool.
+      const staging = resolve(packageHash ? dirname(params.path) : join(deps.dataDir, 'spaces'), `.import-${id}`)
       let manifest: Awaited<ReturnType<typeof importProjectPackage>>['manifest']
       try {
         manifest = (await importProjectPackage({ packageDir: params.path, targetDir: staging })).manifest
@@ -390,6 +413,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
       }
       try {
         lifecycle.assertCanCreate()
+        mkdirSync(dirname(finalDir), { recursive: true })
         renameSync(staging, finalDir)
         const name = (params.name ?? manifest.projectName).trim()
         // The name comes from an untrusted manifest: it becomes one safe segment, and the folder must stay inside the

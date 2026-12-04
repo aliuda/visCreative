@@ -1,7 +1,8 @@
 // Check declared @vis/* package dependencies against layering rules. Strict pnpm node_modules
 // prevents importing undeclared packages, so guarding package.json guards dependency direction.
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import ts from 'typescript'
 import { fileURLToPath } from 'node:url'
 
 const CORE = ['protocol', 'domain', 'storage']
@@ -12,6 +13,7 @@ const ALLOWED = {
   'domain': ['protocol'],
   'storage': ['protocol', 'domain'],
   'assets': CORE,
+  'hosting': [...CORE, 'assets', 'canvas-core'],
   // 0027: asset library and settings; it reaches the canvas only through ports injected by studiod
   'library-core': [...CORE, 'assets'],
   // generation delivers to the canvas through domain ports without directly depending on canvas-core
@@ -33,7 +35,7 @@ const ALLOWED = {
   'writing-ui': ['protocol', 'ui-kit'],
   // 0027: the library panel; like timeline-ui, mounted by the host and never imported by canvas-ui
   'library-ui': ['protocol', 'ui-kit'],
-  'studiod': [...CORE, 'assets', 'generation', 'canvas-core', 'library-core', 'workbench-core'],
+  'studiod': [...CORE, 'hosting', 'assets', 'generation', 'canvas-core', 'library-core', 'workbench-core'],
   'cli': ['protocol'],
   // Like desktop, the development client interacts with the backend only through protocol
   'devcli': ['protocol'],
@@ -59,11 +61,28 @@ for (const dir of dirs) {
     errors.push(`${pkg.name}: No layering rule registered; add one in scripts/check-boundaries.mjs`)
     continue
   }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies })
+  const deps = Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.devDependencies, ...pkg.peerDependencies })
     .filter(d => d.startsWith('@vis/'))
     .map(d => d.replace(/^@vis\//, ''))
   for (const dep of deps) {
     if (!allowed.includes(dep) && !(name === 'studiod' && dep.startsWith('agent-'))) errors.push(`${pkg.name} must not depend on @vis/${dep}`)
+  }
+}
+
+// Relative imports can bypass pnpm's package isolation. Check the two browser entries
+// even if hosting is installed transitively for a Node-side build or test.
+const hosting = join(root, 'packages', 'hosting')
+for (const entry of ['apps/web/src/client', 'apps/web/src/browser-host']) {
+  const base = join(root, entry)
+  for (const file of readdirSync(base, { recursive: true })) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue
+    const source = join(base, file)
+    for (const { fileName } of ts.preProcessFile(readFileSync(source, 'utf8'), true, true).importedFiles) {
+      const path = resolve(dirname(source), fileName)
+      if (fileName === '@vis/hosting' || fileName.startsWith('@vis/hosting/') || path === hosting || path.startsWith(hosting + sep)) {
+        errors.push(relative(root, source) + ' must not import the server-only hosting package')
+      }
+    }
   }
 }
 

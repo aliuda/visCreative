@@ -107,6 +107,8 @@ export interface ProviderAdapter {
   /** Vendor prompt syntax for a numbered reference; absent keeps the legacy label. */
   referenceLabelFor?(kind: MediaKind, model: string, reference: { kind: MediaKind; number: number }): string | undefined
   prepareRequest?(request: ProviderRequest): ProviderRequest
+  /** Optional read-only connectivity check, invoked explicitly by the author. */
+  testConnection?(): Promise<void>
   readonly paramsSchemas?: Partial<Record<MediaKind, z.ZodType<Record<string, unknown>>>>
   readonly paramsSchema: z.ZodType<Record<string, unknown>>
   /** Optional model-specific parameter constraints; otherwise use paramsSchemas by media type, then fall back to paramsSchema */

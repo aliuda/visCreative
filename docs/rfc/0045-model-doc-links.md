@@ -65,21 +65,23 @@ Checked 2026-11-11 by fetching each page over HTTPS without running JavaScript, 
 | Ark | Seedance 2.0, 2.0 fast, 2.0 mini | `docs/ark/seedance-2-0-prompt-guide` (Chinese) | `docs/ark/create-video-generation-task-api` |
 | Ark | Seedance 2.5 | `docs/ark/seedance-2-5-prompt-guide` (Chinese) | same |
 | Ark fallback | other video IDs (endpoints) | none: guides are per version | same |
-| Ark fallback | image IDs (Seedream) | `docs/ark/seedream-4-0-5-0-prompt-guide`, which covers 4.0, 4.5 and 5.0 lite, not 5.0 pro or flash | `docs/ark/image-generation-api` |
+| Ark fallback | image IDs (Seedream) | `docs/ark/seedream-4-0-5-0-prompt-guide`, which covered 4.0, 4.5 and 5.0 lite on 2026-11-11 and also names 5.0 pro and flash since the 2026-12-01 recheck | `docs/ark/image-generation-api` |
+| Ark | Seedream 5.0 pro, 5.0 flash (dated quick-picks, added 2026-12-01) | the same guide | same |
 | Kling | VIDEO 3.0, 3.0 Omni, 4.0 | the model guides under `kling.ai/quickstart/` | none: the API pages render only with JavaScript |
 | Kling | IMAGE 3.0 Omni | none found | `document-api/api/image/3-0-omni/image-omni`, readable only in a browser |
-| OpenAI | GPT Image 2.5 and 2 | `guides/image-prompting`, at the model's section | `reference/resources/images/methods/generate` |
+| OpenAI | GPT Image 2.6 (2026-12-01), 2.5 and 2 | `guides/image-prompting`, at the model's section | `reference/resources/images/methods/generate` |
 | DashScope | wan2.7 t2v, i2v, r2v | `text-to-video-prompt` (covers Wan 2.2–3.0) | the matching text-, image- or reference-to-video reference |
 | DashScope | wan3.0-video, -prime | `wan3-video-generation-prompt-guide` | `wan3-video-generation-api-reference` |
 | DashScope | wan2.7-image, -pro | `text-to-image-prompt` | `wan-image-generation-and-editing-api-reference` |
-| MiniMax | H3 family | `guides/video-prompt`, an example gallery rather than a writing manual | `video-generation-v2-create.md` |
+| DashScope | qwen-image-3.0, -pro (2026-12-01) | none confirmed | `qwen-image-generation-and-editing-api-reference` |
+| MiniMax | H3 family, including H3-Max-Turbo, -MG and -NC (2026-12-01) | `guides/video-prompt`, an example gallery rather than a writing manual | `video-generation-v2-create.md` |
 | MiniMax | image-01 | none: the image guide may describe another model | `image-generation-t2i.md` |
 | Gemini | Nano Banana models | `aistudio.google.com/docs/image-generation#prompt-guide` | `api-reference/generate-content` |
-| Gemini | gemini-omni-1.1-flash | `docs/omni#prompt-guide`, written for 1.2 | none checked |
+| Gemini | gemini-omni-1.2-flash (2026-12-01), gemini-omni-1.1-flash | `docs/omni#prompt-guide`, written for 1.2 | none checked |
 
 Observations from the check, outside this RFC:
 
-- Google's Omni page says requests to `gemini-omni-1.1-flash` route to `gemini-omni-1.2-flash` from 2026-12-03. The Gemini adapter should add 1.2 before then.
+- Google's Omni page says requests to `gemini-omni-1.1-flash` route to `gemini-omni-1.2-flash` from 2026-12-03. The Gemini adapter should add 1.2 before then. Done on 2026-12-01; see RFC 0028, "Model catalog batch 1".
 - `ai.google.dev` and `www.volcengine.com/docs/82379/...` URLs redirect; the links use the targets.
 
 ## Decisions

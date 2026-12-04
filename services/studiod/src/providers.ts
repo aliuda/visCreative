@@ -7,6 +7,8 @@ import type { SecretStore } from './secret-store'
 import type { HostingManager } from './hosting'
 import { redactHostingText } from './hosting-redaction'
 import { loadHostingConfig } from './hosting-config'
+import { diagnosticFamily, logProviderFailure, safeProviderFailure } from './provider-diagnostics'
+import type { OutboundHttp } from './outbound-http'
 
 export type ProviderManager = ReturnType<typeof createProviderManager>
 
@@ -16,12 +18,18 @@ export function createProviderManager(opts: {
   defaults: ProviderDefaults
   secrets: SecretStore
   hosting?: HostingManager
+  /** RFC 0056: per-service proxy routing; without it adapters use the global fetch. */
+  outbound?: Pick<OutboundHttp, 'fetchFor'>
   media: MediaTools
   providerTypes?: readonly ProviderType[]
+  reportDiagnostic?: (line: string) => void
   onChange(providers: ProviderAdapter[], defaults: ProviderDefaults, limits: ProviderConfig['limits']): void
 }) {
   let config = loadProviderConfig(opts.dataDir)
   const types = createProviderTypeRegistry(opts.providerTypes)
+  // Notices are opt-in on the wire: the default catalog keeps the shape that strict decoders written before them accept.
+  const descriptorsWithoutNotices = types.descriptors.map(descriptor => ({ ...descriptor, knownModels: descriptor.knownModels.map(({ notice: _notice, ...model }) => model) }))
+  const reportDiagnostic = opts.reportDiagnostic ?? (line => console.warn(`${new Date().toISOString()} ${line}`))
   const unavailable = () => VisError.of('unavailable', 'hosting.not_configured', {}, 'Media hosting is not configured')
   const redactionConfig = opts.hosting ? null : loadHostingConfig(opts.dataDir)
   const hosted: HostedInputs = opts.hosting?.inputs ?? {
@@ -71,7 +79,11 @@ export function createProviderManager(opts: {
     let adapter = adapterCache.get(cacheKey)
     if (!adapter) {
       adapter = {
-        ...type.create(validated, { dataDir: opts.dataDir, getKey: () => opts.secrets.get(configuration.id), media: opts.media, hosted }),
+        ...type.create(validated, {
+          dataDir: opts.dataDir, getKey: () => opts.secrets.get(configuration.id), media: opts.media, hosted,
+          // Keyed by provider ID, so proxy changes reach cached adapters without rebuilding them.
+          ...(opts.outbound ? { fetch: opts.outbound.fetchFor({ kind: 'provider', providerId: configuration.id }) } : {}),
+        }),
         configuration,
       }
       adapterCache.set(cacheKey, adapter)
@@ -103,7 +115,7 @@ export function createProviderManager(opts: {
     return adapters().find(p => p.id === id)
   }
 
-  async function list(): Promise<MethodResult<'providers.list'>> {
+  async function list({ includeNotices = false }: { includeNotices?: boolean | undefined } = {}): Promise<MethodResult<'providers.list'>> {
     const snapshot = config
     const available = adapters(snapshot)
     const services: MethodResult<'providers.list'>['providers'] = []
@@ -118,6 +130,7 @@ export function createProviderManager(opts: {
         label: entry?.label ?? (adapter.id === 'render' ? '本机代码渲染' : 'Mock'),
         ...(entry ? { baseUrl: entry.baseUrl, ...(entry.region !== undefined ? { region: entry.region } : {}), ...(entry.settings !== undefined ? { settings: entry.settings } : {}), ...(entry.endpoints !== undefined ? { endpoints: entry.endpoints } : {}) } : {}),
         needsKey: entry ? types.get(entry.type)!.needsKey : false,
+        ...(adapter.testConnection && diagnosticFamily(entry?.type) ? { canTestConnection: true } : {}),
         available: true,
         hasKey: entry ? await opts.secrets.has(entry.id) : false,
         models: models.map(m => {
@@ -167,15 +180,44 @@ export function createProviderManager(opts: {
     }
     const unavailableDefaults = MediaKind.options.filter(kind => snapshot.defaults[kind] && !available.some(adapter => adapter.id === snapshot.defaults[kind]!.provider))
     const videoReferences = await opts.hosting?.ready() ? 'ready' : 'hosting_required'
-    return { videoReferences, providerTypes: types.descriptors, providers: services, defaults: resultDefaults, ...(unavailableDefaults.length ? { unavailableDefaults } : {}), limits: snapshot.limits, agentIsolation: process.platform === 'darwin' ? 'sandbox' : 'none' }
+    return { videoReferences, providerTypes: includeNotices ? types.descriptors : descriptorsWithoutNotices, providers: services, defaults: resultDefaults, ...(unavailableDefaults.length ? { unavailableDefaults } : {}), limits: snapshot.limits, agentIsolation: process.platform === 'darwin' ? 'sandbox' : 'none' }
   }
 
   return {
     adapters, defaults, resolve, list, limits: () => config.limits,
+    has: (providerId: string) => config.providers.some(entry => entry.id === providerId),
+    mapSubmitError(providerId: string, error: unknown) {
+      const family = diagnosticFamily(config.providers.find(entry => entry.id === providerId)?.type ?? opts.builtins.find(adapter => adapter.id === providerId)?.type)
+      if (!family) return error
+      const failure = error instanceof VisError ? error : safeProviderFailure('generation.submit', error)
+      logProviderFailure(reportDiagnostic, family, 'generation.submit', failure)
+      return failure
+    },
+    logSubmitError(providerType: string | undefined, error: unknown) {
+      const family = diagnosticFamily(providerType)
+      if (family) logProviderFailure(reportDiagnostic, family, 'generation.submit', error)
+    },
+    async test(providerId: string): Promise<MethodResult<'providers.test'>> {
+      const entry = config.providers.find(entry => entry.id === providerId)
+      if (!entry) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
+      const family = diagnosticFamily(entry.type)
+      const unsupported = () => VisError.of('invalid_params', 'provider.test_unsupported', {}, 'This generation service has no connection check')
+      if (!family) throw unsupported()
+      try {
+        const adapter = configured(entry)
+        if (!adapter?.testConnection) throw unsupported()
+        await adapter.testConnection()
+        return { ok: true }
+      } catch (error) {
+        const failure = error instanceof VisError && error.details?.reason === 'provider.test_unsupported' ? unsupported() : safeProviderFailure('provider.test', error)
+        logProviderFailure(reportDiagnostic, family, 'provider.test', failure)
+        throw failure
+      }
+    },
     refreshHosting() {
       opts.onChange(adapters(), defaults(), config.limits)
     },
-    async update(next: ProviderConfig) {
+    async update(next: ProviderConfig, listOptions: { includeNotices?: boolean | undefined } = {}) {
       const parsed = ProviderConfigSchema.parse(next)
       for (const entry of parsed.providers) {
         // Preserve unavailable entries byte-for-byte in the draft while editing unrelated settings.
@@ -185,7 +227,7 @@ export function createProviderManager(opts: {
       saveProviderConfig(opts.dataDir, parsed)
       config = parsed
       opts.onChange(adapters(), defaults(), config.limits)
-      return list()
+      return list(listOptions)
     },
     async setKey(providerId: string, apiKey: string) {
       if (!config.providers.some(p => p.id === providerId)) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')

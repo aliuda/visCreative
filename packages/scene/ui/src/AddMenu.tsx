@@ -56,6 +56,6 @@ export function AddMenu({ host, disabled, add, importing, dismiss }: {
       event.target.value = ''
       if (file) void importing(file).finally(() => root.current?.focus())
     }} />
-    <div className="vis-sc-button-row"><button disabled={disabled} onClick={() => input.current?.click()}>{m.importModel}</button><button onClick={() => dismiss()}>{m.cancel}</button></div>
+    <div className="vis-sc-button-row">{host.importModel ? <button disabled={disabled} onClick={() => input.current?.click()}>{m.importModel}</button> : null}<button onClick={() => dismiss()}>{m.cancel}</button></div>
   </div>
 }

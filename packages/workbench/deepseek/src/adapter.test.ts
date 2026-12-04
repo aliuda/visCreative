@@ -183,7 +183,7 @@ function acpConfig(model = FLASH, effort = 'high', providerDefault = false) {
 
 describe('Model and reasoning effort (0014)', () => {
   it('Use the same sandbox and overlay, probe effort for each opaque model value, close sessions, and send no model requests', async () => {
-    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox', keychain: false })
     handlers['session/new'] = () => ({ sessionId: 'probe', configOptions: acpConfig() })
     handlers['session/set_config_option'] = ({ value }) => ({ configOptions: acpConfig(value, value === PRO ? 'max' : '', value === FLASH) })
     const models = await runtime.agentOptions('deepseek', {})
@@ -447,7 +447,7 @@ describe('A single turn', () => {
   })
 
   it.each(['allow_once', 'deny'] as const)('Outer isolation enables tools; reconstruct ACP command approvals by toolCallId: %s', async decision => {
-    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => decision)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -469,7 +469,7 @@ describe('A single turn', () => {
   })
 
   it('Native write arguments prove targets; ACP locations only supplement checks; unknown tools do not fall back to cwd', async () => {
-    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => 'deny' as const)
     runtimeContext.requestApproval = approve
     const sid = newSession()
@@ -502,7 +502,7 @@ describe('A single turn', () => {
   })
 
   it('Command directory overrides come from workdir; unknown directories and extra permissions are not auto-approved by session directory', async () => {
-    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox' })
+    vi.spyOn(sandboxPolicy, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox', keychain: false })
     const approve = vi.fn(async (_request: ApprovalRequest) => 'deny' as const)
     runtimeContext.requestApproval = approve
     const sid = newSession()

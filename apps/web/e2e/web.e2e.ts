@@ -1,9 +1,9 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
-import { chromePath, removeTempDir, supportsNativeApprovals } from './platform'
+import { chromePath, removeTempDir, spawnNodeFixture, supportsNativeApprovals } from './platform'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 // End-to-end: real studiod + web host + local Chrome. Requires pnpm build output; run with pnpm --filter @vis/web test:e2e.
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { type ChildProcess, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
@@ -43,7 +43,7 @@ let admin: Awaited<ReturnType<typeof adminClient>>
 let url: string
 
 function start(script: string, env: Record<string, string>, readyText: RegExp): Promise<{ proc: ChildProcess; match: RegExpMatchArray }> {
-  const proc = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawnNodeFixture(script, env)
   procs.push(proc)
   return new Promise((resolve, reject) => {
     let out = ''

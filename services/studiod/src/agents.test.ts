@@ -86,11 +86,11 @@ describe('Agent registration', () => {
       const base = { cwd: home, platform: 'win32' as const, env }
       expect(prepareSandbox({ ...base, agent: codexSandbox })).toEqual({
         env: { HOME: home, PATH: '/tools', CODEX_HOME: join(home, '.codex') },
-        policy: undefined, notice: undefined, isolation: 'none',
+        policy: undefined, notice: undefined, isolation: 'none', keychain: false,
       })
       expect(prepareSandbox({ ...base, agent: deepseekSandbox })).toEqual({
         env: { HOME: home, PATH: '/tools', DEEPSEEK_API_KEY: 'fake-dsh-key' },
-        policy: undefined, notice: undefined, isolation: 'none',
+        policy: undefined, notice: undefined, isolation: 'none', keychain: false,
       })
     } finally { rmSync(home, { recursive: true, force: true }) }
   })

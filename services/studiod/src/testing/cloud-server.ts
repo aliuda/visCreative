@@ -16,12 +16,12 @@ export async function cloudServer() {
   let now = Date.now()
   let heldPoll: (() => void) | undefined
   let pollGate: Promise<void> | undefined
-  const requests: { method: string; path: string; body: any; authorized: boolean }[] = []
+  const requests: { method: string; path: string; body: any; authorized: boolean; listingReviews?: string | undefined }[] = []
   const streams = new Set<ServerResponse>()
   const muted = new Set<string>()
   const items: {
-    id: string; kind: TeamInboxItem['kind']; project?: { id: string; name: string }; team?: { id: string; name: string }
-    threadSummary?: string; count: number; createdAt: string; updatedAt: string; readAt: string | null; doneAt: string | null; deepLink: string
+    id: string; kind: TeamInboxItem['kind'] | (string & {}); project?: { id: string; name: string }; team?: { id: string; name: string }
+    threadSummary?: string; listingReview?: unknown; count: number; createdAt: string; updatedAt: string; readAt: string | null; doneAt: string | null; deepLink: string
   }[] = [
     { id: 'review', project: { id: 'project', name: 'Film' }, kind: 'review.requested', threadSummary: 'Review the cut', count: 1, createdAt: new Date(1).toISOString(), updatedAt: new Date(1).toISOString(), readAt: null, doneAt: null, deepLink: '/projects/project' },
     { id: 'mention', project: { id: 'project', name: 'Film' }, kind: 'comment.mention', threadSummary: 'A comment mentions you', count: 1, createdAt: new Date(2).toISOString(), updatedAt: new Date(2).toISOString(), readAt: null, doneAt: null, deepLink: '/projects/project' },
@@ -33,7 +33,8 @@ export async function cloudServer() {
       let body = ''
       for await (const chunk of req) body += chunk
       const authorized = req.headers.authorization === `Bearer ${token}`
-      requests.push({ method: req.method ?? 'GET', path, body: body ? JSON.parse(body) : {}, authorized })
+      const listingReviews = req.headers['x-vis-inbox-listing-reviews']
+      requests.push({ method: req.method ?? 'GET', path, body: body ? JSON.parse(body) : {}, authorized, ...(typeof listingReviews === 'string' ? { listingReviews } : {}) })
       const json = (value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)) }
       const error = (code: string, status: number) => json({ error: { code, message: token } }, status)
       const strictBody = (keys: string[]) => Object.keys(body ? JSON.parse(body) : {}).every(key => keys.includes(key))

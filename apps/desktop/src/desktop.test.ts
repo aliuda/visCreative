@@ -4,9 +4,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startOnStablePort } from './host-port'
 import { appLayout, type LayoutInput } from './layout'
-import { desktopMessages } from './messages'
+import { describeStudiodStartError, desktopMessages } from './messages'
 import { navigationTarget, permissionAllowed } from './navigation'
 import { ensureStudiod, startStudiodProcess, studiodLogPath, StudiodStartError, windowsStartScript } from './studiod-process'
+import { InvalidStudiodProxyError } from '../../../runtime/studiod-env'
 
 // RFC 0046 step b: the parts of the shell that decide something, kept free of Electron so plain Node can test them.
 
@@ -93,6 +94,47 @@ describe('ensureStudiod', () => {
 
 describe('startStudiodProcess', () => {
   const layoutFor = (dataDir: string, entry: string) => ({ dataDir, studiodCommand: process.execPath, studiodEnv: { VIS_FFMPEG_PATH: '/bundled/ffmpeg' }, studiodEntry: entry, cliBinDir: join(dataDir, 'cli'), staticDir: join(dataDir, 'web') })
+
+  it.each([
+    ['valid HTTPS', 'https://fake:fixture-password@proxy.example.test', '1', false],
+    ['implicit unsupported', 'socks5://fake:fixture-password@proxy.example.test', undefined, true],
+  ] as const)('starts a real Node child with a %s proxy and keeps TLS verification enabled', async (_, HTTPS_PROXY, flag, warned) => {
+    const dataDir = temporary()
+    const entry = join(dataDir, 'entry.mjs')
+    const out = join(dataDir, 'env.json')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      writeFileSync(entry, `import { writeFileSync } from 'node:fs'
+const { NODE_USE_ENV_PROXY: flag, NODE_TLS_REJECT_UNAUTHORIZED: tls, NO_PROXY: bypass } = process.env
+writeFileSync(process.env.VIS_TEST_OUT, JSON.stringify({ flag, tls, bypass }))`)
+      const started = startStudiodProcess(layoutFor(dataDir, entry), {
+        SystemRoot: process.env.SystemRoot, VIS_TEST_OUT: out, HTTPS_PROXY, NO_PROXY: 'localhost', NODE_TLS_REJECT_UNAUTHORIZED: '0',
+      }, undefined, 'linux')
+      expect(await started.exited).toBe(0)
+      expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ ...(flag ? { flag } : {}), bypass: 'localhost' })
+      if (warned) expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Studiod will connect directly'))
+      else expect(warn).not.toHaveBeenCalled()
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/fixture-password|proxy\.example\.test/)
+    } finally { warn.mockRestore() }
+  })
+
+  it.each([{ NODE_USE_ENV_PROXY: '1' }, { node_options: '--use-env-proxy', NODE_USE_ENV_PROXY: '0' }])('localizes an explicitly enabled invalid proxy without starting a child', options => {
+    const dataDir = temporary()
+    const layout = layoutFor(dataDir, 'unused.mjs')
+    let failure: unknown
+    try { startStudiodProcess(layout, { ...options, HTTPS_PROXY: 'https://fake:fixture-password@proxy.example.test/path' }, undefined, 'win32') }
+    catch (error) { failure = error }
+    expect(failure).toBeInstanceOf(InvalidStudiodProxyError)
+    const en = describeStudiodStartError(failure, desktopMessages('en-US'), studiodLogPath(dataDir))
+    const zh = describeStudiodStartError(failure, desktopMessages('zh-CN'), studiodLogPath(dataDir))
+    expect(en).toContain('valid http:// or https:// proxy origins')
+    expect(zh).toContain('必须是有效的 http:// 或 https:// 地址')
+    for (const message of [en, zh]) {
+      expect(message).toContain('NODE_USE_ENV_PROXY=0')
+      expect(message).not.toMatch(/fixture-password|proxy\.example\.test/)
+    }
+    expect(existsSync(join(dataDir, 'logs'))).toBe(false)
+  })
 
   it('reads optional cloud configuration without depending on environment key case', async () => {
     const dataDir = temporary()

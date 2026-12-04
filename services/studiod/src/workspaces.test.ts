@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaTools } from '@vis/assets'
 import { appSchema as a, eq, openAppDb, openSpaceDb, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type DispatchInput } from '@vis/workbench-core'
-import { listProjectSkills, pickDirectory, validateDirectory } from './filesystem'
+import { createDirectoryPicker, listProjectSkills, validateDirectory } from './filesystem'
 import { importAgentFile } from './media'
 import { createSpaceRegistry, type SpaceRegistry } from './space-host'
 
@@ -209,8 +209,10 @@ it('directory validation and controlled directory selection do not create user p
   expect(validateDirectory(dir)).toEqual({ valid: true })
   expect(validateDirectory('./relative')).toMatchObject({ valid: false })
   expect(validateDirectory(join(dir, 'missing'))).toMatchObject({ valid: false })
+  const picker = createDirectoryPicker()
+  const signal = new AbortController().signal
   vi.stubEnv('VIS_PICK_DIRECTORY', dir)
-  expect(await pickDirectory({})).toEqual({ path: dir, cancelled: false, unsupported: false })
+  expect(await picker.pick({}, signal)).toEqual({ path: dir, cancelled: false, unsupported: false })
   vi.stubEnv('VIS_PICK_DIRECTORY', 'cancel')
-  expect(await pickDirectory({})).toEqual({ cancelled: true, unsupported: false })
+  expect(await picker.pick({}, signal)).toEqual({ cancelled: true, unsupported: false })
 })

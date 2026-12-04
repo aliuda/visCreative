@@ -8,7 +8,7 @@ import { EventType, NOTIFICATIONS } from './events'
 import { ErrorData } from './rpc'
 import { MediaTaskView, numberReferences } from './operations'
 import { JobView } from './generation'
-import { hosting, HostingErrorReason, HostingConfigSchema, ModelDocLink, ParamCopy, ProviderConfigSchema, providers, ReferenceInputs } from './providers'
+import { hosting, HostingErrorReason, HostingConfigSchema, ModelDocLink, ModelNotice, ParamCopy, ProviderConfigSchema, providers, ProviderTypeDescriptor, ReferenceInputs } from './providers'
 import { ShotLink, ShotRole } from './script'
 import { isMediaKind } from './common'
 import { scene, SceneChange, SceneProposal, SceneObjectContent, SceneViewContent } from './scene'
@@ -39,6 +39,34 @@ describe('protocol', () => {
     }
     expect(ModelDocLink.safeParse({ kind: 'blog', url: 'https://docs.example.com/guide' }).success).toBe(false)
     expect(ModelDocLink.safeParse({ kind: 'prompt_guide', url: 'https://docs.example.com/guide', text: 'copied vendor text' }).success).toBe(false)
+  })
+
+  it('carries an optional bilingual deprecation or region notice on quick-pick models only', () => {
+    const descriptor = {
+      type: 'example', label: { zh: '示例', en: 'Example' }, needsKey: true, kinds: ['image'], regions: [], allowCustomBaseUrl: true,
+      help: { consoleUrl: 'https://console.example.com', key: { zh: '密钥', en: 'Key' } }, verified: false,
+      knownModels: [{ id: 'plain', kind: 'image', label: 'Plain' }],
+    }
+    const notice = { kind: 'deprecated', text: { zh: '将于 2027-02-10 停用', en: 'Retires on 2027-02-10' } }
+    expect(ProviderTypeDescriptor.parse(descriptor).knownModels[0]).not.toHaveProperty('notice')
+    expect(ProviderTypeDescriptor.parse({ ...descriptor, knownModels: [{ id: 'old', kind: 'image', label: 'Old', notice }] }).knownModels[0]?.notice).toEqual(notice)
+    expect(ModelNotice.parse({ kind: 'region', text: { zh: '仅国际地区', en: 'International only' } }).kind).toBe('region')
+    for (const invalid of [{ ...notice, kind: 'hidden' }, { kind: 'deprecated', text: { en: 'English only' } }, { kind: 'deprecated', text: { zh: ' ', en: 'Blank Chinese' } }, { ...notice, replacement: 'new' }]) {
+      expect(ModelNotice.safeParse(invalid).success, JSON.stringify(invalid)).toBe(false)
+    }
+    // Notices describe the catalog and never enter providers.json: a saved model stays { id, label }.
+    const config = { providers: [{ id: 'openai', type: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', imageModels: [{ id: 'gpt-image-2', label: 'gpt-image-2' }], videoModels: [] }], defaults: { image: { provider: 'openai', model: 'gpt-image-2' } } }
+    expect(ProviderConfigSchema.parse(config).defaults).toEqual(config.defaults)
+    expect(ProviderConfigSchema.safeParse({ ...config, providers: [{ ...config.providers[0], imageModels: [{ id: 'gpt-image-2', label: 'gpt-image-2', notice }] }] }).success).toBe(false)
+    // Callers ask for notices explicitly; the earlier empty params stay valid.
+    for (const params of [{}, { includeNotices: true }, { includeNotices: false }]) {
+      expect(providers.list.params.safeParse(params).success).toBe(true)
+      expect(providers.update.params.safeParse({ ...params, config }).success).toBe(true)
+    }
+    for (const params of [{ includeNotices: 'yes' }, { includeNotices: null }, { notices: true }]) {
+      expect(providers.list.params.safeParse(params).success, JSON.stringify(params)).toBe(false)
+      expect(providers.update.params.safeParse({ ...params, config }).success, JSON.stringify(params)).toBe(false)
+    }
   })
 
   it('keeps TOS hosting separate from provider configuration and provider updates', () => {

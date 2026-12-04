@@ -63,11 +63,12 @@ export function writeSlotRevision(
   content: SlotContentWrite,
   operationId: string,
   now: number,
-  opts: { emitEvent?: boolean } = {},
+  opts: { emitEvent?: boolean; adoptEntityImage?: boolean } = {},
 ): number {
   const revision = currentRevision + 1
   // The operation row is the single source of who wrote; copying it keeps revision attribution readable without a join.
-  const actorUserId = tx.select({ userId: s.operations.actorUserId }).from(s.operations).where(eq(s.operations.id, operationId)).get()?.userId ?? null
+  const operation = tx.select({ kind: s.operations.actorKind, userId: s.operations.actorUserId }).from(s.operations).where(eq(s.operations.id, operationId)).get()
+  const actorUserId = operation?.userId ?? null
   tx.insert(s.slotRevisions)
     .values({
       slotId,
@@ -84,7 +85,10 @@ export function writeSlotRevision(
     })
     .run()
   tx.update(s.slots).set({ currentRevision: revision }).where(eq(s.slots.id, slotId)).run()
-  if ('assetVersionId' in content) {
+  // C019: a delegated agent (agent kind with an owner) never adopts an entity cover, and neither does history replay
+  // (undo, redo, revert). Adoption rewrites settings and every script using them, which no history entry records.
+  const delegated = operation?.kind === 'agent' && actorUserId !== null
+  if ('assetVersionId' in content && !delegated && opts.adoptEntityImage !== false) {
     const target = tx.select().from(s.slots).where(eq(s.slots.id, slotId)).get()!
     if (target.slotKey === 'main' && target.contentType === 'image') {
       adoptPendingEntityImage(tx, target.nodeId, content.assetVersionId, now, (tx, ids) => markScriptEntitiesChanged(tx, ids, now))
@@ -149,20 +153,33 @@ export function writeNodeInputs(tx: SpaceTx, nodeId: string, inputNodeIds: strin
 export function hostUserId(userId: string | undefined): string | null {
   if (userId === undefined) return null
   if (!UserId.safeParse(userId).success) throw VisError.of('invalid_params', 'canvas.invalid_user_id', {}, 'userId must be 1 to 128 characters')
+  // C019 §7.1: `mcp:` names a delegated agent's history lane, which no person's Undo may ever select.
+  if (userId.startsWith(AGENT_LANE_PREFIX)) throw VisError.of('invalid_params', 'canvas.invalid_user_id', {}, 'userId uses a reserved prefix')
   return userId
 }
 
+/** C019 §7.1: undo_entries.actor_user_id of a delegated agent's history lane; real user IDs never contain a colon. */
+export const AGENT_LANE_PREFIX = 'mcp:'
+export const agentLane = (grantId: string) => `${AGENT_LANE_PREFIX}${grantId}`
+
+/** A delegated agent acting for a host user through a grant (C019); hosted only, never reachable from a socket. */
+export type DelegateActor = { kind: 'agent'; delegate: { userId: string; grantId: string } }
+type OperationActor = { kind: 'user'; userId?: string | undefined } | { kind: 'agent'; sessionId: string } | DelegateActor | { kind: 'system' }
+
 export function insertOperation(
   tx: SpaceTx,
-  op: { id: string; actor: { kind: 'user'; userId?: string | undefined } | { kind: 'agent'; sessionId: string } | { kind: 'system' }; description?: string | undefined },
+  op: { id: string; actor: OperationActor; description?: string | undefined },
   now: number,
 ): void {
+  const { actor } = op
+  // A delegate is an agent with an owner and no local session (C019 §7.1): the session FK stays untouched.
+  const delegate = actor.kind === 'agent' && 'delegate' in actor ? actor.delegate : undefined
   tx.insert(s.operations)
     .values({
       id: op.id,
-      actorKind: op.actor.kind,
-      actorSessionId: op.actor.kind === 'agent' ? op.actor.sessionId : null,
-      actorUserId: op.actor.kind === 'user' ? hostUserId(op.actor.userId) : null,
+      actorKind: actor.kind,
+      actorSessionId: actor.kind === 'agent' && 'sessionId' in actor ? actor.sessionId : null,
+      actorUserId: actor.kind === 'user' ? hostUserId(actor.userId) : delegate ? hostUserId(delegate.userId) : null,
       description: op.description ?? null,
       createdAt: now,
     })

@@ -2,6 +2,9 @@ import { PROTOCOL_VERSION, type NodeView } from '@vis/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { connectRpc, RpcError } from './rpc'
 import { cloudCanvasEndpoint, openSpace } from './space'
+import { timelineEditorHost } from './timeline-editor'
+// The timeline editor's own media cache, the consumer MediaBin and TimelineArea read previews and URLs through.
+import { createResources } from '../../../../packages/timeline/ui/src/model/resources'
 
 vi.mock('./rpc', async original => ({ ...await original<typeof import('./rpc')>(), connectRpc: vi.fn() }))
 
@@ -12,13 +15,14 @@ const node: NodeView = { nodeId: 'node', kind: 'text', x: 0, y: 0, w: 320, h: 16
 const project = { spaceId: 'project', name: 'Film', rootPath: '' }
 const hello = { protocolVersion: PROTOCOL_VERSION, studiodVersion: 'cloud', runtimeEpoch: 'epoch', capabilities: { collaboration: true }, people: { alice: { name: 'Alice' } }, userId: 'alice', host: { projectId: 'project', connectionId: 'c', mediaKey: 'key_1' } }
 
-function setup(options: { webSocketUrl?: string; expiresAt?: number; hello?: () => Promise<unknown>; subscribe?: () => Promise<unknown> } = {}) {
+function setup(options: { webSocketUrl?: string; expiresAt?: number; hello?: () => Promise<unknown>; subscribe?: () => Promise<unknown>; methods?: Record<string, (params: unknown) => unknown> } = {}) {
   const setItem = vi.fn()
   vi.stubGlobal('location', { search: '', protocol: 'http:', host: 'localhost', href: 'http://localhost/' })
   vi.stubGlobal('localStorage', { getItem: () => null, setItem })
   let opts!: Parameters<typeof connectRpc>[0]
   const close = vi.fn()
-  const call = vi.fn(async (method: string): Promise<unknown> => {
+  const call = vi.fn(async (method: string, params?: unknown): Promise<unknown> => {
+    if (options.methods?.[method]) return options.methods[method](params)
     if (method === 'runtime.hello') return options.hello ? options.hello() : hello
     if (method === 'events.subscribe' && options.subscribe) return options.subscribe()
     if (method === 'events.subscribe') return { reset: true, snapshot: { nodes: [node], sessions: [], activeJobs: [], workItems: [] }, seq: 3 }
@@ -186,5 +190,84 @@ describe('cloud canvas connection (RFC 0055)', () => {
       expect(conn.mediaUrl?.('asset_1')).toBe('')
       conn.close!()
     }
+  })
+})
+
+// W4 §5.9 and §6.4: the hosted role and flags, live downgrades, the product commit, R11/R12 URLs and access end.
+describe('hosted cloud canvas (W4)', () => {
+  const effective = { collaboration: true, role: 'editor', write: true, exportReady: false, assetUpload: true }
+  const commit = 'c'.repeat(40)
+
+  it('reads the effective capabilities and product commit from the handshake and follows a live downgrade', async () => {
+    const { conn, opts } = setup({ hello: async () => ({ ...hello, capabilities: effective, host: { ...hello.host, productCommit: commit } }) })
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    expect(conn.getView()).toMatchObject({ collaboration: true, productCommit: commit, cloudCapabilities: { role: 'editor', write: true, exportReady: false, assetUpload: true } })
+    opts.onNotification('runtime.hostChanged', { capabilities: { role: 'reviewer', write: false, exportReady: false, assetUpload: false } })
+    expect(conn.getView()).toMatchObject({ collaboration: true, cloudCapabilities: { role: 'reviewer', write: false, exportReady: false, assetUpload: false } })
+    // A partial set is refused whole and changes nothing.
+    opts.onNotification('runtime.hostChanged', { capabilities: { role: 'owner' } })
+    expect(conn.getView().cloudCapabilities?.role).toBe('reviewer')
+  })
+
+  it('leaves an older host without effective capabilities', async () => {
+    const { conn, opts } = setup()
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    expect(conn.getView().cloudCapabilities).toBeUndefined()
+    expect(conn.getView().productCommit).toBeUndefined()
+  })
+
+  it('builds R11 download and R12 preview URLs with the connection key and safe ids only', async () => {
+    const { conn, opts } = setup()
+    expect(conn.previewUrl?.('asset_1', 'poster')).toBe('')
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    const base = 'https://cloud.example.com/base/v1/canvas/projects/project'
+    expect(conn.mediaUrl?.('asset_1', true)).toBe(`${base}/assets/asset_1/media?k=key_1&download=1`)
+    for (const variant of ['poster', 'thumbnail', 'filmstrip'] as const) expect(conn.previewUrl?.('asset_1', variant)).toBe(`${base}/previews/asset_1/${variant}?k=key_1`)
+    for (const bad of ['asset/1', '..']) expect(conn.previewUrl?.(bad, 'poster')).toBe('')
+  })
+
+  it('purges a dropped connection’s dimmed snapshot once a refused ticket shows access ended', async () => {
+    const { conn, opts } = setup({ hello: async () => ({ ...hello, capabilities: effective }) })
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    opts.onClose!({ code: 1006, reason: '' })
+    expect(conn.getView()).toMatchObject({ cloudEnded: 'disconnected', ready: true })
+    expect(conn.getView().state.nodes.size).toBe(1)
+    conn.end!('access_ended')
+    expect(conn.getView()).toMatchObject({ cloudEnded: 'access_ended', ready: false, cloudCapabilities: undefined })
+    expect(conn.getView().state.nodes.size).toBe(0)
+  })
+
+  it('feeds the timeline editor keyed R11 media, R12 filmstrips and socket peaks', async () => {
+    const peaks = { kind: 'peaks', durationMs: 1000, binsPerSecond: 50, peaks: [0.5] }
+    const { conn, opts, call } = setup({ methods: { 'media.preview': () => peaks } })
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    const host = timelineEditorHost({ conn, node, nodes: [node], actions: {} as never, locale: 'en', close() {}, focus() {}, upload() {} })
+    const resources = createResources(host)
+    await resources.preview('version_1', 'peaks')
+    expect(resources.previews.get('peaks:version_1')).toEqual(peaks)
+    expect(call).toHaveBeenCalledWith('media.preview', { assetVersionId: 'version_1', kind: 'peaks' })
+    const base = 'https://cloud.example.com/base/v1/canvas/projects/project'
+    expect(resources.host.assetUrl('version_1')).toBe(`${base}/assets/version_1/media?k=key_1`)
+    expect(resources.host.filmstripUrl('version_1')).toBe(`${base}/previews/version_1/filmstrip?k=key_1`)
+    expect(host.fontUrl!({ assetVersionId: 'font_1' })).toBe(`${base}/assets/font_1/media?k=key_1`)
+    // Nothing reaches the local host's routes or import endpoint.
+    expect([host.assetUrl('v'), host.filmstripUrl('v')].every(url => !url.includes('?t='))).toBe(true)
+    await expect(host.uploadFont!()).rejects.toThrow('Fonts cannot be uploaded to a cloud project yet')
+  })
+
+  it('drops the snapshot, capabilities and media key from memory when access ends', async () => {
+    const { conn, opts } = setup({ hello: async () => ({ ...hello, capabilities: effective }) })
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    opts.onClose!({ code: 4003, reason: 'cloud.access_ended' })
+    expect(conn.getView()).toMatchObject({ cloudEnded: 'access_ended', ready: false, cloudCapabilities: undefined })
+    expect(conn.getView().state.nodes.size).toBe(0)
+    expect(conn.mediaUrl?.('asset_1')).toBe('')
+    expect(conn.previewUrl?.('asset_1', 'poster')).toBe('')
   })
 })

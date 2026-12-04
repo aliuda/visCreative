@@ -19,7 +19,6 @@ async function claimSocket(socketPath: string): Promise<void> {
 
 /** Carry JSON-RPC over NDJSON on a local socket (RFC 0004 "Local communication"). */
 export async function listen(socketPath: string, gateway: Gateway): Promise<Server> {
-  await claimSocket(socketPath)
   const server = createServer(socket => {
     socket.setEncoding('utf8')
     let buffer = ''
@@ -48,10 +47,15 @@ export async function listen(socketPath: string, gateway: Gateway): Promise<Serv
     socket.on('close', () => conn.closed())
     socket.on('error', () => socket.destroy())
   })
+  await listenLocal(server, socketPath)
+  return server
+}
+
+export async function listenLocal(server: Server, socketPath: string) {
+  await claimSocket(socketPath)
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen({ path: socketPath, ...(process.platform === 'win32' ? { readableAll: false, writableAll: false } : {}) }, () => { server.off('error', reject); resolve() })
   })
   if (process.platform !== 'win32') chmodSync(socketPath, 0o600)
-  return server
 }

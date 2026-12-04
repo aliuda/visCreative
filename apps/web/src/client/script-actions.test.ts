@@ -147,6 +147,19 @@ describe('Script host actions', () => {
     expect(call.mock.calls.map(([method]) => method)).toEqual(['canvas.get', 'canvas.apply'])
   })
 
+  it('sends a reference image through the canvas import transport, never the local upload route', async () => {
+    const { conn, call } = setup()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const importFile = vi.fn(async () => ({ kind: 'image', assetVersionId: 'version_up' }))
+      await canvasActions(conn, vi.fn(), 'en', () => {}, importFile).onScriptAssetImage!('script', 'hero', new File([new Uint8Array([1])], 'hero.png'))
+      expect(importFile).toHaveBeenCalledWith(expect.any(File), expect.any(String))
+      expect(call).toHaveBeenCalledWith('canvas.apply', expect.objectContaining({ ops: [expect.objectContaining({ op: 'node.create', content: { assetVersionId: 'version_up' } })] }))
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('creates a requested session, saves its ownership, and tracks the returned visible message id', async () => {
     const { conn, call } = setup()
     const record = vi.fn()

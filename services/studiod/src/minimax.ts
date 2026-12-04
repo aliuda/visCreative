@@ -14,7 +14,8 @@ export function minimaxRuntime(opts: { socketPath: string; cliBinDir?: string; f
     visMcp: opts.visMcp,
     ...(opts.mcodePath ? { mcodePath: opts.mcodePath } : {}),
     workDir,
-    probeDir: join(dir, 'agents', 'minimax-probes'),
+    // A private workspace the macOS sandbox admits, so discovery runs under Seatbelt like the turns.
+    probeDir: join(dir, 'probes', minimaxDescriptor.kind),
     issueToken: () => issueAgentToken(spaceId),
   })
   return Object.assign(factory, { descriptor: minimaxDescriptor })

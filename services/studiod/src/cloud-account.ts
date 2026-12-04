@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import {
   CloudCanvasTicket, CloudPoll, CloudSignIn, CloudStatus, CloudUser, CloudProject, TeamInboxView, METHODS, parseCloudApiBase,
-  TeamInboxItem, CloudKey, parseVerificationUri, type CloudMethodName, type MethodParams, type MethodResult,
+  TeamInboxItem, CloudKey, CloudTeam, CloudTeamStorage, parseVerificationUri, TEAM_INBOX_KINDS, isListingReviewKind, listingReviewUrl,
+  type CloudMethodName, type MethodParams, type MethodResult,
 } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import type { SecretStore } from './secret-store'
@@ -18,6 +19,8 @@ type Device = { code: string; expiresAt: number; intervalMs: number; nextPollAt:
 const unavailable = () => VisError.of('unavailable', 'cloud.unavailable', {}, 'The cloud connection is unavailable')
 const failed = () => VisError.of('unavailable', 'cloud.request_failed', {}, 'The cloud request could not be completed')
 const credentialsFailed = () => VisError.of('unavailable', 'cloud.credentials_unavailable', {}, 'Secure credential storage is unavailable')
+/** Opts this device in to the listing-review kinds; a server that predates them ignores it. */
+const INBOX_HEADERS = { 'X-Vis-Inbox-Listing-Reviews': '1' }
 export async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) return ''
   const reader = response.body.getReader()
@@ -44,6 +47,11 @@ const summary = (value: unknown): string | undefined => {
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw failed()
   return value as Record<string, unknown>
+}
+function teamStorage(value: unknown): CloudTeamStorage | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { storageBytes, storageReservedBytes, storageLimitBytes } = value as Record<string, unknown>
+  return CloudTeamStorage.safeParse({ usedBytes: storageBytes, reservedBytes: storageReservedBytes, limitBytes: storageLimitBytes }).data
 }
 const text = (value: unknown, max = 2048): string => {
   if (typeof value !== 'string' || !value.length || value.length > max || /[\x00-\x1f\x7f]/.test(value)) throw failed()
@@ -230,23 +238,35 @@ export class CloudAccount {
   }
 
   async #inbox(view: 'open' | 'done') {
-    const result = object(await this.#json(`/inbox?view=${view}&limit=50`))
+    const result = object(await this.#json(`/inbox?view=${view}&limit=50`, { headers: INBOX_HEADERS }))
     if (!Array.isArray(result.items) || result.items.length > 1000) throw failed()
-    const items = result.items.map(value => {
+    const items = result.items.flatMap(value => {
       const item = object(value)
+      // Like the website, skip a kind from a newer server; a malformed row of a known kind still fails the page.
+      if (typeof item.kind === 'string' && !(TEAM_INBOX_KINDS as readonly string[]).includes(item.kind)) return []
       const project = item.project ? object(item.project) : undefined
       const team = item.team ? object(item.team) : undefined
       const title = summary(item.threadSummary)
       if (item.readAt !== null) timestamp(item.readAt)
       if (item.doneAt !== null) timestamp(item.doneAt)
-      return TeamInboxItem.parse({
+      // The server's deepLink is never used: listing notices open a fixed page on the configured origin.
+      const listing = typeof item.kind === 'string' && isListingReviewKind(item.kind)
+      const review = listing && item.listingReview != null ? object(item.listingReview) : undefined
+      const name = review ? object(review.name) : undefined
+      return [TeamInboxItem.parse({
         id: item.id, kind: item.kind,
         ...(project?.id || item.projectId ? { projectId: project?.id ?? item.projectId } : {}),
         ...(project?.name ? { projectName: project.name } : {}),
         ...(team?.name ? { teamName: team.name } : {}),
         ...(title ? { title } : {}),
+        ...(review && name ? { listingReview: {
+          listingId: review.listingId, contentHash: review.contentHash, listingKind: review.listingKind,
+          name: { zh: name.zh, en: name.en }, versionLabel: review.versionLabel, reviewState: review.reviewState,
+          ...(review.reason != null ? { reason: review.reason } : {}),
+        } } : {}),
+        ...(listing ? { url: listingReviewUrl(item.kind as string, this.#base) } : {}),
         createdAt: timestamp(item.createdAt), read: item.readAt !== null, done: item.doneAt !== null,
-      })
+      })]
     })
     return TeamInboxView.parse({ items, unreadCount: result.unreadCount, mutedProjectIds: [] })
   }
@@ -341,7 +361,7 @@ export class CloudAccount {
       while (epoch === this.#epoch && !this.#closed && this.#token) {
         try {
           const response = await this.#fetch(`${this.#base}/v1/inbox/stream`, {
-            redirect: 'error', credentials: 'omit', headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` }, signal,
+            redirect: 'error', credentials: 'omit', headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}`, ...INBOX_HEADERS }, signal,
           })
           if (epoch !== this.#epoch || this.#closed) { void response.body?.cancel().catch(() => {}); return }
           if (response.status === 401) { await this.#clear(); return }
@@ -393,6 +413,15 @@ export class CloudAccount {
         backoff = Math.min(backoff * 2, 30000)
       }
     })().catch(() => {})
+  }
+
+  /** Daemon-only context, scoped to this account epoch. Sign-out aborts outstanding transfers. */
+  async transferContext() {
+    await this.initialize()
+    await this.#hydrate()
+    if (!this.#base || !this.#user || !this.#token || this.#closed) throw unavailable()
+    return { base: this.#base, token: this.#token, owner: JSON.stringify([this.#base, this.#user.id]),
+      fetch: this.#fetch, signal: this.#controller.signal }
   }
 
   async call<M extends CloudMethodName>(method: M, params: MethodParams<M>): Promise<MethodResult<M>> {
@@ -448,24 +477,37 @@ export class CloudAccount {
         return {}
       }
       case 'cloud.listProjects': {
+        const { includeTeams } = params as MethodParams<'cloud.listProjects'>
         const epoch = this.#epoch
-        const teams = object(await this.#json('/teams')).items
-        if (!Array.isArray(teams) || teams.length > 1000) throw failed()
+        const memberships = object(await this.#json('/teams')).items
+        if (!Array.isArray(memberships) || memberships.length > 1000) throw failed()
+        const teams: CloudTeam[] | undefined = includeTeams ? [] : undefined
         const projects = []
-        for (const value of teams) {
+        for (const value of memberships) {
           const team = object(value)
-          if (team.deletedAt) continue
+          const deleted = Boolean(team.deletedAt)
+          if (deleted && !teams) continue
           const id = CloudKey.parse(team.id)
-          const list = object(await this.#json(`/teams/${encodeURIComponent(id)}/projects`)).items
-          if (epoch !== this.#epoch || !Array.isArray(list)) throw failed()
+          const role = team.myRole
+          // Owners can see restorable teams in memberships, but the server refuses their project list.
+          const listing = deleted ? undefined : object(await this.#json(`/teams/${encodeURIComponent(id)}/projects`))
+          if (epoch !== this.#epoch) throw failed()
+          if (teams) {
+            const storage = teamStorage(listing?.usage)
+            const writable = !deleted && (role === 'owner' || role === 'admin' || role === 'editor')
+            teams.push(CloudTeam.parse({ id, name: team.name, role, writable, ...(storage && { storage }) }))
+          }
+          if (!listing) continue
+          const list = listing.items
+          if (!Array.isArray(list)) throw failed()
           for (const entry of list) {
             const project = object(entry)
             if (project.deletedAt) continue
-            projects.push(CloudProject.parse({ id: project.id, name: project.name, teamId: id, teamName: team.name, role: team.myRole }))
+            projects.push(CloudProject.parse({ id: project.id, name: project.name, teamId: id, teamName: team.name, role }))
             if (projects.length > 10000) throw failed()
           }
         }
-        return { projects }
+        return teams ? { projects, teams } : { projects }
       }
       case 'cloud.canvasTicket': {
         const p = params as MethodParams<'cloud.canvasTicket'>
@@ -504,7 +546,7 @@ export class CloudAccount {
           const p = params as MethodParams<'teamInbox.setDone'>
           path = `/inbox/${encodeURIComponent(p.id)}/${method === 'teamInbox.markRead' ? 'read' : p.done ? 'done' : 'undone'}`
         }
-        await this.#json(path, { method: httpMethod, ...(body ? { body } : {}) })
+        await this.#json(path, { method: httpMethod, headers: method === 'teamInbox.setProjectMuted' ? {} : INBOX_HEADERS, ...(body ? { body } : {}) })
         this.#emit('teamInbox.changed')
         return {}
       }

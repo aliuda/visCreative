@@ -7,6 +7,23 @@ import { describe, expect, it } from 'vitest'
 import { reasons, type Params } from './error-messages'
 import { describeError } from './errors'
 
+it('keeps ambiguous submission wording alongside the localized proxy status', () => {
+  const error = { code: 'submit_unconfirmed', message: 'Proxy failed', data: { reason: 'generation.transport_proxy', params: { httpStatus: 407 } } }
+  expect(describeError(error, 'en')).toBe('Cannot confirm submission result; not resubmitted to avoid duplicate generation. The proxy connection failed. Check your proxy settings and access permissions (HTTP 407)')
+  expect(describeError(error, 'zh-CN')).toBe('提交结果无法确认，未重新提交以免重复生成。代理连接失败，请检查代理设置和访问权限（HTTP 407）')
+})
+
+it('explains a missing Antigravity sign-in in both languages, alone and inside delivery and model-list errors', () => {
+  const message = 'Antigravity is not signed in. Run agy in a terminal to sign in, set GEMINI_API_KEY or configure Enterprise ADC, then retry'
+  const zh = 'Antigravity 尚未登录。请在终端运行 agy 登录，或设置 GEMINI_API_KEY / 企业版 ADC 后重试'
+  expect(describeError({ message }, 'en')).toBe(message)
+  expect(describeError({ message }, 'zh-CN')).toBe(zh)
+  const rejected = { message: `Could not deliver the message to the Agent: ${message}`, data: { reason: 'session.dispatch_rejected', params: { detail: message } } }
+  expect(describeError(rejected, 'zh-CN')).toBe(`消息未能交给 Agent：${zh}`)
+  expect(describeError(rejected, 'en')).toBe(`Could not deliver the message to the Agent: ${message}`)
+  expect(describeError({ message, data: { reason: 'session.models_unavailable', params: { detail: message } } }, 'zh-CN')).toBe(`无法读取模型列表：${zh}`)
+})
+
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const directories = ['packages/domain', 'packages/storage/src/idempotency.ts', 'packages/storage/src/work-messages.ts', 'services', 'packages/canvas/core', 'packages/generation', 'packages/assets', 'packages/library/core', 'packages/workbench/core', 'apps/web/src/host', 'packages/ui-kit/src/errors.ts']
 
@@ -65,6 +82,12 @@ describe('Backend error dictionary (0018)', () => {
         expect(reasons[locale]['hosting.test_failed']({ step })).toBe(message)
       }
     }
+  })
+
+  it('explains invalid MCP arguments even when the tool name is missing', () => {
+    const error = { data: { reason: 'mcp.invalid_arguments' } }
+    expect(describeError(error, 'en')).toBe('The MCP tool arguments are invalid')
+    expect(describeError(error, 'zh-CN')).toBe('MCP 工具的参数无效')
   })
 
   it('every reason has Chinese and English functions that render with parameters', () => {
@@ -232,4 +255,133 @@ it.each([
   const error = { message: 'Refused', data: { code, reason } }
   expect(describeError(error, 'en')).toBe(en)
   expect(describeError(error, 'zh-CN')).toBe(zh)
+})
+
+it.each([
+  'cloud.storage_quota', 'cloud.file_too_large', 'cloud.export_quota', 'cloud.transfer_limit', 'cloud.project_limit',
+  'cloud.package_invalid', 'cloud.package_too_new', 'cloud.package_too_large', 'cloud.data_expired',
+  'cloud.parts_missing', 'cloud.part_size', 'cloud.hash_mismatch', 'cloud.media_invalid',
+])('renders the cloud transfer reason %s in both locales', reason => {
+  const error = { error: { code: 'invalid_params', reason, message: 'Developer message', params: { check: 'size' } } }
+  const en = describeError(error, 'en')
+  const zh = describeError(error, 'zh-CN')
+  expect(en).toMatch(/[a-z]/i)
+  expect(zh).toMatch(/[\u3400-\u9fff]/)
+  for (const locale of ['en', 'zh-CN'] as const) {
+    expect(describeError(error, locale)).not.toBe(reasons[locale]['cloud.request_failed']({}))
+    expect(describeError({ data: { reason: 'cloud.future_failure' } }, locale)).toBe(reasons[locale]['cloud.request_failed']({}))
+  }
+})
+
+describe('cloud transfer reasons (W4 §3.6)', () => {
+  const text = (reason: string, params: Params, locale: 'en' | 'zh-CN') => reasons[locale][reason as keyof typeof reasons['en']](params)
+
+  it('never shows internal validator tokens and words the actionable checks', () => {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      for (const check of ['rows', 'manifest', 'blobs:size', 'database:integrity', 'decode', 'kind', 'size']) {
+        expect(text('cloud.package_invalid', { check }, locale)).not.toContain(check)
+        expect(text('cloud.media_invalid', { check }, locale)).not.toContain(check)
+      }
+    }
+    expect(text('cloud.media_invalid', { check: 'kind' }, 'en')).toBe('This file type isn’t supported. Upload an image, video, audio or 3D model file')
+    expect(text('cloud.media_invalid', { check: 'size' }, 'zh-CN')).toBe('这个文件是空的，无法上传')
+  })
+
+  it('formats file limits with the shared byte units', () => {
+    expect(text('cloud.file_too_large', { kind: 'video', limit: 2 * 2 ** 30 }, 'en')).toBe('This file is too large. Files of this type can be up to 2 GB')
+    expect(text('cloud.file_too_large', { kind: 'image', limit: 50 * 2 ** 20 }, 'zh-CN')).toBe('这个文件太大，此类文件上限为 50 MB')
+    for (const limit of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(text('cloud.file_too_large', { limit }, 'en')).toBe('This file is over the size limit for its type')
+  })
+
+  it('says a zero limit turns the feature off instead of advising to wait or free space', () => {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      const off = [
+        text('cloud.storage_quota', { usedBytes: 10, limitBytes: 0, neededBytes: 5 }, locale),
+        text('cloud.export_quota', { usedMinutes: 0, limitMinutes: 0 }, locale),
+        text('cloud.transfer_limit', { limit: 0 }, locale),
+        text('cloud.project_limit', { limit: 0 }, locale),
+      ]
+      for (const message of off) expect(message).not.toMatch(/Free up space|midnight|Wait for|腾出空间|零点|等一项/)
+    }
+    expect(text('cloud.export_quota', { usedMinutes: 0, limitMinutes: 0 }, 'en')).not.toContain('0 of 0')
+  })
+
+  it('uses the figures the cloud sends and falls back without them', () => {
+    expect(text('cloud.storage_quota', { usedBytes: 9 * 2 ** 30, limitBytes: 10 * 2 ** 30, neededBytes: 2 * 2 ** 30 }, 'en')).toBe('Your team doesn’t have enough cloud storage (9 GB of 10 GB used, 2 GB more needed). Free up space and try again')
+    expect(text('cloud.storage_quota', { limitBytes: 7 }, 'en')).toBe('Your team doesn’t have enough cloud storage. Free up space and try again')
+    expect(text('cloud.export_quota', { usedMinutes: 60, limitMinutes: 60 }, 'zh-CN')).toBe('团队今天的导出时长已用完（已用 60 / 60 分钟），UTC 零点后重置')
+    expect(text('cloud.transfer_limit', { limit: 1 }, 'en')).toBe('Your team can run at most 1 project transfer at once. Wait for one to finish and try again')
+    expect(text('cloud.project_limit', { limit: 200 }, 'en')).toBe('Your team has reached its limit of 200 projects')
+    expect(text('cloud.project_limit', { limit: '200' }, 'en')).toBe('Your team has reached its project limit')
+  })
+
+  it('leaves the closing stop to the sentence that wraps it', () => {
+    const cloud = ['cloud.storage_quota', 'cloud.file_too_large', 'cloud.export_quota', 'cloud.transfer_limit', 'cloud.project_limit',
+      'cloud.package_invalid', 'cloud.package_too_new', 'cloud.package_too_large', 'cloud.data_expired',
+      'cloud.parts_missing', 'cloud.part_size', 'cloud.hash_mismatch', 'cloud.media_invalid']
+    for (const locale of ['en', 'zh-CN'] as const) for (const reason of cloud) expect(text(reason, {}, locale)).not.toMatch(/[。.]$/)
+  })
+})
+
+describe('cloud MCP export reasons (C019 C3b)', () => {
+  const text = (reason: string, params: Params, locale: 'en' | 'zh-CN') => reasons[locale][reason as keyof typeof reasons['en']](params)
+  // ui-kit may not depend on protocol, so the reason table is read from its source
+  const exportReasons = () => {
+    const file = join(root, 'packages/protocol/src/cloud-mcp.ts')
+    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+    const keys: string[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'MCP_EXPORT_REASONS') {
+        let value: ts.Node | undefined = node.initializer
+        while (value && !ts.isObjectLiteralExpression(value)) value = ts.isSatisfiesExpression(value) || ts.isAsExpression(value) ? value.expression : undefined
+        for (const property of value && ts.isObjectLiteralExpression(value) ? value.properties : []) {
+          if (ts.isPropertyAssignment(property) && ts.isStringLiteral(property.name)) keys.push(property.name.text)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    return keys
+  }
+
+  it('localizes every reason an export tool can answer with', () => {
+    const keys = exportReasons()
+    expect(keys.length).toBeGreaterThanOrEqual(16)
+    for (const reason of keys) {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        expect(Object.hasOwn(reasons[locale], reason), `${locale} ${reason}`).toBe(true)
+        const error = { error: { code: 'conflict', reason, message: 'Developer message' } }
+        expect(describeError(error, locale), `${locale} ${reason}`).not.toBe(reasons[locale]['cloud.request_failed']({}))
+      }
+    }
+  })
+
+  it('calls it the Agent in both languages, never by a translated term', () => {
+    for (const reason of ['cloud.exports_off', 'cloud.mcp_export_open', 'cloud.mcp_export_daily'] as const) {
+      expect(text(reason, {}, 'zh-CN')).toContain('Agent')
+      expect(text(reason, { limit: 3 }, 'en')).toContain('Agent')
+      for (const locale of ['en', 'zh-CN'] as const) expect(text(reason, { limit: 3 }, locale)).not.toContain('智能体')
+    }
+  })
+
+  it('names the daily limit only when it is a real figure', () => {
+    expect(text('cloud.mcp_export_daily', { limit: 3, retryAfterMs: 1000 }, 'en')).toBe('This Agent grant has used its 3 exports for today. The count resets at midnight UTC')
+    expect(text('cloud.mcp_export_daily', { limit: 3 }, 'zh-CN')).toBe('这个 Agent 授权今天的 3 次导出已用完，UTC 零点后重置')
+    expect(text('cloud.mcp_export_daily', { limit: 1 }, 'en')).toBe('This Agent grant has used its 1 export for today. The count resets at midnight UTC')
+    for (const limit of [undefined, -1, Number.NaN, '3']) {
+      const params = limit === undefined ? {} : { limit } as Params
+      expect(text('cloud.mcp_export_daily', params, 'en')).toBe('This Agent grant has used today’s exports. The count resets at midnight UTC')
+      expect(text('cloud.mcp_export_daily', params, 'zh-CN')).not.toMatch(/NaN|undefined|-1/)
+    }
+  })
+
+  it('never shows the params an export refusal carries besides its own figures', () => {
+    for (const reason of ['cloud.exports_off', 'cloud.request_mismatch', 'cloud.revision_conflict', 'cloud.timeline_empty', 'cloud.mcp_export_open', 'cloud.expired', 'cloud.export_failed', 'cloud.rate_limited'] as const) {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        const plain = text(reason, {}, locale)
+        expect(text(reason, { exportId: 'c'.repeat(64), detail: 'ffmpeg: /tmp/x', url: 'https://x.invalid' }, locale)).toBe(plain)
+        expect(plain).not.toMatch(/[。.]$/)
+      }
+    }
+  })
 })

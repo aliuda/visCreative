@@ -2,6 +2,7 @@ import type { AgentModelOption, SessionSummary } from '@vis/protocol'
 import { useId, useRef, useState } from 'react'
 import { describeError, useLocale, useMessages } from '@vis/ui-kit'
 import { sessionMessages } from './messages'
+import { AgentUsageHint } from './agents'
 
 export function AgentConfigPicker({ session, pending, onOptions, onSave }: {
   session: SessionSummary
@@ -58,6 +59,7 @@ export function AgentConfigPicker({ session, pending, onOptions, onSave }: {
     }}><span className="vis-agent-config-label">{label}</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
     {pending ? <span className="vis-composer-hint" role="status">{m.nextTurn}</span> : null}
     <div ref={popover} id={id} popover="auto" role="dialog" className="vis-popover vis-agent-config" aria-label={m.modelAndEffort} onToggle={event => {
+      if (event.target !== event.currentTarget) return
       const isOpen = event.newState === 'open'
       setOpen(isOpen)
       if (isOpen) { void load(); popover.current?.querySelector('select')?.focus() }
@@ -88,6 +90,7 @@ export function AgentConfigPicker({ session, pending, onOptions, onSave }: {
       {tierNote ? <p className="vis-agent-config-note">{tierNote}</p> : null}
       {loading ? <p role="status">{m.loadingModels}</p> : null}
       {loadError ? <p role="status">{m.modelsUnavailable} <button type="button" onClick={() => { void load() }}>{m.retry}</button></p> : null}
+      <AgentUsageHint agentKind={session.agentKind} open={loadError} />
       {saving ? <p role="status">{m.saving}</p> : null}
       {notice && 'reset' in notice ? notice.reset.map(kind => <p key={kind} role="status">{kind === 'effort' ? m.effortReset : m.speedReset}</p>) : null}
       {notice && 'error' in notice ? <p role="status">{m.settingsFailed(describeError(notice.error, locale))}</p> : null}

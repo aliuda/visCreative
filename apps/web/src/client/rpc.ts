@@ -70,7 +70,8 @@ export function connectRpc(opts: {
       const entry = pending.get(msg.id)
       if (!entry) return
       pending.delete(msg.id)
-      if (msg.error) entry.reject(new RpcError(msg.error.data?.code ?? 'rpc_error', msg.error.message, msg.error.data))
+      // JSON-RPC -32601 carries no data code; naming it lets callers tell an older daemon from a refusal.
+      if (msg.error) entry.reject(new RpcError(msg.error.data?.code ?? (msg.error.code === -32601 ? 'method_not_found' : 'rpc_error'), msg.error.message, msg.error.data))
       else entry.resolve(msg.result)
     }
     ws.onclose = event => {

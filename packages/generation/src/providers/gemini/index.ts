@@ -8,9 +8,10 @@ import { boundedBody, OutputSizeLimitError } from '../download'
 import { containsKey, isObject as object, providerEndpoint, providerPaths } from '../http'
 import type { ProviderEntry } from '../registry'
 import { stageSyncOutput } from '../sync'
+import { providerHttpError, providerTransportError, testModelEndpoint } from '../transport'
 import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
 import { decodeBase64, IMAGE_MIMES, probeOutput, sniffMime } from './media'
-import { GEMINI_BASE_URL, GEMINI_ENDPOINTS, GEMINI_MAX_IMAGE_BYTES, GEMINI_MAX_INPUT_BYTES, GEMINI_MAX_VIDEO_BYTES, geminiModel, geminiParamsSchema } from './models'
+import { GEMINI_BASE_URL, GEMINI_ENDPOINTS, GEMINI_MAX_IMAGE_BYTES, GEMINI_MAX_INPUT_BYTES, GEMINI_MAX_VIDEO_BYTES, geminiModel, geminiParamsSchema, OMNI_FRAMES_MAX_SECONDS } from './models'
 
 type Options = Omit<ProviderEntry, 'type'> & {
   dataDir: string
@@ -52,6 +53,7 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
     return key.trim()
   }
   async function api(path: string, secret: string, options: { body?: unknown; signal?: AbortSignal | undefined; creating?: boolean; maxBytes?: number; interaction?: boolean } = {}) {
+    const unconfirmed = options.creating ? 'timeout' : 'transient'
     let response: Response
     try {
       response = await fetcher(`${baseUrl}${path}`, {
@@ -59,17 +61,17 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
         headers: { 'x-goog-api-key': secret, 'Content-Type': 'application/json', ...(options.interaction ? { 'Api-Revision': '2026-05-20' } : {}) },
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       })
-    } catch { throw new ProviderError(options.creating ? 'timeout' : 'transient', 'Gemini request result cannot be confirmed') }
-    if (response.status >= 500 || [408, 409, 499].includes(response.status)) {
+    } catch (error) { throw providerTransportError(unconfirmed, 'Gemini request result cannot be confirmed', error) }
+    if (!response.ok && (response.status < 400 || response.status >= 500 || [408, 409, 499].includes(response.status))) {
       await response.body?.cancel().catch(() => {})
-      throw new ProviderError(options.creating ? 'timeout' : 'transient', 'Gemini service result cannot be confirmed')
+      throw providerHttpError(unconfirmed, response.status)
     }
     let result: unknown
     try { result = JSON.parse(Buffer.from(await boundedBody(response, response.ok ? options.maxBytes ?? 2 * 1024 * 1024 : 65_536)).toString('utf8')) }
     catch (error) {
       if (response.ok) {
         if (error instanceof OutputSizeLimitError) throw error
-        throw new ProviderError(options.creating ? 'timeout' : 'transient', 'Gemini response cannot be confirmed')
+        throw providerTransportError(unconfirmed, 'Gemini response cannot be confirmed', error)
       }
     }
     const error = object(result) && object(result.error) ? result.error : undefined
@@ -80,13 +82,13 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
           : response.status === 402 ? 'generation.provider_balance'
             : response.status === 413 ? 'generation.provider_request_too_large' : 'generation.provider_request_rejected'
       if (!options.creating && response.status === 404) throw new ProviderError('not_found', 'Gemini resource expired or does not exist')
-      if (response.status === 429) throw new ProviderError('transient', 'Gemini request exceeded the rate or quota limit')
-      throw new ProviderError('rejected', `Gemini request rejected (HTTP ${response.status})`, reason)
+      if (response.status === 429) throw providerHttpError('transient', response.status)
+      throw providerHttpError('rejected', response.status, reason)
     }
     if (!object(result)) throw new ProviderError(options.creating ? 'timeout' : 'transient', 'Gemini response format cannot be confirmed')
     return result
   }
-  function validateInputs(kind: MediaKind, model: string, inputs: ProviderInputMetadata[], _params: Record<string, unknown>, operation: GenerationOperation) {
+  function validateInputs(kind: MediaKind, model: string, inputs: ProviderInputMetadata[], params: Record<string, unknown>, operation: GenerationOperation) {
     const entry = geminiModel(kind, model)
     if (!entry || operation !== 'generate') throw new ProviderError('rejected', 'Gemini model or operation is unsupported', 'generation.provider_input_unsupported')
     if (inputs.some(input => input.mime === 'image/svg+xml')) throw new ProviderError('rejected', 'Export SVG references as PNG first', 'generation.svg_reference_unsupported')
@@ -96,6 +98,12 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
       throw new ProviderError('rejected', 'Gemini frames cannot be combined with references and require one first frame', 'generation.provider_input_unsupported')
     }
     if (inputs.length > entry.references) throw new ProviderError('rejected', 'Too many Gemini image references', 'generation.provider_input_unsupported')
+    // Interpolation between a first and a last frame is documented only up to 10 s; the service answers longer with an error.
+    // The parsed value carries the model default, so an unset duration on a model with one is checked too.
+    const duration = (entry.schema.safeParse(params).data as { duration?: unknown } | undefined)?.duration
+    if (frames.some(input => input.frameRole === 'last') && typeof duration === 'number' && duration > OMNI_FRAMES_MAX_SECONDS) {
+      throw new ProviderError('rejected', `Gemini first-and-last-frame videos allow at most ${OMNI_FRAMES_MAX_SECONDS} seconds`, 'generation.provider_input_unsupported')
+    }
   }
   function prepareRequest(req: ProviderRequest): ProviderRequest {
     const texts = req.inputs.flatMap(input => input.type === 'text' && input.text.trim() && input.text !== req.prompt ? [input.text] : [])
@@ -130,6 +138,8 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
       }
     }
     const params = parsed.data
+    // Omni takes duration as a string such as "10s"; the schema keeps whole seconds so the composer can range-check it.
+    const { duration, ...videoParams } = params
     const body = req.kind === 'image' ? {
       contents: [{ role: 'user', parts: [{ text: req.prompt }, ...images.map(image => ({ inlineData: { mimeType: image.mime, data: image.data } }))] }],
       generationConfig: {
@@ -142,7 +152,7 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
     } : {
       model: req.model, background: true, store: true,
       input: [...images.map(image => ({ type: 'image', mime_type: image.mime, data: image.data })), { type: 'text', text: req.prompt }],
-      response_format: { type: 'video', delivery: 'uri', ...params },
+      response_format: { type: 'video', delivery: 'uri', ...videoParams, ...(typeof duration === 'number' ? { duration: `${duration}s` } : {}) },
       ...(images.length ? { generation_config: { video_config: { task: req.frames ? 'image_to_video' : 'reference_to_video' } } } : {}),
     }
     if (Buffer.byteLength(JSON.stringify(body)) > 50 * 1024 * 1024) throw new ProviderError('rejected', 'Gemini request exceeds the adapter size limit', 'generation.provider_request_too_large')
@@ -296,6 +306,9 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
     frameModesFor: (kind, model) => geminiModel(kind, model) && kind === 'video' ? ['first', 'first_last'] : [],
     referenceImageLimitFor: (kind, model) => geminiModel(kind, model)?.references ?? 0,
     validateInputs, prepareRequest,
+    async testConnection() {
+      await testModelEndpoint(fetcher, `${baseUrl}/models`, { 'x-goog-api-key': await apiKey() })
+    },
     async submit(req, options) {
       options.signal?.throwIfAborted()
       const secret = await apiKey()

@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, tmpdir, totalmem } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FALLBACK_OUTPUT, clipTransformAt, overlayOpacityAt, sourceTimeAt, timelineDurationMs, type TimelineClip, type TimelineDoc, type TimelineTrack, type TransformEase } from '@vis/protocol'
 import { mimeOf } from './media'
@@ -38,6 +38,14 @@ function snapshot(d: TimelineDoc, sources?: Map<string, Source>) {
 }
 
 describe('Timeline render planning', () => {
+  it('encodes a copy-eligible timeline without a concat input list when requested', () => {
+    const timeline = doc(track([clip()]))
+    expect(plan(timeline).mode).toBe('copy')
+    const result = planTimelineRender(timeline, new Map([['one', source()]]), { encoder, plan: 'encode-only' })
+    expect(result.mode).toBe('encode')
+    expect(result.args).not.toContain('concat')
+    expect(result.files.map(file => file.name)).toEqual(['filter.txt'])
+  })
   it.each([['25/1', 25], ['30000/1001', 30000 / 1001]] as const)('matches the first source frame rate %s when output is absent', (frameRate, fps) => {
     const result = plan(encodeDoc(), new Map([['one', source('one', { video: { ...streams.video!, frameRate } })]]))
     expect(result.fps).toBe(fps)
@@ -525,6 +533,29 @@ describe.skipIf(!available)('Timeline ffmpeg exports', () => {
   })
 
   const frameAt = (path: string, ms: number) => ffmpeg(['-ss', String(ms / 1000), '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'])
+  it('uses the injected launcher for every tool in an encode-only export', async () => {
+    const calls: string[] = []
+    const result = await render(doc(track([clip()])), {
+      plan: 'encode-only', ffprobePath: 'unused-probe', ffmpegPath: 'unused-encoder', timeoutMs: 20_000,
+      spawn(tool, args, access) {
+        calls.push(tool)
+        if (args.includes('-version')) expect(access.inputs).toEqual([])
+        else if (tool === 'ffprobe') expect(access.inputs).toEqual([args.at(-1)])
+        else {
+          expect(args).not.toContain('concat')
+          expect(args[args.indexOf('-i') + 1]).toBe(one)
+          expect(access.inputs).toEqual([one, args[args.indexOf('-/filter_complex') + 1]])
+          expect(access.outputDir).toBe(dirname(args.at(-1)!))
+          expect(access.timeoutMs).toBe(20_000)
+          expect(access.maxOutputBytes).toBe(2 ** 31)
+        }
+        return spawn(tool, args, { windowsHide: true, cwd: access.outputDir, stdio: ['ignore', 'pipe', 'pipe'] })
+      },
+    })
+    expect(result.mode).toBe('encode')
+    expect(calls).toEqual(['ffmpeg', 'ffprobe', 'ffmpeg', 'ffprobe'])
+    expect(probe(result.path).streams.map(s => s.codec_name)).toEqual(['h264', 'aac'])
+  })
   const expectPixel = (frame: Buffer, x: number, y: number, expected: number[]) => {
     expect(frame.length).toBe(320 * 240 * 3)
     const pixel = frame.subarray((y * 320 + x) * 3, (y * 320 + x) * 3 + 3)

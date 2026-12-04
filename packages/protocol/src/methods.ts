@@ -9,6 +9,7 @@ import { generation } from './generation'
 import { media } from './operations'
 import { scriptBatch } from './batch'
 import { hosting, providers } from './providers'
+import { proxy } from './proxy'
 import { capabilities, fs, guide, preferences, runtime, skill, space } from './runtime'
 import { session } from './session'
 import { agents } from './agents'
@@ -18,6 +19,7 @@ import { writing, text, seriesText } from './writing'
 import { scene } from './scene'
 import { comment, presence, review } from './collaboration'
 import { projectPackage } from './project-package'
+import { transfer } from './transfer'
 import { cloud, teamInbox } from './cloud'
 
 // Callers: ui is a UI connection; agent is a CLI carrying a runtime token (see RFC 0003 "Caller identity").
@@ -144,11 +146,21 @@ const CORE_METHODS = {
     summary: '清除生成服务密钥',
     description: '仅界面可从系统 Keychain 清除密钥；不接受 requestId，不经空间幂等表，不返回密钥。',
   },
+  'providers.test': {
+    ...providers.test,
+    callers: ui,
+    summary: '测试已保存的生成服务连接',
+    description: '使用已保存的密钥读取生成服务的模型接口，不提交生成请求。失败时返回经过清理的诊断原因。',
+  },
   'hosting.get': { ...hosting.get, callers: ui, summary: '读取媒体托管配置', description: '返回非敏感托管配置（未配置时为 null）及 hasSecret，不返回密钥或签名链接。' },
   'hosting.update': { ...hosting.update, callers: ui, summary: '替换媒体托管配置', description: '保存非敏感托管配置，config 为 null 时移除配置。密钥通过 hosting.setSecret 单独写入系统凭据存储；不接受 requestId，不经空间幂等表。' },
   'hosting.setSecret': { ...hosting.setSecret, callers: ui, summary: '设置媒体托管密钥', description: '仅界面可将托管密钥写入系统凭据存储；不接受 requestId，不经空间幂等表或日志持久化，结果及错误均不返回密钥。' },
   'hosting.clearSecret': { ...hosting.clearSecret, callers: ui, summary: '清除媒体托管密钥', description: '仅界面可从系统凭据存储清除托管密钥；不接受 requestId，不经空间幂等表，不返回密钥。' },
   'hosting.test': { ...hosting.test, callers: ui, summary: '测试媒体托管连接', description: '上传 1 KB 测试对象，通过签名链接读取后删除。失败时仅返回失败步骤及原因，不返回密钥或签名链接。' },
+  'proxy.get': { ...proxy.get, callers: ui, summary: '读取出站代理设置', description: '返回全局代理及各生成服务、媒体托管的代理模式与规范化地址（scheme、主机、端口）和 hasSecret；不返回代理用户名、密码或启动环境中的代理值。' },
+  'proxy.update': { ...proxy.update, callers: ui, summary: '设置出站代理', description: '设置全局或单个服务的代理模式：inherit 跟随全局代理再跟随启动环境，direct 强制直连，custom 使用该服务自己的 http:// 或 https:// 代理。凭据可随地址一次提交（地址中的 user:password@ 或 credentials 参数，二者不可同时使用），存入系统凭据存储并绑定该 origin，配置只保存 origin；更换代理主机或改为非 custom 时清除旧凭据。不接受 requestId，不经空间幂等表或日志持久化。' },
+  'proxy.setSecret': { ...proxy.setSecret, callers: ui, summary: '设置代理凭据', description: '仅界面可将代理用户名和密码写入系统凭据存储，作用域须已有代理地址，且 origin 须与已保存地址一致，否则返回 proxy.origin_changed；结果及错误均不返回凭据。' },
+  'proxy.clearSecret': { ...proxy.clearSecret, callers: ui, summary: '清除代理凭据', description: '仅界面可从系统凭据存储清除该作用域的代理凭据，不返回凭据。' },
   'canvas.apply': {
     ...canvas.apply,
     callers: both,
@@ -157,6 +169,9 @@ const CORE_METHODS = {
   },
   'canvas.undo': { ...canvas.undo, callers: ui, summary: '撤销画布操作', description: '撤销最近的用户画布批次，整步原子执行。内容被其他调用方修改或节点被删除时返回 revision_conflict，不跳过冲突条目。须携带 requestId。' },
   'canvas.redo': { ...canvas.redo, callers: ui, summary: '重做画布操作', description: '重做最近撤销的用户画布批次，新用户操作清空重做栈。冲突时整步拒绝。须携带 requestId。' },
+  // C019 §7.3: hosted projects only; local studiod has no agent history and answers nothing / an empty list.
+  'canvas.revertOperation': { ...canvas.revertOperation, callers: ui, summary: '撤回 Agent 的一次画布修改', description: '撤回经授权写入的一次 Agent 操作，整步原子执行，撤回记入当前编辑者的撤销栈。内容已被他人修改、节点被引用或新增了插槽时返回 revision_conflict（canvas.history_conflict），不做任何修改；已撤回或已超出可撤回记录时返回 nothing。须携带 requestId。' },
+  'canvas.agentOperations': { ...canvas.agentOperations, callers: ui, summary: '列出可撤回的 Agent 画布修改' },
   'canvas.organize': { ...canvas.organize, callers: ui, summary: '整理画布', description: '按类别、剧本或原地整理画布，整步原子执行并可一次撤销。服务端在写事务内用同一规划器重新计算，planDigest 与预览不一致时返回 revision_conflict（canvas.organize_plan_changed），界面重新预览；超过 1000 个节点返回 invalid_params（canvas.organize_too_large）；没有可整理的内容返回 invalid_params（canvas.organize_nothing）。只改位置、尺寸、框和整理后为空的框，不改内容与类别。须携带 requestId。' },
   'canvas.organize.propose': { ...canvas.organizePropose, callers: agent, summary: 'Suggest organizing canvas nodes; the author previews and decides',
     description: 'You cannot move or resize existing nodes (canvas.layout_protected); suggest an organize instead. mode: category (frames by node category), script (frames per script, rows by shot, columns by role) or inPlace (a grid where the nodes are, at least two nodeIds). Omit nodeIds for the whole canvas. reason is one sentence the author sees. Propose at most once per finished batch of results, and only when the area is visibly disordered. A new proposal from this session replaces its pending one. Nothing moves until the author applies it, and you are not told when they do. Requires requestId.' },
@@ -489,6 +504,16 @@ export const COLLABORATION_METHODS = {
 } as const satisfies Record<string, MethodSpec>
 
 export const CLOUD_METHODS = {
+  'cloud.uploadStart': { ...transfer.uploadStart, callers: ui, summary: '开始上传文件' },
+  'cloud.uploadStatus': { ...transfer.uploadStatus, callers: ui, summary: '读取上传进度' },
+  'cloud.transferPreview': { ...transfer.transferPreview, callers: ui, summary: '预览项目传输清单' },
+  'cloud.transferStart': { ...transfer.transferStart, callers: ui, summary: '传输本地项目' },
+  'cloud.downloadStart': { ...transfer.downloadStart, callers: ui, summary: '开始下载项目' },
+  'cloud.transferStatus': { ...transfer.transferStatus, callers: ui, summary: '读取传输进度' },
+  'cloud.transferResume': { ...transfer.transferResume, callers: ui, summary: '继续传输' },
+  'cloud.transferCancel': { ...transfer.transferCancel, callers: ui, summary: '取消传输' },
+  'cloud.downloadImport': { ...transfer.downloadImport, callers: ui, summary: '导入已下载的项目' },
+  'cloud.transferTrashSource': { ...transfer.transferTrashSource, callers: ui, summary: '将已传输的源项目移入回收站' },
   'cloud.status': { ...cloud.status, callers: ui, summary: '读取可选云端账号状态' },
   'cloud.signInStart': { ...cloud.signInStart, callers: ui, summary: '开始设备登录' },
   'cloud.signInPoll': { ...cloud.signInPoll, callers: ui, summary: '检查设备登录授权' },

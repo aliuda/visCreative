@@ -85,6 +85,41 @@ describe('OpenAI request translation and capabilities', () => {
     expect(openaiProviderType.availability?.en).toContain('Hong Kong')
   })
 
+  it('lists GPT Image 2.6 first with its own guide and marks only GPT Image 2 as retiring', () => {
+    const known = openaiProviderType.knownModels
+    expect(known.slice(0, 2).map(model => model.id)).toEqual(['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'])
+    for (const model of known.slice(0, 2)) expect(model.docs?.[0]?.url).toMatch(/#gpt-image-2\.6-guide$/)
+    const retiring = known.filter(model => model.notice).map(model => model.id)
+    expect(retiring).toEqual(['gpt-image-2', 'gpt-image-2-2026-04-21'])
+    for (const model of known.filter(model => model.notice)) {
+      expect(model.notice).toMatchObject({ kind: 'deprecated', text: { en: expect.stringContaining('2027-02-10'), zh: expect.stringContaining('2027-02-10') } })
+      expect(model.notice?.text.en).toContain('gpt-image-2.6-sunburst')
+    }
+  })
+
+  it.each([['gpt-image-2.6-sunburst', 'max'], ['gpt-image-2.6-flare', 'xhigh']] as const)('sends %s with %s quality in generation JSON and edit multipart', async (model, quality) => {
+    const h = await harness()
+    try {
+      const path = join(h.dataDir, 'reference.png')
+      await writeFile(path, PNG)
+      await h.adapter.submit({ ...request, model, params: { quality, size: '2048x1152', complexity: 'low' } }, { idempotencyKey: `${model}-json` })
+      await h.adapter.submit({ ...request, model, params: { quality }, inputs: [{ type: 'asset', kind: 'image', mime: 'image/png', path }] }, { idempotencyKey: `${model}-edit` })
+      expect(h.requests[0]).toMatchObject({ path: '/v1/images/generations', fields: { model, quality, size: '2048x1152', complexity: 'low' }, images: [] })
+      expect(h.requests[1]).toMatchObject({ path: '/v1/images/edits', fields: { model, quality } })
+    } finally { await h.close() }
+  })
+
+  it('still accepts the retiring GPT Image 2 IDs from a saved configuration but not their missing quality levels', async () => {
+    const h = await harness()
+    try {
+      for (const model of ['gpt-image-2', 'gpt-image-2-2026-04-21']) {
+        await h.adapter.submit({ ...request, model, params: { quality: 'high' } }, { idempotencyKey: `${model}-saved` })
+        expect(() => openaiParamsSchema(model).parse({ quality: 'xhigh' })).toThrow()
+      }
+      expect(h.requests.map(sent => sent.fields.model)).toEqual(['gpt-image-2', 'gpt-image-2-2026-04-21'])
+    } finally { await h.close() }
+  })
+
   it('posts generation JSON, combines text inputs, stages every output and detects bytes rather than requested format', async () => {
     const h = await harness()
     try {
@@ -147,9 +182,17 @@ describe('OpenAI request translation and capabilities', () => {
 describe('OpenAI parameter schemas', () => {
   it.each(OPENAI_MODELS)('gates quality by model: %s', model => {
     const schema = openaiParamsSchema(model)
-    expect(schema.safeParse({ quality: 'max' }).success).toBe(model.startsWith('gpt-image-2.5-'))
-    expect(schema.safeParse({ quality: 'xhigh' }).success).toBe(model.startsWith('gpt-image-2.5-'))
-    expect(schema.safeParse({ quality: 'high' }).success).toBe(true)
+    const extended = model.startsWith('gpt-image-2.5-') || model.startsWith('gpt-image-2.6-')
+    expect(schema.safeParse({ quality: 'max' }).success).toBe(extended)
+    expect(schema.safeParse({ quality: 'xhigh' }).success).toBe(extended)
+    for (const quality of ['low', 'medium', 'high', 'auto']) expect(schema.safeParse({ quality }).success).toBe(true)
+    expect(schema.parse({})).toMatchObject({ quality: 'auto' })
+  })
+  it('keeps the standard quality range for IDs outside the confirmed list, such as gateway aliases or undocumented snapshots', () => {
+    for (const model of ['gpt-image-2.6-sunburst-2026-12-01', 'gpt-image-2.6', 'my-gateway/gpt-image-2.6-flare']) {
+      expect(openaiParamsSchema(model).safeParse({ quality: 'xhigh' }).success).toBe(false)
+      expect(openaiParamsSchema(model).safeParse({ quality: 'high' }).success).toBe(true)
+    }
   })
   it.each(['auto', '1024x1024', '1536x1024', '1024x1536', '1536x864', '3840x2160', '2160x3840'])('accepts documented size %s', size => {
     expect(openaiParamsSchema(request.model).safeParse({ size }).success).toBe(true)
@@ -171,7 +214,7 @@ describe('OpenAI paid-call outcomes', () => {
     ['verification', 'rejected', 'generation.provider_verification_required'],
     ['invalid', 'rejected', 'generation.provider_request_rejected'],
     ['forbidden', 'rejected', 'generation.provider_request_rejected'],
-    ['rate', 'transient', undefined],
+    ['rate', 'transient', 'generation.provider_http_error'],
   ] as const)('maps %s before acceptance', async (scenario, kind, reason) => {
     const h = await harness(scenario)
     try { await expect(h.adapter.submit(request, { idempotencyKey: scenario })).rejects.toMatchObject({ kind, reason }) }
@@ -241,11 +284,11 @@ describe('OpenAI paid-call outcomes', () => {
     } finally { await service.stop(); db.$client.close(); await h.close() }
   })
 
-  it.each([400, 401, 403, 413, 429, 503])('classifies HTTP %s without requiring a usable diagnostic body', async status => {
+  it.each([400, 401, 403, 408, 409, 413, 429, 499, 503])('classifies HTTP %s without requiring a usable diagnostic body', async status => {
     const h = await harness()
     try {
-      const kind = status === 503 ? 'timeout' : status === 429 ? 'transient' : 'rejected'
-      const reason = status === 401 ? 'generation.provider_auth_failed' : status === 413 ? 'generation.provider_request_too_large' : kind === 'rejected' ? 'generation.provider_request_rejected' : undefined
+      const kind = [408, 409, 499, 503].includes(status) ? 'timeout' : status === 429 ? 'transient' : 'rejected'
+      const reason = status === 401 ? 'generation.provider_auth_failed' : status === 413 ? 'generation.provider_request_too_large' : kind === 'rejected' ? 'generation.provider_request_rejected' : 'generation.provider_http_error'
       for (const [index, response] of [
         { body: `<html>Proxy error ${secret}</html>`, contentType: 'text/html' },
         { body: '{', contentType: 'application/json' },
@@ -255,7 +298,7 @@ describe('OpenAI paid-call outcomes', () => {
       ].entries()) {
         h.setResponse({ status, ...response })
         const error = await h.adapter.submit(request, { idempotencyKey: `proxy-${index}` }).catch(error => error)
-        expect(error).toMatchObject({ kind, reason })
+        expect(error).toMatchObject({ kind, reason, params: { httpStatus: status } })
         expect(String(error)).not.toContain(secret)
       }
       expect(h.creates()).toBe(5)

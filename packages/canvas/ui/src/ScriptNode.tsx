@@ -126,7 +126,7 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
       <div className="vis-script-node-toolbar nodrag nopan" role="toolbar" aria-label={m.script}>
         <button aria-label={m.openEditor} onClick={() => setExpanded(true)}><Icon kind="script" size={16} />{m.openEditor}</button>
         <span title={usableShots ? m.assembleTimeline : m.noTimelineShots}><button aria-label={m.assembleTimeline} title={usableShots ? m.assembleTimeline : m.noTimelineShots} disabled={!usableShots || assembling || busy || !actions.onAssembleScriptTimeline} onClick={() => void assemble()}><Icon kind="timeline" size={16} />{m.assembleTimeline}</button></span>
-        {(['frames', 'video'] as const).map(media => <button key={media} disabled={!currentDoc.shots.length || !actions.onPlanScriptBatch || !actions.onStartScriptBatch} onClick={() => setBatchMedia(media)}>{bm[media]}</button>)}
+        {actions.onPlanScriptBatch && actions.onStartScriptBatch ? (['frames', 'video'] as const).map(media => <button key={media} disabled={!currentDoc.shots.length} onClick={() => setBatchMedia(media)}>{bm[media]}</button>) : null}
         <button aria-label={m.exportCsv} onClick={() => exportDoc('csv')}>{m.csv}</button>
         <button aria-label={m.exportMarkdown} onClick={() => exportDoc('md')}>{m.markdown}</button>
       </div>
@@ -199,7 +199,7 @@ function ScriptEditor({ shotFocus, parts, nodes, disabled, suspended, actions, a
     <header className="vis-script-editor-header">
       <div><NodeTitle view={parts.view} nodes={nodes} onApply={actions.onApply} /><ScriptAgentBar {...parts} tasks={[]} /></div>
       <div className="vis-script-editor-header-actions">
-        {(['frames', 'video'] as const).map(media => <button key={media} disabled={disabled || !parts.doc.shots.length || !actions.onPlanScriptBatch || !actions.onStartScriptBatch} onClick={() => setBatchMedia(media)}>{bm[media]}</button>)}
+        {actions.onPlanScriptBatch && actions.onStartScriptBatch ? (['frames', 'video'] as const).map(media => <button key={media} disabled={disabled || !parts.doc.shots.length} onClick={() => setBatchMedia(media)}>{bm[media]}</button>) : null}
         <button onClick={() => onExport('csv')}>{m.exportCsv}</button><button onClick={() => onExport('md')}>{m.exportMarkdown}</button><IconButton label={m.closeEditor} onClick={onClose}><CloseIcon /></IconButton>
       </div>
     </header>

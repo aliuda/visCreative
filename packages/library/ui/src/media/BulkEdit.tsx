@@ -25,6 +25,7 @@ export function BulkEdit({ host, assets, onClose }: { host: LibraryHost; assets:
     return () => { element?.close(); previous?.focus() }
   }, [])
   const save = async () => {
+    if (host.labels === false) return
     setBusy(true)
     const failures: string[] = []
     let saved = 0

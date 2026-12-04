@@ -64,7 +64,7 @@ export function VersionStrip({ versions, currentRevision, selectedRevision, onHo
       {version.revision === currentRevision ? <span className="vis-version-current">{m.current}</span> : null}
     </button> : null)}
     {running ? <div className="vis-version-pending" aria-label={m.newVersionGenerating}><span className="vis-node-badge is-running">{m.generating}</span></div> : null}
-  </div>{tip ? <div className="vis-version-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{versionDescription(tip.version, tip.index, Date.now(), locale, tip.version.actor === 'user' && tip.version.userId ? author?.(tip.version.userId) : undefined)}</div> : null}</>
+  </div>{tip ? <div className="vis-version-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{versionDescription(tip.version, tip.index, Date.now(), locale, (tip.version.actor === 'user' || tip.version.actor === 'agent') && tip.version.userId ? author?.(tip.version.userId) : undefined)}</div> : null}</>
 }
 
 const seen = new Map<string, number>()

@@ -10,17 +10,18 @@ import {
   type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
-  type CloudMethodName, isCloudMethod,
+  type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod,
 } from '@vis/protocol'
 import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
 import { resolveAssetPaths } from './asset-paths'
-import { listProjectSkills, pickDirectory, reveal, validateDirectory } from './filesystem'
+import { createDirectoryPicker, listProjectSkills, reveal, validateDirectory } from './filesystem'
 import { join } from 'node:path'
 import { statSync } from 'node:fs'
 import type { ProviderManager } from './providers'
 import type { HostingManager } from './hosting'
+import type { OutboundHttp } from './outbound-http'
 import type { SpaceHost, SpaceRegistry } from './space-host'
 import { readActiveMediaTasks } from './media-tasks'
 import { databaseVersion } from './database-version'
@@ -51,6 +52,8 @@ export type GatewayDeps = {
   spaces: SpaceRegistry
   providers?: ProviderManager
   hosting?: HostingManager
+  proxy?: Pick<OutboundHttp, 'get' | 'update' | 'setSecret' | 'clearSecret'>
+  transfers?: import('./transfers').Transfers
   cloud?: CloudAccount
   usage?: () => MethodResult<'generation.usage'>
   uiToken: string
@@ -71,13 +74,14 @@ export interface Gateway {
   uiConnections(): number
   /** Transient events such as streamed text: pushed only to UI clients subscribed to the space, never persisted. */
   publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress): void
-  close(): void
+  close(): Promise<void>
 }
 
 type AgentIdentity = { spaceId: string; instanceId: string; sessionId: string }
 
 type ConnState = {
   peer: Peer
+  lifetime: AbortController
   phase: 'hello' | 'ready' | 'closed'
   caller?: Caller
   /** UI connections with a mismatched protocol version can only call runtime.shutdown (RFC 0004 "Version compatibility"). */
@@ -97,6 +101,7 @@ const ACTIVE_JOB = ['queued', 'running', 'finalizing'] as const
 export function createGateway(deps: GatewayDeps): Gateway {
   const now = deps.now ?? Date.now
   const conns = new Set<ConnState>()
+  const directoryPicker = createDirectoryPicker()
   const workCards = new Map<string, { cursor: number; cards: Map<string, { serialized: string; revision: number }> }>()
   const doingEmittedAt = new Map<string, number>()
   let closed = false
@@ -148,7 +153,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -325,6 +330,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'entity.proposalResolve': (p, { host }) => host.entities.proposalResolve(p),
     'entity.unmerge': (p, { host }) => host.entities.unmerge(p),
     'canvas.redo': (p, { host }) => host.canvas.redo(p),
+    // MCP agent lanes exist only on hosted projects (RFC C019 §7.4); a local project has nothing to list or revert
+    'canvas.revertOperation': () => ({ nothing: true }),
+    'canvas.agentOperations': () => ({ items: [] }),
     'canvas.get': (p, ctx) => {
       if (ctx.caller === 'ui') return ctx.host.canvas.get(p)
       return ctx.host.canvas.get(p, { inputSnapshotId: agentTurn(ctx).inputSnapshotId })
@@ -480,6 +488,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     conn.phase = 'closed'
     conns.delete(conn)
     connectionRevision++
+    conn.lifetime.abort()
     conn.peer.close()
   }
 
@@ -746,7 +755,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
     const parsed = spec.params.safeParse(params ?? {})
     if (!parsed.success) {
-      const detail = method === 'providers.setKey' || method === 'providers.clearKey' || method === 'hosting.setSecret' ? 'Invalid key parameters' : describeIssues(parsed.error.issues)
+      const detail = method === 'providers.setKey' || method === 'providers.clearKey' || method === 'hosting.setSecret' ? 'Invalid key parameters'
+        : method === 'proxy.update' || method === 'proxy.setSecret' ? 'Invalid proxy parameters' : describeIssues(parsed.error.issues)
       const ops = method === 'canvas.apply' && params && typeof params === 'object' && 'ops' in params && Array.isArray(params.ops) ? params.ops : []
       const topics = new Set<'script' | 'timeline'>()
       for (const issue of parsed.error.issues) {
@@ -760,6 +770,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)
     }
     const p = parsed.data as never
+    if (isTransferMethod(method)) {
+      if (!deps.transfers) throw VisError.of('unavailable', 'cloud.unavailable', {}, 'Cloud transfer service is unavailable')
+      const result = await deps.transfers.call(method, p)
+      if (method === 'cloud.downloadImport' || method === 'cloud.transferTrashSource') spacesChanged()
+      return result
+    }
     if (isCloudMethod(method)) {
       if (!deps.cloud) {
         if (method === 'cloud.status') return { configured: false, signedIn: false }
@@ -776,11 +792,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (!deps.spaces.get(requestedSpaceId)) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
     }
 
-    if (method === 'providers.list' || method === 'providers.update' || method === 'providers.setKey' || method === 'providers.clearKey') {
+    if (method === 'providers.list' || method === 'providers.update' || method === 'providers.setKey' || method === 'providers.clearKey' || method === 'providers.test') {
       if (!deps.providers) throw VisError.of('unavailable', 'provider.config_unavailable', {}, 'Generation provider configuration is unavailable')
-      if (method === 'providers.list') return deps.providers.list()
+      if (method === 'providers.list') return deps.providers.list(p as MethodParams<'providers.list'>)
+      if (method === 'providers.test') return deps.providers.test((p as MethodParams<'providers.test'>).providerId)
       let result: unknown
-      if (method === 'providers.update') result = await deps.providers.update((p as MethodParams<'providers.update'>).config)
+      if (method === 'providers.update') {
+        const { config, includeNotices } = p as MethodParams<'providers.update'>
+        result = await deps.providers.update(config, { includeNotices })
+      }
       else {
         // Key writes bypass the database; even underlying exceptions must not reach general error logs.
         try {
@@ -819,6 +839,24 @@ export function createGateway(deps: GatewayDeps): Gateway {
           for (const peer of conns) {
             if (peer.phase === 'ready' && peer.caller === 'ui') peer.peer.send({ jsonrpc: '2.0', method: 'events.providersChanged', params: {} })
           }
+        }
+      }
+    }
+
+    if (method === 'proxy.get' || method === 'proxy.update' || method === 'proxy.setSecret' || method === 'proxy.clearSecret') {
+      if (!deps.proxy) throw VisError.of('unavailable', 'proxy.unavailable', {}, 'Proxy settings are unavailable')
+      if (method === 'proxy.get') return deps.proxy.get()
+      try {
+        if (method === 'proxy.update') return await deps.proxy.update(p as MethodParams<'proxy.update'>)
+        if (method === 'proxy.setSecret') return await deps.proxy.setSecret(p as MethodParams<'proxy.setSecret'>)
+        return await deps.proxy.clearSecret(p as MethodParams<'proxy.clearSecret'>)
+      } catch (error) {
+        // Parameters can carry proxy credentials; only known, fixed-text errors leave this branch.
+        if (error instanceof VisError && ['provider.not_found', 'proxy.url_invalid', 'proxy.not_configured', 'proxy.origin_changed', 'proxy.store_failed'].includes(String(error.details?.reason))) throw error
+        throw VisError.of('unavailable', 'proxy.store_failed', {}, 'Proxy settings operation failed')
+      } finally {
+        for (const peer of conns) {
+          if (peer.phase === 'ready' && peer.caller === 'ui') peer.peer.send({ jsonrpc: '2.0', method: 'events.providersChanged', params: {} })
         }
       }
     }
@@ -891,7 +929,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         }
         finally { spacesChanged(); seriesChanged(before, seriesOf(spaceId)) }
       }
-      case 'fs.pickDirectory': return pickDirectory(p)
+      case 'fs.pickDirectory': return directoryPicker.pick(p, conn.lifetime.signal)
       case 'fs.validateDirectory': return validateDirectory((p as MethodParams<'fs.validateDirectory'>).path)
       case 'fs.listSkills': {
         const params = p as MethodParams<'fs.listSkills'>
@@ -1031,7 +1069,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   return {
     accept(peer) {
-      const conn: ConnState = { peer, phase: 'hello' }
+      const conn: ConnState = { peer, phase: 'hello', lifetime: new AbortController() }
       conns.add(conn)
       connectionRevision++
       return { receive: line => receive(conn, line), closed: () => close(conn) }
@@ -1048,6 +1086,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       unsubscribeCloud?.()
       clearInterval(timer)
       for (const conn of [...conns]) close(conn)
+      return directoryPicker.waitForIdle()
     },
   }
 }

@@ -36,7 +36,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  gateway.close()
+  await gateway.close()
   vi.restoreAllMocks()
   vi.useRealTimers()
   await spaces.closeAll()

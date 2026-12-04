@@ -10,7 +10,12 @@ export const OPENAI_REFERENCE_LIMIT = 4
 // n follows the documented 1–10 range. GIF/SVG, streaming, and transport/user fields are not composer controls.
 // Keep the four-image multipart example limit; the reference's 16-image limit describes JSON image references.
 // Transparency on GPT Image 2 and resolutions above 2560x1440 are documented as preview/experimental.
+// Rechecked 2026-12-01: GPT Image 2.6 Sunburst and Flare serve only /v1/images/generations and /v1/images/edits, have no
+// dated snapshots, and take the same size rules. The guide lists xhigh/max quality for 2.6 and 2.5, and 2.6 follows the guide;
+// the API reference's quality enum still names only the 2.5 IDs, so the first real 2.6 call with xhigh or max should confirm it.
+// GPT Image 2 and its snapshot retire on 2027-02-10; they stay listed so saved configurations keep working until then.
 export const OPENAI_MODELS = [
+  'gpt-image-2.6-sunburst', 'gpt-image-2.6-flare',
   'gpt-image-2.5-sunburst', 'gpt-image-2.5-sunburst-2026-09-08',
   'gpt-image-2.5-flare', 'gpt-image-2.5-flare-2026-09-08',
   'gpt-image-2', 'gpt-image-2-2026-04-21',
@@ -57,7 +62,12 @@ function extended() { return base.extend({
 }) }
 const standard = constrain(base)
 const enhanced = constrain(extended())
+// Exact IDs: a gateway alias or an undocumented snapshot keeps the standard quality range rather than guessing.
+const ENHANCED_MODELS: ReadonlySet<string> = new Set<(typeof OPENAI_MODELS)[number]>([
+  'gpt-image-2.6-sunburst', 'gpt-image-2.6-flare',
+  'gpt-image-2.5-sunburst', 'gpt-image-2.5-sunburst-2026-09-08', 'gpt-image-2.5-flare', 'gpt-image-2.5-flare-2026-09-08',
+])
 
 export function openaiParamsSchema(model: string) {
-  return /^gpt-image-2\.5-(?:sunburst|flare)(?:-2026-09-08)?$/.test(model) ? enhanced : standard
+  return ENHANCED_MODELS.has(model) ? enhanced : standard
 }

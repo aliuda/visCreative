@@ -7,6 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p agent-eval",
     "build": "node ../../scripts/check-scene-bundle.mjs && esbuild src/host/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/vis-web.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" && node --check dist/vis-web.mjs",
+    "build:browser-host": "vite build -c vite.browser-host.config.ts",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "perf": "vitest run -c vitest.perf.config.ts",
     "readme-shots": "tsc --noEmit -p readme-shots && vitest run -c vitest.shots.config.ts",

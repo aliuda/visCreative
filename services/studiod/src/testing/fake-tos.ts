@@ -7,7 +7,7 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 const escape = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
 
 // Independent server-side verification, also exercised with mutated requests by the tests.
-function verify(method: string, url: URL, headers: Record<string, string | string[] | undefined>, body: Buffer, accessKeyId: string, secret: string) {
+export function verify(method: string, url: URL, headers: Record<string, string | string[] | undefined>, body: Buffer, accessKeyId: string, secret: string) {
   const query = url.searchParams.has('X-Tos-Signature')
   const authorization = /^TOS4-HMAC-SHA256 Credential=([^,]+),\s*SignedHeaders=([^,]+),\s*Signature=([0-9a-f]{64})$/.exec(String(headers.authorization ?? ''))
   const credential = query ? url.searchParams.get('X-Tos-Credential') : authorization?.[1]
@@ -106,7 +106,9 @@ export async function createFakeTos() {
   return Object.assign(state, {
     uploadRequest: ((input, options, listener) => {
       const url = new URL(String(input))
-      const call = request(`${origin}${url.pathname}${url.search}`, options, listener)
+      // The fake serves plain HTTP on loopback; the routed https.Agent (RFC 0056) belongs to the real bucket host.
+      const { agent: _agent, ...local } = options
+      const call = request(`${origin}${url.pathname}${url.search}`, local, listener)
       const write = call.write.bind(call)
       call.write = ((chunk, ...rest) => {
         state.uploadWriteSizes.push(Buffer.byteLength(chunk))

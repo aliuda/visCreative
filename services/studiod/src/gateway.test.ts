@@ -1,6 +1,7 @@
 // Gateway end-to-end tests: real sockets, handshake and services; a fake Agent runtime issues tokens and binds turns as adapters do.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -16,6 +17,7 @@ import { issueAgentToken } from './auth'
 import type { AgentRuntimeFactory } from './space-host'
 import { startStudiod, type Studiod, type StudiodOptions, StudiodRunningError } from './studiod'
 import * as filesystem from './filesystem'
+import { createMemorySecretStore } from './secret-store'
 import { planOrganize, organizePlanDigest } from '../../../packages/canvas/layout/src/index'
 
 type Dispatched = DispatchInput & { token: string; instanceId: string; report: (e: AgentEvent) => void; stream: (e: TransientEvent) => void; requestApproval: RequestApproval; end(): void }
@@ -138,6 +140,18 @@ it('routes media.preview through the subscribed project and preserves version an
   } finally { c.close() }
 })
 
+it('answers MCP agent-lane calls on a local project with nothing to list or revert, writing nothing (C019 C2)', async () => {
+  const c = await ui()
+  try {
+    await c.call('events.subscribe', { spaceId })
+    const host = studiod.spaces.get(spaceId)!
+    const operations = host.db.select().from(s.operations).all().length
+    expect(await c.call('canvas.agentOperations', {})).toEqual({ items: [] })
+    expect(await c.call('canvas.revertOperation', { requestId: rid(), operationId: 'op_missing' })).toEqual({ nothing: true })
+    expect(host.db.select().from(s.operations).all()).toHaveLength(operations)
+  } finally { c.close() }
+})
+
 async function agent(token: string) {
   const c = await client()
   await c.call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'agent', token } })
@@ -236,6 +250,59 @@ it('rejects Agent callers of every cloud and team inbox method before validation
     }
     expect(currentSeq(studiod.spaces.get(spaceId)!.db)).toBe(before)
     expect(a.notifications.some(n => n.method === 'cloud.changed' || n.method === 'teamInbox.changed')).toBe(false)
+  } finally { a?.close(); c.close() }
+})
+
+it('keeps proxy settings UI-only and never echoes proxy credentials (RFC 0056)', async () => {
+  await studiod.stop('user_quit')
+  const proxySecrets = createMemorySecretStore()
+  // A memory store: this test writes credentials, and the real vis-creative.proxy entry must never be touched.
+  studiod = await startStudiod({
+    dataDir: dir, studiodVersion: '0.0.0-test', runtimes: { codex: fakeRuntime }, providers: [createMockProvider()],
+    defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } }, media, proxySecretStore: proxySecrets,
+  })
+  spaceId = studiod.spaces.create('代理空间').spaceId
+  const c = await ui()
+  let a: Awaited<ReturnType<typeof agent>> | undefined
+  try {
+    const status = await c.call('proxy.update', { scope: { kind: 'global' }, mode: 'custom', url: 'http://proxy%20user:fixture-password@proxy.example.test:3128' })
+    expect(status.global).toEqual({ mode: 'custom', origin: 'http://proxy.example.test:3128', hasSecret: true })
+    // Stored under this data directory's account, bound to the origin it was entered for.
+    const account = `${createHash('sha256').update(realpathSync(dir)).digest('hex').slice(0, 16)}:global`
+    const stored = await proxySecrets.get(account)
+    expect(JSON.parse(stored!)).toEqual({ v: 1, origin: 'http://proxy.example.test:3128', credential: 'proxy%20user:fixture-password' })
+    const stale = await c.call('proxy.setSecret', { scope: { kind: 'global' }, origin: 'http://other.example.test:3128', username: 'user', password: 'stale-login' }).catch((error: unknown) => error)
+    expect(stale).toMatchObject({ code: 'revision_conflict', rpc: { data: { reason: 'proxy.origin_changed' } } })
+    expect(JSON.stringify(stale)).not.toContain('stale-login')
+    const invalid = await c.call('proxy.setSecret', { scope: { kind: 'global' }, username: 'user', password: 'fixture-password\nX' }).catch((error: unknown) => error)
+    expect(invalid).toMatchObject({ code: 'invalid_params' })
+    const catalog = JSON.stringify(await c.call('providers.list'))
+    for (const leaked of ['fixture-password', 'proxy user', 'proxy%20user']) {
+      expect(JSON.stringify(status)).not.toContain(leaked)
+      expect(JSON.stringify(invalid)).not.toContain(leaked)
+    }
+    // The catalog carries no proxy data at all, not even the origin.
+    expect(catalog).not.toMatch(/proxy\.example\.test|fixture-password|proxy user/)
+    expect(readFileSync(join(dir, 'proxy.json'), 'utf8')).not.toContain('fixture-password')
+
+    await c.call('events.subscribe', { spaceId })
+    const { sessionId } = await c.call('session.create', { requestId: 'proxy-session' })
+    await c.call('session.sendMessage', { requestId: 'proxy-turn', sessionId, text: 'Check the network', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    a = await agent(dispatched.find(turn => turn.sessionId === sessionId)!.token)
+    const attempts = {
+      'proxy.get': {},
+      'proxy.update': { scope: { kind: 'global' }, mode: 'inherit' },
+      'proxy.setSecret': { scope: { kind: 'global' }, origin: 'http://proxy.example.test:3128', username: 'agent', password: 'agent' },
+      'proxy.clearSecret': { scope: { kind: 'global' } },
+    } as const
+    for (const [method, params] of Object.entries(attempts)) {
+      await expect(a.call(method as keyof typeof attempts, params), method).rejects.toMatchObject({
+        code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method, caller: 'agent' } } },
+      })
+    }
+    expect(await proxySecrets.get(account)).toBe(stored)
+    expect((await c.call('proxy.get')).global.hasSecret).toBe(true)
   } finally { a?.close(); c.close() }
 })
 

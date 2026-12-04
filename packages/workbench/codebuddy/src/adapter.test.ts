@@ -139,7 +139,7 @@ function withMode(mode: string | undefined) {
 }
 
 it('launches only ACP with default permissions under the prepared sandbox and isolates the MCP token', async () => {
-  vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox' })
+  vi.spyOn(sandbox, 'prepareSandbox').mockReturnValue({ env: { HOME: dir }, policy: 'test-policy', notice: undefined, isolation: 'sandbox', keychain: false })
   const turn = input()
   await runtime.dispatchTurn(turn)
   const server = servers[0]!

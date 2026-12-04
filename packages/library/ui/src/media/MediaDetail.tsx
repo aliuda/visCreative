@@ -52,7 +52,13 @@ export function MediaDetail({ host, initial, entities, onClose }: { host: Librar
     void host.versions(asset).then(versions => { if (active) setVersions(versions) }, error => { if (active) setError(error) })
     return () => { active = false }
   }, [host, asset.latest.assetVersionId])
+  const editable = host.labels !== false
+  // Labels can be withdrawn while the detail is open (a cloud role downgraded to viewer): an open archive
+  // confirmation goes away with them, before it is shown again.
+  if (!editable && archiveConfirm) setArchiveConfirm(false)
   const write = async (fields: Parameters<typeof updateAsset>[2]) => {
+    // Every write here is a label or archive change, so none is sent once labels are withdrawn.
+    if (!editable) return false
     setBusy(true)
     setError(null)
     try {
@@ -68,36 +74,38 @@ export function MediaDetail({ host, initial, entities, onClose }: { host: Librar
   }
   const changed = name.trim() !== (asset.displayName ?? '') || category.trim() !== (asset.category ?? '') || tags !== asset.tags.join(', ')
   return <div ref={drawer} tabIndex={-1} className="library-detail" role="region" aria-label={m.detail} onKeyDown={event => { if (event.key === 'Escape' && !busy && !archiveConfirm) { event.stopPropagation(); onClose() } }}>
-    <header><h3>{m.detail}</h3><button aria-label={m.close} onClick={onClose}>×</button></header>
+    {/* A back arrow on the left, so it never reads as a second copy of the panel's own close button on the right. */}
+    <header><button type="button" className="library-detail-back" aria-label={m.back} title={m.back} onClick={onClose}>←</button><h3>{m.detail}</h3></header>
     {asset.kind === 'image' ? <img className="library-detail-preview" src={host.assetUrl(asset.latest.assetVersionId)} alt={asset.displayName ?? ''} /> : asset.kind === 'video' ? <video className="library-detail-preview" controls poster={host.posterUrl(asset.latest.assetVersionId)} src={host.assetUrl(asset.latest.assetVersionId)} /> : <audio controls src={host.assetUrl(asset.latest.assetVersionId)} onPlay={event => {
       const current = event.currentTarget
       current.closest('.library-panel')?.querySelectorAll('audio').forEach(player => { if (player !== current) player.pause() })
     }} />}
     <form onSubmit={event => {
       event.preventDefault()
+      if (!editable) return
       const fields: Parameters<typeof updateAsset>[2] = {}
       if (name.trim() !== (asset.displayName ?? '')) fields.displayName = name.trim() || null
       if (category.trim() !== (asset.category ?? '')) fields.category = category.trim() || null
       if (tags !== asset.tags.join(', ')) fields.tags = parseTags(tags)
       void write(fields)
     }}>
-      <label>{m.name}<input aria-label={m.name} value={name} maxLength={200} onChange={event => setName(event.target.value)} disabled={busy} /></label>
-      <label>{m.category}<input aria-label={m.category} value={category} maxLength={20} placeholder={asset.effectiveCategory ?? m.uncategorized} onChange={event => setCategory(event.target.value)} disabled={busy} /></label>
-      <label>{m.tags}<input aria-label={m.tags} value={tags} onChange={event => setTags(event.target.value)} disabled={busy} /></label>
-      <small className="library-muted">{m.tagsHint}</small>
-      <button className="library-primary" type="submit" disabled={busy || !changed}>{m.save}</button>
+      <label>{m.name}<input aria-label={m.name} value={name} maxLength={200} onChange={event => setName(event.target.value)} disabled={busy} readOnly={!editable} /></label>
+      <label>{m.category}<input aria-label={m.category} value={category} maxLength={20} placeholder={asset.effectiveCategory ?? m.uncategorized} onChange={event => setCategory(event.target.value)} disabled={busy} readOnly={!editable} /></label>
+      <label>{m.tags}<input aria-label={m.tags} value={tags} onChange={event => setTags(event.target.value)} disabled={busy} readOnly={!editable} /></label>
+      {editable ? <><small className="library-muted">{m.tagsHint}</small>
+      <button className="library-primary" type="submit" disabled={busy || !changed}>{m.save}</button></> : null}
     </form>
-    {asset.labeledBy === 'agent' ? <button disabled={busy || changed} onClick={() => void write({ confirm: true })}>{m.confirm}</button> : null}
+    {asset.labeledBy === 'agent' && editable ? <button disabled={busy || changed} onClick={() => void write({ confirm: true })}>{m.confirm}</button> : null}
     <div className="library-media-chips">{asset.entityIds.map(id => entities.get(id)).filter(Boolean).map(entity => <span className="library-entity-chip" key={entity}>{entity}</span>)}</div>
     <h4>{m.versions(format.number(asset.versionCount))}</h4>
     <ul className="library-version-list">{versions.map(version => <li key={version.assetVersionId}><a href={host.assetUrl(version.assetVersionId)} target="_blank" rel="noreferrer">{m.version(format.number(version.version))}</a>{version.assetVersionId === asset.latest.assetVersionId ? <span>{m.latest}</span> : null}</li>)}</ul>
     <h4>{m.usage(format.number(asset.usage.count))}</h4>
     {asset.usage.nodeIds.length ? <ul className="library-usage-list">{asset.usage.nodeIds.map(id => <li key={id}><button onClick={() => host.focusNode(id)}>{host.nodeTitle(id) ?? m.node}</button></li>)}</ul> : <p className="library-muted">{m.noUsage}</p>}
     {asset.usage.count > asset.usage.nodeIds.length ? <small>{m.usageMore}</small> : null}
-    <button className="library-archive" disabled={busy} onClick={() => {
+    {editable ? <button className="library-archive" disabled={busy} onClick={() => {
       if (!asset.archived) setArchiveConfirm(true)
       else void write({ archived: false }).then(saved => { if (saved) onClose() })
-    }}>{asset.archived ? m.restore : m.archive}</button>
+    }}>{asset.archived ? m.restore : m.archive}</button> : null}
     {archiveConfirm ? <dialog ref={archiveDialog} className="vis-dialog library-dialog" aria-label={m.archiveTitle} onCancel={event => { if (busy) event.preventDefault(); else setArchiveConfirm(false) }}>
       <h2>{m.archiveTitle}</h2><p>{m.archiveNote}</p>
       {error ? <p role="alert">{describeError(error, locale)}</p> : null}

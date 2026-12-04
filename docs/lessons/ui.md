@@ -1,5 +1,26 @@
 # UI lessons
 
+## A conditional key action can stretch the connection test
+
+- **Symptom:** after saving a service key, Test connection moves and grows to the width of the key field.
+- **Cause:** Clear key adds a fourth child to the three-column key-entry grid, pushing Test connection into the first column of a new row.
+- **Instead:** put Test connection below the key-entry grid and check its position and width when saving and clearing a key.
+- **Found in:** [RFC 0028 connection diagnostics](../rfc/0028-agent-and-provider-registries.md#connection-and-submission-diagnostics), `ProviderSettings.tsx` and `providers.e2e.ts`.
+
+## A nested disclosure can trigger the popover toggle handler
+
+- **Symptom:** the model picker repeatedly loads options after a failed request, and its setup instructions flicker.
+- **Cause:** React propagates the child disclosure's synthetic toggle to the parent popover. Opening setup on failure restarts the load, which closes setup until the next failure.
+- **Instead:** check `event.target === event.currentTarget` before treating a toggle as a popover open or close. Exercise both an automatically opened disclosure on error and manual toggles after retry.
+- **Found in:** [RFC 0041 Antigravity setup](../rfc/0041-acp-agents.md#antigravity-cli), `AgentConfigPicker.tsx` and `agent-registry.e2e.ts`.
+
+## A busy label can resize the field beside it
+
+- **Symptom:** the path field shrinks when the folder picker opens and grows when it closes.
+- **Cause:** a fixed flex item takes the width of its current label, leaving the path input to absorb the label's width change.
+- **Instead:** put both labels in the same grid cell and hide the inactive one with `visibility` so it still contributes to sizing. Use the visible label as the button's accessible name. Compare both the button and the field geometry across idle and busy states.
+- **Found in:** [RFC 0022 folder picker](../rfc/0022-windows.md#6-文件系统交互), `DirectoryPickerButton.tsx` and `project-package.e2e.ts`.
+
 ## Dialog input rules stretch checkboxes
 
 - **Symptom:** in the export dialog at 1440 px, the "Include version history" checkbox sits in the middle of the row and its label is pushed to the right edge, wrapped onto two lines.
@@ -372,3 +393,17 @@
 - **Cause:** the canvas socket closed `4003 / cloud.access_ended` first; about a second later the Team inbox stream got a 401, the account was cleared, and an effect that closed the cloud workspace whenever `signedIn` became false removed the card. Mocked tests drove one transport at a time and never saw the second event.
 - **Instead:** keep the author's own action (pressing Sign out) apart from a loss in the background. Losing the account still drops credentials, the socket and collaboration at once, but the workspace ends in place (`conn.end('signed_out')`), and a connection that already ended keeps its first reason. Only the author leaves the card. Test the full sequence across both transports.
 - **Found in:** [RFC 0055](../rfc/0055-cloud-account-and-team-inbox.md), `App.tsx`, `CloudCanvas.tsx`, `space.ts`, `cloud-connection.ts` and [cloud-collab-integration.e2e.ts](../../apps/web/e2e/cloud-collab-integration.e2e.ts).
+
+## A message dictionary entry cannot be a nested object
+
+- **Symptom:** typecheck fails in `messages.ts` after grouping related labels, such as badge names per notice kind, under one key.
+- **Cause:** `defineMessages` from `@vis/ui-kit` accepts only a string or a function that returns a string for each entry, so both locales stay flat and checkable key by key.
+- **Instead:** use one flat key per label (`settingsModelDeprecated`, `settingsModelRegion`) and choose between them in the component.
+- **Found in:** [RFC 0028 model catalog batch 1](../rfc/0028-agent-and-provider-registries.md#model-catalog-batch-1-2026-12-01), `apps/web/src/client/messages.ts` and `ProviderSettings.tsx`.
+
+## A prevented Escape does not keep a modal dialog open
+
+- **Symptom:** pressing Escape twice while a transfer is starting can make the dialog vanish while React still renders it, so the entry point cannot reopen it.
+- **Cause:** Chromium (and Electron) honors `preventDefault()` on a dialog's `cancel` event only once without user activation in between; the next Escape closes the `<dialog>` natively without asking.
+- **Instead:** a dialog that must stay open (`WorkDialog`'s `closeDisabled`) also listens for the native `close` event and calls `showModal()` again while the step runs. Disable the header close button too, so the state is visible rather than silently ignored.
+- **Found in:** `packages/workbench/ui/src/work/WorkDialog.tsx`, `apps/web/src/client/CloudProjectTransfer.tsx` and [cloud-project-transfer.e2e.ts](../../apps/web/e2e/cloud-project-transfer.e2e.ts).

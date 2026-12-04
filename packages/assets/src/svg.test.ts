@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
-import { createFfmpegMedia, mimeOf } from './media'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createFfmpegMedia, mimeOf, probeMedia } from './media'
 
 let dir: string
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'vis-svg-')) })
@@ -18,6 +18,16 @@ it('SVG needs no ffprobe and viewBox supplies dimensions', async () => {
   expect(mimeOf('image.SVG')).toBe('image/svg+xml')
   expect(await probe('<?xml version="1.0" encoding="UTF-8"?><!-- 插图 --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="10" height="10" /></svg>'))
     .toEqual({ kind: 'image', mime: 'image/svg+xml', width: 640, height: 360 })
+})
+
+it('validates hosted SVG bytes under a content hash without launching a tool', async () => {
+  const path = join(dir, 'svg-blob')
+  const spawn = vi.fn(() => { throw new Error('Unexpected media tool launch') })
+  writeFileSync(path, '<svg viewBox="0 0 24 18"/>')
+  expect(await probeMedia(path, 'image', { spawn })).toEqual({ kind: 'image', mime: 'image/svg+xml', width: 24, height: 18 })
+  writeFileSync(path, '<!DOCTYPE svg><svg/>')
+  await expect(probeMedia(path, 'image', { spawn })).rejects.toMatchObject({ details: { reason: 'asset.svg_unsafe_declaration' } })
+  expect(spawn).not.toHaveBeenCalled()
 })
 
 it('root dimensions take precedence, percentages fall back to viewBox and unknown dimensions are omitted', async () => {

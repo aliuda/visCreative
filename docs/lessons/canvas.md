@@ -13,3 +13,45 @@
 - **Cause:** SQLite only marks deleted rows free; their bytes stay in free pages, and the online backup API also copies the source header, so a copy of a WAL database stays in WAL mode and needs side files to open read-only.
 - **Instead:** after stripping a backup copy, switch it to `journal_mode = DELETE`, drop `sqlite_stat*` and run `VACUUM` before it leaves the machine; test the result by searching the file bytes for stripped values. Import accepts only rollback-journal headers.
 - **Found in:** [RFC 0054](../rfc/0054-project-packages.md), `services/studiod/src/project-package.ts` and `project-package.test.ts`.
+
+## Undoing a removal must not take other people's later work with it
+
+- **Symptom:** after a delegated agent's node is reverted and the revert is undone, Bob adds a prompt slot to the restored node or wires a new node to it; redoing the revert deletes the node, and Bob's prompt and input edge go with it. The same happens when a person undoes creating a frame after someone attached a new child to it.
+- **Cause:** the history checks compared only what the entry itself recorded (slot revisions, node fields). A slot, consumer or frame member that appeared later was not in the record, so nothing noticed it.
+- **Instead:** a step that removes a node records which slots and consumers it had (`createdSlots`, `createdRefs` in the inverse JSON, no schema change) and frame membership; `checkHistoryEntry` refuses with `canvas.history_conflict` and `reason: 'slots' | 'references' | 'members'` when anything new depends on the node. A member counts as recorded when an earlier step in the same entry restores it (a `frameId` step, or a layout step whose record shows the node in this frame), so Organize and frame undo keep working; entries written before the fields existed skip only the slot comparison.
+- **Found in:** RFC C019 §6.3 (the delegated-agent lane), `packages/canvas/core/src/undo.ts` and `delegate.test.ts`.
+
+## Keep host-only actors out of the exported `Actor`
+
+- **Symptom:** adding the C019 delegate actor to `Actor` in `apply.ts` broke typechecks in studiod (`media-tasks.ts` read `actor.sessionId` for every agent).
+- **Cause:** `Actor` is the public type every service accepts; widening it lets any caller pass a delegate past the effects guard.
+- **Instead:** the delegate lives in `ApplyActor`, used only by `applyOps` and the script helpers; `applyDelegateEdit` is the only code that builds one.
+- **Found in:** `packages/canvas/core/src/apply.ts`, `delegate.ts`.
+
+## A recorded fact is evidence only while nothing has touched it since
+
+- **Symptom (C019 C2 review):** Bob detached and reattached an input after Alice undid a deletion; Alice's redo still passed and hid Bob's input. A frame Undo deleted a frame and shrank an image another write had grown into it, because the entry had laid the image out earlier.
+- **Cause:** the guard treated "this consumer was recorded" and "this entry has a layout step for the node" as proof. Detaching and reattaching leaves an identical edge row, and a layout step says nothing about which frame the node sat in.
+- **Instead:** record what makes the fact checkable later: each recorded consumer's `layoutRevision` (`refRevisions`, bumped by every input change) and each laid-out node's frame (`layoutFrames`). Exempt only when they still match; records without them fail closed.
+- **Found in:** `packages/canvas/core/src/undo.ts`, `delegate.test.ts` (C2 review round 1 regressions).
+
+## Side effects of a slot write belong to someone's history
+
+- **Symptom:** a delegated agent filled an empty image slot linked to a pending setting; the setting adopted the image as its cover and every script using it got a system revision. Reverting the agent's operation left both behind.
+- **Cause:** `writeSlotRevision` adopts pending entity images for every writer, and those writes are outside the operation's change record.
+- **Instead:** a delegated write (agent kind with an owner) never adopts, and neither does history replay (undo, redo, revert pass `adoptEntityImage: false`); the setting stays pending until a person fills the slot. Any new cascade from a slot write needs the same question: can the writer's own Undo or revert take it back?
+- **Found in:** `packages/canvas/core/src/write.ts`.
+
+## Measure the rectangle a node will really take
+
+- **Symptom:** an agent's 160-wide square image was refused as `crowded_region` by frames below its real bottom, while a create moved off an occupied spot was checked against frames where it asked to go, not where it landed.
+- **Cause:** the guard re-derived the size and position instead of using what `applyOps` does (aspect-scaled media height, collision relocation).
+- **Instead:** `applyDelegateEdit` applies once in a savepoint that always rolls back, reads the created rectangles, captures their frames, applies for real and checks the rectangles repeat.
+- **Found in:** `packages/canvas/core/src/delegate.ts`.
+
+## A delegated export's operation must exist before its asset version, and its output must stay out of its own lane
+
+- **Symptom:** registering a grant's timeline export in the human order (asset version, then `applyOps`) fails with a `FOREIGN KEY` error. With the order fixed, the exporting grant could then overwrite its own output through `canvas_edit`.
+- **Cause:** `registerVersion` appends an `asset.versionAdded` event that names its operation, so the operation row has to exist first. The output node's removal goes to the grant's lane so an editor can revert it, and `isWritableBy` treats any slot whose last write is in a grant's lane as that grant's.
+- **Instead:** insert the agent operation first and pass it to `registerVersion`. Then call `applyOps` with the internal `delegatedExport` option, which reuses that operation and the fixed node ID, skips the person's Undo and records only the node removal in the lane. `slotOwnership` reports `exportOutput` for any node with `exportOf`, and every delegate write to it is refused with `cloud.content_protected` before the lane check.
+- **Found in:** RFC C019 C3b §4.4, `packages/hosting/src/timeline.ts`, `packages/canvas/core/src/apply.ts`, `delegate.ts`, `timeline-mcp.test.ts` and `delegate.test.ts`.

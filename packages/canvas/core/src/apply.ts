@@ -1,12 +1,12 @@
-import { writingCardSize } from '@vis/protocol'
+import { MCP_GRANT_ID_RE, writingCardSize } from '@vis/protocol'
 import { newId, VisError } from '@vis/domain'
 import type { CanvasOp, ExportOf, MethodParams, MethodResult, RevisionConflict, ShotLink } from '@vis/protocol'
 import { and, appendEvent, currentSeq, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
-import { previousInputs, previousSlot, recordUndo, type UndoStep } from './undo'
+import { previousInputs, previousSlot, recordLaneUndo, recordUndo, type UndoStep } from './undo'
 import { liveNodeRects, readNodes } from './views'
 import { defaultNodeSize, firstFreeBelow, NODE_GAP, overlaps } from './placement'
 import { createFrameNode, detachFrame, expandFrameToFit, frameMemberIds, recomputeFrameMemberships, writeFramePositions } from './frames'
-import { assetVersionKind, createNodeWithSlot, insertOperation, type SlotContentWrite, assertContentFits, writeNodeInputs, writeSlotRevision } from './write'
+import { agentLane, assetVersionKind, createNodeWithSlot, insertOperation, type DelegateActor, type SlotContentWrite, assertContentFits, writeNodeInputs, writeSlotRevision } from './write'
 import { fitNodeToAsset } from './fit'
 import { patchScript, replaceScript } from './script'
 import { projectScriptEntities } from '@vis/library-core'
@@ -19,9 +19,19 @@ import { writeLayoutBatch } from './layouts'
 
 /** userId is set only by multi-user hosts (collaboration contract); local single-author projects omit it. */
 export type Actor = { kind: 'user'; userId?: string | undefined } | { kind: 'agent'; sessionId: string }
+// C019: a delegate is an agent acting for a host user through a grant. It stays out of the public Actor so no ordinary
+// caller (service.apply, media, generation) can pass one; only applyDelegateEdit reaches applyOps with it, behind the effects guard.
+export type ApplyActor = Actor | DelegateActor
 
 type ApplyParams = MethodParams<'canvas.apply'>
 type ApplyResult = MethodResult<'canvas.apply'>
+
+/**
+ * C019 C3b: a grant's timeline export registers its output node under an agent operation the host has already inserted
+ * (it must exist before the asset event that names it). The node takes the ID fixed in the fenced descriptor, and its
+ * removal goes to that grant's lane only, so an editor can revert it while no person's Undo ever holds it.
+ */
+export type DelegatedExport = { operationId: string; nodeId: string; grantId: string }
 
 /**
  * Apply an operation batch (0003 canvas.apply). Must run inside a write transaction;
@@ -29,9 +39,11 @@ type ApplyResult = MethodResult<'canvas.apply'>
  * Any revision conflict throws revision_conflict so the transaction rolls back the entire batch.
  */
 // internal is for server callers only and never reachable from RPC: exportOf stamps the nodes created in this batch (0024 timeline.export)
-export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true }): ApplyResult {
+export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true; delegatedExport?: DelegatedExport }): ApplyResult {
   const operationId = params.requestId
-  insertOperation(tx, { id: operationId, actor, description: params.description }, now)
+  const delegated = internal?.delegatedExport
+  if (delegated) checkDelegatedExport(tx, params, delegated, internal.exportOf)
+  else insertOperation(tx, { id: operationId, actor, description: params.description }, now)
 
   const placements: NonNullable<ApplyResult['placements']> = {}
   const idMap: Record<string, string> = Object.create(null)
@@ -123,7 +135,7 @@ export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: nu
         }
         const created = createNodeWithSlot(
           tx,
-          { kind: op.kind, ...pos, ...size, ...(frameId ? { frameId } : {}),
+          { ...(delegated ? { nodeId: delegated.nodeId } : {}), kind: op.kind, ...pos, ...size, ...(frameId ? { frameId } : {}),
             ...(op.category !== undefined ? { category: op.category } : {}), ...(op.purpose ? { purpose: op.purpose } : {}), ...(op.format ? { format: op.format } : {}), ...(content ? { content } : {}), ...(op.prompt !== undefined ? { prompt: op.prompt } : {}),
             ...(op.title !== undefined ? { title: op.title } : {}),
             ...(op.shot !== undefined ? { shot: resolveShot(op.shot) } : {}),
@@ -322,8 +334,30 @@ export function applyOps(tx: SpaceTx, actor: Actor, params: ApplyParams, now: nu
   if (conflicts.length > 0) {
     throw VisError.of('revision_conflict', 'canvas.revision_conflict', {}, 'Slot content has changed; read it again and retry', conflicts)
   }
+  if (delegated) {
+    // The lane inverse is the output node's removal and nothing else: the asset version stays out of every history
+    const removal = inverse.length === 1 && inverse[0]!.kind === 'presence' && inverse[0]!.nodeId === delegated.nodeId && inverse[0]!.deleted
+    if (!removal) throw new Error('A delegated export may only create its output node')
+    recordLaneUndo(tx, operationId, inverse, agentLane(delegated.grantId), now)
+    return { operationId, idMap, placements, slotRevisions, eventSeq: currentSeq(tx) }
+  }
   if (actor.kind === 'user' && inverse.length > 0) recordUndo(tx, operationId, inverse, now)
+  // Delegate writes go only to their grant's lane, which no person's Undo selects (C019 §7.1, I4)
+  if (actor.kind === 'agent' && 'delegate' in actor && inverse.length > 0) recordLaneUndo(tx, operationId, inverse, agentLane(actor.delegate.grantId), now)
   return { operationId, idMap, placements, slotRevisions, eventSeq: currentSeq(tx) }
+}
+
+/** Fails closed unless the batch is one exportOf output node under the host's already inserted agent operation. */
+function checkDelegatedExport(tx: SpaceTx, params: ApplyParams, delegated: DelegatedExport, exportOf: ExportOf | undefined): void {
+  if (!MCP_GRANT_ID_RE.test(delegated.grantId)) throw new Error('A delegated export needs a grant ID')
+  if (params.requestId !== delegated.operationId || !exportOf || params.ops.length !== 1 || params.ops[0]!.op !== 'node.create') {
+    throw new Error('A delegated export creates exactly one exportOf node under its own operation')
+  }
+  const operation = tx.select({ kind: s.operations.actorKind, sessionId: s.operations.actorSessionId, userId: s.operations.actorUserId })
+    .from(s.operations).where(eq(s.operations.id, delegated.operationId)).get()
+  if (operation?.kind !== 'agent' || operation.sessionId !== null || operation.userId === null) {
+    throw new Error('A delegated export must run under its inserted agent operation')
+  }
 }
 
 function slotContentOf(op: Extract<CanvasOp, { op: 'slot.setText' | 'slot.setAsset' | 'slot.clear' }>): SlotContentWrite {

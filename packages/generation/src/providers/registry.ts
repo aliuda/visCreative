@@ -1,5 +1,5 @@
 import type { MediaTools } from '@vis/assets'
-import { isBuiltinProviderType, ProviderTypeDescriptor, type MediaKind, type ModelDocLink, type ProviderConfig } from '@vis/protocol'
+import { isBuiltinProviderType, ProviderTypeDescriptor, type MediaKind, type ModelDocLink, type ModelNotice, type ProviderConfig } from '@vis/protocol'
 import type { z } from 'zod'
 import type { ProviderEndpoint } from './http'
 import type { HostedInputs, ProviderAdapter } from './types'
@@ -22,14 +22,18 @@ export type ProviderType = {
   allowCustomBaseUrl: boolean
   /** API paths offered for override with a custom URL; the request and response format stays the adapter's. */
   endpoints?: readonly ProviderEndpoint[]
-  /** docs: official vendor pages (RFC 0045); cite them, never copy their text. */
-  knownModels: readonly { id: string; kind: MediaKind; label: string; docs?: readonly ModelDocLink[] }[]
+  /**
+   * docs: official vendor pages (RFC 0045); cite them, never copy their text. notice: a dated vendor fact (retirement,
+   * serving region) Settings shows next to the model; it never hides the ID or rewrites a saved configuration.
+   */
+  knownModels: readonly { id: string; kind: MediaKind; label: string; docs?: readonly ModelDocLink[]; notice?: ModelNotice }[]
   /** Pages for a media kind that also cover IDs outside knownModels, such as custom endpoint IDs. */
   modelDocs?: Partial<Record<MediaKind, readonly ModelDocLink[]>>
   help: { consoleUrl: string; key: Record<'zh' | 'en', string>; model?: Record<'zh' | 'en', string> }
   availability?: Record<'zh' | 'en', string>
   verified: boolean
-  create(config: ProviderEntry, deps: { getKey(): Promise<string | undefined>; dataDir: string; media: MediaTools; hosted?: HostedInputs }): ProviderAdapter
+  /** deps.fetch is studiod's per-service routed fetch (RFC 0056); adapters fall back to the global fetch without it. */
+  create(config: ProviderEntry, deps: { getKey(): Promise<string | undefined>; dataDir: string; media: MediaTools; hosted?: HostedInputs; fetch?: typeof globalThis.fetch }): ProviderAdapter
 }
 
 export function describeProviderType({ create: _create, settingsSchema, ...descriptor }: ProviderType) {

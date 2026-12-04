@@ -10,6 +10,8 @@ import { createMemorySecretStore } from '../../../services/studiod/src/secret-st
 import { createMockProvider } from '../../../packages/generation/src/index'
 import { eq, spaceSchema } from '../../../packages/storage/src/index'
 import { appendNotice } from '../../../packages/workbench/core/src/transcript'
+import { agyAuthRequired, agyDescriptor } from '../../../packages/workbench/agy/src/descriptor'
+import { DispatchError } from '../../../packages/workbench/core/src/runtime-port'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { createWebHost } from '../src/host/server'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
@@ -25,6 +27,7 @@ let admin: StudiodLink
 let browser: Browser
 let page: Page
 let spaceId: string
+let failAgyOptions = false
 const errors: string[] = []
 
 describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
@@ -34,11 +37,20 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     const dataDir = join(dir, 'data')
     daemon = await startStudiod({
       dataDir, studiodVersion: 'test',
-      runtimes: registerAgents(exampleRegistrations({
+      runtimes: registerAgents([...exampleRegistrations({
         socketPath: studiodEndpoint(dataDir), dataDir,
         codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'),
         visMcp: { command: process.execPath, args: [join(root, 'apps/cli/dist/vis.mjs'), 'mcp'] },
-      })),
+      }), { descriptor: agyDescriptor, runtime: () => ({
+        ensureReady: async () => {}, // Behaves like a signed-out agy: the runtime maps its Authentication required to this sentence.
+        dispatchTurn: async () => { throw new DispatchError('rejected', agyAuthRequired) },
+        interruptTurn: async () => {}, terminateTurn: async () => {},
+        agentOptions: async () => {
+          if (failAgyOptions) throw new Error(agyAuthRequired)
+          return [{ id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', isDefault: true, defaultEffort: 'low',
+            efforts: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }], serviceTiers: [] }]
+        },
+      }) }]),
       providers: [createMockProvider()],
       secretStore: createMemorySecretStore(),
       defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } },
@@ -133,6 +145,84 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     await page.getByText('Historical transcript remains visible', { exact: true }).waitFor()
     await page.getByText('This session’s Agent is no longer registered. You can view its history; install the adapter to continue.', { exact: true }).waitFor()
     expect(await page.getByRole('textbox', { name: 'Message the Agent', exact: true }).isDisabled()).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it('shows Antigravity branding, Gemini options and authentication guidance', async () => {
+    await page.getByRole('button', { name: 'Back to list', exact: true }).click()
+    const { summary, setup } = agyDescriptor.usageHint!
+    const guidance = setup.en.replaceAll('`', '')
+    await page.getByRole('button', { name: 'Switch project', exact: true }).first().click()
+    await page.getByRole('menuitem', { name: '＋ New project', exact: true }).click()
+    const project = page.getByRole('dialog', { name: 'New project', exact: true })
+    const skip = project.getByRole('button', { name: 'Skip for now', exact: true })
+    expect(await skip.evaluate(button => getComputedStyle(button).gridColumn)).toBe('1 / -1')
+    await project.getByRole('button', { name: agyDescriptor.label, exact: true }).click()
+    await project.getByText(summary.en).waitFor()
+    await project.getByText(guidance, { exact: true }).waitFor({ state: 'hidden' })
+    await project.getByText('Setup', { exact: true }).click()
+    await project.getByText(guidance, { exact: true }).waitFor()
+    await skip.click()
+    await project.getByText(summary.en).waitFor({ state: 'hidden' })
+    await project.press('Escape')
+    await page.getByRole('button', { name: 'Start creating', exact: true }).click()
+    const workspace = page.getByRole('dialog', { name: 'New workspace', exact: true })
+    const antigravity = workspace.getByRole('button', { name: agyDescriptor.label, exact: true })
+    expect(await antigravity.locator('svg path').first().getAttribute('d')).toBe(agyDescriptor.icon[0])
+    await antigravity.click()
+    await workspace.getByText(summary.en).waitFor()
+    await workspace.getByText(guidance, { exact: true }).waitFor({ state: 'hidden' })
+    await workspace.locator('summary').filter({ hasText: summary.en }).press('Enter')
+    await workspace.getByText(guidance, { exact: true }).waitFor()
+    await workspace.getByRole('button', { name: exampleDescriptor.label, exact: true }).click()
+    await workspace.getByText(summary.en).waitFor({ state: 'hidden' })
+    await antigravity.click()
+    await workspace.getByRole('button', { name: /Create workspace/ }).click()
+    failAgyOptions = true
+    await page.getByRole('button', { name: /^Model and reasoning effort:/ }).click()
+    const picker = page.getByRole('dialog', { name: 'Model and reasoning effort', exact: true })
+    const retry = picker.getByRole('button', { name: 'Retry', exact: true })
+    await retry.waitFor()
+    await picker.getByText(guidance, { exact: true }).waitFor()
+    expect(await picker.locator('code').allTextContents()).toEqual(['agy', 'GEMINI_API_KEY', 'AGY_ADC_AUTH=true', 'GEMINI_API_KEY', 'agy', 'VIS_AGY_PATH', 'HTTP_PROXY', 'HTTPS_PROXY'])
+    failAgyOptions = false
+    await retry.click()
+    await picker.getByRole('option', { name: 'Gemini 3.1 Pro (Agent default)', exact: true }).waitFor({ state: 'attached' })
+    expect(await picker.getByRole('combobox', { name: 'Reasoning effort', exact: true }).getByRole('option', { name: 'High', exact: true }).count()).toBe(1)
+    const collapsedSummary = picker.locator('summary').filter({ hasText: summary.en })
+    await collapsedSummary.waitFor()
+    expect(await collapsedSummary.evaluate(element => element.getBoundingClientRect().height)).toBe(
+      await collapsedSummary.evaluate(element => Number.parseFloat(getComputedStyle(element).lineHeight)),
+    )
+    await picker.getByText(guidance, { exact: true }).waitFor({ state: 'hidden' })
+    await picker.getByText('Setup', { exact: true }).click()
+    await picker.getByText(guidance, { exact: true }).waitFor()
+    expect(errors).toEqual([])
+  })
+
+  it('explains a missing Antigravity sign-in in the author language', async () => {
+    await page.keyboard.press('Escape')
+    const input = page.getByRole('textbox', { name: 'Message the Agent', exact: true })
+    await input.fill('hi')
+    await input.press('Enter')
+    await page.getByText(`Could not deliver the message to the Agent: ${agyAuthRequired}`, { exact: true }).waitFor()
+    const language = async (chinese: boolean, value: string) => {
+      await page.getByRole('button', { name: chinese ? '设置' : 'Settings', exact: true }).click()
+      const settings = page.getByRole('dialog', { name: chinese ? '设置' : 'Settings', exact: true })
+      await settings.getByRole('button', { name: chinese ? '语言' : 'Language', exact: true }).click()
+      await settings.getByRole('combobox', { name: chinese ? '语言' : 'Language', exact: true }).selectOption(value)
+      const next = value === 'zh-CN'
+      await expect.poll(() => page.locator('html').getAttribute('lang')).toBe(next ? 'zh-CN' : 'en')
+      await page.getByRole('button', { name: next ? '关闭设置' : 'Close settings', exact: true }).click()
+    }
+    await language(false, 'zh-CN')
+    try {
+      await page.getByText('消息未能交给 Agent：Antigravity 尚未登录。请在终端运行 agy 登录，或设置 GEMINI_API_KEY / 企业版 ADC 后重试', { exact: true }).waitFor()
+      expect(await page.getByText(agyAuthRequired).count()).toBe(0)
+    } finally {
+      await language(true, 'system')
+    }
+    await expect.poll(() => admin.call('preferences.get')).toEqual({ locale: null })
     expect(errors).toEqual([])
   })
 })

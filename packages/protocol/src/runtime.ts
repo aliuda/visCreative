@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { Id, RequestId } from './common'
 import { Episode, SeriesTarget, SpaceSeries } from './series'
-import { HostCapabilities, People, UserId } from './collaboration'
+import { HelloCapabilities, People, UserId } from './collaboration'
 
 /** Protocol major version; increment only for incompatible changes. Handshake mismatches are incompatible (RFC 0004 "Version compatibility"). */
 export const PROTOCOL_VERSION = 1
@@ -25,7 +25,11 @@ export const runtime = {
     result: z.object({
       protocolVersion: z.int().positive(), studiodVersion: z.string(), runtimeEpoch: Id,
       // RFC 0053: absent from older hosts, which means collaboration: false. people and userId come only from multi-user hosts.
-      capabilities: HostCapabilities.optional(),
+      capabilities: HelloCapabilities.optional(),
+      host: z.object({
+        productCommit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+        mediaKey: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/).optional().catch(undefined),
+      }).optional(),
       people: People.optional(),
       userId: UserId.optional(),
     }),
@@ -127,7 +131,8 @@ export type SkillView = z.infer<typeof SkillView>
 export const fs = {
   pickDirectory: {
     params: z.object({ defaultPath: z.string().optional() }),
-    result: z.object({ path: z.string().optional(), cancelled: z.boolean(), unsupported: z.boolean() }),
+    result: z.object({ path: z.string().optional(), cancelled: z.boolean(), unsupported: z.boolean() })
+      .describe('Windows accepts one picker at a time. Concurrent requests fail with busy (fs.picker_busy). A picker that fails to open or times out returns unsupported.'),
   },
   validateDirectory: {
     params: z.object({ path: z.string() }),
