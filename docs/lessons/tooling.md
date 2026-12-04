@@ -1,5 +1,12 @@
 # Tooling lessons
 
+## Raw Node requires extensions throughout a TypeScript import chain
+
+- **Symptom:** the CI runner tools check fails with `ERR_MODULE_NOT_FOUND` for `runtime/studiod-env`, even though its entry import names `platform.ts`.
+- **Cause:** Node 24 strips TypeScript types and resolves relative ESM imports as written. Vitest and TypeScript's bundler resolution can resolve extensionless imports that raw Node cannot.
+- **Instead:** use explicit `.ts` extensions on relative TypeScript imports reached by raw Node. Keep `allowImportingTsExtensions` enabled in the shared `noEmit` config so TypeScript can check the same files, and run the CI entry import directly with Node.
+- **Found in:** [Runner tools check](../../.github/workflows/ci.yml), [public CI run](https://github.com/aliuda/visCreative/actions/runs/47272594044).
+
 ## A review deep link leaves the comments panel over the canvas
 
 - **Symptom:** the hosted-editor browser case times out clicking “Open shot previz” after the timeline download.

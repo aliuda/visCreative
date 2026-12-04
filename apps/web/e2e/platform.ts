@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { studiodChildEnv } from '../../../runtime/studiod-env'
+import { studiodChildEnv } from '../../../runtime/studiod-env.ts'
 
 export function spawnNodeFixture(script: string, env: NodeJS.ProcessEnv) {
   const childEnv = { ...process.env, ...env }
