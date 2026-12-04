@@ -1,6 +1,6 @@
 import type { CommentAnchor, CommentThreadView, CommentView, NodeView, People, ReviewAnswer } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { collabMessages } from './collab-messages'
 import { createRequestIds, filterThreads, insertMention, mentionCandidates, mentionQuery, mentionSegments, mentionsIn, personInfo, withRequestId, type ThreadFilter, type Threads } from './collaboration'
 import type { CollaborationStore } from './collab-store'
@@ -414,6 +414,15 @@ export function CommentComposer({ label, submitLabel, people, person, autoFocus,
   const [dismissed, setDismissed] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
+  const mentionCaret = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    const selection = mentionCaret.current
+    if (selection === undefined) return
+    mentionCaret.current = undefined
+    // Restore the caret as soon as the mention text commits, before another keystroke can move it.
+    area.current?.focus()
+    area.current?.setSelectionRange(selection, selection)
+  }, [text])
   const query = mentionQuery(text, caret)
   const picking = Boolean(query && dismissed !== query.start)
   const candidates = picking ? mentionCandidates(people, query!.query) : []
@@ -422,10 +431,10 @@ export function CommentComposer({ label, submitLabel, people, person, autoFocus,
   const choose = (candidate: { userId: string; name: string }) => {
     const next = insertMention(text, caret, candidate.name)
     if (!next) return
+    mentionCaret.current = next.caret
     update({ text: next.text, picked: picked.includes(candidate.userId) ? picked : [...picked, candidate.userId] })
     setCaret(next.caret)
     setHighlight(0)
-    requestAnimationFrame(() => { area.current?.setSelectionRange(next.caret, next.caret); area.current?.focus() })
   }
   const submit = async () => {
     const body = text.trim()

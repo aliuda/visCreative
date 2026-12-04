@@ -154,7 +154,7 @@ For a member's delegated agent, node and version attribution show the member's n
 **Comments panel.** Lists threads with Open / Resolved tabs and "Mentions me" / "Assigned to me" filters (an open review that names me as a reviewer), with jump to anchor. It supports creating, replying, editing and deleting your own comments (a deleted comment keeps its place with a localized placeholder), resolving and reopening.
 
 - Bodies are plain text: they render as text nodes, never as HTML or Markdown.
-- `@` opens a picker sourced from `people`. The body keeps the readable `@Name`, and `mentions` carries the ids still named in it.
+- `@` opens a picker sourced from `people`. The body keeps the readable `@Name`, and `mentions` carries the ids still named in it. Selecting a person places the caret after the inserted mention and its trailing space when the draft updates, so typing can continue immediately.
 - `requestId` is bound to the method and its parameters. Only retrying the exact same call after a transport failure (`unavailable`) reuses it, so a resend cannot duplicate a write; any other outcome or any change to the call gets a new one.
 - `comment.edit` always sends `mentions`, an empty list included, because an edit replaces the comment's mentions.
 - Deletes, resolve, reopen and withdraw send the current `expectedRevision`. An edit sends the revision its draft started from. When a newer version arrives while editing, or a save hits `revision_conflict` (a notice explains and the client rereads `comment.list`), the latest body shows next to the kept draft, and saving over it takes the author's explicit "save over the latest version".

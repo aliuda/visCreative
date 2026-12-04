@@ -267,10 +267,11 @@ it('keeps proxy settings UI-only and never echoes proxy credentials (RFC 0056)',
   try {
     const status = await c.call('proxy.update', { scope: { kind: 'global' }, mode: 'custom', url: 'http://proxy%20user:fixture-password@proxy.example.test:3128' })
     expect(status.global).toEqual({ mode: 'custom', origin: 'http://proxy.example.test:3128', hasSecret: true })
-    // Stored under this data directory's account, bound to the origin it was entered for.
-    const account = `${createHash('sha256').update(realpathSync(dir)).digest('hex').slice(0, 16)}:global`
+    // The account hashes the stored Windows path so an 8.3 alias looks up the same credential.
+    const canonicalDir = (process.platform === 'win32' ? realpathSync.native : realpathSync)(dir)
+    const account = `${createHash('sha256').update(canonicalDir).digest('hex').slice(0, 16)}:global`
     const stored = await proxySecrets.get(account)
-    expect(JSON.parse(stored!)).toEqual({ v: 1, origin: 'http://proxy.example.test:3128', credential: 'proxy%20user:fixture-password' })
+    expect(stored && JSON.parse(stored)).toEqual({ v: 1, origin: 'http://proxy.example.test:3128', credential: 'proxy%20user:fixture-password' })
     const stale = await c.call('proxy.setSecret', { scope: { kind: 'global' }, origin: 'http://other.example.test:3128', username: 'user', password: 'stale-login' }).catch((error: unknown) => error)
     expect(stale).toMatchObject({ code: 'revision_conflict', rpc: { data: { reason: 'proxy.origin_changed' } } })
     expect(JSON.stringify(stale)).not.toContain('stale-login')

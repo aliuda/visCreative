@@ -140,6 +140,7 @@ describe.skipIf(!ready)('collaboration UI (RFC 0053)', () => {
     await composer.pressSequentially('Hold longer @Bo')
     await panel.getByRole('option', { name: 'Bob' }).click()
     await composer.pressSequentially('please')
+    expect(await composer.inputValue()).toBe('Hold longer @Bob please')
     await panel.getByRole('button', { name: 'Send', exact: true }).click()
     await panel.getByText('Hold longer @Bob please', { exact: true }).waitFor()
     expect(calls.find(call => call.method === 'comment.create')!.params).toEqual({

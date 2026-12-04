@@ -1,5 +1,12 @@
 # UI lessons
 
+## Restore the mention caret when the draft commits
+
+- **Symptom:** typing `please` immediately after choosing `@Bob` can submit `@Bob leasep`.
+- **Cause:** a queued animation frame restores the caret after a keystroke has already advanced it.
+- **Instead:** restore the selection in a layout effect when the controlled draft commits. Keep the exact typed draft, rendered comment and sent mention IDs in browser coverage.
+- **Found in:** [Comments composer](../../apps/web/src/client/CommentsPanel.tsx), [public CI run](https://github.com/aliuda/visCreative/actions/runs/47277579604).
+
 ## A conditional key action can stretch the connection test
 
 - **Symptom:** after saving a service key, Test connection moves and grows to the width of the key field.

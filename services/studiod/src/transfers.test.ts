@@ -272,7 +272,8 @@ it('authenticates the local socket, streams the upload, and supports shared canc
 it('puts the entire spool under the sandbox read denial for another project', () => {
   const other = join(dir, 'different-project')
   const policy = buildSandboxPolicy(other, dir, join(dir, 'home'), join(dir, 'agent-runtime'))
-  const root = realpathSync.native(join(dir, 'run'))
+  // The renderer uses native paths on macOS and preserves mapped and substituted drives on Windows.
+  const root = (process.platform === 'darwin' ? realpathSync.native : realpathSync)(join(dir, 'run'))
   expect(policy.split('\n').find(line => line.startsWith('(deny file-read*'))).toContain('(subpath ' + JSON.stringify(root) + ')')
   expect(transferStagingDir(dir)).toBe(join(dir, 'run', 'transfers'))
   if (process.platform === 'darwin') {

@@ -105,12 +105,13 @@ describe('cloud credential store', () => {
     expect(loaded.warning).not.toContain('vcm_')
   })
 
+  // Three separate Windows PowerShell launches share this budget under full-suite CI load.
   it.skipIf(process.platform !== 'win32')('round-trips through real DPAPI and refuses another pair\'s entropy', async () => {
     const sealed = await dpapiProtector.protect(tokenOf('D'), 'pair-1')
     expect(sealed).not.toContain('vcm_')
     expect(await dpapiProtector.unprotect(sealed, 'pair-1')).toBe(tokenOf('D'))
     await expect(dpapiProtector.unprotect(sealed, 'pair-2')).rejects.toThrow()
-  }, 30_000)
+  }, 90_000)
 })
 
 describe('cloud credentials, round 2', () => {

@@ -1,5 +1,12 @@
 # Tooling lessons
 
+## Real DPAPI tests launch PowerShell for each operation
+
+- **Symptom:** the Windows CI DPAPI round-trip hits Vitest's 30-second timeout.
+- **Cause:** each protect or unprotect call launches a separate Windows PowerShell process, so three sequential operations share one timeout under full-suite load. The helper already disables profiles and interactive prompts and closes stdin.
+- **Instead:** budget for all three launches in the integration case. Keep the real protect, correct-entropy decrypt and wrong-entropy rejection.
+- **Found in:** [Cloud credential tests](../../apps/cli/src/cloud-credentials.test.ts), [public CI run](https://github.com/aliuda/visCreative/actions/runs/47277579604).
+
 ## Raw Node requires extensions throughout a TypeScript import chain
 
 - **Symptom:** the CI runner tools check fails with `ERR_MODULE_NOT_FOUND` for `runtime/studiod-env`, even though its entry import names `platform.ts`.
@@ -362,7 +369,8 @@
 - **Symptom:** proxy credentials saved under `C:\Users\me\.vis` were not found when studiod started with `c:\users\me\.vis`, the same NTFS directory, and the authenticated route failed closed.
 - **Cause:** Node's JavaScript `realpathSync` keeps the caller's spelling of the drive letter and every name on Windows; only `realpathSync.native` returns the spelling stored on disk (and resolves junctions). Hashing the JavaScript real path gave one directory several namespaces.
 - **Instead:** on Windows, derive an identity from `realpathSync.native`; keep POSIX on the path as given, where case matters. Test the identity with a respelled path, not only a copied directory.
-- **Found in:** [RFC 0056](../rfc/0056-outbound-http-proxy.md), `storeNamespace` in `services/studiod/src/outbound-http.ts`.
+- **CI coverage:** a Windows temporary directory can arrive through an 8.3 alias, which the JavaScript resolver preserves and the native resolver expands. Use the native spelling when asserting the proxy account. For the Seatbelt policy renderer, mirror its macOS-only native resolver so the policy-string test keeps Windows drive aliases where the renderer does.
+- **Found in:** [RFC 0056](../rfc/0056-outbound-http-proxy.md), `storeNamespace` in `services/studiod/src/outbound-http.ts`, [public CI run](https://github.com/aliuda/visCreative/actions/runs/47277579604).
 
 ## A CONNECT socket in a test proxy needs its own error handler
 
