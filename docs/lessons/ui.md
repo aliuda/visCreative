@@ -1,5 +1,11 @@
 # UI lessons
 
+## Wait for posted text inside its comment thread
+
+A Playwright text wait failed in strict mode just after sending a comment. The push event can render the posted body before the send response closes the composer. Both elements can briefly match the exact text. See the [collaboration UI browser test](../../apps/web/e2e/collaboration-ui.e2e.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47286561595).
+
+Wait for the exact text within the thread's accessible article and verify that the composer detaches after the send.
+
 ## Restore the mention caret when the draft commits
 
 - **Symptom:** typing `please` immediately after choosing `@Bob` can submit `@Bob leasep`.

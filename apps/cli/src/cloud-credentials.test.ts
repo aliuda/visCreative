@@ -1,10 +1,16 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, chmodSync } from 'node:fs'
+import { ChildProcess, execFile } from 'node:child_process'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, chmodSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  canonicalOrigin, assertGrantId, credentialFile, deleteCredential, DPAPI_SCRIPT, dpapiLaunch, dpapiProtector, loadCredential, saveCredential, type TokenProtector,
+  canonicalOrigin, assertGrantId, CloudCredentialError, credentialFile, deleteCredential, DPAPI_SCRIPT, dpapiLaunch, dpapiProtector, loadCredential, saveCredential, type TokenProtector,
 } from './cloud-credentials'
+
+vi.mock('node:child_process', async importOriginal => {
+  const original = await importOriginal<typeof import('node:child_process')>()
+  return { ...original, execFile: vi.fn(original.execFile) }
+})
 
 const GRANT_A = `mg_${'a'.repeat(26)}`
 const GRANT_B = `mg_${'b'.repeat(26)}`
@@ -23,7 +29,7 @@ function store() {
     async protect(token, entropy) { return Buffer.from(`${entropy}|${token}`).toString('base64') },
     async unprotect(sealed, entropy) {
       const [bound, token] = Buffer.from(sealed, 'base64').toString().split('|')
-      if (bound !== entropy) throw new Error('wrong entropy')
+      if (bound !== entropy) throw new CloudCredentialError('cloud.store_invalid', 'Wrong entropy')
       return token!
     },
   }
@@ -105,13 +111,58 @@ describe('cloud credential store', () => {
     expect(loaded.warning).not.toContain('vcm_')
   })
 
-  // Three separate Windows PowerShell launches share this budget under full-suite CI load.
+  // Allow all three calls to reach the helper's own 10-second deadline if PowerShell stalls.
   it.skipIf(process.platform !== 'win32')('round-trips through real DPAPI and refuses another pair\'s entropy', async () => {
-    const sealed = await dpapiProtector.protect(tokenOf('D'), 'pair-1')
-    expect(sealed).not.toContain('vcm_')
-    expect(await dpapiProtector.unprotect(sealed, 'pair-1')).toBe(tokenOf('D'))
-    await expect(dpapiProtector.unprotect(sealed, 'pair-2')).rejects.toThrow()
-  }, 90_000)
+    const options = { env: store().options.env }
+    const origin = 'https://cloud.example'
+    const file = await saveCredential({ origin, grantId: GRANT_A, token: tokenOf('D') }, options)
+    const contents = readFileSync(file, 'utf8')
+    expect(contents).not.toContain(tokenOf('D'))
+    expect((await loadCredential(origin, GRANT_A, options)).credential.token).toBe(tokenOf('D'))
+    // Update the copied record's metadata so only the DPAPI entropy check can reject it.
+    writeFileSync(credentialFile(origin, GRANT_B, options.env), JSON.stringify({ ...JSON.parse(contents), grantId: GRANT_B }))
+    await expect(loadCredential(origin, GRANT_B, options)).rejects.toMatchObject({
+      reason: 'cloud.store_invalid', message: 'The stored credential cannot be decrypted; run vis mcp --cloud login again',
+    })
+  }, 35_000)
+
+  it('rejects malformed DPAPI base64 as an invalid stored credential', async () => {
+    await expect(dpapiProtector.unprotect('AAA', 'pair')).rejects.toMatchObject({ reason: 'cloud.store_invalid' })
+  })
+
+  it.skipIf(process.platform !== 'win32')('reports an unavailable PowerShell with valid DPAPI ciphertext', async () => {
+    const { dir, options: { env } } = store()
+    const origin = 'https://cloud.example'
+    await saveCredential({ origin, grantId: GRANT_A, token: tokenOf('D') }, { env })
+
+    vi.stubEnv('SystemRoot', join(dir, 'missing-windows'))
+    try {
+      await expect(loadCredential(origin, GRANT_A, { env })).rejects.toMatchObject({
+        reason: 'cloud.store_failed', message: 'DPAPI helper failed during startup',
+      })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 15_000)
+
+  it.skipIf(process.platform !== 'win32').each([
+    { failure: 'launch failure', processError: { code: 'ENOENT' }, phase: '', message: 'DPAPI helper failed during startup' },
+    { failure: 'maxBuffer overflow', processError: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, signal: 'SIGTERM' }, phase: 'DPAPI call', message: 'DPAPI helper failed during DPAPI call' },
+    { failure: 'unexpected exit', processError: { code: 1 }, phase: 'DPAPI call', message: 'DPAPI helper failed during DPAPI call' },
+    { failure: 'timeout', processError: { code: null, killed: true, signal: 'SIGTERM' }, phase: 'assembly load', message: 'DPAPI helper timed out during assembly load' },
+  ] as const)('reports $failure with valid DPAPI ciphertext using only a fixed diagnostic', async ({ processError, phase, message }) => {
+    const options = { env: store().options.env }
+    const origin = 'https://cloud.example'
+    const token = tokenOf('D')
+    await saveCredential({ origin, grantId: GRANT_A, token }, options)
+
+    vi.mocked(execFile).mockImplementationOnce((_file, _args, _options, callback) => {
+      const error = Object.assign(new Error(token), processError)
+      queueMicrotask(() => callback?.(error, token, `${phase}\r\n${token}`))
+      return new ChildProcess()
+    })
+    await expect(loadCredential(origin, GRANT_A, options)).rejects.toMatchObject({ reason: 'cloud.store_failed', message })
+  }, 15_000)
 })
 
 describe('cloud credentials, round 2', () => {
@@ -131,6 +182,7 @@ describe('cloud credentials, round 2', () => {
     expect(JSON.stringify(launch)).not.toContain('vcm_')
     expect(JSON.stringify(launch)).not.toContain('parent-secret')
     // The program text never varies with the data, so Script Block Logging cannot capture a token
+    expect(launch.args.slice(0, -1)).toEqual(['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-EncodedCommand'])
     expect(Buffer.from(launch.args.at(-1)!, 'base64').toString('utf16le')).toBe(DPAPI_SCRIPT)
     expect(DPAPI_SCRIPT).not.toMatch(/FromBase64String\('/)
     expect(() => dpapiLaunch({ SystemRoot: 'C:\no-such-windows' })).toThrow()

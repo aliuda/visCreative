@@ -142,7 +142,9 @@ describe.skipIf(!ready)('collaboration UI (RFC 0053)', () => {
     await composer.pressSequentially('please')
     expect(await composer.inputValue()).toBe('Hold longer @Bob please')
     await panel.getByRole('button', { name: 'Send', exact: true }).click()
-    await panel.getByText('Hold longer @Bob please', { exact: true }).waitFor()
+    const threadCard = panel.getByRole('article', { name: 'Comments on Closing shot', exact: true })
+    await threadCard.getByText('Hold longer @Bob please', { exact: true }).waitFor()
+    await composer.waitFor({ state: 'detached' })
     expect(calls.find(call => call.method === 'comment.create')!.params).toEqual({
       requestId: expect.any(String), anchor: { kind: 'node', nodeId: closing!.nodeId }, body: 'Hold longer @Bob please', mentions: ['bob'],
     })

@@ -1,11 +1,16 @@
 # Tooling lessons
 
-## Real DPAPI tests launch PowerShell for each operation
+## A stalled DPAPI helper needs its own deadline
 
-- **Symptom:** the Windows CI DPAPI round-trip hits Vitest's 30-second timeout.
-- **Cause:** each protect or unprotect call launches a separate Windows PowerShell process, so three sequential operations share one timeout under full-suite load. The helper already disables profiles and interactive prompts and closes stdin.
-- **Instead:** budget for all three launches in the integration case. Keep the real protect, correct-entropy decrypt and wrong-entropy rejection.
-- **Found in:** [Cloud credential tests](../../apps/cli/src/cloud-credentials.test.ts), [public CI run](https://github.com/aliuda/visCreative/actions/runs/47277579604).
+The Windows Server 2022 CI DPAPI round-trip reached Vitest's timeout even with a 90-second budget. The test's deadline left the child running and gave no indication where it stalled. The old script invoked `Add-Type`, which triggered PowerShell module preparation in a local probe. The runner log did not identify the stalled phase. See the [cloud credential tests](../../apps/cli/src/cloud-credentials.test.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47286561595).
+
+Load the framework assembly by its full name, close stdin after writing the three input lines, and bound each child process. Report only fixed phase names from stderr. Give an explicit DPAPI decryption rejection its own exit code. A startup failure, output overflow or timeout can occur with a valid saved credential, so surface it as a helper failure. Test the wrong-entropy rejection with real DPAPI.
+
+## Chromium page waits have a separate CI budget
+
+The scene card render test timed out at three seconds on macOS CI. Playwright's page timeout expired before Vitest's longer CI test timeout while Chromium competed with other tests. See the [scene links render test](../../apps/web/src/client/scene-links-render.test.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47286561595).
+
+Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep the same locator and visibility check.
 
 ## Raw Node requires extensions throughout a TypeScript import chain
 

@@ -1,7 +1,7 @@
 // RFC C019 §4.6: a cloud MCP credential is the triple { origin, grantId, token }, and every lookup is keyed by the configured
 // (origin, grantId) pair, so one machine holding grants for two servers can never send a token to the wrong origin.
 // Nothing here ever puts the token in argv, the environment of a child process, an error message or a log line.
-import { spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -132,7 +132,12 @@ async function readFileCredential(origin: string, grantId: string, options: Cred
   const protector = protectorFor(options)
   if (record.protection !== protector.kind) throw new CloudCredentialError('cloud.store_invalid', 'The credential file was written by another platform; run vis mcp --cloud login again')
   let token: string
-  try { token = await protector.unprotect(record.token, entropyOf(origin, grantId)) } catch { throw new CloudCredentialError('cloud.store_invalid', 'The stored credential cannot be decrypted; run vis mcp --cloud login again') }
+  try {
+    token = await protector.unprotect(record.token, entropyOf(origin, grantId))
+  } catch (error) {
+    if (error instanceof CloudCredentialError) throw error
+    throw new CloudCredentialError('cloud.store_failed', 'Could not use the credential protector')
+  }
   if (!MCP_TOKEN_RE.test(token)) throw new CloudCredentialError('cloud.store_invalid', 'The stored credential is malformed; run vis mcp --cloud login again')
   return { origin, grantId, token }
 }
@@ -165,28 +170,53 @@ export function deleteCredential(origin: string, grantId: string, options: Crede
 
 // -- Windows DPAPI -------------------------------------------------------------------------
 
+function invalidDpapiCredential(): CloudCredentialError {
+  return new CloudCredentialError('cloud.store_invalid', 'The stored credential cannot be decrypted; run vis mcp --cloud login again')
+}
+
+function isDpapiBase64(value: string): boolean {
+  return value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+}
+
 /**
  * Seals with DPAPI (CurrentUser scope) through Windows PowerShell. The script is a constant, so Script Block Logging can
- * record it without recording a secret; the action, data and entropy arrive on stdin as base64 lines. stderr is discarded.
+ * record it without recording a secret. The action and base64 payload lines arrive on stdin.
  */
 export const dpapiProtector: TokenProtector = {
   kind: 'dpapi',
   async protect(token, entropy) { return dpapi('protect', Buffer.from(token, 'utf8').toString('base64'), entropy) },
   async unprotect(sealed, entropy) {
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(sealed)) throw new Error('Invalid sealed value')
+    if (!isDpapiBase64(sealed)) throw invalidDpapiCredential()
     return Buffer.from(await dpapi('unprotect', sealed, entropy), 'base64').toString('utf8')
   },
 }
 
-export const DPAPI_SCRIPT = "$ErrorActionPreference = 'Stop'; try { Add-Type -AssemblyName System.Security; "
+const DPAPI_PHASE = {
+  input: 'input',
+  assembly: 'assembly load',
+  crypto: 'DPAPI call',
+  output: 'output',
+}
+const DPAPI_DECRYPT_REJECTED = 3
+
+// Loading the framework assembly directly avoids the module discovery triggered by Add-Type.
+export const DPAPI_SCRIPT = "$ErrorActionPreference = 'Stop'; try { "
+  + `[Console]::Error.WriteLine('${DPAPI_PHASE.input}'); `
   + '$in = [Console]::In; $action = $in.ReadLine(); $data = [Convert]::FromBase64String($in.ReadLine()); $entropy = [Convert]::FromBase64String($in.ReadLine()); '
+  + `[Console]::Error.WriteLine('${DPAPI_PHASE.assembly}'); `
+  + "[void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a'); "
   + "$scope = [Security.Cryptography.DataProtectionScope]::CurrentUser; "
+  + `[Console]::Error.WriteLine('${DPAPI_PHASE.crypto}'); `
   + "if ($action -eq 'protect') { $out = [Security.Cryptography.ProtectedData]::Protect($data, $entropy, $scope) } "
-  + "elseif ($action -eq 'unprotect') { $out = [Security.Cryptography.ProtectedData]::Unprotect($data, $entropy, $scope) } else { exit 2 }; "
+  + "elseif ($action -eq 'unprotect') { "
+  + 'try { $out = [Security.Cryptography.ProtectedData]::Unprotect($data, $entropy, $scope) } '
+  + `catch [Security.Cryptography.CryptographicException] { exit ${DPAPI_DECRYPT_REJECTED} } } else { exit 2 }; `
+  + `[Console]::Error.WriteLine('${DPAPI_PHASE.output}'); `
   + '[Console]::Out.Write([Convert]::ToBase64String($out)); exit 0 } catch { exit 1 }'
 
 // Only what PowerShell needs to start; VIS_CLOUD_MCP_* and every other parent variable stay behind
 const DPAPI_ENV_KEYS = ['SystemRoot', 'TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE'] as const
+const DPAPI_TIMEOUT_MS = 10_000
 
 /** The system Windows PowerShell by absolute path (never a name the workspace could shadow), its constant argv and env. */
 export function dpapiLaunch(env: Record<string, string | undefined> = process.env): { file: string; args: string[]; env: Record<string, string> } {
@@ -194,24 +224,37 @@ export function dpapiLaunch(env: Record<string, string | undefined> = process.en
   if (!existsSync(file)) throw new Error('Windows PowerShell was not found')
   const childEnv: Record<string, string> = {}
   for (const key of DPAPI_ENV_KEYS) if (env[key]) childEnv[key] = env[key]
-  // The constant script goes in argv as UTF-16LE base64, which leaves stdin free for the data
-  return { file, args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(DPAPI_SCRIPT, 'utf16le').toString('base64')], env: childEnv }
+  // The constant script goes in argv as UTF-16LE base64. Only Console.In consumes the input data.
+  return { file, args: ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-EncodedCommand', Buffer.from(DPAPI_SCRIPT, 'utf16le').toString('base64')], env: childEnv }
 }
 
-async function dpapi(action: 'protect' | 'unprotect', base64: string, entropy: string): Promise<string> {
-  const launch = dpapiLaunch()
-  const input = `${action}\n${base64}\n${Buffer.from(entropy, 'utf8').toString('base64')}\n`
-  const { stdout, exitCode } = await new Promise<{ stdout: string; exitCode: number }>((resolve, reject) => {
-    const child = spawn(launch.file, launch.args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: launch.env })
-    let out = ''
-    let failed = false
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { out += chunk })
-    child.on('error', () => { failed = true })
-    child.stdin.on('error', () => { failed = true; child.kill() })
-    child.once('close', code => failed ? reject(new Error('DPAPI helper failed')) : resolve({ stdout: out, exitCode: code ?? -1 }))
-    child.stdin.end(input)
+function dpapi(action: 'protect' | 'unprotect', base64: string, entropy: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const launch = dpapiLaunch()
+    const input = `${action}\n${base64}\n${Buffer.from(entropy, 'utf8').toString('base64')}\n`
+    const child = execFile(launch.file, launch.args, {
+      env: launch.env, windowsHide: true, timeout: DPAPI_TIMEOUT_MS, maxBuffer: 16 * 1024,
+    }, (error, stdout, stderr) => {
+      const result = stdout.trim()
+      if (!error && isDpapiBase64(result)) {
+        resolve(result)
+        return
+      }
+      // PowerShell errors can contain input. Only fixed phase names may enter an error message.
+      const lines = stderr.split(/\r?\n/)
+      const stage = Object.values(DPAPI_PHASE).findLast(phase => lines.includes(phase)) ?? 'startup'
+      if (action === 'unprotect' && error?.code === DPAPI_DECRYPT_REJECTED && stage === DPAPI_PHASE.crypto) {
+        reject(invalidDpapiCredential())
+        return
+      }
+      const timedOut = error?.killed && error.signal === 'SIGTERM' && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      reject(new CloudCredentialError('cloud.store_failed', `DPAPI helper ${timedOut ? 'timed out' : 'failed'} during ${stage}`))
+    })
+    // An early process exit can close stdin mid-write. execFile reports that exit separately.
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(input)
+  }).catch(error => {
+    if (error instanceof CloudCredentialError) throw error
+    throw new CloudCredentialError('cloud.store_failed', 'DPAPI helper failed during startup')
   })
-  const result = stdout.trim()
-  if (exitCode !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result)) throw new Error('DPAPI helper failed')
-  return result
 }

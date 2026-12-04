@@ -41,6 +41,10 @@ Agent 经 MCP 调用空间能力，不再经 Bash 运行 `vis`：
 - 凭据仍经 `VIS_SOCKET`、`VIS_AGENT_TOKEN` 注入 MCP server 进程，身份规则不变（0003“调用方身份”）。
 - MCP server 由 Agent 进程启动，继承 Codex 的外层 Seatbelt；允许 Unix socket 网络连接，但不可读取同目录的令牌文件。实例令牌仅通过 MCP 配置注入。
 
+### Hosted MCP credentials on Windows
+
+The CLI uses current-user DPAPI with entropy tied to the grant and server origin. It launches the system Windows PowerShell executable with a constant script, a minimal environment, and a private stdin pipe for credential input. The script loads the .NET Framework's `System.Security` assembly by its full name to avoid PowerShell module discovery. Each call has a 10-second deadline. Helper failures report `cloud.store_failed` with a fixed phase so the author can retry with the existing credential. A malformed credential or an explicit DPAPI decryption rejection reports `cloud.store_invalid`.
+
 ### Hosted MCP upload request IDs
 
 For `vis mcp --cloud`, `asset_upload` accepts an optional `requestId` of 1–128 ASCII letters, digits, underscores or hyphens. The bridge validates supplied IDs before accessing the source file, and it generates a UUID when the ID is omitted. The broker uses the same schema for upload start to match upload admission in RFC C019 §9.1.

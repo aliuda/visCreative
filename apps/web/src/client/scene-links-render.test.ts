@@ -47,7 +47,7 @@ describe.skipIf(!existsSync(chromePath()))('Scene cards and explicit panel links
     })
     browser = await chromium.launch({ executablePath: chromePath(), headless: true })
     page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
-    page.setDefaultTimeout(3000)
+    page.setDefaultTimeout(process.env.CI ? 15_000 : 3000)
     await page.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
     await page.goto('http://localhost/')
     await page.addStyleTag({ content: built.outputFiles.find(file => file.path.endsWith('.css'))!.text })
