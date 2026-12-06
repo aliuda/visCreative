@@ -21,7 +21,12 @@ function live<T>(value: T): Exclude<T, HabitDeleted> {
 const create = (text: string, category: 'language' | 'reporting' | 'options' | 'naming' = 'reporting', enabled = true) =>
   live(habits.create({ requestId: rid(), category, text, enabled }))
 
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'vis-habits-')); db = openAppDb(join(dir, 'app.db')); habits = createWorkingHabits(db) })
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'vis-habits-'))
+  db = openAppDb(join(dir, 'app.db'))
+  let clock = 1000
+  habits = createWorkingHabits(db, () => ++clock)
+})
 afterEach(() => { db.$client.close(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('working habits (RFC 0057 Phase 3)', () => {
@@ -140,6 +145,25 @@ describe('working habits review fixes (RFC 0057 Phase 3)', () => {
     expect([first.drafts.length, first.habits.length]).toEqual([HABIT_LIMITS.list, 0])
     const second = habits.list({ cursor: first.nextCursor! })
     expect(second.drafts.map(draft => draft.text)).toEqual([`Draft ${HABIT_LIMITS.list}`])
+    expect(second.nextCursor).toBeUndefined()
+  })
+
+  it('breaks same-millisecond ties by ID across habit and draft pages', () => {
+    habits = createWorkingHabits(db, () => 1000)
+    const count = HABIT_LIMITS.list + 1
+    const habitIds = Array.from({ length: count }, (_, i) => create(`Habit ${i}`, 'naming', false).habitId).sort()
+    const draftIds = Array.from({ length: count }, (_, i) =>
+      habits.propose({ requestId: rid(), category: 'naming', text: `Draft ${i}` }, 'space_a', 'session_a').draft.draftId,
+    ).sort()
+
+    const first = habits.list({})
+    expect(first.habits.map(habit => habit.habitId)).toEqual(habitIds.slice(0, HABIT_LIMITS.list))
+    expect(first.drafts.map(draft => draft.draftId)).toEqual(draftIds.slice(0, HABIT_LIMITS.list))
+    expect(first.nextCursor).toBeDefined()
+
+    const second = habits.list({ cursor: first.nextCursor! })
+    expect(second.habits.map(habit => habit.habitId)).toEqual(habitIds.slice(HABIT_LIMITS.list))
+    expect(second.drafts.map(draft => draft.draftId)).toEqual(draftIds.slice(HABIT_LIMITS.list))
     expect(second.nextCursor).toBeUndefined()
   })
 

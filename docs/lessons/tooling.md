@@ -1,5 +1,11 @@
 # Tooling lessons
 
+## Pagination fixtures need explicit timestamps
+
+Working Habits pagination tests expected the last inserted row on page two, but fast runners inserted several rows in the same millisecond. The database orders tied rows by UUID, so the page boundary could fall before a different row. See the [Working Habits tests](../../services/studiod/src/working-habits.test.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47595701473).
+
+Inject a strictly increasing clock when a test expects insertion order. To check the cursor across a timestamp tie, freeze the clock and assert both pages against the sorted IDs.
+
 ## A stalled DPAPI helper needs its own deadline
 
 The Windows Server 2022 CI DPAPI round-trip reached Vitest's timeout even with a 90-second budget. The test's deadline left the child running and gave no indication where it stalled. The old script invoked `Add-Type`, which triggered PowerShell module preparation in a local probe. The runner log did not identify the stalled phase. See the [cloud credential tests](../../apps/cli/src/cloud-credentials.test.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47286561595).
