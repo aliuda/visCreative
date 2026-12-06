@@ -26,8 +26,11 @@ export type { SeriesProjectHost, ProjectSeriesInput } from './series-model'
 
 export { SkillCopyBadges } from './SkillCopyBadges'
 export type { SkillDraftHost } from './SkillDraftCard'
+export type { HabitDraftHost } from './HabitDraftCard'
+export { habitCategoryMessages } from './messages'
 
 export type { SceneProposalHost } from './SceneProposalCard'
 export type { OrganizeProposalHost } from './OrganizeProposalCard'
+export type { MemoryProposalHost } from './MemoryProposalLine'
 export { CloudConnection, useCloudConnection, teamInboxVisible, teamUnreadCount, type CloudHost, type CloudConnectionState, type OpenProjectOutcome } from './cloud-connection'
 export { CloudAccountPanel, CloudProjectList, TeamInbox } from './CloudWorkspace'

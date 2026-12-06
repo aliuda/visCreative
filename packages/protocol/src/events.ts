@@ -45,6 +45,14 @@ export const EVENT_TYPES = [
   'scene.proposalChanged',
   // 0052 step d: an organize suggestion was created or changed state; payload { proposalId, status }
   'canvas.organizeProposalChanged',
+  // 0057: payload { entryId, revision } or { entryId, forgotten: true }
+  'memory.entryChanged',
+  // 0057: payload { proposalId, status }
+  'memory.proposalChanged',
+  // 0057: confirmation or proposal counts changed; payload {}
+  'memory.stateChanged',
+  // 0057 Phase 2: an Organize memory run started, received proposals, was accepted or reverted; payload { runId }
+  'memory.runChanged',
 ] as const
 export const EventType = z.enum(EVENT_TYPES)
 export type EventType = z.infer<typeof EventType>
@@ -108,6 +116,8 @@ export const NOTIFICATIONS = {
   // 0027 step c: a series or its library changed; open projects reread series.entityList and their linked settings
   'events.seriesChanged': z.strictObject({ seriesId: Id }),
   'events.skillsChanged': z.strictObject({ seq: z.int().positive() }),
+  // RFC 0057 Phase 3: Working habits or their drafts changed; reread habit.list
+  'events.habitsChanged': z.strictObject({ seq: z.int().positive() }),
   'events.providersChanged': z.strictObject({}),
   // Cross-project global state (0009), pushed to all UI connections regardless of the current project; reread work.inbox / work.slots on reconnect.
   'events.workInboxChanged': WorkInboxCounts,

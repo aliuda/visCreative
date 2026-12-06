@@ -10,6 +10,7 @@ import { type ChildLike, createRpcPeer, RpcRequestError, type SpawnFn } from '..
 import { keychainClientAdmissible, prepareSandbox } from '../sandbox'
 import { agentPath } from '../agent-path'
 import { agentInstructions, turnPrompt } from '../instructions'
+import { freshConversation } from '../instructions/memory'
 import type { AcpAgentProfile, AcpKeychainClient, AcpPreparedTurn } from './profile'
 import { createTranslator } from './translate'
 import { configChoices, configOption, modelOption } from './config'
@@ -526,6 +527,8 @@ export function createAcpRuntime(
             await closeSession(run.peer, fresh?.sessionId ?? null)
           }
         }
+        // A new ACP session holds no earlier memory block, so it gets the full current one
+        let fresh = false
         if (input.resumeId) {
           try {
             const result = await step(run.peer.request(profile.resume, { sessionId: input.resumeId, cwd, mcpServers }))
@@ -536,9 +539,11 @@ export function createAcpRuntime(
             // A missing sign-in would fail the new session the same way; report it once.
             if (!(error instanceof RpcRequestError) || authRequired(error)) throw error
             run.acpSessionId = await createSession()
+            fresh = true
           }
         } else {
           run.acpSessionId = await createSession()
+          fresh = true
         }
         const permission = profile.config.permission
         if (permission && !configOption(configOptions, permission.id)) throw new Error(`${profile.label} did not provide permission configuration`)
@@ -577,7 +582,7 @@ export function createAcpRuntime(
         markInstanceReady(db, instanceId, child.pid)
         prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: [
           ...(profile.instructions === 'prompt' ? [{ type: 'text', text: agentInstructions({ environment: { access: run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }, work: input.workContext }) }] : []),
-          { type: 'text', text: turnPrompt(input) },
+          { type: 'text', text: turnPrompt(fresh ? freshConversation(input) : input) },
         ] })
         prompt.catch(() => {})
       } catch (error) {

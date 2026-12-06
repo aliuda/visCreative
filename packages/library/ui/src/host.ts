@@ -1,7 +1,8 @@
 import type { LibraryRunKind, METHODS, SERIES_METHODS, SpaceEvent } from '@vis/protocol'
 
 type LibraryMethods = typeof METHODS & typeof SERIES_METHODS
-type LibraryMethod = Extract<keyof LibraryMethods, `asset.${string}` | `library.${string}` | `entity.${string}` | 'series.entityList'>
+// slot.history: the Memory tab's version compare reads the revision a slot anchor pinned (RFC 0057 Phase 2)
+type LibraryMethod = Extract<keyof LibraryMethods, `asset.${string}` | `library.${string}` | `entity.${string}` | `memory.${string}` | 'series.entityList' | 'slot.history'>
 type Params<M extends LibraryMethod> = ReturnType<LibraryMethods[M]['params']['parse']>
 type Result<M extends LibraryMethod> = ReturnType<LibraryMethods[M]['result']['parse']>
 
@@ -24,5 +25,6 @@ export type LibraryCoreHost = {
   openSession(sessionId: string): void
 }
 
-export type LibrarySession = { sessionId: string; title: string; running: boolean }
+/** agentKind and model let Memory settings show what an Organize memory run would use; model null is the agent default. */
+export type LibrarySession = { sessionId: string; title: string; running: boolean; agentKind?: string | undefined; model?: string | null | undefined }
 export type LibraryTask = { sessionId: string; runId: string; kind: LibraryRunKind; relabel: boolean }

@@ -1,4 +1,5 @@
 import { SceneProposal } from '@vis/protocol'
+import { habitReceiptValue } from './habit-receipt'
 import { skillReceiptValue } from './skill-receipt'
 
 /** Preserve reviewable proposals before the adapter truncates its human-readable tool log. */
@@ -10,7 +11,8 @@ export function toolReceipts(text: string) {
       const parsed = SceneProposal.safeParse(proposal)
       if (parsed.success) return { sceneProposal: parsed.data }
     }
-    return skillReceiptValue(result)
+    const skill = skillReceiptValue(result)
+    return 'skillDraft' in skill ? skill : habitReceiptValue(result)
   } catch { /* Other tool output has no review receipt. */ }
   return {}
 }

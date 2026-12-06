@@ -1,5 +1,6 @@
 import { refreshReviews } from './reviews'
 import { createSkillLibrary, type SkillLibrary } from './skill-library'
+import { createWorkingHabits, type WorkingHabits } from './working-habits'
 import { createTextDeletionService } from './text-deletion'
 import { readSeriesTexts } from './series-text'
 import { createTextProposalService } from './text-proposals'
@@ -19,15 +20,17 @@ import { createEntityService, createSeriesEntityService, detachSeriesEntities, c
 import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
-import { type AppDb, appSchema, asc, desc, eq, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema } from '@vis/storage'
-import { PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
+import { type AppDb, appSchema, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
+import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
 import { createWorkDeletionService } from './work-deletion'
 import { createWorkSlots, type WorkSlots } from './work-slots'
 import { createScriptBatchService, type ScriptBatchService } from './script-batches'
-import { createLibraryService, type LibraryService } from '@vis/library-core'
+import { bindRunTurn, createLibraryService, createMemoryService, dueAutoOrganize, memoryRunMessageRequestId, refreshMemoryHealth, startAutoOrganizeRun, sweepMemory, type LibraryService, type MemoryService } from '@vis/library-core'
+import { memoryAwareDelivery, packMemoryForTurn } from './memory-context'
+import { createHistorySearch, type HistorySearch } from './history-search'
 import { agentLabel, assertAgent, listAgents } from './agents'
 
 /**
@@ -102,6 +105,10 @@ export type SpaceHostOptions = {
   seriesLibraries?: SeriesLibrary
   seriesMembership?: () => SpaceSeries | null
   detachSeriesPending?: boolean
+  /** RFC 0057 Phase 3: the author's Working habits (app.db), joined to this project's local memory block only. */
+  workingHabits?: Pick<WorkingHabits, 'enabled' | 'tokens'>
+  /** Test hook for series memory publish: runs between the series commit and the project pin. */
+  afterSeriesMemoryWrite?: () => void
   /** Streamed text outlet; Gateway pushes to UI clients subscribed to this space. */
   onTransient?: (spaceId: string, event: TransientEvent | MediaTaskProgress) => void
 }
@@ -129,6 +136,10 @@ export type SpaceHost = {
   workDeletion: ReturnType<typeof createWorkDeletionService>
   skills: SkillService
   library: LibraryService
+  memory: MemoryService
+  // RFC 0057 Phase 2: the derived history index, and the opt-in milestone trigger for Organize memory
+  history: HistorySearch
+  autoOrganize(canStart: () => boolean): string | null
   close(): Promise<void>
 }
 
@@ -148,7 +159,8 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const now = opts.now ?? Date.now
   mkdirSync(dir, { recursive: true })
   const db = openSpaceDb(join(dir, 'space.db'))
-  if (opts.detachSeriesPending) detachSeriesEntities(db, now())
+  // Detaching bumps setting revisions, which memory anchors pin (RFC 0057 Phase 2)
+  if (opts.detachSeriesPending) detachSeriesEntities(db, now(), (tx, ids) => { refreshMemoryHealth(tx, now(), { entityIds: ids }) })
   migrateScriptEntities(db, now())
   if (!opts.preserveRootPath) for (const folder of ['assets', 'skills', 'workspaces']) mkdirSync(join(rootPath, folder), { recursive: true })
   // Recovering existing sessions must preserve the original adapter cwd, without moving them into a new project directory.
@@ -180,15 +192,22 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const textProposals = createTextProposalService(db, now)
   const textDeletion = createTextDeletionService(db, now)
   const ownSeriesLibrary = opts.seriesLibraries ? undefined : createSeriesLibrary({ dataDir: dir, now })
+  const habitTokens = () => opts.workingHabits?.tokens() ?? 0
+  const memory = createMemoryService({ db, now, habitTokens, series: { libraries: opts.seriesLibraries ?? ownSeriesLibrary!, series: opts.seriesMembership ?? (() => null), spaceId,
+    ...(opts.afterSeriesMemoryWrite ? { afterSeriesWrite: opts.afterSeriesMemoryWrite } : {}) } })
+  // Anchor health is derived, never imported: recompute it once on open so a rebuilt package shows true staleness
+  if (!opts.suspended) db.transaction(tx => { sweepMemory(tx, now(), { habits: habitTokens() }) }, { behavior: 'immediate' })
+  // RFC 0057 Phase 2: every entity write marks memory anchors that pin the setting, in the same transaction
+  const entitiesChanged = (tx: SpaceTx, ids: string[]) => { markScriptEntitiesChanged(tx, ids, now()); refreshMemoryHealth(tx, now(), { entityIds: ids }) }
   const seriesEntities = createSeriesEntityService({ db, assets, spaceId, libraries: opts.seriesLibraries ?? ownSeriesLibrary!,
-    series: opts.seriesMembership ?? (() => null), now, onEntitiesChanged: (tx, ids) => markScriptEntitiesChanged(tx, ids, now()) })
-  const entities = createEntityService({ db, now, latestSeriesRevisions: seriesEntities.latestRevisions,
-    onEntitiesChanged: (tx, ids) => markScriptEntitiesChanged(tx, ids, now()) })
+    series: opts.seriesMembership ?? (() => null), now, onEntitiesChanged: entitiesChanged,
+    onEntityRevised: (tx, ids) => { refreshMemoryHealth(tx, now(), { entityIds: ids }) } })
+  const entities = createEntityService({ db, now, latestSeriesRevisions: seriesEntities.latestRevisions, onEntitiesChanged: entitiesChanged })
   let sessions: SessionService | undefined
   const mediaTasks = createMediaTaskService({ db, assets, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
   const mediaPreviews = createMediaPreviewService({ db, assets, dir: join(dir, 'cache', 'previews'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const generation = createGenerationService({
-    db, assets, delivery: canvas, providers: opts.providers, defaults: opts.defaults, now,
+    db, assets, delivery: memoryAwareDelivery(canvas, now), providers: opts.providers, defaults: opts.defaults, now,
     ...(opts.quotaForSpace ? { quota: opts.quotaForSpace(spaceId) } : {}),
     ...(opts.limits ? { limits: opts.limits } : {}),
     ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}),
@@ -225,6 +244,11 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     onWorkFailure: (t, failure, key) => work.notifySessionFailure(t, failure, key),
     acquireWorkSlot: id => opts.workSlots?.reserve(spaceId, id) ?? true,
     releaseWorkSlot: id => opts.workSlots?.release(spaceId, id),
+    memory: (t, input, at) => {
+      const run = bindRunTurn(t, input)
+      if (run) limitOrganizerTurn(run.id, run.sessionId, input.turnId, run.budget.turnMs)
+      return packMemoryForTurn(t, { ...input, habits: opts.workingHabits?.enabled() ?? [] }, at)
+    },
   })
   const work = createWorkService({ db, spaceId, rootPath, sessions, generation, runtime, now,
     assertAgent: kind => assertAgent(opts.runtimes, kind),
@@ -232,6 +256,39 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     slots: opts.workSlots ?? { reserve: () => true, release: () => {} },
   })
   const workDeletion = createWorkDeletionService(db, work, now)
+  const history = createHistorySearch({ dir, space: db })
+
+  // The organizer turn runs at most budget.turnMs; Stop is the same author-visible action as the Stop button
+  const organizerTimers = new Set<ReturnType<typeof setTimeout>>()
+  function limitOrganizerTurn(runId: string, sessionId: string, turnId: string, turnMs: number) {
+    const timer = setTimeout(() => {
+      organizerTimers.delete(timer)
+      sessions!.stop({ requestId: `memory-turn-limit-${runId}`, sessionId, turnId }).catch(() => { /* The turn already ended */ })
+    }, turnMs)
+    timer.unref?.()
+    organizerTimers.add(timer)
+  }
+
+  /**
+   * The milestone trigger: when due, the project idle and a global slot free, start one run and send its task message
+   * through the ordinary queue and slot path. A failed send reverts the run, so no empty run stays active.
+   */
+  function autoOrganize(canStart: () => boolean): string | null {
+    if (opts.suspended) return null
+    const run = db.transaction(tx => {
+      const busy = tx.select({ id: spaceSchema.turns.id }).from(spaceSchema.turns).where(inArray(spaceSchema.turns.status, ['running', 'waiting_user'])).get()
+      if (busy || !dueAutoOrganize(tx, now()) || !canStart()) return null
+      return startAutoOrganizeRun(tx, now())
+    }, { behavior: 'immediate' })
+    if (!run) return null
+    try {
+      sessions!.sendMessage({ requestId: memoryRunMessageRequestId(run.runId), sessionId: run.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
+    } catch {
+      memory.runRevert({ requestId: `memory-revert-${run.runId}`, runId: run.runId })
+      return null
+    }
+    return run.runId
+  }
 
   // Finish turns left by the previous process, then recover unfinished generation jobs.
   if (!opts.suspended) sessions.recover()
@@ -240,8 +297,11 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
 
   return {
-    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scriptBatches, sessions, work, workDeletion, skills, library,
+    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
     async close() {
+      for (const timer of organizerTimers) clearTimeout(timer)
+      organizerTimers.clear()
+      history.close()
       textDeletion.close()
       workDeletion.close()
       const previewsClosed = mediaPreviews.close()
@@ -265,6 +325,7 @@ export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecyc
   agents?(): import('@vis/protocol').AgentView[]
   projectsDir: string
   skillLibrary: SkillLibrary
+  workingHabits: WorkingHabits
   workSlots: WorkSlots
   series: SeriesRegistry
   list(): SpaceSummary[]
@@ -287,6 +348,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const hosts = new Map<string, SpaceHost>()
   const agentOptionsCache: AgentOptionsCache = new Map()
   const skillLibrary = createSkillLibrary(appDb, deps.dataDir, now)
+  const workingHabits = createWorkingHabits(appDb, now)
   const a = appSchema
   const projectsDir = resolve(process.env.VIS_PROJECTS_DIR ?? join(homedir(), 'visCreative'))
   const series = createSeriesRegistry({ db: appDb, dataDir: deps.dataDir, now,
@@ -310,7 +372,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!row) return undefined
     if (row.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, agentOptionsCache, workSlots, suspended, preserveRootPath: true,
+    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits,
       seriesLibraries: series.libraries, seriesMembership: () => series.membership(spaceId), detachSeriesPending: row.seriesDetachPending }, row.rootPath)
     hosts.set(spaceId, host)
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()
@@ -328,7 +390,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const registry: SpaceRegistry = {
     agents: () => listAgents(deps.host.runtimes),
     assertAgent: kind => assertAgent(deps.host.runtimes, kind),
-    ...lifecycle, projectsDir, workSlots, series, skillLibrary,
+    ...lifecycle, projectsDir, workSlots, series, skillLibrary, workingHabits,
     list() {
       return appDb.select().from(a.spaces).where(isNull(a.spaces.deletedAt)).orderBy(desc(a.spaces.lastOpenedAt), asc(a.spaces.createdAt)).all()
         .filter(r => !lifecycle.unavailable(r.id) && !lifecycle.pendingDelete(r.id))

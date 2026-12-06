@@ -6,8 +6,11 @@ import {
   ackWorkMessages, claimWorkMessages, markWorkMessagesDelivered, readWorkMessageBatch, type WorkMessageRow,
   and, appendEvent, asc, desc, eq, inArray, isNotNull, isNull, max, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx,
 } from '@vis/storage'
-import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, DispatchError, type RequestApproval } from './runtime-port'
+import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, DispatchError, type RequestApproval, type TurnRef } from './runtime-port'
 import { resolveSnapshot } from './snapshot'
+
+/** What the memory hook hands the dispatch: rendered blocks plus a callback that records delivery. */
+export type MemoryTurnContext = { block?: string; slice?: string; full?: string; onDelivered?: (t: SpaceTx, at: number) => void }
 import { readAgentOptions, validateAgentConfig } from './agent-config'
 import { canAutoApprove } from './auto-approval'
 import { appendNotice, readTranscript, upsertItem } from './transcript'
@@ -91,9 +94,30 @@ export function createSessionService(deps: {
   releaseWorkSlot?: (workItemId: string) => void
   onWorkFailure?: (t: SpaceTx, failure: WorkFailure, key: string) => void
   onStop?: (sessionId: string) => void | Promise<void>
+  /**
+   * RFC 0057: pack project memory in the snapshot transaction. onDelivered runs only after the Agent accepted the turn,
+   * so a rejected dispatch re-sends the same block next time.
+   */
+  memory?: (t: SpaceTx, input: { sessionId: string; turnId: string; refs: readonly TurnRef[]; assetVersionIds: readonly string[] }, at: number) => MemoryTurnContext | undefined
 }): SessionService {
   const { db, runtime } = deps
   const now = deps.now ?? Date.now
+  /**
+   * Run optional work inside the current transaction so that a failure undoes only its own writes. SpaceTx has no
+   * nested transactions; the savepoint runs on the same synchronous connection.
+   */
+  function savepoint<T>(fn: () => T): T | undefined {
+    db.$client.exec('SAVEPOINT optional_work')
+    try {
+      const value = fn()
+      db.$client.exec('RELEASE optional_work')
+      return value
+    } catch {
+      db.$client.exec('ROLLBACK TO optional_work')
+      db.$client.exec('RELEASE optional_work')
+      return undefined
+    }
+  }
   /** One serial chain per session: dequeue, resolve snapshots, and deliver in order */
   const chains = new Map<string, Promise<void>>()
   const pendingApprovals = new Map<string, PendingApproval>()
@@ -441,7 +465,14 @@ export function createSessionService(deps: {
         const result = resolveSnapshot(t, turnId, message.id, at, deps.assetPath)
         t.update(s.turns).set({ startedAt: at }).where(eq(s.turns.id, turnId)).run()
         if (message.workDeliveryId) markWorkMessagesDelivered(t, sessionId, message.workDeliveryId, at)
-        return result
+        let memory: MemoryTurnContext | undefined
+        if (deps.memory) {
+          const assetVersionIds = t.select({ id: s.messageRefs.assetVersionId }).from(s.messageRefs).where(eq(s.messageRefs.messageId, message.id)).all()
+            .flatMap(row => row.id ? [row.id] : [])
+          // Memory is a note, never a gate: a failure rolls back its own savepoint and the turn goes out without it
+          memory = savepoint(() => deps.memory!(t, { sessionId, turnId, refs: result.refs, assetVersionIds }, at))
+        }
+        return { ...result, memory }
       })
     } catch (error) {
       failBeforeDispatch(sessionId, turnId, message.id, 'ref_unresolvable', `Cannot resolve references: ${errorMessage(error)}`, error)
@@ -465,6 +496,10 @@ export function createSessionService(deps: {
           hasChildren: !!db.select({ id: s.workItems.id }).from(s.workItems).where(and(eq(s.workItems.parentId, work.id), isNull(s.workItems.archivedAt))).get(),
         } } : {}),
         ...(message.skills.length ? { skills: message.skills } : {}),
+        ...(snapshot.memory && (snapshot.memory.block || snapshot.memory.slice || snapshot.memory.full) ? { memory: {
+          ...(snapshot.memory.block ? { block: snapshot.memory.block } : {}), ...(snapshot.memory.slice ? { slice: snapshot.memory.slice } : {}),
+          ...(snapshot.memory.full ? { full: snapshot.memory.full } : {}),
+        } } : {}),
         ...(deps.rootPath ? { projectContext: {
           rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
           workDir: session.workDir, skills: deps.listSkills?.() ?? [],
@@ -474,6 +509,9 @@ export function createSessionService(deps: {
       tx(t => {
         const current = t.select({ state: s.messages.deliveryState }).from(s.messages).where(eq(s.messages.id, message.id)).get()
         if (current?.state === 'submitted') setMessageState(t, message.id, 'delivered', now())
+        // The session now holds this memory block; record it so unchanged turns carry nothing
+        // On failure the next turn simply re-sends the block
+        if (snapshot.memory?.onDelivered) savepoint(() => snapshot.memory!.onDelivered!(t, now()))
       })
       // Stop during delivery handshake: the runtime has not registered an instance yet, so interruption is ignored; resend it once after acceptance
       if (stoppingTurns.has(turnId) && !disposed) await runtime.interruptTurn({ sessionId, turnId })
@@ -548,10 +586,10 @@ export function createSessionService(deps: {
     if (!retry && !disposed) tx(t => recheckUnreported(t, sessionId))
   }
 
-  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = []) {
+  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = [], authorInput = false) {
     const messageId = newId('message', at)
     const queueOrder = order ?? (t.select({ m: max(s.messages.queueOrder) }).from(s.messages).where(eq(s.messages.sessionId, sessionId)).get()?.m ?? 0) + 1
-    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at }).run()
+    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at, authorInput }).run()
     for (const [ordinal, ref] of refs.entries()) {
       t.insert(s.messageRefs)
         .values('assetVersionId' in ref
@@ -711,7 +749,8 @@ export function createSessionService(deps: {
         const skills = [...new Set(params.skills ?? [])]
         const availableSkills = deps.listSkills?.()
         if (availableSkills && skills.some(name => !availableSkills.some(skill => skill.name === name))) throw VisError.of('invalid_params', 'session.skill_not_found', {}, 'The selected skill is not in the project skill directory')
-        const messageId = insertDraft(t, params.sessionId, params.text, params.refs, now(), undefined, skills)
+        // Work deliveries never pass here; a product-composed task message says so and cannot certify a memory quote
+        const messageId = insertDraft(t, params.sessionId, params.text, params.refs, now(), undefined, skills, params.source !== 'task')
         const { position, startsNow } = queueState(t, params.sessionId, messageId)
         // When idle, this message dequeues immediately; report that honestly in the receipt instead of first claiming draft and then changing
         return startsNow ? { messageId, deliveryState: 'submitted' as const } : { messageId, deliveryState: 'draft' as const, queuePosition: position }
@@ -857,7 +896,7 @@ export function createSessionService(deps: {
         const messageId = insertDraft(t, original.sessionId, original.workDeliveryId ? workText(t, readWorkMessageBatch(t, original.sessionId, original.workDeliveryId)) : original.text, refs.map(r => r.assetVersionId ? { assetVersionId: r.assetVersionId } : {
           nodeId: r.nodeId!, versionPolicy: r.versionPolicy!,
           ...(r.slotId ? { slotId: r.slotId } : {}), ...(r.pinnedRevision !== null ? { pinnedRevision: r.pinnedRevision } : {}),
-        }), at, (first?.m ?? 1) - 1, original.skills)
+        }), at, (first?.m ?? 1) - 1, original.skills, original.authorInput && !original.workDeliveryId)
         if (original.workDeliveryId) t.update(s.messages).set({ workDeliveryId: original.workDeliveryId }).where(eq(s.messages.id, messageId)).run()
         t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, original.sessionId)).run()
         emitSession(t, original.sessionId, at)

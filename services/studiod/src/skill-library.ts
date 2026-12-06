@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { basename, dirname, join } from 'node:path'
 import { replaceFileSync } from '@vis/assets'
 import { VisError } from '@vis/domain'
-import { SkillContent, SkillOrigin, type LibrarySkill, type MethodParams, type MethodResult, type SkillDraft, type SkillView } from '@vis/protocol'
+import { containsSecretLike, MEMORY_REASONS, SkillContent, SkillOrigin, type LibrarySkill, type MethodParams, type MethodResult, type SkillDraft, type SkillView } from '@vis/protocol'
 import { and, appSchema as a, asc, desc, eq, fingerprint, isNull, type AppDb } from '@vis/storage'
 import { parseSkillMetadata } from './filesystem'
 import { listSkills } from './skills'
@@ -229,6 +229,10 @@ export function createSkillLibrary(db: AppDb, dataDir: string, now = Date.now) {
     export(skillId: string): MethodResult<'skill.export'> { const row = live(skillId); return { filename: 'SKILL.md', content: readVersion(skillId, row.version).content } },
     importDrafts(params: MethodParams<'skill.importDrafts'>): MethodResult<'skill.importDrafts'> {
       return request('skill.importDrafts', params, tx => {
+        // Memory text reaches a personal skill only after the same secret check every memory write passes
+        if (params.source === 'memory' && params.files.some(file => containsSecretLike(file.content))) {
+          throw VisError.of('invalid_params', MEMORY_REASONS.secretLike, {}, 'The selected memory looks like it contains a key or token; remove it from the entry first')
+        }
         const contents = params.files.map(file => parse(file.content))
         const drafts = contents.map(content => ({ ...content, id: randomUUID(), revision: 1, createdAt: now(), spaceId: 'import', sessionId: 'import', status: 'draft' as const }))
         for (const draft of drafts) { tx.insert(a.authorSkillDrafts).values(draft).run(); event(tx, 'draft.created', { draftId: draft.id }) }

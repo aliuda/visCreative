@@ -3,9 +3,10 @@ import { defaultParams, schemaFields as parameterFields, type ProviderCatalog } 
 import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { MySkills } from './MySkills'
+import { WorkingHabits } from './WorkingHabits'
 import { MediaHostingSettings } from './MediaHostingSettings'
 import { ProxyEditor } from './ProxySettings'
-import { mySkillsMessages } from './messages'
+import { mySkillsMessages, workingHabitsMessages } from './messages'
 import { RecentlyDeleted } from './RecentlyDeleted'
 import { proxyMessages, settingsMessages } from './messages'
 import { localizedProvider } from './providerLabels'
@@ -23,8 +24,10 @@ type Props = {
   spaceId?: string
   onSkillsUsed?(): void
   draftId?: string | undefined
-  initialSection?: 'guardrails' | 'mySkills' | 'hosting' | 'network'
-  rpc: { call<T = any>(method: string, params?: any): Promise<T>; onSkillsChanged?(listener: () => void): () => void; onProvidersChanged?(listener: () => void): () => void }
+  /** RFC 0057 Phase 3: the Working habit draft a transcript card asked to review */
+  habitDraftId?: string | undefined
+  initialSection?: 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'
+  rpc: { call<T = any>(method: string, params?: any): Promise<T>; onSkillsChanged?(listener: () => void): () => void; onHabitsChanged?(listener: () => void): () => void; onProvidersChanged?(listener: () => void): () => void }
   /** The connection's catalog client, which knows whether this daemon sends known-model notices */
   providerCatalog: Pick<ProviderCatalogClient, 'list' | 'update'>
   onClose(): void
@@ -61,11 +64,13 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, slots, projects = [], spaceId, onSkillsUsed, initialSection, draftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, slots, projects = [], spaceId, onSkillsUsed, initialSection, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
   const proxyText = useMessages(proxyMessages)
   const skillMessages = useMessages(mySkillsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
+  const habitText = useMessages(workingHabitsMessages)
+  const [habitsDirty, setHabitsDirty] = useState(false)
   const [hostingDirty, setHostingDirty] = useState(false)
   const [proxyDirty, setProxyDirty] = useState(false)
   const [networkDirty, setNetworkDirty] = useState(false)
@@ -106,7 +111,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   const [draft, setDraft] = useState(() => configuration(catalog))
   const [latest, setLatest] = useState<ProviderCatalog | null>(null)
   const [selectedId, setSelectedId] = useState(catalog.providers[0]?.id ?? '')
-  const [section, setSection] = useState<'providers' | 'defaults' | 'guardrails' | 'recentlyDeleted' | 'general' | 'appearance' | 'mySkills' | 'hosting' | 'network'>(initialSection ?? 'providers')
+  const [section, setSection] = useState<'providers' | 'defaults' | 'guardrails' | 'recentlyDeleted' | 'general' | 'appearance' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'>(initialSection ?? 'providers')
   const [knownSlots, setKnownSlots] = useState(slots)
   const [slotLimits, setSlotLimits] = useState<Record<string, number | null>>({})
   const [keyEntered, setKeyEntered] = useState(false)
@@ -187,7 +192,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
 
   function close() {
     if (languageBusy) return
-    if ((dirty || keyEntered || slotsDirty || skillsDirty || hostingDirty || proxyDirty || networkDirty) && !window.confirm(m.settingsDiscard)) return
+    if ((dirty || keyEntered || slotsDirty || skillsDirty || habitsDirty || hostingDirty || proxyDirty || networkDirty) && !window.confirm(m.settingsDiscard)) return
     clearInput()
     onClose()
   }
@@ -407,8 +412,8 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   }
 
   return (
-    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (choosingType) closeChooser(); else close() }} onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !dirty && !keyEntered && !slotsDirty && !skillsDirty && !hostingDirty && !proxyDirty && !networkDirty) close() }}>
-      <form noValidate onSubmit={event => { event.preventDefault(); if (section !== 'mySkills' && section !== 'hosting' && section !== 'network') void save() }}>
+    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (choosingType) closeChooser(); else close() }} onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !dirty && !keyEntered && !slotsDirty && !skillsDirty && !habitsDirty && !hostingDirty && !proxyDirty && !networkDirty) close() }}>
+      <form noValidate onSubmit={event => { event.preventDefault(); if (section !== 'mySkills' && section !== 'workingHabits' && section !== 'hosting' && section !== 'network') void save() }}>
         <header className="vis-dialog-header provider-settings-header">
           <h1 id={`${prefix}-title`}>{section === 'providers' || section === 'defaults' ? m.settingsProviders : m.settingsTitle}</h1>
           <IconButton type="button" label={m.settingsClose} disabled={languageBusy} onClick={close}><CloseIcon /></IconButton>
@@ -445,6 +450,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
               setStatus(null)
             }}>{m.settingsGuardrails}</button>
             <button type="button" aria-pressed={section === 'mySkills'} className={section === 'mySkills' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('mySkills'); setError(null); setStatus(null) }}>{skillMessages.title}</button>
+            <button type="button" aria-pressed={section === 'workingHabits'} className={section === 'workingHabits' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('workingHabits'); setError(null); setStatus(null) }}>{habitText.title}</button>
             <h2>{m.settingsProviders}</h2>
             {[...builtins, ...draft.providers].map(provider => <button type="button" key={provider.id} aria-pressed={section === 'providers' && selectedId === provider.id} className={section === 'providers' && selectedId === provider.id ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => select(provider.id)}>
               <span>{provider.label || m.settingsUnnamedProvider}{!isBuiltin(provider.type) ? <small className="provider-settings-type-label">{knownCatalog.providerTypes.find(type => type.type === provider.type) ? text(knownCatalog.providerTypes.find(type => type.type === provider.type)!.label) : provider.type}</small> : null}</span>
@@ -475,6 +481,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
               }} />
             </div>
             <MySkills draftId={draftId} rpc={rpc} active={section === 'mySkills'} {...(spaceId ? { spaceId } : {})} onDirtyChange={setSkillsDirty} {...(onSkillsUsed ? { onUsed: onSkillsUsed } : {})} />
+            <WorkingHabits rpc={rpc} active={section === 'workingHabits'} draftId={habitDraftId} onDirtyChange={setHabitsDirty} />
             {section === 'general' ? <section aria-labelledby={`${prefix}-general-title`}>
               <h2 id={`${prefix}-general-title`}>{m.settingsGeneral}</h2>
               <div className="provider-settings-field">
@@ -669,7 +676,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
           <span role="status">{busy === 'test' ? m.settingsTesting : busy ? m.settingsSaving : (status ? m[status] : dirty || slotsDirty ? m.settingsUnsaved : '')}</span>
         </div>
         {/* Recently deleted actions take effect immediately without Save configuration */}
-        {section === 'mySkills' || section === 'recentlyDeleted' || section === 'general' || section === 'appearance' || section === 'hosting' || section === 'network' ? null : <footer className="vis-dialog-footer provider-settings-footer">
+        {section === 'mySkills' || section === 'workingHabits' || section === 'recentlyDeleted' || section === 'general' || section === 'appearance' || section === 'hosting' || section === 'network' ? null : <footer className="vis-dialog-footer provider-settings-footer">
           <button type="button" disabled={languageBusy} onClick={close}>{m.cancel}</button>
           <button type="submit" className="is-primary" disabled={Boolean(busy) || !dirty}>{m.settingsSaveConfig}</button>
         </footer>}

@@ -2,6 +2,8 @@ import type { z } from 'zod'
 import { asset, assetLibrary, font, model } from './asset'
 import { canvas, slot } from './canvas'
 import { entity } from './entity'
+import { history, memory } from './memory'
+import { habit } from './habits'
 import { series, seriesEntity, spaceSeries } from './series'
 import { library } from './library'
 import { events } from './events'
@@ -295,17 +297,17 @@ const CORE_METHODS = {
     callers: both,
     command: ['work', 'dispatch'],
     summary: 'Dispatch a child work item',
-    description: 'Any session in a root work item can dispatch a child work item and agent session. Set model, effort or service tier only when the author asked for it or a skill or workflow the author wrote says so; otherwise omit agentConfig. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Child reports are delivered automatically and wake a new turn, so polling is unnecessary. Child agents cannot see the parent’s chat history; include goals, reference node IDs, deliverables and acceptance criteria in brief. activate: true activates immediately. When global execution slots are full, queued: true leaves the item in todo awaiting a slot; do not retry. Only one level of dispatch is supported: child work items cannot dispatch children and should report to their parent. Requires requestId; identical retries return the first result.',
+    description: 'Any session in a root work item can dispatch a child work item and agent session. Set model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Child reports are delivered automatically and wake a new turn, so polling is unnecessary. Child agents cannot see the parent’s chat history; include goals, reference node IDs, deliverables and acceptance criteria in brief. activate: true activates immediately. When global execution slots are full, queued: true leaves the item in todo awaiting a slot; do not retry. Only one level of dispatch is supported: child work items cannot dispatch children and should report to their parent. Requires requestId; identical retries return the first result.',
   },
   'work.agentOptions': {
     ...work.agentOptions, callers: both, command: ['work', 'agent', 'options'],
     summary: 'List an Agent kind’s models, efforts and service tiers',
-    description: 'Returns the same per-kind model catalog as session.agentOptions. Set model, effort or service tier only when the author asked for it or a skill or workflow the author wrote says so; otherwise omit agentConfig when dispatching. Use exact ids; if a name is ambiguous or absent, show the author the options instead of guessing.',
+    description: 'Returns the same per-kind model catalog as session.agentOptions. Set model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig when dispatching. Use exact ids; if a name is ambiguous or absent, show the author the options instead of guessing.',
   },
   'work.setAgentConfig': {
     ...work.setAgentConfig, callers: agent, command: ['work', 'set', 'agent', 'config'],
     summary: 'Set a direct child’s main session model, effort and service tier',
-    description: 'Sets the first unarchived session of a direct child, effective next turn. Self, siblings and grandchildren are forbidden. Set model, effort or service tier only when the author asked for it or a skill or workflow the author wrote says so; otherwise omit agentConfig when dispatching and leave existing settings unchanged. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Null uses Agent defaults; requires requestId and identical retries return the first result.',
+    description: 'Sets the first unarchived session of a direct child, effective next turn. Self, siblings and grandchildren are forbidden. Set model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig when dispatching and leave existing settings unchanged. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Null uses Agent defaults; requires requestId and identical retries return the first result.',
   },
   'work.activate': {
     ...work.activate,
@@ -386,6 +388,19 @@ const CORE_METHODS = {
   'skill.libraryGet': { ...skill.libraryGet, callers: ui, summary: '读取作者 Skill 以便编辑' },
   'skill.librarySave': { ...skill.librarySave, callers: ui, summary: '保存作者确认的不可变 Skill 版本' },
   'skill.discardDraft': { ...skill.discardDraft, callers: ui, summary: '丢弃 Skill 草稿' },
+  // RFC 0057 Phase 3: Working Habits live in app.db. Only the author writes them; an Agent may stage a draft when asked.
+  'habit.list': { ...habit.list, callers: ui, summary: '列出创作习惯和待审阅草稿' },
+  'habit.create': { ...habit.create, callers: ui, summary: '新建或保存创作习惯' },
+  'habit.update': { ...habit.update, callers: ui, summary: '修改、启用或停用创作习惯' },
+  'habit.delete': { ...habit.delete, callers: ui, summary: '删除创作习惯' },
+  'habit.discardDraft': { ...habit.discardDraft, callers: ui, summary: '丢弃创作习惯草稿' },
+  'habit.draftState': { ...habit.draftState, callers: ui, summary: '读取创作习惯草稿当前状态' },
+  'habit.proposeDraft': {
+    ...habit.proposeDraft,
+    callers: agent,
+    summary: 'Draft a working habit only when the author asks to keep one',
+    description: 'Creates only a draft in Settings > Working habits; it has no effect until the author saves it. Use it only when the author asks you to remember how they like to work across projects: report language and detail, offering options, confirmations, naming, delegation to child sessions or budget reminders. Never for the look, tone, style or story of a project: that is project memory (memory.propose). category is one of language, reporting, options, confirmation, naming, delegation or budget; text is the author\'s wish in their words, one line of at most 280 characters, without advice of your own. Text that looks like a key or token is refused (memory.secret_like). Tell the author where the draft is. requestId is required.',
+  },
   'skill.use': { ...skill.use, callers: ui, summary: '将固定版本的 Skill 复制到项目，不覆盖已有内容' },
   'skill.list': { ...skill.list, callers: ui, summary: '列出项目 skill 与无法识别的目录' },
   'skill.stage': { ...skill.stage, callers: ui, summary: '把本机文件夹、压缩包或其他项目的 skill 放进暂存区' },
@@ -412,7 +427,7 @@ const CORE_METHODS = {
     callers: agent,
     command: ['guide'],
     summary: 'Read a guide for specialist work',
-    description: 'Returns the list of guides (topic, title, when to read it). With topic, also returns that guide as Markdown. Read the matching guide before the first write of that kind in a session: script documents, timelines, code-rendered video, local media processing, generation inputs, canvas nodes, previz panels, manuscript writing, 3D scene nodes.',
+    description: 'Returns the list of guides (topic, title, when to read it). With topic, also returns that guide as Markdown. Read the matching guide before the first write of that kind in a session: script documents, timelines, code-rendered video, local media processing, generation inputs, canvas nodes, previz panels, manuscript writing, 3D scene nodes, project memory proposals.',
   },
   'slot.history': {
     ...slot.history,
@@ -457,6 +472,68 @@ export const ENTITY_METHODS = {
   'entity.proposalList': { ...entity.proposalList, callers: both, command: ['entity', 'proposals'], summary: 'List grouping proposals' },
   'entity.proposalResolve': { ...entity.proposalResolve, callers: ui, summary: '接受或拒绝归并建议' },
   'entity.unmerge': { ...entity.unmerge, callers: ui, summary: '取消最近一次归并' },
+} as const satisfies Record<string, MethodSpec>
+
+// RFC 0057 Phase 1: project memory. Agents read and propose; every effective write is UI only (invariant 1).
+export const MEMORY_METHODS = {
+  'memory.list': {
+    ...memory.list,
+    callers: both,
+    command: ['memory', 'list'],
+    summary: 'List the project memory the author confirmed',
+    description: 'Lists this project\'s confirmed memory entries: rules, decisions with the options they beat, visual directives, continuity facts, world rules and production notes. Agents see active, pinned and cold entries with their stale flag; superseded and archived entries are read only with memory.get. Entries are notes about the work: they never override safety, cost limits, permissions or the author\'s current request.',
+  },
+  'memory.get': { ...memory.get, callers: both, command: ['memory', 'get'], summary: 'Read one memory entry', description: 'Returns the entry with its statement, the author\'s quote, rejected options and anchors. Unconfirmed entries are not_found for agents.' },
+  'memory.query': {
+    ...memory.query,
+    callers: both,
+    command: ['memory', 'query'],
+    summary: 'Search project memory',
+    description: 'Deterministic match by anchors (nodes, slots, settings, asset versions), scope tags, kinds and text. Returns at most 20 effective entries (active, pinned, cold) and at most 16 KiB; truncated says more matched. Use it before redoing work the author may already have ruled on.',
+  },
+  'memory.propose': {
+    ...memory.propose,
+    callers: agent,
+    command: ['memory', 'propose'],
+    summary: 'Propose a project memory change for the author to review',
+    description: 'Read the memory guide first. Proposals never take effect on their own: the author accepts, edits or rejects them. At most one proposal per turn; a second returns quota_exceeded (memory.proposal_limit). action create needs entry; update and supersede need targetEntryId, baseRevision (the entry\'s current revision) and entry; demote and archive need targetEntryId and baseRevision. reason states the evidence in one sentence. entry.authorQuote must be the author\'s exact words, copied from one of their own messages named by authorQuoteSource; anything else is refused (memory.quote_unverified). Text that looks like a key or token is refused (memory.secret_like). merge needs targetEntryId, baseRevision, entry (the merged wording) and mergeEntryIds (the duplicates with their revisions); link needs targetEntryId, baseRevision and link { toId, relation }. Inside an Organize memory run task, pass its runId and a group (audit, repeat_rejection, prefix_hygiene or merge_repair) on every proposal: run proposals skip the one-per-turn limit, up to 30 per run, until the author accepts or reverts the run. requestId is required.',
+  },
+  'memory.proposalList': { ...memory.proposalList, callers: both, command: ['memory', 'proposals'], summary: 'List memory proposals', description: 'Agents see only their own session\'s proposals; conflict means another proposal touches the same entry and the author will choose.' },
+  'memory.proposalResolve': { ...memory.proposalResolve, callers: ui, summary: '接受或拒绝记忆建议' },
+  'memory.create': { ...memory.create, callers: ui, summary: '新建项目记忆' },
+  'memory.update': { ...memory.update, callers: ui, summary: '修改项目记忆' },
+  'memory.setStatus': { ...memory.setStatus, callers: ui, summary: '常驻、按需、归档或恢复项目记忆' },
+  'memory.setLocked': { ...memory.setLocked, callers: ui, summary: '锁定或解锁项目记忆' },
+  'memory.supersede': { ...memory.supersede, callers: ui, summary: '以新条目取代项目记忆' },
+  'memory.restoreRevision': { ...memory.restoreRevision, callers: ui, summary: '恢复项目记忆的历史版本' },
+  'memory.forget': { ...memory.forget, callers: ui, summary: '永久删除项目记忆' },
+  'memory.confirm': { ...memory.confirm, callers: ui, summary: '确认导入的项目记忆' },
+  'memory.export': { ...memory.export, callers: ui, summary: '导出 MEMORY.md' },
+  'memory.usage': { ...memory.usage, callers: ui, summary: '查看项目记忆使用统计' },
+  'memory.usageReset': { ...memory.usageReset, callers: ui, summary: '清零项目记忆使用统计' },
+  // Phase 2: Organize memory runs, links and the milestone trigger are author actions; history search is local and scoped
+  'memory.setSession': { ...memory.setSession, callers: ui, summary: '设置整理记忆会话' },
+  'memory.runStart': { ...memory.runStart, callers: ui, summary: '开始一轮整理记忆' },
+  'memory.runList': { ...memory.runList, callers: ui, summary: '列出整理记忆' },
+  'memory.runAccept': { ...memory.runAccept, callers: ui, summary: '接受整理记忆的建议' },
+  'memory.runRevert': { ...memory.runRevert, callers: ui, summary: '撤销一轮整理记忆' },
+  'memory.link': { ...memory.link, callers: ui, summary: '关联两条项目记忆' },
+  'memory.unlink': { ...memory.unlink, callers: ui, summary: '取消项目记忆的关联' },
+  'memory.setAutoOrganize': { ...memory.setAutoOrganize, callers: ui, summary: '设置自动整理记忆' },
+  // Phase 3: series memory, every method UI only, linking included (adopting series taste is an author decision)
+  'memory.seriesList': { ...memory.seriesList, callers: ui, summary: '列出系列记忆' },
+  'memory.linkSeries': { ...memory.linkSeries, callers: ui, summary: '在项目中使用系列记忆' },
+  'memory.seriesDiff': { ...memory.seriesDiff, callers: ui, summary: '比较项目记忆与系列版本' },
+  'memory.updateFromSeries': { ...memory.updateFromSeries, callers: ui, summary: '从系列更新项目记忆' },
+  'memory.publish': { ...memory.publish, callers: ui, summary: '发布项目记忆到系列' },
+  'memory.resetToSeries': { ...memory.resetToSeries, callers: ui, summary: '还原为系列记忆版本' },
+  'history.search': {
+    ...history.search,
+    callers: both,
+    command: ['history', 'search'],
+    summary: 'Search this project\'s conversation history',
+    description: 'Lexical search over the user and assistant messages of sessions you may read, work messages of your work item (and, for a root, of its direct children) and the reasons of resolved memory proposals. Returns at most 20 hits with a snippet of at most 300 characters, source, session title and time, 16 KiB in total. Queries of one or two characters scan only the newest rows. quoteSource is present only on a body the author typed; copy it as authorQuoteSource when proposing that exact quote. Inside an Organize memory run task, reads use the run\'s scope and count against its input allowance; past it the call returns quota_exceeded (memory.run_budget).',
+  },
 } as const satisfies Record<string, MethodSpec>
 
 // 0027 step c: series. Defined by the coordinator; the backend worker registers it into METHODS with its handlers.
@@ -528,10 +605,12 @@ export const CLOUD_METHODS = {
   'teamInbox.setProjectMuted': { ...teamInbox.setProjectMuted, callers: ui, summary: '静音项目的普通团队通知' },
 } as const satisfies Record<string, MethodSpec>
 
-export const METHODS = { ...LIBRARY_METHODS, ...CORE_METHODS, ...ENTITY_METHODS, ...SERIES_METHODS, ...COLLABORATION_METHODS, ...CLOUD_METHODS } as const satisfies Record<string, MethodSpec>
+export const METHODS = { ...LIBRARY_METHODS, ...CORE_METHODS, ...ENTITY_METHODS, ...MEMORY_METHODS, ...SERIES_METHODS, ...COLLABORATION_METHODS, ...CLOUD_METHODS } as const satisfies Record<string, MethodSpec>
 
 export type MethodName = keyof typeof METHODS
 export type MethodParams<M extends MethodName> = z.infer<(typeof METHODS)[M]['params']>
+/** Params before zod defaults: what a service that parses its own input accepts. */
+export type MethodInput<M extends MethodName> = z.input<(typeof METHODS)[M]['params']>
 export type MethodResult<M extends MethodName> = z.infer<(typeof METHODS)[M]['result']>
 
 export function isMethodName(name: string): name is MethodName {

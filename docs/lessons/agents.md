@@ -230,3 +230,10 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 - **Cause:** the shared sandbox allowlist drops `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, so `agy` tried to reach Google directly. The handshake is local; `session/new` is the first call that needs the backend.
 - **Instead:** forward nonblank proxy variables in the adapter's own `envPassthrough`, not the shared allowlist, and scrub only their `user:password@` part through `credentialUrlEnv` so hosts such as `127.0.0.1` stay readable. Split the userinfo at the last `@`, accept scheme-less values, and ignore blank userinfo: a bare `@` secret would redact every address and deny every tool approval containing one. Do not drop an equal lowercase twin: POSIX tools may read only that name, and Windows `spawn` already passes one entry per name. Retest a live launch on a proxy-required network, not only with a wrapper that already has the proxy.
 - **Found in:** [RFC 0041, Antigravity CLI](../rfc/0041-acp-agents.md#antigravity-cli).
+
+## A custom `command` renames the Agent's MCP tool
+
+- **Symptom:** after adding `habit.proposeDraft` with `command: ['habit', 'propose-draft']`, the activity test failed: the transcript had no localized label for the new tool, and the tool name no longer matched `skill_proposeDraft`'s style.
+- **Cause:** `toolNameOf` joins `commandOf(method)` with `_`, so the MCP tool name (and the `tool_<name>` key in `packages/workbench/ui/src/messages.ts`) follows the CLI command, not the method name. A hyphenated command produced `habit_propose-draft`.
+- **Instead:** leave `command` unset unless the CLI really needs another verb, add `tool_<toolName>` to both languages of the workbench UI dictionary for every new Agent method, and add every new backend reason literal to `packages/ui-kit/src/error-messages.ts`; `activity.test.ts` and `error-messages.test.ts` enforce both.
+- **Found in:** [RFC 0057, Phase 3 backend notes](../rfc/0057-project-memory-and-working-habits.md#phase-3-backend-implementation-notes-2026-12-06).

@@ -17,6 +17,10 @@ export const PACKAGE_LOCAL_TABLES = [
   'library_state', 'library_runs', 'library_run_changes', 'entity_proposals', 'input_snapshots', 'snapshot_items',
   'generation_jobs', 'media_tasks', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
   'idempotency_keys', 'contract_migrations', 'script_batches', 'events', 'undo_entries', 'text_proposals', 'scene_proposals', 'organize_proposals',
+  // RFC 0057: proposals cite sessions and turns, telemetry is per machine, and confirmation is the importer's own act.
+  'memory_proposals', 'memory_telemetry', 'memory_state',
+  // RFC 0057 Phase 2: Organize memory runs belong to this machine's sessions; links travel as content
+  'memory_runs', 'memory_run_changes',
 ] as const
 // Present in every space.db: migrations are compared with the product's own, rebuilt sequence state is compared with a fresh database.
 export const PACKAGE_BOOKKEEPING_TABLES = ['__drizzle_migrations', 'sqlite_sequence'] as const
@@ -70,12 +74,22 @@ function stripStatements(includeHistory: boolean): string[] {
     `DELETE FROM slots WHERE deleted_at IS NOT NULL OR node_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `UPDATE nodes SET frame_id = NULL WHERE frame_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `DELETE FROM nodes WHERE deleted_at IS NOT NULL`,
-    ...(includeHistory ? [] : [`DELETE FROM slot_revisions WHERE revision <> (SELECT current_revision FROM slots WHERE slots.id = slot_revisions.slot_id)`]),
+    ...(includeHistory ? [] : [
+      `DELETE FROM slot_revisions WHERE revision <> (SELECT current_revision FROM slots WHERE slots.id = slot_revisions.slot_id)`,
+      // Memory history goes with canvas history; the current revision stays so the entry can still be restored to itself.
+      `DELETE FROM memory_revisions WHERE revision <> (SELECT revision FROM memory_entries WHERE memory_entries.id = memory_revisions.entry_id)`,
+    ]),
     // Job, binding, session and person links point at local state; content and the writer kind stay.
     `UPDATE slots SET accepted_binding_id = NULL`,
     `UPDATE slot_revisions SET actor_user_id = NULL`,
     `UPDATE slot_revisions SET script_doc = json_set(script_doc, '$.sessionId', NULL) WHERE script_doc IS NOT NULL AND json_type(script_doc, '$.sessionId') IS NOT NULL`,
-    `DELETE FROM operations WHERE id NOT IN (SELECT operation_id FROM slot_revisions)`,
+    // The quote source names a local message; the quote text itself is content and stays.
+    `UPDATE memory_entries SET author_quote_source = NULL`,
+    // Series memory copies hold their content already; the package keeps them as standalone entries (RFC 0057 Phase 3).
+    `UPDATE memory_entries SET series_memory_id = NULL, series_revision = NULL, series_base_revision = NULL`,
+    `UPDATE memory_revisions SET actor_user_id = NULL`,
+    // Runs after both revision prunes, so an operation kept only by a memory revision survives.
+    `DELETE FROM operations WHERE id NOT IN (SELECT operation_id FROM slot_revisions UNION SELECT operation_id FROM memory_revisions)`,
     `UPDATE operations SET actor_session_id = NULL, actor_user_id = NULL, description = NULL`,
     `UPDATE asset_versions SET source_job_id = NULL`,
     `DELETE FROM entity_assets WHERE entity_id IN (SELECT id FROM entities WHERE deleted_at IS NOT NULL)`,
@@ -84,6 +98,22 @@ function stripStatements(includeHistory: boolean): string[] {
     `UPDATE entities SET series_entity_id = NULL, series_revision = NULL, series_base_revision = NULL, series_member_asset_ids = '[]'`,
     `UPDATE entities SET pending_source_node_id = NULL WHERE pending_source_node_id NOT IN (SELECT id FROM nodes)`,
     `UPDATE entity_assets SET added_by_proposal_id = NULL`,
+    // Memory anchors whose target did not travel are marked gone, never dropped: the entry keeps its frozen labels.
+    `UPDATE memory_anchors SET stale_reason = 'gone' WHERE
+      (target_kind = 'node' AND target_id NOT IN (SELECT id FROM nodes)) OR
+      (target_kind IN ('slot', 'quote') AND target_id NOT IN (SELECT id FROM slots)) OR
+      (target_kind = 'entity' AND target_id NOT IN (SELECT id FROM entities)) OR
+      (target_kind = 'asset_version' AND target_id NOT IN (SELECT id FROM asset_versions)) OR
+      (target_kind = 'slot' AND role <> 'subject' AND NOT EXISTS (SELECT 1 FROM slot_revisions r WHERE r.slot_id = memory_anchors.target_id AND r.revision = memory_anchors.pinned_revision))`,
+    // The same rules as the desktop sweep (refreshAnchorHealth): a pinned version that did not travel is gone for a
+    // reference and changed for a subject, so a history-free package never shows an old pin as healthy.
+    `UPDATE memory_anchors SET stale_reason = 'changed' WHERE stale_reason IS NULL AND target_kind = 'slot' AND role = 'subject'
+      AND pinned_revision IS NOT (SELECT current_revision FROM slots WHERE slots.id = memory_anchors.target_id)`,
+    `UPDATE memory_entries SET stale_reason = CASE
+      WHEN NOT EXISTS (SELECT 1 FROM memory_anchors a WHERE a.entry_id = memory_entries.id) THEN NULL
+      WHEN NOT EXISTS (SELECT 1 FROM memory_anchors a WHERE a.entry_id = memory_entries.id AND a.stale_reason IS NOT 'gone') THEN 'anchor_gone'
+      WHEN EXISTS (SELECT 1 FROM memory_anchors a WHERE a.entry_id = memory_entries.id AND a.stale_reason IS NOT NULL) THEN 'anchor_changed'
+      ELSE NULL END`,
     `DELETE FROM blobs WHERE hash NOT IN (SELECT blob_hash FROM asset_versions)`,
     `DELETE FROM sqlite_sequence`,
   ]
@@ -104,6 +134,8 @@ export async function exportProjectPackage(opts: ExportOptions): Promise<{ path:
 }
 
 export const SUPPORTED_STORAGE_MIGRATION = latestSpaceMigration()
+/** Migration 0037 adds the project memory tables (RFC 0057); older packages have none. */
+const MEMORY_STORAGE_MIGRATION = 37
 
 export async function buildPackage(opts: {
   dbPath: string; outDir: string; includeHistory: boolean; actorPolicy?: 'clear'; copyBlobs?: boolean
@@ -346,13 +378,23 @@ function readManifest(packageDir: string): ProjectPackageManifest {
   return manifest
 }
 
+/**
+ * Tables that exist at the database's own level. Called only after the schema matched the expected one, so an older
+ * package (level 36 has no memory tables) is scanned for exactly the tables its level defines.
+ */
+function tablesOf(db: SqliteClient): ReadonlySet<string> {
+  return new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[])
+}
+
 /** Each cursor retains one portable row. Reference lookups use the schema's indexed IDs. */
 function scanRows(db: SqliteClient, actor?: ActorPolicy, target?: SqliteClient) {
   const version = db.prepare('SELECT 1 FROM asset_versions WHERE id = ?')
   const need = (id: string | null | undefined, check: string) => {
     if (id != null && !version.get(id)) refuse('references', check)
   }
+  const tables = tablesOf(db)
   for (const table of PACKAGE_CONTENT_TABLES) {
+    if (!tables.has(table)) continue
     const rules = PACKAGE_COLUMNS[table]
     const columns = (db.prepare('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(table) as { name: string }[]).map(c => c.name)
     for (const c of columns) if (!Object.hasOwn(rules, c)) refuse('rows', table + '.' + c)
@@ -392,7 +434,41 @@ function scanRows(db: SqliteClient, actor?: ActorPolicy, target?: SqliteClient) 
   }
 }
 
+function checkMemoryRelations(db: SqliteClient) {
+  const any = (sql: string) => !!db.prepare(sql + ' LIMIT 1').get()
+  // Every entry carries its current revision and nothing beyond it, so restore and history stay coherent.
+  if (any('SELECT 1 FROM memory_entries e WHERE NOT EXISTS (SELECT 1 FROM memory_revisions r WHERE r.entry_id = e.id AND r.revision = e.revision)')) refuse('rows', 'memory_entries.revision')
+  if (any('SELECT 1 FROM memory_revisions r JOIN memory_entries e ON e.id = r.entry_id WHERE r.revision > e.revision')) refuse('rows', 'memory_revisions.revision')
+  // The current snapshot agrees with the row. superseded_by is left out: forgetting a successor clears the link without a revision.
+  if (any(`SELECT 1 FROM memory_entries e JOIN memory_revisions r ON r.entry_id = e.id AND r.revision = e.revision WHERE
+      json_extract(r.snapshot, '$.kind') IS NOT e.kind OR json_extract(r.snapshot, '$.title') IS NOT e.title
+      OR json_extract(r.snapshot, '$.statement') IS NOT e.statement OR json_extract(r.snapshot, '$.rationale') IS NOT e.rationale
+      OR json_extract(r.snapshot, '$.authorQuote') IS NOT e.author_quote OR json_extract(r.snapshot, '$.status') IS NOT e.status
+      OR json_extract(r.snapshot, '$.locked') IS NOT e.locked
+      OR json(json_extract(r.snapshot, '$.rejectedOptions')) IS NOT json(e.rejected_options) OR json(json_extract(r.snapshot, '$.scopeTags')) IS NOT json(e.scope_tags)
+      OR json_array_length(r.snapshot, '$.anchors') IS NOT (SELECT count(*) FROM memory_anchors a WHERE a.entry_id = e.id)`)) refuse('rows', 'memory_revisions.snapshot')
+  // Every canonical anchor field agrees too, field by field so JSON key order never matters: restore applies the
+  // snapshot, and the privacy preview reads both, so neither may carry content the other does not.
+  const anchorField = (path: string, column: string) => `json_extract(r.snapshot, '$.anchors[' || a.ordinal || ']${path}') IS NOT ${column}`
+  const anchorFields = [
+    anchorField('.targetKind', 'a.target_kind'), anchorField('.targetId', 'a.target_id'), anchorField('.role', 'a.role'),
+    anchorField('.optionIndex', 'a.option_index'), anchorField('.pinnedRevision', 'a.pinned_revision'),
+    anchorField('.quote.find', "json_extract(a.quote, '$.find')"), anchorField('.quote.before', "json_extract(a.quote, '$.before')"), anchorField('.quote.after', "json_extract(a.quote, '$.after')"),
+    `json_type(r.snapshot, '$.anchors[' || a.ordinal || '].quote') IS NOT json_type(coalesce(a.quote, 'null'))`,
+    ...['label', 'kind', 'name', 'description', 'coverAssetVersionId', 'title'].map(key => anchorField(`.frozen.${key}`, `json_extract(a.frozen, '$.${key}')`)),
+    `(SELECT count(*) FROM json_each(r.snapshot, '$.anchors[' || a.ordinal || '].frozen')) IS NOT (SELECT count(*) FROM json_each(a.frozen))`,
+    `(SELECT count(*) FROM json_each(r.snapshot, '$.anchors[' || a.ordinal || '].quote')) IS NOT (SELECT count(*) FROM json_each(coalesce(a.quote, 'null')))`,
+  ]
+  if (any(`SELECT 1 FROM memory_anchors a JOIN memory_entries e ON e.id = a.entry_id JOIN memory_revisions r ON r.entry_id = e.id AND r.revision = e.revision
+      WHERE ${anchorFields.join('\n        OR ')}`)) refuse('rows', 'memory_anchors.snapshot')
+  // A superseded entry may lose its link when the successor is forgotten, but a link always means superseded.
+  if (any("SELECT 1 FROM memory_entries WHERE superseded_by IS NOT NULL AND status <> 'superseded'")) refuse('rows', 'memory_entries.superseded_by')
+  // Phase 2 (level 38): a link joins two distinct entries; the foreign key check covers missing ends
+  if (tablesOf(db).has('memory_links') && any('SELECT 1 FROM memory_links WHERE from_id = to_id')) refuse('rows', 'memory_links.to_id')
+}
+
 function checkRelations(db: SqliteClient) {
+  if (tablesOf(db).has('memory_entries')) checkMemoryRelations(db)
   const any = (sql: string) => !!db.prepare(sql + ' LIMIT 1').get()
   if (any("SELECT 1 FROM nodes WHERE (kind = 'frame') <> (frame IS NOT NULL)")) refuse('rows', 'nodes.frame')
   if (any("SELECT 1 FROM nodes n LEFT JOIN nodes p ON p.id = n.frame_id WHERE n.frame_id IS NOT NULL AND p.kind IS NOT 'frame'")) refuse('references', 'frame')
@@ -436,7 +512,9 @@ function withPackageDb<T>(copy: string, level: number, actor: ActorPolicy | unde
     if (packageDb.prepare("SELECT 1 FROM __drizzle_migrations WHERE octet_length(hash) > 128 OR typeof(created_at) <> 'integer' LIMIT 1").get()) refuse('migrations')
     const migrations = packageDb.prepare('SELECT hash, created_at FROM __drizzle_migrations ORDER BY id LIMIT ?').all(expected.migrations.length + 1)
     if (JSON.stringify(migrations) !== JSON.stringify(expected.migrations)) refuse('migrations')
-    for (const table of PACKAGE_LOCAL_TABLES) if (packageDb.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) refuse('local_rows', table)
+    // Only the tables this level defines: a level-36 package has no memory tables to check.
+    const tables = new Set(expected.schema.filter(entry => entry.type === 'table').map(entry => entry.name))
+    for (const table of PACKAGE_LOCAL_TABLES) if (tables.has(table) && packageDb.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) refuse('local_rows', table)
     const nodes = (packageDb.prepare('SELECT count(*) AS n FROM nodes').get() as { n: number }).n
     if (nodes > PROJECT_PACKAGE_LIMITS.maxNodes) tooLarge('nodes')
     if (packageDb.prepare('PRAGMA foreign_key_check').get()) refuse('references')
@@ -446,7 +524,8 @@ function withPackageDb<T>(copy: string, level: number, actor: ActorPolicy | unde
         expected.sequences.some(row => !sequence.get(row.name, row.seq))) refuse('rows', 'sqlite_sequence')
       const userId = actor.kind === 'author' ? actor.userId : null
       if (packageDb.prepare("SELECT 1 FROM operations WHERE actor_user_id IS NOT CASE WHEN actor_kind = 'user' THEN ? ELSE NULL END LIMIT 1").get(userId)
-        || packageDb.prepare('SELECT 1 FROM slot_revisions r JOIN operations o ON r.operation_id = o.id WHERE r.actor_user_id IS NOT o.actor_user_id LIMIT 1').get()) refuse('rows', 'actor')
+        || packageDb.prepare('SELECT 1 FROM slot_revisions r JOIN operations o ON r.operation_id = o.id WHERE r.actor_user_id IS NOT o.actor_user_id LIMIT 1').get()
+        || (tables.has('memory_revisions') && packageDb.prepare('SELECT 1 FROM memory_revisions r JOIN operations o ON r.operation_id = o.id WHERE r.actor_user_id IS NOT o.actor_user_id LIMIT 1').get())) refuse('rows', 'actor')
     }
     checkRelations(packageDb)
     return scan(packageDb)
@@ -551,6 +630,7 @@ async function readPackage(opts: ImportOptions, actor: ActorPolicy, sourceBlobs?
         if (actor.kind === 'author') {
           client.prepare("UPDATE operations SET actor_user_id = ? WHERE actor_kind = 'user'").run(actor.userId)
           client.exec('UPDATE slot_revisions SET actor_user_id = (SELECT actor_user_id FROM operations WHERE id = operation_id)')
+          if (level >= MEMORY_STORAGE_MIGRATION) client.exec('UPDATE memory_revisions SET actor_user_id = (SELECT actor_user_id FROM operations WHERE id = operation_id)')
         }
       })()
     } catch (error) {
@@ -560,7 +640,12 @@ async function readPackage(opts: ImportOptions, actor: ActorPolicy, sourceBlobs?
       target.$client.close()
     }
     rmSync(staging, { recursive: true, force: true })
-    if (!sourceBlobs) try { openSpaceDb(spaceFile).$client.close() } catch { return refuse('references', 'migrate') }
+    try {
+      // The desktop path opens normally (WAL included). The hosted rebuild must stay a single rollback-journal file, so it
+      // migrates forward without WAL; validateRebuiltProject then checks it at this build's level.
+      if (!sourceBlobs) openSpaceDb(spaceFile).$client.close()
+      else if (level < latestSpaceMigration()) openSpaceDbAtMigration(spaceFile, latestSpaceMigration()).$client.close()
+    } catch { return refuse('references', 'migrate') }
     return { manifest }
   } catch (error) {
     rmSync(opts.targetDir, { recursive: true, force: true })

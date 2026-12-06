@@ -11,6 +11,8 @@ import { WorkBlock } from './WorkBlock'
 import { SceneProposalCard, type SceneProposalHost } from './SceneProposalCard'
 import { OrganizeProposalCard, type OrganizeProposalHost } from './OrganizeProposalCard'
 import { SkillDraftCard, type SkillDraftHost } from './SkillDraftCard'
+import { HabitDraftCard, type HabitDraftHost } from './HabitDraftCard'
+import { MemoryProposalLine, type MemoryProposalHost } from './MemoryProposalLine'
 import { GenerationResult } from './GenerationResult'
 import { type ProjectOption, type SkillOption, WorkspaceDialog, type WorkspaceInput, type DirectoryPicker } from './WorkspaceDialog'
 import { mentionQuery, slashSkillQuery, plainTextSummary, workMessageText } from './workspaceUtils'
@@ -38,6 +40,8 @@ export type SessionPanelProps = ViewedImageHost & {
   sceneProposalHost?: SceneProposalHost
   organizeProposalHost?: OrganizeProposalHost
   skillDraftHost?: SkillDraftHost
+  habitDraftHost?: HabitDraftHost
+  memoryProposalHost?: MemoryProposalHost
 
   scriptBatches?: ReadonlyMap<string, import('@vis/protocol').BatchView>
   onGetBatch?: BatchApprovalActions['onGetBatch']
@@ -414,8 +418,12 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
             ? <SceneProposalCard key={group.proposal.proposalId} proposal={group.proposal} host={p.sceneProposalHost} />
             : group.kind === 'organizeProposal'
             ? <OrganizeProposalCard key={group.receipt.proposalId} receipt={group.receipt} host={p.organizeProposalHost} />
+            : group.kind === 'memoryProposal'
+            ? <MemoryProposalLine key={group.itemId} receipt={group.receipt} host={p.memoryProposalHost} />
             : group.kind === 'skillDraft'
             ? <SkillDraftCard key={group.draft.draftId} draft={group.draft} host={p.skillDraftHost} />
+            : group.kind === 'habitDraft'
+            ? <HabitDraftCard key={group.draft.draftId} draft={group.draft} host={p.habitDraftHost} />
             : group.item.kind === 'approval'
             ? <ApprovalCard key={group.item.itemId} approval={group.item.payload as ApprovalPayload} onRespond={p.onRespondApproval} onLocateNode={p.onLocateRef}
               batch={p.scriptBatches?.get((group.item.payload as ApprovalPayload).batchId ?? '')} {...(p.onGetBatch ? { onGetBatch: p.onGetBatch } : {})} {...(p.onRespondBatch ? { onRespondBatch: p.onRespondBatch } : {})} {...(p.resolveBatchShots ? { resolveBatchShots: p.resolveBatchShots } : {})} />

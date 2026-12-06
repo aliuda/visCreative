@@ -102,4 +102,49 @@ describe('export privacy checklist (RFC 0054)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('scans project memory as content, older memory revisions as history, and counts memory proposals as staying (RFC 0057)', () => {
+    const db = openSpaceDb(':memory:')
+    try {
+      const snapshot = (statement: string) => ({ kind: 'do_not' as const, title: 'Paths', statement, rationale: '', authorQuote: null, rejectedOptions: [], scopeTags: [], status: 'pinned' as const, locked: false, supersededBy: null,
+        anchors: [{ role: 'reference' as const, optionIndex: null, targetKind: 'node' as const, targetId: 'n', pinnedRevision: null, quote: null, frozen: { label: 'Board in /home/alice/boards' } }] })
+      db.insert(s.memoryEntries).values({ id: 'mem_1', kind: 'do_not', title: 'Paths', statement: 'mail me@example.com', status: 'pinned', origin: 'author', revision: 2, createdAt: 1, updatedAt: 1 }).run()
+      db.insert(s.memoryAnchors).values({ entryId: 'mem_1', ordinal: 0, role: 'reference', targetKind: 'node', targetId: 'n', frozen: { label: 'Board in /home/alice/boards' } }).run()
+      for (const [revision, statement] of [[1, `token ${githubLike}`], [2, 'mail me@example.com']] as const) {
+        db.insert(s.operations).values({ id: `op${revision}`, actorKind: 'user', createdAt: 1 }).run()
+        db.insert(s.memoryRevisions).values({ entryId: 'mem_1', revision, snapshot: snapshot(statement), operationId: `op${revision}`, createdAt: 1 }).run()
+      }
+      db.insert(s.sessions).values({ id: 'session-1', agentKind: 'codex', title: 'Writer', createdAt: 1 }).run()
+      db.insert(s.memoryProposals).values({ id: 'memprop_1', requestId: 'r', sessionId: 'session-1', action: 'create', payload: {}, reason: 'x', fingerprint: 'f', status: 'pending', createdAt: 1 }).run()
+
+      const preview = scanProjectForExport(db, { projectName: 'Demo', series: false })
+      expect(preview.warnings).toEqual(expect.arrayContaining([
+        { source: 'memory', id: 'mem_1', label: 'Paths', history: false, kind: 'email', excerpt: 'm…@example.com' },
+        { source: 'memory', id: 'mem_1', label: 'Paths', history: false, kind: 'path', excerpt: '/home/alice/boards' },
+        { source: 'memory', id: 'mem_1', label: 'Paths', history: true, kind: 'secret_like', excerpt: `${githubLike.slice(0, 4)}… (${githubLike.length})` },
+      ]))
+      expect(JSON.stringify(preview)).not.toContain(githubLike)
+      expect(preview.stays.proposals).toBe(1)
+    } finally {
+      db.$client.close()
+    }
+  })
+
+  it('scans the current memory snapshot too and masks a sensitive title used as the label', () => {
+    const db = openSpaceDb(':memory:')
+    try {
+      const title = `Key ${githubLike}`
+      db.insert(s.memoryEntries).values({ id: 'mem_1', kind: 'do_not', title, statement: 'Plain', status: 'pinned', origin: 'author', revision: 1, createdAt: 1, updatedAt: 1 }).run()
+      db.insert(s.operations).values({ id: 'op1', actorKind: 'user', createdAt: 1 }).run()
+      // The current snapshot disagrees with the row; whatever only it holds must still reach the preview
+      db.insert(s.memoryRevisions).values({ entryId: 'mem_1', revision: 1, operationId: 'op1', createdAt: 1, snapshot: { kind: 'do_not', title, statement: 'mail me@example.com', rationale: '', authorQuote: null,
+        rejectedOptions: [], scopeTags: [], status: 'pinned', locked: false, supersededBy: null, anchors: [] } }).run()
+      const preview = scanProjectForExport(db, { projectName: 'Demo', series: false })
+      expect(preview.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'memory', history: false, kind: 'email', excerpt: 'm…@example.com' })]))
+      expect(preview.warnings.every(warning => warning.label.startsWith(`Key ${githubLike.slice(0, 4)}…`))).toBe(true)
+      expect(JSON.stringify(preview)).not.toContain(githubLike)
+    } finally {
+      db.$client.close()
+    }
+  })
 })

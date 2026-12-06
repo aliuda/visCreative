@@ -65,8 +65,9 @@ describe('vis mcp --cloud', () => {
       : json(200, { result: { items: [], }, requestId: body.requestId }))
     const run = await bridge({ ...c, fetch, messages: [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, call(2, 'nodes_list', { limit: 5 })] })
     expect(run.code).toBe(0)
-    // A read-only grant lists the ten reads, the two comment reads and asset_preview, never comment, edit or upload tools
-    expect(run.responses.find(r => r.id === 1).result.tools).toHaveLength(13)
+    // A read-only grant lists the ten reads, the two comment reads, asset_preview and the two memory reads, never comment,
+    // edit or upload tools
+    expect(run.responses.find(r => r.id === 1).result.tools).toHaveLength(15)
     expect(seen.map(s => `${s.init.method} ${s.url}`)).toEqual([`GET ${ORIGIN}/v1/canvas/mcp/grant`, `POST ${ORIGIN}/v1/canvas/mcp/call`])
     for (const { init } of seen) {
       expect(init.redirect).toBe('error')
@@ -374,7 +375,7 @@ describe('vis mcp --cloud, C2 comments and edits', () => {
     const c = await loggedIn()
     const editor = await bridge({ ...c, fetch: fakeFetch(() => json(200, grantBody(GRANT, ['canvas:read', 'canvas:comment', 'canvas:write']))).fetch, messages: [list] })
     expect(names(editor)).toEqual(expect.arrayContaining(['comments_list', 'comment_thread_read', 'comment_create', 'comment_reply', 'canvas_edit']))
-    expect(names(editor)).toHaveLength(16)
+    expect(names(editor)).toHaveLength(18)
     const commenter = await bridge({ ...c, fetch: fakeFetch(() => json(200, grantBody(GRANT, ['canvas:read', 'canvas:comment']))).fetch, messages: [list] })
     expect(names(commenter)).toContain('comment_reply')
     expect(names(commenter)).not.toContain('canvas_edit')
@@ -627,5 +628,61 @@ describe('vis mcp --cloud, C3b exports', () => {
     // A bridge started after the drain lists neither tool
     const fresh = await bridge({ ...c, fetch: fakeFetch(() => json(200, grantBody(GRANT, EDITOR))).fetch, messages: [list] })
     expect(names(fresh).filter(name => name.includes('export'))).toEqual([])
+  })
+})
+
+describe('vis mcp --cloud, RFC 0057 Phase 3 memory reads', () => {
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+  const tools = (run: Awaited<ReturnType<typeof bridge>>) => run.responses.find(r => r.id === 1).result.tools as { name: string; description: string }[]
+
+  it('lists memory_list and memory_get under canvas:read only, each described as untrusted collaborator text', async () => {
+    const c = await loggedIn()
+    const reader = await bridge({ ...c, fetch: fakeFetch(() => json(200, grantBody())).fetch, messages: [list] })
+    const memory = tools(reader).filter(tool => tool.name.startsWith('memory_'))
+    expect(memory.map(tool => tool.name)).toEqual(['memory_list', 'memory_get'])
+    for (const tool of memory) expect(tool.description).toContain('untrusted collaborator text')
+    // A grant without canvas:read sees no memory tools
+    const none = await bridge({ ...c, fetch: fakeFetch(() => json(200, grantBody(GRANT, ['canvas:comment']))).fetch, messages: [list] })
+    expect(tools(none).map(tool => tool.name).filter(name => name.startsWith('memory_'))).toEqual([])
+  })
+
+  it('refuses history, proposals, usage, runs and working habits as unknown tools, with no network call', async () => {
+    const c = await loggedIn()
+    const { seen, fetch } = fakeFetch(() => json(200, grantBody(GRANT, ['canvas:read', 'canvas:comment', 'canvas:write', 'canvas:export'])))
+    const refused = ['history_search', 'memory_propose', 'memory_proposalList', 'memory_usage', 'memory_query', 'memory_runList', 'habit_list', 'habit_proposeDraft', 'memory_seriesList', 'memory_publish']
+    const run = await bridge({ ...c, fetch, messages: refused.map((name, i) => call(i + 1, name, {})) })
+    refused.forEach((name, i) => expect(run.textOf(i + 1).error, name).toMatchObject({ code: 'invalid_params', reason: 'cloud.method_unknown' }))
+    expect(seen).toHaveLength(1)
+  })
+
+  it('checks memory arguments locally and forwards a valid page request', async () => {
+    const c = await loggedIn()
+    const page = { items: [{ entryId: 'mem_1', kind: 'do_not', title: 'No rain', statement: 'Never rain in act one', status: 'pinned', stale: false }] }
+    const { seen, fetch } = fakeFetch(({ url, body }) => url.endsWith('/grant') ? json(200, grantBody()) : json(200, { result: page, requestId: body.requestId }))
+    const run = await bridge({ ...c, fetch, messages: [
+      call(1, 'memory_list', { limit: 101 }), call(2, 'memory_list', { kind: 'style' }), call(3, 'memory_get', { entryId: 'mem_1', spaceId: 's' }),
+      call(4, 'memory_list', { limit: 10, kind: 'do_not' }),
+    ] })
+    for (const id of [1, 2, 3]) expect(run.textOf(id).error).toMatchObject({ code: 'invalid_params' })
+    expect(seen.map(s => s.url.split('/').pop())).toEqual(['grant', 'call'])
+    expect(seen[1]!.body).toMatchObject({ tool: 'memory_list', arguments: { limit: 10, kind: 'do_not' } })
+    expect(run.textOf(4)).toMatchObject(page)
+  })
+
+  it('refuses a memory reply past its tool cap or outside its schema', async () => {
+    const c = await loggedIn()
+    const detail = { entryId: 'mem_1', kind: 'decision_log', title: 'T', statement: 'S', rationale: '', rejectedOptions: [], status: 'active', stale: false, anchors: [], truncated: false }
+    const items = Array.from({ length: 100 }, (_, i) => ({ entryId: `mem_${i}`, kind: 'do_not', title: 't'.repeat(100), statement: 's'.repeat(300), status: 'active', stale: false }))
+    const { fetch } = fakeFetch(({ url, body }) => {
+      if (url.endsWith('/grant')) return json(200, grantBody())
+      if (body.tool === 'memory_list') return json(200, { result: { items }, requestId: body.requestId })
+      // A server that adds the proposal queue to an entry is refused, not passed through
+      return json(200, { result: { ...detail, proposals: [] }, requestId: body.requestId })
+    })
+    const run = await bridge({ ...c, fetch, messages: [call(1, 'memory_list', { limit: 100 }), call(2, 'memory_get', { entryId: 'mem_1' })] })
+    expect(jsonByteLength({ items })).toBeGreaterThan(MCP_TOOLS.memory_list.cap)
+    expect(run.textOf(1).error).toMatchObject({ reason: 'cloud.response_too_large' })
+    expect(run.textOf(2).error).toBeTruthy()
+    expect(JSON.stringify(run.textOf(2))).not.toContain('proposals')
   })
 })

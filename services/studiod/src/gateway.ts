@@ -5,7 +5,8 @@ import { appendNotice, getGuide } from '@vis/workbench-core'
 import { VisError } from '@vis/domain'
 import { readActiveJobViews } from '@vis/generation'
 import { readNodes } from '@vis/canvas-core'
-import { requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
+import { assertRunBudgetLeft, chargeRunRead, recordHistorySearch, requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
+import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import {
   type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
@@ -87,6 +88,7 @@ type ConnState = {
   /** UI connections with a mismatched protocol version can only call runtime.shutdown (RFC 0004 "Version compatibility"). */
   shutdownOnly?: boolean
   skillsSeq?: number
+  habitsSeq?: number
   agent?: AgentIdentity
   /** The space currently open in the UI, determined by events.subscribe */
   subscription?: { spaceId: string; cursor: number }
@@ -146,6 +148,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return session
   }
 
+  /** The token session's agent kind, for per-agent memory telemetry. */
+  function sessionAgentKind(ctx: Ctx): string {
+    return ctx.host.db.select({ kind: s.sessions.agentKind }).from(s.sessions).where(eq(s.sessions.id, ctx.conn.agent!.sessionId)).get()?.kind ?? 'unknown'
+  }
+
   function workActor(ctx: Ctx) {
     if (ctx.caller !== 'agent') return undefined
     agentTurn(ctx)
@@ -153,7 +160,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -329,6 +336,82 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     'entity.proposalResolve': (p, { host }) => host.entities.proposalResolve(p),
     'entity.unmerge': (p, { host }) => host.entities.unmerge(p),
+    // RFC 0057: agents read and propose; every effective write is UI-only and refused by the caller check before parsing
+    'memory.list': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return ctx.host.memory.list(p, ctx.caller, ctx.conn.agent?.sessionId)
+    },
+    'memory.get': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return ctx.host.memory.get(p, ctx.caller)
+    },
+    'memory.query': (p, ctx) => {
+      if (ctx.caller !== 'agent') return ctx.host.memory.query(p, 'ui')
+      agentTurn(ctx)
+      return ctx.host.memory.query(p, 'agent', sessionAgentKind(ctx))
+    },
+    'memory.proposalList': (p, ctx) => {
+      if (ctx.caller !== 'agent') return ctx.host.memory.proposalList(p, 'ui')
+      agentTurn(ctx)
+      return ctx.host.memory.proposalList(p, 'agent', ctx.conn.agent!.sessionId)
+    },
+    'memory.propose': (p, ctx) => {
+      const turn = agentTurn(ctx)
+      const sessionId = ctx.conn.agent!.sessionId
+      return ctx.host.memory.propose({ sessionId, turnId: turn.turnId, agentKind: sessionAgentKind(ctx) }, p, tx => { requireAgentWriteSession(tx, sessionId) })
+    },
+    'memory.proposalResolve': (p, { host }) => host.memory.proposalResolve(p),
+    'memory.create': (p, { host }) => host.memory.create(p),
+    'memory.update': (p, { host }) => host.memory.update(p),
+    'memory.setStatus': (p, { host }) => host.memory.setStatus(p),
+    'memory.setLocked': (p, { host }) => host.memory.setLocked(p),
+    'memory.supersede': (p, { host }) => host.memory.supersede(p),
+    'memory.restoreRevision': (p, { host }) => host.memory.restoreRevision(p),
+    'memory.forget': (p, { host }) => host.memory.forget(p),
+    'memory.confirm': (p, { host }) => host.memory.confirm(p),
+    'memory.export': (p, { host }) => host.memory.export(p),
+    'memory.usage': (p, { host }) => host.memory.usage(p),
+    'memory.usageReset': (p, { host }) => host.memory.usageReset(p),
+    'memory.setSession': (p, { host }) => host.memory.setSession(p),
+    'memory.runStart': (p, { host }) => host.memory.runStart(p),
+    'memory.runList': (p, { host }) => host.memory.runList(p),
+    'memory.runAccept': (p, { host }) => host.memory.runAccept(p),
+    'memory.runRevert': (p, { host }) => host.memory.runRevert(p),
+    'memory.link': (p, { host }) => host.memory.link(p),
+    'memory.unlink': (p, { host }) => host.memory.unlink(p),
+    'memory.setAutoOrganize': (p, { host }) => host.memory.setAutoOrganize(p),
+    // RFC 0057 Phase 3: series memory. Callers are UI only in the contract, so an Agent is refused before these run
+    'memory.seriesList': (p, { host }) => host.memory.seriesList(p),
+    'memory.linkSeries': (p, { host }) => host.memory.linkSeries(p),
+    'memory.seriesDiff': (p, { host }) => host.memory.seriesDiff(p),
+    'memory.updateFromSeries': (p, { host }) => host.memory.updateFromSeries(p),
+    'memory.resetToSeries': (p, { host }) => host.memory.resetToSeries(p),
+    'memory.publish': (p, { host }) => {
+      // The series revision may have landed even when pinning the project copy failed, so other episodes always hear of it
+      try { return host.memory.publish(p) }
+      finally { seriesChanged(deps.spaces.series.membership(host.spaceId)?.seriesId) }
+    },
+    // RFC 0057 Phase 2: same project only (spaceId is refused for agents above); visibility is resolved before the query
+    'history.search': (p, ctx) => {
+      if (ctx.caller !== 'agent') return ctx.host.history.search(p, UI_VISIBILITY)
+      const turn = agentTurn(ctx)
+      const sessionId = ctx.conn.agent!.sessionId
+      const agentKind = sessionAgentKind(ctx)
+      const { visibility, run } = ctx.host.db.transaction(tx => {
+        recordHistorySearch(tx, agentKind, Date.now())
+        const read = agentVisibility(tx, sessionId, turn.turnId)
+        // A run whose allowance is spent refuses before searching at all
+        if (read.run) assertRunBudgetLeft(read.run)
+        return read
+      }, { behavior: 'immediate' })
+      const result = ctx.host.history.search(p, visibility)
+      if (!run) return result
+      // The organizer's reads are charged across the whole run, successive searches included; hits past what is left
+      // of the allowance are dropped rather than returned uncharged
+      const { kept, budget } = ctx.host.db.transaction(tx => chargeRunRead(tx, run.id, result.hits.map(hit => hit.snippet)), { behavior: 'immediate' })
+      return { hits: result.hits.slice(0, kept), truncated: result.truncated || kept < result.hits.length,
+        budget: { usedItems: budget.usedItems, usedChars: budget.usedChars, maxItems: budget.maxItems, maxChars: budget.maxChars } }
+    },
     'canvas.redo': (p, { host }) => host.canvas.redo(p),
     // MCP agent lanes exist only on hosted projects (RFC C019 §7.4); a local project has nothing to list or revert
     'canvas.revertOperation': () => ({ nothing: true }),
@@ -635,6 +718,24 @@ export function createGateway(deps: GatewayDeps): Gateway {
     workCards.set(host.spaceId, { cursor: currentSeq(host.db), cards })
   }
 
+  /**
+   * RFC 0057 milestone trigger, checked whenever events moved: each open project with the option on may start one
+   * Organize memory run when it is idle and a global slot is free with nobody queued ahead of it.
+   */
+  function autoOrganize() {
+    for (const host of deps.spaces.opened()) {
+      try {
+        host.autoOrganize(() => {
+          const slots = deps.spaces.workSlots.view()
+          const mine = slots.bySpace.find(space => space.spaceId === host.spaceId)
+          return slots.used < slots.limit && !slots.queue.length && (mine?.limit == null || mine.used < mine.limit)
+        })
+      } catch (error) {
+        console.error('[gateway] Organize memory trigger failed', error instanceof Error ? error.message : 'unknown error')
+      }
+    }
+  }
+
   /** Push persistent events after the subscription cursor to each UI connection. */
   function flushEvents(force = true) {
     if (closed) return
@@ -677,11 +778,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (skillsSeq) conn.peer.send({ jsonrpc: '2.0', method: 'events.skillsChanged', params: { seq: skillsSeq } })
       conn.skillsSeq = skillsSeq
     }
+    const habitsSeq = deps.spaces.workingHabits.sequence()
+    for (const conn of conns) {
+      if (conn.phase !== 'ready' || conn.caller !== 'ui' || conn.habitsSeq === habitsSeq) continue
+      if (habitsSeq) conn.peer.send({ jsonrpc: '2.0', method: 'events.habitsChanged', params: { seq: habitsSeq } })
+      conn.habitsSeq = habitsSeq
+    }
     const { changed, snapshot } = pollChanged()
     // A failed forced flush also needs retrying when its inputs have not changed.
     if (!force && !changed && !retryDelay) return
     nextWorkCardAt = Infinity
     deps.spaces.workSlots.drain()
+    autoOrganize()
     const counts = inbox().counts
     const slots = deps.spaces.workSlots.view()
     slots.bySpace.sort((a, b) => a.spaceId.localeCompare(b.spaceId))
@@ -744,7 +852,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (!(spec.callers as readonly Caller[]).includes(caller)) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method, caller }, `${method} cannot be called by ${caller}`)
     if (conn.shutdownOnly && method !== 'runtime.shutdown') throw VisError.of('unavailable', 'runtime.protocol_incompatible', {}, 'Incompatible protocol version; only shutting down the current studiod is allowed')
     if (caller === 'agent') {
-      if ((method.startsWith('work.') || method.startsWith('canvas.') || method.startsWith('media.') || method.startsWith('entity.')) && params && typeof params === 'object' && 'spaceId' in params) {
+      if (['work.', 'canvas.', 'media.', 'entity.', 'memory.', 'history.', 'habit.'].some(prefix => method.startsWith(prefix)) && params && typeof params === 'object' && 'spaceId' in params) {
         throw VisError.of('forbidden', 'runtime.agent_project_forbidden', {}, 'Agents cannot specify other projects')
       }
       if (method === 'work.list' && params && typeof params === 'object' && 'scope' in params && params.scope === 'all') {
@@ -960,6 +1068,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return deps.spaces.skillLibrary.propose(p, host.spaceId, conn.agent!.sessionId)
       }
       case 'skill.draftState': return deps.spaces.skillLibrary.draftState((p as MethodParams<'skill.draftState'>).draftId)
+      // RFC 0057 Phase 3: Working habits. An Agent drafts only from an active turn in a linked, live session, as skill
+      // drafts do; every effective write is a UI caller's (enforced by callers before this switch)
+      case 'habit.proposeDraft': {
+        const host = hostFor(conn)
+        workActor({ conn, caller, host })
+        return deps.spaces.workingHabits.propose(p as MethodParams<'habit.proposeDraft'>, host.spaceId, conn.agent!.sessionId)
+      }
+      case 'habit.list': return deps.spaces.workingHabits.list(p as MethodParams<'habit.list'>)
+      case 'habit.create': return deps.spaces.workingHabits.create(p as MethodParams<'habit.create'>)
+      case 'habit.update': return deps.spaces.workingHabits.update(p as MethodParams<'habit.update'>)
+      case 'habit.delete': return deps.spaces.workingHabits.delete(p as MethodParams<'habit.delete'>)
+      case 'habit.discardDraft': return deps.spaces.workingHabits.discardDraft(p as MethodParams<'habit.discardDraft'>)
+      case 'habit.draftState': return deps.spaces.workingHabits.draftState(p as MethodParams<'habit.draftState'>)
       case 'skill.setAutoAdd': return deps.spaces.skillLibrary.setAutoAdd(p)
       case 'skill.libraryDelete': return deps.spaces.skillLibrary.delete(p)
       case 'skill.export': return deps.spaces.skillLibrary.export((p as MethodParams<'skill.export'>).skillId)

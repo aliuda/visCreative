@@ -308,6 +308,19 @@ describe('A single turn', () => {
     expect(server.options.env.VIS_AGENT_TOKEN).toBeUndefined()
   })
 
+  it('resends the full memory block when a lost thread is replaced, and only the change on a resumed one (RFC 0057)', async () => {
+    const memory = { slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">rule</project-memory>' }
+    const turn = (sessionId: string, turnId: string) => ({ sessionId, sessionTitle: 'T', titleSource: 'user' as const, turnId, text: 'Draw it', inputSnapshotId: 'snap', refs: [], resumeId: 'thr_old', memory })
+    await runtime.dispatchTurn(turn(newSession(), 'turn-resumed'))
+    expect(servers[0]!.requests('turn/start')[0]!.params.input[0].text).not.toContain('<project-memory')
+    handlers['thread/resume'] = () => ({ error: { code: -32600, message: 'thread not found' } })
+    await runtime.dispatchTurn(turn(newSession(), 'turn-replaced'))
+    const text: string = servers.at(-1)!.requests('turn/start')[0]!.params.input[0].text
+    expect(servers.at(-1)!.requests('thread/start')).toHaveLength(1)
+    expect(text.startsWith(`${memory.full}\n\nDraw it`)).toBe(true)
+    expect(text).toContain(memory.slice)
+  })
+
   it('turn/start response means accepted; items become transcript entries; the instance exits normally and the next turn resumes the thread', async () => {
     const sid = newSession()
     const a = send(sid, 'A')

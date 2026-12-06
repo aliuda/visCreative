@@ -35,6 +35,11 @@ export type DispatchInput = {
   workContext?: { workItemId: string; parentId: string | null; hasChildren: boolean }
   agentConfig?: { model: string | null; effort: string | null; serviceTier: string | null }
   skills?: string[]
+  /**
+   * RFC 0057: rendered <project-memory> block (only when it changed for this session) and <memory-slice>. `full` is
+   * the complete current block for an adapter that opens a new native conversation (see freshConversation).
+   */
+  memory?: { block?: string; slice?: string; full?: string }
 }
 
 /**

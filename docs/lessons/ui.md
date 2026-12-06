@@ -420,3 +420,59 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** Chromium (and Electron) honors `preventDefault()` on a dialog's `cancel` event only once without user activation in between; the next Escape closes the `<dialog>` natively without asking.
 - **Instead:** a dialog that must stay open (`WorkDialog`'s `closeDisabled`) also listens for the native `close` event and calls `showModal()` again while the step runs. Disable the header close button too, so the state is visible rather than silently ignored.
 - **Found in:** `packages/workbench/ui/src/work/WorkDialog.tsx`, `apps/web/src/client/CloudProjectTransfer.tsx` and [cloud-project-transfer.e2e.ts](../../apps/web/e2e/cloud-project-transfer.e2e.ts).
+
+## A label wrapped around a filled field stops matching its own name
+
+- **Symptom:** an e2e `getByLabel('Statement', { exact: true })` found the empty field in the New memory dialog but timed out in the Edit dialog, where the same field was filled.
+- **Cause:** when a `<label>` wraps its control, Chromium folds the control's current value into the label text, so the field's accessible name becomes "Statement Teal shadows…". A screen reader announces that too.
+- **Instead:** pair the label by id (`<label htmlFor={id}>` next to the control, `useId()` for the id), as `Field` in `packages/library/ui/src/memory/MemoryFields.tsx` does. Keep wrapping labels for checkboxes, which have no text value.
+- **Found in:** [RFC 0057](../rfc/0057-project-memory-and-working-habits.md#phase-1-memory-tab-implementation-notes-2026-12-05) and [project-memory.e2e.ts](../../apps/web/e2e/project-memory.e2e.ts).
+
+## RPC params are typed after parsing, so schema defaults must be passed
+
+- **Symptom:** the library UI failed typecheck on calls such as `memory.runStart` without `budget`, or `memory.proposalResolve` without `reviewed`, even though the zod schemas give both a default.
+- **Cause:** `MethodParams<M>` is the schema's parsed (output) type, where a defaulted field is required. The UI host is typed against it.
+- **Instead:** pass the default explicitly (`reviewed: []`, `budget: { maxItems, maxChars }`) and type composite values with `MethodParams<'memory.setAutoOrganize'>['autoOrganize']` rather than rebuilding the shape by hand.
+- **Found in:** `packages/library/ui/src/memory/OrganizeDialog.tsx`, `RunBundle.tsx` and `MemorySettings.tsx`, [RFC 0057 Phase 2 UI](../rfc/0057-project-memory-and-working-habits.md#phase-2-ui-implementation-notes-2026-12-05).
+
+## Make a "never in bulk" rule structural, not a filter
+
+- **Symptom:** a review-only memory proposal (it touches a do-not or locked entry) must never be preselected, taken by Select all or accepted with the rest, but a disabled or filtered checkbox is easy to reselect through a later state change.
+- **Cause:** every path that builds the selection (initial state, Select all, the accept handler) would need the same filter, and one missed path is enough.
+- **Instead:** give the item no checkbox at all and its own accept button, and also drop it in the one function that turns the selection into the accepted list (`bulkSelection` in `packages/library/ui/src/memory/model.ts`). The e2e asserts the item has zero checkboxes after Select all.
+- **Found in:** `packages/library/ui/src/memory/RunBundle.tsx` and [project-memory-phase2.e2e.ts](../../apps/web/e2e/project-memory-phase2.e2e.ts).
+
+## Fail one RPC in e2e by routing the WebSocket
+
+- **Symptom:** the failed-send path of Organize memory (send fails, so the run is reverted at once) cannot be reached with the real fake agent, which always accepts the message.
+- **Cause:** the web client speaks JSON-RPC over one `/ws` socket, so there is no HTTP request to intercept per method.
+- **Instead:** in a separate page, `page.routeWebSocket(/\/ws(?:\?|$)/, route => { const server = route.connectToServer(); route.onMessage(...) })` answers the one matching request with a JSON-RPC error (`data: { code, reason }`) and forwards everything else with `server.send(message)`. Route before the first navigation, and close the page afterwards so other tests keep a real socket.
+- **Found in:** [project-memory-phase2.e2e.ts](../../apps/web/e2e/project-memory-phase2.e2e.ts).
+
+## A container rule that stretches inputs also stretches checkboxes
+
+- **Symptom:** in Memory settings and the Organize memory dialog, checkboxes and radios sat in the middle of the row with their labels pushed to the far right.
+- **Cause:** `.memory-fields input { width: 100% }` matched checkboxes and radios too, so each control took the full row and the browser centered the box inside it. The same happened to a nested anchor list that inherited `.memory-options ul { display: grid }`.
+- **Instead:** reset the exceptions next to the broad rule (`.memory-fields input:is([type=checkbox], [type=radio])` keeps a fixed size; `.memory-options ul.memory-anchors` keeps its flex row), and look at screenshots of every new dialog before calling it done.
+- **Found in:** `packages/library/ui/src/memory/memory.css` and [project-memory-phase2.e2e.ts](../../apps/web/e2e/project-memory-phase2.e2e.ts) screenshots.
+
+## A form inside Settings submits the whole Settings dialog
+
+- **Symptom:** pressing Enter or Save in the Working habits editor would submit the provider settings form around it, or nothing at all, because browsers ignore a nested `<form>`.
+- **Cause:** `ProviderSettings` renders every section inside one `<form>`; a section that brings its own form nests forms, which HTML does not allow.
+- **Instead:** inside Settings, give an editor `role="group"` with an `aria-label`, `type="button"` actions and an explicit Enter handler (skip it while an IME is composing). Keep its section out of the dialog's submit and footer.
+- **Found in:** `apps/web/src/client/WorkingHabits.tsx`, [project-memory-phase3.e2e.ts](../../apps/web/e2e/project-memory-phase3.e2e.ts).
+
+## A dialog that keeps the entry it was opened on sends a stale revision
+
+- **Symptom:** Publish to series answered "This memory changed elsewhere" instead of offering the overwrite-or-adopt choice, after the entry was edited while the card menu was open.
+- **Cause:** the dialog received the entry object from the menu click and sent its `revision` as `expectedRevision`; the store had already reread a newer one.
+- **Instead:** keep only the id in dialog state and pass the live entry from the store (`entries.get(id) ?? snapshot`); reload derived reads such as a diff when the revision changes. In e2e, wait for what the author would see (the Modified locally badge, the Newer in series button) before acting.
+- **Found in:** `packages/library/ui/src/memory/MemoryTab.tsx`, `SeriesMemory.tsx`, [project-memory-phase3.e2e.ts](../../apps/web/e2e/project-memory-phase3.e2e.ts).
+
+## A review-only flag computed when the card rendered is stale by the time the author accepts
+
+- **Symptom:** a run proposal that looked bulk-selectable was accepted in bulk although, at that moment, it touched a do-not or locked entry: the author had edited its kind to `do_not` in the card, or a merge would move a link from a locked entry onto its target.
+- **Cause:** `reviewOnly` was computed once for `memory.runList` and the UI trusted it; the edits and the links a merge moves were never part of the check.
+- **Instead:** treat the UI's lock as a convenience and recompute `reviewOnly(tx, row, edits)` inside the accepting transaction, including edits and moved edge ends; a bulk request that contains such an item fails as a whole (`memory.review_only_required`) and only `mode: 'single'` accepts it. Send reviewed digests per item too, never one run-wide list, or one item's frozen editor digest is replaced by another item's newer view of the same entry.
+- **Found in:** [RFC 0057 Phase 2 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-2-review-fixes-2026-12-05), `packages/library/core/src/memory/proposals.ts`, `runs.ts`.

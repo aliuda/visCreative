@@ -1,33 +1,15 @@
 // RFC 0054 pre-export checklist: what moves, what stays, and non-blocking privacy notices. The notices only point at
 // places worth a look; nothing here blocks an export, and a suspected secret is never returned in full.
-import type { ExportFont, ExportPreview, ExportWarning, ExportWarningKind, FontRef, TimelineDoc } from '@vis/protocol'
+import { looksRandomToken as looksRandom, RANDOM_TOKEN_PATTERN as TOKEN, SECRET_PATTERN as SECRET, type ExportFont, type ExportPreview, type ExportWarning, type ExportWarningKind, type FontRef, type TimelineDoc } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
 
 const MAX_WARNINGS = 200
 
-const SECRET = /\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,})/g
+// The secret patterns are shared with the memory write guard (RFC 0057), so export notices and refusals agree.
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
 // Absolute local paths: drive letters, UNC shares, home shorthands and common POSIX roots. The lookbehind keeps URL
 // paths (https://host/home/...) and relative fragments out.
 const PATH = /(?<![\w:/\\.~-])(?:[A-Za-z]:[\\/][^\s"'<>|*?]+|\\\\[^\s\\"'<>|*?]+\\[^\s"'<>|*?]+|~\/[^\s"'<>]+|\/(?:Users|home|root|var|tmp|etc|opt|mnt|media|Volumes|private|srv|usr)\/[^\s"'<>]+)/g
-const TOKEN = /[A-Za-z0-9+/_=-]{32,}/g
-
-function entropy(value: string): number {
-  const counts = new Map<string, number>()
-  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1)
-  let bits = 0
-  for (const count of counts.values()) {
-    const p = count / value.length
-    bits -= p * Math.log2(p)
-  }
-  return bits
-}
-
-/** Long random-looking tokens: mixed letters and digits with high entropy. Hex digests (one case) stay quiet. */
-function looksRandom(token: string): boolean {
-  return /[a-z]/.test(token) && /[A-Z]/.test(token) && /\d/.test(token) && entropy(token) >= 4
-}
-
 function shorten(value: string, max = 48): string {
   return value.length <= max ? value : `${value.slice(0, 26)}…${value.slice(-(max - 27))}`
 }
@@ -45,9 +27,26 @@ export function redact(kind: ExportWarningKind, match: string): string {
 
 export type TextFinding = { kind: ExportWarningKind; excerpt: string }
 
+type Span = TextFinding & { start: number; end: number }
+
 /** Scan one string; exported for tests. Overlapping matches report once, the most sensitive kind first. */
 export function scanText(text: string): TextFinding[] {
-  const found: TextFinding[] = []
+  return scanSpans(text).map(({ kind, excerpt }) => ({ kind, excerpt }))
+}
+
+/** The text with every finding replaced by its redacted excerpt, for labels shown beside the notices. */
+export function maskText(text: string): string {
+  let out = ''
+  let from = 0
+  for (const span of scanSpans(text).sort((a, b) => a.start - b.start)) {
+    out += text.slice(from, span.start) + span.excerpt
+    from = span.end
+  }
+  return out + text.slice(from)
+}
+
+function scanSpans(text: string): Span[] {
+  const found: Span[] = []
   const taken: [number, number][] = []
   const overlaps = (start: number, end: number) => taken.some(([a, b]) => start < b && end > a)
   const add = (kind: ExportWarningKind, pattern: RegExp, accept: (match: string) => boolean = () => true) => {
@@ -56,7 +55,7 @@ export function scanText(text: string): TextFinding[] {
       const end = start + match[0].length
       if (overlaps(start, end) || !accept(match[0])) continue
       taken.push([start, end])
-      found.push({ kind, excerpt: redact(kind, match[0]) })
+      found.push({ kind, excerpt: redact(kind, match[0]), start, end })
     }
   }
   add('secret_like', SECRET)
@@ -148,6 +147,21 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
       report('asset', asset.id, label, false, asset.category)
       report('asset', asset.id, label, false, asset.tags)
     }
+    // Memory travels as project content (RFC 0057): current text, frozen anchor labels and quotes, then every revision
+    // snapshot, the current one included, since the package carries it and import does not prove it repeats the row.
+    // A title that trips a rule is masked before it serves as the notice's label.
+    const memory = client.prepare(`SELECT id, title, statement, rationale, author_quote AS quote, rejected_options AS rejected, scope_tags AS tags, revision FROM memory_entries ORDER BY created_at, id`).all() as { id: string; title: string; statement: string; rationale: string; quote: string | null; rejected: string; tags: string; revision: number }[]
+    const memoryLabels = new Map(memory.map(entry => [entry.id, maskText(entry.title)]))
+    for (const entry of memory) {
+      const label = memoryLabels.get(entry.id)!
+      for (const text of [entry.title, entry.statement, entry.rationale, entry.quote, ...strings(parse(entry.rejected)), ...strings(parse(entry.tags))]) report('memory', entry.id, label, false, text)
+      for (const anchor of client.prepare(`SELECT quote, frozen FROM memory_anchors WHERE entry_id = ? ORDER BY ordinal`).all(entry.id) as { quote: string | null; frozen: string }[]) {
+        for (const text of [...strings(parse(anchor.quote)), ...strings(parse(anchor.frozen))]) report('memory', entry.id, label, false, text)
+      }
+    }
+    for (const row of client.prepare(`SELECT r.entry_id AS id, r.snapshot, r.revision = e.revision AS current FROM memory_revisions r JOIN memory_entries e ON e.id = r.entry_id ORDER BY current DESC, r.entry_id, r.revision DESC`).iterate() as Iterable<{ id: string; snapshot: string; current: number }>) {
+      for (const text of strings(parse(row.snapshot))) report('memory', row.id, memoryLabels.get(row.id) ?? row.id, !row.current, text)
+    }
 
     const fonts: ExportFont[] = []
     const fontRows = client.prepare(`SELECT a.id AS assetId, a.display_name AS label, v.id AS versionId, v.font_family AS family
@@ -180,7 +194,7 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
         generationJobs: count(db, `SELECT count(*) AS n FROM generation_jobs`),
         mediaTasks: count(db, `SELECT count(*) AS n FROM media_tasks`),
         scriptBatches: count(db, `SELECT count(*) AS n FROM script_batches`),
-        proposals: count(db, `SELECT (SELECT count(*) FROM entity_proposals) + (SELECT count(*) FROM text_proposals) + (SELECT count(*) FROM scene_proposals) + (SELECT count(*) FROM organize_proposals) AS n`),
+        proposals: count(db, `SELECT (SELECT count(*) FROM entity_proposals) + (SELECT count(*) FROM text_proposals) + (SELECT count(*) FROM scene_proposals) + (SELECT count(*) FROM organize_proposals) + (SELECT count(*) FROM memory_proposals) AS n`),
         libraryRuns: count(db, `SELECT count(*) AS n FROM library_runs`),
         events: count(db, `SELECT count(*) AS n FROM events`),
         undoEntries: count(db, `SELECT count(*) AS n FROM undo_entries`),

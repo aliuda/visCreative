@@ -1,6 +1,6 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
-import type { OrganizeColumns, OrganizeMode, SceneChange, TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, LocalOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
+import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, LocalOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
   check,
@@ -69,6 +69,8 @@ export const workMessages = sqliteTable('work_messages', {
   to: text('to', { enum: ['parent', 'child', 'user'] }).notNull(),
   body: text('body').notNull(),
   refs: text('refs', { mode: 'json' }).$type<WorkRefs>().notNull().default({}),
+  // 0057: the author wrote this body through a UI send; generated notices with from.kind = 'user' stay false
+  authorInput: integer('author_input', { mode: 'boolean' }).notNull().default(false),
   replyTo: text('reply_to').references((): AnySQLiteColumn => workMessages.id),
   deliveryId: text('delivery_id'),
   resolvedBy: text('resolved_by').references((): AnySQLiteColumn => workMessages.id),
@@ -111,6 +113,8 @@ export const messages = sqliteTable(
     text: text('text').notNull(),
     workDeliveryId: text('work_delivery_id'),
     skills: text('skills', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    // 0057: typed by the author in the UI; work deliveries and product task messages stay false
+    authorInput: integer('author_input', { mode: 'boolean' }).notNull().default(false),
     deliveryState: text('delivery_state', {
       enum: ['draft', 'submitted', 'delivered', 'unknown', 'rejected', 'withdrawn'],
     }).notNull(),
@@ -605,3 +609,142 @@ export const organizeProposals = sqliteTable('organize_proposals', {
   resolvedAt: integer('resolved_at'),
   operationId: text('operation_id').references(() => operations.id),
 }, t => [index('organize_proposals_status_created').on(t.status, t.createdAt, t.id), index('organize_proposals_session_status').on(t.sessionId, t.status)])
+
+// -- Project memory (0057) -------------------------------------------
+export const memoryEntries = sqliteTable('memory_entries', {
+  id: text('id').primaryKey(),
+  kind: text('kind', { enum: ['do_not', 'decision_log', 'visual_directive', 'continuity_fact', 'world_rule', 'production_note'] }).notNull(),
+  title: text('title').notNull(),
+  statement: text('statement').notNull(),
+  rationale: text('rationale').notNull().default(''),
+  authorQuote: text('author_quote'),
+  // Local provenance of the quote; cleared on export, never in snapshots
+  authorQuoteSource: text('author_quote_source', { mode: 'json' }).$type<MemoryQuoteSource>(),
+  rejectedOptions: text('rejected_options', { mode: 'json' }).$type<RejectedOption[]>().notNull().default([]),
+  scopeTags: text('scope_tags', { mode: 'json' }).$type<string[]>().notNull().default([]),
+  status: text('status', { enum: ['active', 'pinned', 'cold', 'superseded', 'archived'] }).notNull(),
+  // Health, separate from status so a repaired entry returns to its own tier
+  staleReason: text('stale_reason', { enum: ['anchor_changed', 'anchor_gone'] }),
+  locked: integer('locked', { mode: 'boolean' }).notNull().default(false),
+  supersededBy: text('superseded_by').references((): AnySQLiteColumn => memoryEntries.id),
+  origin: text('origin', { enum: ['author', 'proposal', 'organize'] }).notNull(),
+  // Agent kind of an accepted proposal; a writer kind, not a person
+  proposedBy: text('proposed_by'),
+  revision: integer('revision').notNull().default(1),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  // Phase 3: a pinned copy of a series memory revision; local only, cleared on export and when the project leaves its series
+  seriesMemoryId: text('series_memory_id'),
+  seriesRevision: integer('series_revision'),
+  // This entry's revision right after the copy, so a later local edit shows as modified
+  seriesBaseRevision: integer('series_base_revision'),
+}, t => [index('memory_entries_status').on(t.status, t.kind)])
+
+export const memoryRevisions = sqliteTable('memory_revisions', {
+  entryId: text('entry_id').notNull().references(() => memoryEntries.id),
+  revision: integer('revision').notNull(),
+  snapshot: text('snapshot', { mode: 'json' }).$type<MemoryEntrySnapshot>().notNull(),
+  operationId: text('operation_id').notNull().references(() => operations.id),
+  actorUserId: text('actor_user_id'),
+  createdAt: integer('created_at').notNull(),
+}, t => [primaryKey({ columns: [t.entryId, t.revision] })])
+
+// Polymorphic targets carry no foreign keys: packages without history legally drop slot revisions.
+export const memoryAnchors = sqliteTable('memory_anchors', {
+  entryId: text('entry_id').notNull().references(() => memoryEntries.id),
+  ordinal: integer('ordinal').notNull(),
+  role: text('role', { enum: ['subject', 'reference', 'rejected'] }).notNull(),
+  optionIndex: integer('option_index'),
+  targetKind: text('target_kind', { enum: ['entity', 'node', 'slot', 'asset_version', 'quote'] }).notNull(),
+  targetId: text('target_id').notNull(),
+  pinnedRevision: integer('pinned_revision'),
+  quote: text('quote', { mode: 'json' }).$type<MemoryQuote>(),
+  frozen: text('frozen', { mode: 'json' }).$type<AnchorFrozen>().notNull(),
+  staleReason: text('stale_reason', { enum: ['changed', 'gone', 'ambiguous'] }),
+}, t => [primaryKey({ columns: [t.entryId, t.ordinal] }), index('memory_anchors_target').on(t.targetKind, t.targetId)])
+
+// Local only: the review queue, usage counters and the singleton state
+export const memoryProposals = sqliteTable('memory_proposals', {
+  id: text('id').primaryKey(),
+  requestId: text('request_id').notNull(),
+  sessionId: text('session_id').notNull().references(() => sessions.id),
+  turnId: text('turn_id').references(() => turns.id),
+  // Phase 2: a proposal made inside an Organize memory run, and the bundle group it belongs to
+  runId: text('run_id').references((): AnySQLiteColumn => memoryRuns.id),
+  group: text('group', { enum: ['audit', 'repeat_rejection', 'prefix_hygiene', 'merge_repair'] }),
+  action: text('action', { enum: ['create', 'update', 'supersede', 'demote', 'archive', 'merge', 'link'] }).notNull(),
+  targetEntryId: text('target_entry_id').references(() => memoryEntries.id),
+  baseRevision: integer('base_revision'),
+  payload: text('payload', { mode: 'json' }).$type<MemoryProposalPayload>().notNull(),
+  reason: text('reason').notNull(),
+  // sha256 of action, target, normalized content and sorted anchors
+  fingerprint: text('fingerprint').notNull(),
+  // A folded duplicate from another session counts against that session's turn limit
+  endorsements: text('endorsements', { mode: 'json' }).$type<{ sessionId: string; turnId: string; at: number }[]>().notNull().default([]),
+  status: text('status', { enum: ['pending', 'conflict', 'accepted', 'rejected', 'superseded', 'expired', 'withdrawn'] }).notNull(),
+  resolvedEntryId: text('resolved_entry_id').references(() => memoryEntries.id),
+  rejectReason: text('reject_reason'),
+  createdAt: integer('created_at').notNull(),
+  resolvedAt: integer('resolved_at'),
+}, t => [index('memory_proposals_status_created').on(t.status, t.createdAt, t.id), index('memory_proposals_session_status').on(t.sessionId, t.status), index('memory_proposals_fingerprint').on(t.fingerprint)])
+
+export const memoryTelemetry = sqliteTable('memory_telemetry', {
+  subjectKind: text('subject_kind', { enum: ['entry', 'agent', 'proposal', 'prefix', 'session'] }).notNull(),
+  // entryId | agentKind | 'online' | 'project' | sessionId
+  subjectId: text('subject_id').notNull(),
+  metric: text('metric').notNull(),
+  count: integer('count').notNull().default(0),
+  total: integer('total').notNull().default(0),
+  lastValue: integer('last_value'),
+  lastAt: integer('last_at'),
+  // Project turn ordinal at the last hit (LRU)
+  lastTurn: integer('last_turn'),
+  // Session subject only: the digest and entry ids last delivered to that session
+  detail: text('detail', { mode: 'json' }).$type<MemoryTelemetryDetail>(),
+}, t => [primaryKey({ columns: [t.subjectKind, t.subjectId, t.metric] })])
+
+export const memoryState = sqliteTable('memory_state', {
+  id: integer('id').primaryKey().default(1),
+  // Agents see entries only once this is set
+  confirmedAt: integer('confirmed_at'),
+  // Phase 2: the session Organize memory runs in, and the opt-in milestone trigger (null = off)
+  sessionId: text('session_id').references(() => sessions.id),
+  autoOrganize: text('auto_organize', { mode: 'json' }).$type<MemoryAutoOrganize>(),
+}, t => [check('memory_state_singleton', sql`${t.id} = 1`)])
+
+// Typed relations between entries (Phase 2); content that travels with packages
+export const memoryLinks = sqliteTable('memory_links', {
+  fromId: text('from_id').notNull().references(() => memoryEntries.id),
+  toId: text('to_id').notNull().references(() => memoryEntries.id),
+  relation: text('relation', { enum: ['depends_on', 'constrains', 'refines', 'conflicts_with'] }).notNull(),
+  createdAt: integer('created_at').notNull(),
+}, t => [primaryKey({ columns: [t.fromId, t.toId, t.relation] }), index('memory_links_to').on(t.toId), check('memory_links_distinct', sql`${t.fromId} <> ${t.toId}`)])
+
+// Local: Organize memory runs, mirroring library_runs / library_run_changes
+export const memoryRuns = sqliteTable('memory_runs', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull().references(() => sessions.id),
+  trigger: text('trigger', { enum: ['manual', 'milestone'] }).notNull(),
+  scope: text('scope', { mode: 'json' }).$type<MemoryRunScope>().notNull(),
+  // The organizer turn its task message started; only that turn reads with the run's scope and budget
+  turnId: text('turn_id'),
+  budget: text('budget', { mode: 'json' }).$type<MemoryRunBudget>().notNull(),
+  startedAt: integer('started_at').notNull(),
+  acceptedAt: integer('accepted_at'),
+  revertedAt: integer('reverted_at'),
+}, t => [index('memory_runs_started').on(t.startedAt, t.id)])
+
+// One group per accepted proposal: a merge touches several entries and edges, and reverts as a unit
+export const memoryRunChanges = sqliteTable('memory_run_changes', {
+  runId: text('run_id').notNull().references(() => memoryRuns.id),
+  // The accepted proposal id
+  groupId: text('group_id').notNull(),
+  subjectKind: text('subject_kind', { enum: ['entry', 'link'] }).notNull(),
+  // entryId, or `${fromId}>${toId}:${relation}`; no foreign key
+  subjectId: text('subject_id').notNull(),
+  // null before: the run created it; null after: the run removed it
+  before: text('before', { mode: 'json' }).$type<MemoryEntrySnapshot | MemoryLinkRow | null>(),
+  after: text('after', { mode: 'json' }).$type<MemoryEntrySnapshot | MemoryLinkRow | null>(),
+  // Forget tombstoned the subject: revert skips the whole group
+  forgotten: integer('forgotten', { mode: 'boolean' }).notNull().default(false),
+}, t => [primaryKey({ columns: [t.runId, t.subjectKind, t.subjectId] }), index('memory_run_changes_group').on(t.runId, t.groupId)])

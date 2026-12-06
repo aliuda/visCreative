@@ -139,7 +139,7 @@ export async function sendScriptRequest(conn: SpaceConnection, request: ScriptAg
     await conn.rpc.call('canvas.apply', { requestId: rid(), ops: [{ op: 'script.patch', slotId: slot.slotId, ops: [{ kind: 'doc.set', rev: doc.rev, fields: { sessionId } }] }] })
     assertProject()
   }
-  const result = await conn.rpc.call<MethodResult<'session.sendMessage'>>('session.sendMessage', { requestId: rid(), sessionId, ...scriptMessage(node, request, locale) })
+  const result = await conn.rpc.call<MethodResult<'session.sendMessage'>>('session.sendMessage', { requestId: rid(), sessionId, ...scriptMessage(node, request, locale), source: 'task' })
   assertProject()
   record({ nodeId: node.nodeId, sessionId, messageId: result.messageId, task: request.task })
   return { sessionId }

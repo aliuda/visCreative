@@ -101,10 +101,13 @@ export function buildPrompt(input: DispatchInput): string {
   const selectedBlock = input.skills?.length ? `\n\n<指定 skill>\n用户明确指定了以下 skill；开始相关工作前必须读取并遵循各自的 SKILL.md：\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</指定 skill>` : ''
   const work = input.workContext
   const workBlock = work ? `\n\n<工作项>\n所属工作项：${work.workItemId}\n父工作项：${work.parentId ?? '无（根工作区）'}\n有子工作项：${work.hasChildren ? '是' : '否'}\n</工作项>` : ''
-  const text = `${input.text}${workBlock}${projectBlock}${selectedBlock}`
-  if (input.refs.length === 0) return text
+  // RFC 0057: the memory block leads the turn and the slice closes it, as in the shared turnPrompt
+  const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
+  const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''
+  const text = `${memoryBlock}${input.text}${workBlock}${projectBlock}${selectedBlock}`
+  if (input.refs.length === 0) return `${text}${slice}`
   const lines = input.refs.map(r => r.revision === null
     ? `- 节点 ${r.nodeId} / 槽位 ${r.slotId}：空，可作为生成目标`
     : `- 节点 ${r.nodeId} / 槽位 ${r.slotId}：修订 ${r.revision}`)
-  return `${text}\n\n<引用>\n用户引用了以下画布内容，版本已固定，用 \`mcp__vis__canvas_get({ snapshot: 'turn' })\` 读取：\n${lines.join('\n')}\n</引用>`
+  return `${text}\n\n<引用>\n用户引用了以下画布内容，版本已固定，用 \`mcp__vis__canvas_get({ snapshot: 'turn' })\` 读取：\n${lines.join('\n')}\n</引用>${slice}`
 }

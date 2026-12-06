@@ -631,6 +631,17 @@ describe('A single turn', () => {
     expect(calls.at(-1)!.options.model).toBe('custom-proxy-model')
   })
 
+  it('hands the memory block and slice to the SDK prompt, and the full block to a new conversation (RFC 0057)', async () => {
+    const memory = { block: '<project-memory digest="d">changed</project-memory>', slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">full</project-memory>' }
+    const base = { turnId: 'turn-memory', sessionTitle: 'Test', titleSource: 'user' as const, text: 'Draw it', refs: [], inputSnapshotId: 'snapshot' }
+    nextQuery = q => q.push(init())
+    await runtime.dispatchTurn({ ...base, sessionId: newSession(), resumeId: 'claude-ses-1', memory })
+    expect(calls[0]!.prompt).toBe(`${memory.block}\n\nDraw it\n\n${memory.slice}`)
+    nextQuery = q => q.push(init())
+    await runtime.dispatchTurn({ ...base, turnId: 'turn-memory-2', sessionId: newSession(), resumeId: null, memory: { slice: memory.slice, full: memory.full } })
+    expect(calls[1]!.prompt).toBe(`${memory.full}\n\nDraw it\n\n${memory.slice}`)
+  })
+
   it('leaves model and effort to the SDK when session and runtime defaults are unset', async () => {
     nextQuery = q => q.push(init())
     send(newSession(), 'Default turn')

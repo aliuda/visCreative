@@ -31,6 +31,9 @@
   --vis-ok: #4cc38a;
   --vis-warn: #e8b04b;
   --vis-danger: #ef6a6a;
+  /* RFC 0057: what the author made effective (confirmed or locked memory), always paired with a lock glyph or words.
+     Warm tungsten, the website’s lantern hue: 7.6:1 on --vis-panel, 7.2:1 on --vis-node, 8.8:1 on --vis-bg; more orange than --vis-warn */
+  --vis-sovereign: #e9a46a;
   --vis-radius: 10px;
   --vis-radius-sm: 6px;
   /* Segoe UI first: it has no CJK glyphs, so Chinese still falls through, but Latin text and apostrophes no longer render in YaHei on Windows */

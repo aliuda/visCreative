@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { GuideTopic } from '@vis/protocol'
-import { agentInstructions, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
+import { agentInstructions, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
 import type { DispatchInput } from '../runtime-port'
 
 const input: DispatchInput = {
@@ -15,6 +15,9 @@ function hasEnglishGuideProse(guide: { topic: string; body: string }): boolean {
 
 it('keeps the core within the 1200-word budget and ends with the generated guide index', () => {
   expect(CORE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(1200)
+  // RFC 0057 Phase 3: a saved delegation habit counts as the author's stated wish for a child's model, in the root rule
+  expect(CHILD_AGENT_CONFIG_INSTRUCTIONS).toContain('a saved delegation working habit says so')
+  expect(CORE_INSTRUCTIONS).toContain('memory: ')
   expect(CORE_INSTRUCTIONS.endsWith(GUIDES.map(({ topic, when }) => `- ${topic}: ${when}`).join('\n'))).toBe(true)
   expect(CORE_INSTRUCTIONS).toContain('guide tool before the first write of that kind in a session')
   // Shared by Codex and DeepSeek, so nothing agent-specific belongs here.

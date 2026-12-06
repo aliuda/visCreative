@@ -1,12 +1,14 @@
-import type { JobView, SceneProposal, SkillDraftReceipt, TranscriptItem } from '@vis/protocol'
+import type { HabitDraft, JobView, SceneProposal, SkillDraftReceipt, TranscriptItem } from '@vis/protocol'
 import { groupTranscript, viewedImagePaths, type ToolCall, type TranscriptGroup } from './toolGroups'
 import { sceneProposalResults } from './SceneProposalCard'
 import { organizeProposalResults, type OrganizeReceipt } from './OrganizeProposalCard'
 import { skillDraftResults } from './SkillDraftCard'
+import { habitDraftResults } from './HabitDraftCard'
+import { memoryProposalResults, type MemoryReceipt } from './MemoryProposalLine'
 import { generationResults } from './generationResults'
 
 export type WorkBlockGroup = { kind: 'work'; itemId: string; turnId: string | null; items: TranscriptItem[]; steps: TranscriptGroup[]; active: boolean; endedAt?: number }
-export type WorkTranscriptGroup = WorkBlockGroup | { kind: 'item'; item: TranscriptItem } | { kind: 'result'; job: JobView } | { kind: 'skillDraft'; draft: SkillDraftReceipt } | { kind: 'sceneProposal'; proposal: SceneProposal } | { kind: 'organizeProposal'; receipt: OrganizeReceipt }
+export type WorkTranscriptGroup = WorkBlockGroup | { kind: 'item'; item: TranscriptItem } | { kind: 'result'; job: JobView } | { kind: 'skillDraft'; draft: SkillDraftReceipt } | { kind: 'habitDraft'; draft: HabitDraft } | { kind: 'sceneProposal'; proposal: SceneProposal } | { kind: 'organizeProposal'; receipt: OrganizeReceipt } | { kind: 'memoryProposal'; itemId: string; receipt: MemoryReceipt }
 
 /** A message queued mid-turn is stored inside that turn; show it after the turn so one turn stays one block. */
 function queuedAfterTurn(items: TranscriptItem[], waiting: (item: TranscriptItem) => boolean) {
@@ -44,6 +46,8 @@ export function workTranscript(source: TranscriptItem[], jobs?: ReadonlyMap<stri
   const sceneProposals = sceneProposalResults(items)
   const organizeProposals = organizeProposalResults(items)
   const skillDrafts = skillDraftResults(items)
+  const habitDrafts = habitDraftResults(items)
+  const memoryProposals = memoryProposalResults(items)
   const groups: WorkTranscriptGroup[] = []
   let block: WorkBlockGroup | undefined
   let boundary = 'start'
@@ -89,11 +93,25 @@ export function workTranscript(source: TranscriptItem[], jobs?: ReadonlyMap<stri
       boundary = draft.draftId
       block = undefined
     }
+    const habit = habitDrafts.get(item.itemId)
+    if (habit) {
+      if (block) block.endedAt = item.createdAt
+      groups.push({ kind: 'habitDraft', draft: habit })
+      boundary = habit.draftId
+      block = undefined
+    }
     const organize = organizeProposals.get(item.itemId)
     if (organize) {
       if (block) block.endedAt = item.createdAt
       groups.push({ kind: 'organizeProposal', receipt: organize })
       boundary = organize.proposalId
+      block = undefined
+    }
+    const memory = memoryProposals.get(item.itemId)
+    if (memory) {
+      if (block) block.endedAt = item.createdAt
+      groups.push({ kind: 'memoryProposal', itemId: item.itemId, receipt: memory })
+      boundary = `memory-${item.itemId}`
       block = undefined
     }
     for (const job of results.get(item.itemId) ?? []) {

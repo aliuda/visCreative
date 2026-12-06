@@ -187,6 +187,9 @@ export const session = {
       text: z.string().min(1),
       refs: z.array(MessageRef),
       skills: z.array(z.string().min(1)).optional(),
+      // RFC 0057: 'task' marks text the product composed (library, script and writing actions). Only text the author
+      // typed can certify a memory quote, so anything else must say so.
+      source: z.literal('task').optional(),
     }),
     result: z.object({
       messageId: Id,

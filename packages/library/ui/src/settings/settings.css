@@ -48,6 +48,7 @@
 .library-settings input, .library-settings select, .library-settings textarea,
 .library-settings-dialog input, .library-settings-dialog select, .library-settings-dialog textarea { color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); padding: 8px 10px; font: inherit; min-width: 0; }
 .library-settings-dialog textarea { resize: vertical; }
+.library-settings-dialog :is(input, select, textarea):disabled { opacity: .5; cursor: not-allowed; }
 .library-settings-dialog :focus-visible, .library-settings :focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
 .library-setting-section { margin-top: 24px; }
 .library-setting-section h4 { font-weight: 500; margin: 12px 0 8px; }

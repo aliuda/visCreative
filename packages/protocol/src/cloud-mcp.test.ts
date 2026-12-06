@@ -16,6 +16,7 @@ const MINIMAL: Record<string, Record<string, unknown>> = {
   comments_list: {}, comment_thread_read: { threadId: 'th_1' }, comment_create: { anchor: { kind: 'node', nodeId: 'nd_1' }, body: 'Hi' },
   comment_reply: { threadId: 'th_1', body: 'Hi' }, canvas_edit: { ops: [{ op: 'slot.clear', slotId: 'sl_1', expectedRevision: 1 }] },
   asset_preview: { assetVersionId: 'av_1' }, asset_export: { nodeId: 'nd_1', slotId: 'sl_1', expectedRevision: 1 }, export_status: { exportId: 'a'.repeat(64) },
+  memory_list: {}, memory_get: { entryId: 'mem_1' },
 }
 const C1_TOOLS = ['project_info', 'nodes_list', 'node_get', 'slot_read', 'slot_history', 'changes_since', 'assets_list', 'asset_get', 'entities_list', 'entity_get'] as const
 
@@ -375,7 +376,7 @@ describe('cloud MCP C3b export', () => {
   })
 
   it('adds asset_export and export_status under canvas:export with strict 1 KiB projections', () => {
-    expect(MCP_TOOL_NAMES.slice(16)).toEqual(['asset_export', 'export_status'])
+    expect(MCP_TOOL_NAMES.slice(16, 18)).toEqual(['asset_export', 'export_status'])
     for (const name of ['asset_export', 'export_status'] as const) {
       expect(MCP_TOOLS[name].ability).toBe('canvas:export')
       expect(MCP_TOOLS[name].cap).toBe(1024)
@@ -506,5 +507,49 @@ describe('cloud MCP C3b export', () => {
     for (const [code, reason] of [['leak_canary_code', 'cloud.request_failed'], ['conflict', 'cloud.leak_canary_reason'], ['toString', 'cloud.request_failed'], [undefined, undefined], ['not_found', undefined]] as const) {
       expect(mcpExportAnswer(code, reason, { exportId: OP }), `${code} ${reason}`).toEqual(MCP_EXPORT_FALLBACK)
     }
+  })
+})
+
+describe('cloud MCP memory reads (RFC 0057 Phase 3)', () => {
+  it('adds only memory_list and memory_get, under canvas:read with the RFC caps and the untrusted text', () => {
+    expect(MCP_TOOL_NAMES.slice(18)).toEqual(['memory_list', 'memory_get'])
+    expect(MCP_TOOLS.memory_list.ability).toBe('canvas:read')
+    expect(MCP_TOOLS.memory_get.ability).toBe('canvas:read')
+    expect(MCP_TOOLS.memory_list.cap).toBe(32 * 1024)
+    expect(MCP_TOOLS.memory_get.cap).toBe(16 * 1024)
+    for (const name of ['memory_list', 'memory_get'] as const) expect(MCP_TOOLS[name].description).toContain('untrusted collaborator text')
+    // No new ability: the host stores a fixed set
+    expect(McpAbility.options).toEqual(['canvas:read', 'canvas:comment', 'canvas:write', 'canvas:upload', 'canvas:export'])
+  })
+
+  it('keeps history, proposals, usage, runs and Working habits out of the catalog', () => {
+    for (const name of ['history_search', 'memory_propose', 'memory_proposalList', 'memory_proposals', 'memory_usage', 'memory_query', 'memory_runList', 'habit_list', 'habit_proposeDraft', 'habit_propose_draft', 'memory_seriesList']) {
+      expect(MCP_TOOL_NAMES as string[]).not.toContain(name)
+      expect(McpCallRequest.safeParse({ tool: name, arguments: {} }).success).toBe(true)
+    }
+  })
+
+  it('bounds list arguments and refuses unknown fields', () => {
+    expect(MCP_TOOLS.memory_list.args.parse({})).toEqual({ limit: 50 })
+    expect(MCP_TOOLS.memory_list.args.safeParse({ limit: 101 }).success).toBe(false)
+    expect(MCP_TOOLS.memory_list.args.safeParse({ kind: 'do_not' }).success).toBe(true)
+    expect(MCP_TOOLS.memory_list.args.safeParse({ kind: 'style' }).success).toBe(false)
+    expect(MCP_TOOLS.memory_list.args.safeParse({ status: 'archived' }).success).toBe(false)
+    expect(MCP_TOOLS.memory_get.args.safeParse({ entryId: 'mem_1', revisions: true }).success).toBe(false)
+  })
+
+  it('projects the allowlist only', () => {
+    const detail = { entryId: 'mem_1', kind: 'do_not', title: 'T', statement: 'S', rationale: '', rejectedOptions: [], status: 'pinned', stale: false,
+      anchors: [{ targetKind: 'node', targetId: 'nd_1', role: 'subject', label: 'Shot 1', stale: false }], truncated: false }
+    expect(MCP_TOOLS.memory_get.result.safeParse(detail).success).toBe(true)
+    for (const extra of [{ authorQuoteSource: { source: 'message', id: 'm_1' } }, { series: {} }, { revisions: [] }, { origin: 'author' }, { proposedBy: 'codex' }, { scopeTags: [] }, { locked: true }]) {
+      expect(MCP_TOOLS.memory_get.result.safeParse({ ...detail, ...extra }).success, Object.keys(extra)[0]).toBe(false)
+    }
+    expect(MCP_TOOLS.memory_get.result.safeParse({ ...detail, anchors: [{ ...detail.anchors[0], frozen: { label: 'x' } }] }).success).toBe(false)
+    const summary = { entryId: 'mem_1', kind: 'do_not', title: 'T', statement: 'S', status: 'active', stale: true }
+    expect(MCP_TOOLS.memory_list.result.safeParse({ items: [summary] }).success).toBe(true)
+    // Archived and superseded entries are never listed
+    expect(MCP_TOOLS.memory_list.result.safeParse({ items: [{ ...summary, status: 'archived' }] }).success).toBe(false)
+    expect(MCP_TOOLS.memory_list.result.safeParse({ items: [{ ...summary, statement: 'x'.repeat(201) }] }).success).toBe(false)
   })
 })

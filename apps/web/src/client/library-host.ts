@@ -1,5 +1,5 @@
-import { LIBRARY_ASSET_MIME, type LibraryCoreHost, type MediaHost } from '@vis/library-ui'
-import { isMediaKind, type AssetVersionView, type CanvasOp, type MethodResult, type SpaceEvent } from '@vis/protocol'
+import { LIBRARY_ASSET_MIME, type LibraryCoreHost, type MediaHost, type MemoryHost } from '@vis/library-ui'
+import { isMediaKind, memoryOrganizeTaskText, type AssetVersionView, type CanvasOp, type MethodResult, type SpaceEvent } from '@vis/protocol'
 import type { SpaceConnection } from './space'
 import { RpcError } from './rpc'
 import { libraryTaskText } from './library-prompt'
@@ -11,7 +11,8 @@ export function libraryHost(options: {
   openSession(sessionId: string): void
   showMedia(entityId?: string): void
   entityId?: string | undefined
-}): LibraryCoreHost & MediaHost {
+  agentLabel?(agentKind: string): string
+}): LibraryCoreHost & MediaHost & MemoryHost {
   const { conn } = options
   const spaceId = conn.getView().space!.spaceId
   const assertProject = () => {
@@ -38,12 +39,26 @@ export function libraryHost(options: {
       const { deletedIds, items } = conn.getView().work
       // Mirrors requireAgentWriteSession: the work item must exist, be unarchived and in progress.
       const usable = (id: string) => { const item = items.get(id); return !deletedIds.has(id) && !!item && !item.archivedAt && item.status === 'in_progress' }
-      return sessions.filter(session => session.workItemId && usable(session.workItemId)).map(session => ({ sessionId: session.sessionId, title: session.title, running: !!session.activeTurnId || (session.queuedMessageCount ?? 0) > 0 }))
+      return sessions.filter(session => session.workItemId && usable(session.workItemId)).map(session => ({
+        sessionId: session.sessionId, title: session.title, running: !!session.activeTurnId || (session.queuedMessageCount ?? 0) > 0,
+        agentKind: session.agentKind, model: session.agentConfig?.model ?? null,
+      }))
     },
     async sendLibraryTask(task) {
       assertProject()
-      await conn.rpc.call('session.sendMessage', { requestId: `library-message-${task.runId}`, sessionId: task.sessionId, text: libraryTaskText(task), refs: [] })
+      await conn.rpc.call('session.sendMessage', { requestId: `library-message-${task.runId}`, sessionId: task.sessionId, text: libraryTaskText(task), refs: [], source: 'task' })
       assertProject()
+    },
+    // RFC 0057 Phase 2: the run's task message; source 'task' so it never counts as the author's own words for a quote
+    async sendMemoryTask(run) {
+      assertProject()
+      await conn.rpc.call('session.sendMessage', { requestId: `memory-message-${run.runId}`, sessionId: run.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
+      assertProject()
+    },
+    memoryWorkItems() {
+      const { deletedIds, items } = conn.getView().work
+      return [...items.values()].filter(item => !deletedIds.has(item.workItemId) && !item.archivedAt)
+        .sort((a, b) => a.title.localeCompare(b.title)).map(item => ({ workItemId: item.workItemId, title: item.title }))
     },
     openSession: options.openSession,
     assetUrl: id => `/assets/${prefix(id)}?t=${token}`,
@@ -65,6 +80,21 @@ export function libraryHost(options: {
     },
     entityId: options.entityId,
     showMedia: options.showMedia,
+    // RFC 0057: a live node chip focuses it; a slot or quote chip focuses the node that holds the slot
+    focusMemoryAnchor(anchor) {
+      const nodes = conn.getView().state.nodes
+      const nodeId = anchor.targetKind === 'node' ? (nodes.has(anchor.targetId) ? anchor.targetId : undefined)
+        : anchor.targetKind === 'slot' || anchor.targetKind === 'quote' ? [...nodes.values()].find(node => node.slots.some(slot => slot.slotId === anchor.targetId))?.nodeId : undefined
+      if (!nodeId) return false
+      options.focus(nodeId)
+      return true
+    },
+    memorySession(sessionId) {
+      const session = conn.getView().state.sessions.get(sessionId)
+      return session ? { title: session.title, agentKind: session.agentKind } : undefined
+    },
+    ...(options.agentLabel ? { agentLabel: options.agentLabel } : {}),
+    memoryScope: spaceId,
   }
 }
 

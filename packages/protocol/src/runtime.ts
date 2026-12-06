@@ -64,7 +64,7 @@ export const capabilities = {
 } as const
 
 // Agent guides (RFC 0026): specialist instructions an agent reads on demand instead of carrying them every turn.
-export const GuideTopic = z.enum(['script', 'timeline', 'code-render', 'media', 'generation', 'canvas', 'library', 'previz', 'writing', 'scene'])
+export const GuideTopic = z.enum(['script', 'timeline', 'code-render', 'media', 'generation', 'canvas', 'library', 'previz', 'writing', 'scene', 'memory'])
 export type GuideTopic = z.infer<typeof GuideTopic>
 export const GuideSummary = z.object({ topic: GuideTopic, title: z.string(), when: z.string() })
 export type GuideSummary = z.infer<typeof GuideSummary>
@@ -206,8 +206,11 @@ export const skill = {
   setAutoAdd: { params: z.object({ skillId: Id, expectedRevision: z.int().positive(), enabled: z.boolean() }), result: LibrarySkill },
   libraryDelete: { params: z.object({ skillId: Id, expectedRevision: z.int().positive() }), result: z.object({ ok: z.literal(true) }) },
   export: { params: z.object({ skillId: Id }), result: z.object({ filename: z.literal('SKILL.md'), content: z.string() }) },
+  // source 'memory' (RFC 0057 Phase 3): the file was composed from project memory entries, which may include confirmed
+  // imported text that never passed the memory write checks; it is scanned for keys and tokens before anything is stored
+  // and refused with memory.secret_like, never echoing the match
   importDrafts: {
-    params: z.object({ requestId: RequestId, files: z.array(z.object({ filename: z.string().regex(/\.md$/i), content: z.string().min(1).max(1024 * 1024 + 8192) })).min(1).max(100) }),
+    params: z.object({ requestId: RequestId, files: z.array(z.object({ filename: z.string().regex(/\.md$/i), content: z.string().min(1).max(1024 * 1024 + 8192) })).min(1).max(100), source: z.enum(['file', 'memory']).optional() }),
     result: z.object({ drafts: z.array(SkillDraft) }),
   },
   draftState: { params: z.object({ draftId: Id }), result: z.object({ status: z.enum(['draft', 'saved', 'discarded']), draft: SkillDraft.optional() }) },

@@ -681,6 +681,7 @@ export const sessionMessages = defineMessages({
   tool_work_reply: '回复工作消息',
   tool_work_review: '审阅待审阅的工作项',
   tool_skill_proposeDraft: '起草作者 Skill，等待作者决定',
+  tool_habit_proposeDraft: '起草创作习惯，等待作者保存',
   tool_capabilities_list: '列出可用能力',
   tool_capabilities_describe: '查看能力说明与参数格式',
   tool_guide: '读取专项说明',
@@ -691,6 +692,13 @@ export const sessionMessages = defineMessages({
   tool_entity_update: '修改设定',
   tool_entity_propose: '提出归并建议：把同一主体的素材归成设定',
   tool_entity_proposals: '列出归并建议',
+  // RFC 0057: project memory reads and proposals.
+  tool_memory_list: '查看项目记忆',
+  tool_memory_get: '读取一条项目记忆',
+  tool_memory_query: '搜索项目记忆',
+  tool_memory_propose: '提出项目记忆建议',
+  tool_memory_proposals: '查看记忆建议',
+  tool_history_search: '搜索项目对话记录',
   // RFC 0027 C1: series capabilities registered with the backend.
   tool_series_list: '查看系列设定',
   tool_entity_link: '把系列设定用到本集',
@@ -919,6 +927,7 @@ export const sessionMessages = defineMessages({
   tool_work_reply: 'Reply to work message',
   tool_work_review: 'Review work item',
   tool_skill_proposeDraft: 'Draft an author skill for review',
+  tool_habit_proposeDraft: 'Draft a working habit for review',
   tool_capabilities_list: 'List capabilities',
   tool_capabilities_describe: 'Describe capability and parameter format',
   tool_guide: 'Read a guide',
@@ -929,6 +938,13 @@ export const sessionMessages = defineMessages({
   tool_entity_update: 'Update a setting',
   tool_entity_propose: 'Propose grouping media into settings',
   tool_entity_proposals: 'List merge proposals',
+  // RFC 0057: project memory reads and proposals.
+  tool_memory_list: 'List project memory',
+  tool_memory_get: 'Read a memory entry',
+  tool_memory_query: 'Search project memory',
+  tool_memory_propose: 'Propose a memory change',
+  tool_memory_proposals: 'List memory proposals',
+  tool_history_search: 'Search project history',
   // RFC 0027 C1: series capabilities registered with the backend.
   tool_series_list: 'Listing series settings',
   tool_entity_link: 'Using a series setting',
@@ -1179,4 +1195,51 @@ export const organizeProposalMessages = defineMessages({
   status: (status: 'pending' | 'applied' | 'dismissed' | 'stale' | 'superseded' | 'expired') => ({
     pending: 'Pending', applied: 'Applied', dismissed: 'Dismissed', stale: 'Stale', superseded: 'Superseded', expired: 'Expired',
   })[status],
+})
+
+// RFC 0057 Phase 3: the seven Working habit categories. They describe how the author likes to work with Agents, never
+// what the work should look like; shared by the transcript card and Settings > Working habits.
+export const habitCategoryMessages = defineMessages({
+  language: '语言',
+  reporting: '汇报方式',
+  options: '方案选项',
+  confirmation: '确认时机',
+  naming: '命名',
+  delegation: '分派子任务',
+  budget: '预算提醒',
+}, {
+  language: 'Language',
+  reporting: 'Reporting',
+  options: 'Options',
+  confirmation: 'Confirmations',
+  naming: 'Naming',
+  delegation: 'Delegation',
+  budget: 'Budget',
+})
+
+export const habitDraftMessages = defineMessages({
+  title: '创作习惯草稿',
+  note: '保存之后才会生效',
+  review: '审阅',
+  reviewLabel: '在“设置 › 创作习惯”中审阅这份草稿',
+  saved: '已保存到创作习惯',
+  discarded: '已丢弃',
+}, {
+  title: 'Working habit draft',
+  note: 'Takes effect only after you save it',
+  review: 'Review',
+  reviewLabel: 'Review this draft in Settings › Working habits',
+  saved: 'Saved to Working habits',
+  discarded: 'Discarded',
+})
+
+// RFC 0057: a compact, non-blocking line under an agent's memory proposal; the card itself lives in the Memory tab
+export const memoryProposalMessages = defineMessages({
+  suggested: (count: string) => `Agent 提出了 ${count} 条记忆建议`,
+  review: '查看',
+  reviewLabel: '在“记忆”标签页中查看这条建议',
+}, {
+  suggested: (count: string) => count === '1' ? 'Agent suggested 1 memory' : `Agent suggested ${count} memories`,
+  review: 'Review',
+  reviewLabel: 'Review this suggestion in the Memory tab',
 })

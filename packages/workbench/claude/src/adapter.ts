@@ -7,7 +7,7 @@ import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage
 import type { SpaceDb } from '@vis/storage'
 import { AgentModelOption } from '@vis/protocol'
 import { VisError } from '@vis/domain'
-import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, DispatchError, exitInstance, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, startTurnInstance } from '@vis/workbench-core'
+import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, DispatchError, exitInstance, freshConversation, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
 import { translate } from './translate'
 import { claudeSandbox } from './descriptor'
@@ -418,7 +418,8 @@ export function createClaudeRuntime(
           const model = sessionModel && sessionModel !== 'default' ? sessionModel : opts.model
           const effort = input.agentConfig?.effort
           q = opts.query({
-            prompt: buildPrompt(input),
+            // Without a resume id the SDK starts a new conversation, which holds no earlier memory block
+            prompt: buildPrompt(input.resumeId ? input : freshConversation(input)),
             options: {
               ...options,
               ...(expanded ? { canUseTool: turnPermissions(input, cwd, isolated, abort) } : {}),

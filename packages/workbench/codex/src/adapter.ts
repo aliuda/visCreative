@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AgentKind, AgentModelOption } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
-import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, createRpcPeer, DispatchError, exitInstance, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
+import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, createRpcPeer, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt } from './prompt'
 import { translate } from './translate'
 import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, prepareSandbox, resolveExecutable } from '@vis/workbench-core'
@@ -437,6 +437,8 @@ export function createCodexRuntime(
           },
         }
         let thread
+        // A new thread holds no earlier memory block, so it gets the full current one
+        let fresh = !input.resumeId
         try {
           thread = await step(input.resumeId
             ? run.peer.request('thread/resume', { ...threadParams, threadId: input.resumeId })
@@ -444,6 +446,7 @@ export function createCodexRuntime(
         } catch (error) {
           // Codex explicitly errors on invalid threads (deleted or expired): start a new one so retries do not keep getting stuck on the same invalid ID
           if (!input.resumeId || !(error instanceof RpcRequestError)) throw error
+          fresh = true
           thread = await step(run.peer.request('thread/start', threadParams))
         }
         run.threadId = String(thread?.thread?.id ?? input.resumeId)
@@ -454,7 +457,7 @@ export function createCodexRuntime(
         const started = await step(run.peer.request('turn/start', {
           threadId: run.threadId,
           input: [
-            { type: 'text', text: buildPrompt(input), text_elements: [] },
+            { type: 'text', text: buildPrompt(fresh ? freshConversation(input) : input), text_elements: [] },
             ...(input.projectContext?.skills.filter(skill => input.skills?.includes(skill.name)).map(skill => ({ type: 'skill', name: skill.name, path: skill.path })) ?? []),
           ],
           clientUserMessageId: input.turnId,

@@ -349,6 +349,16 @@ describe('protocol', () => {
     expect(ErrorData.safeParse({ code: 'invalid_params', reason: 'Skill Conflict' }).success).toBe(false)
   })
 
+  it('working habit drafts are Agent-only and every effective habit write is UI-only (RFC 0057 Phase 3)', () => {
+    expect(METHODS['habit.proposeDraft'].callers).toEqual(['agent'])
+    for (const method of ['habit.list', 'habit.create', 'habit.update', 'habit.delete', 'habit.discardDraft', 'habit.draftState'] as const) expect(METHODS[method].callers).toEqual(['ui'])
+    // Series memory: linking is an author decision too
+    for (const method of ['memory.seriesList', 'memory.linkSeries', 'memory.seriesDiff', 'memory.updateFromSeries', 'memory.publish', 'memory.resetToSeries'] as const) expect(METHODS[method].callers).toEqual(['ui'])
+    const habitMethods = Object.keys(METHODS).filter(method => method.startsWith('habit.'))
+    expect(habitMethods.filter(method => (METHODS[method as keyof typeof METHODS].callers as readonly string[]).includes('agent'))).toEqual(['habit.proposeDraft'])
+    expect(NOTIFICATIONS['events.habitsChanged'].safeParse({ seq: 3 }).success).toBe(true)
+  })
+
   it('author skill drafts are Agent-only and library decisions are UI-only (0033)', () => {
     expect(METHODS['skill.proposeDraft'].callers).toEqual(['agent'])
     for (const method of ['skill.libraryList', 'skill.libraryGet', 'skill.librarySave', 'skill.discardDraft', 'skill.use', 'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts', 'skill.draftState'] as const) expect(METHODS[method].callers).toEqual(['ui'])

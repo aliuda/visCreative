@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { VisError } from '@vis/domain'
 import { ApprovalPayload, SceneDoc, textEditAnchor, type SceneChange, type SceneChangeInput } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
+import { refreshMemoryHealth } from '@vis/library-core'
 import { readSessionSummary, upsertItem } from '@vis/workbench-core'
 import { objectContent, viewContent } from './scene-permissions'
 
@@ -119,6 +120,8 @@ export function refreshSceneProposals(tx: SpaceTx, at: number) {
 
 /** Every canvas mutation refreshes all review mechanisms in its existing transaction. */
 export function refreshReviews(tx: SpaceTx, at: number) {
+  // RFC 0057 Phase 2: memory anchors go stale in the same transaction as the canvas change, undo included
+  refreshMemoryHealth(tx, at)
   refreshTextProposals(tx, at)
   refreshTextDeletionApprovals(tx, at)
   return refreshSceneProposals(tx, at)

@@ -8,6 +8,7 @@ import { appSchema as a, spaceSchema as s, eq, inArray, isNull, and, fingerprint
 import type { SpaceHost } from './space-host'
 import { ACTIVE_TURNS, TERMINAL_JOBS, stopExecution } from './stop-execution'
 import { databaseVersion } from './database-version'
+import { removeHistoryIndex } from './history-search'
 
 type PurgeRecord = { lifecycle: 'space.purge'; finished: boolean; result: MethodResult<'space.purge'> }
 
@@ -128,6 +129,8 @@ export function createSpaceLifecycle(deps: {
       })
     }
     await deps.close(plan.spaceId)
+    // The history index is derived local data: it goes with the project and is rebuilt from space.db after a restore
+    removeHistoryIndex(resolve(deps.dataDir, row(plan.spaceId).dir))
     plan.finished = true
     db.update(a.idempotencyKeys).set({ result: plan }).where(eq(a.idempotencyKeys.requestId, requestId)).run()
     unavailable.delete(plan.spaceId)

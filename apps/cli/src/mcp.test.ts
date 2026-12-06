@@ -124,6 +124,24 @@ describe('vis mcp', () => {
     server.close()
   })
 
+  it('local stdio lists memory reads, history search and the habit draft, never habit or series writes (RFC 0057 Phase 3)', async () => {
+    const fake = await studiod(request => request.method === 'capabilities.list'
+      ? { result: { capabilities: listCapabilities('agent') } }
+      : { result: { draft: { draftId: 'habitDraft_1', category: 'language', text: 'Report in English', revision: 1, spaceId: 's', sessionId: 'x', createdAt: 1 }, location: 'Settings > Working habits', echo: request.params } })
+    const server = createMcpServer(fake.env)
+    cleanup.push(() => server.close())
+    const listed = await server.handle({ id: 1, method: 'tools/list' }) as any
+    const names = listed.result.tools.map((tool: { name: string }) => tool.name)
+    expect(names).toEqual(expect.arrayContaining(['memory_query', 'memory_get', 'memory_propose', 'history_search', 'habit_proposeDraft']))
+    for (const tool of ['habit_list', 'habit_create', 'habit_update', 'habit_delete', 'habit_discardDraft', 'memory_seriesList', 'memory_linkSeries', 'memory_publish', 'memory_resetToSeries', 'memory_updateFromSeries']) {
+      expect(names).not.toContain(tool)
+    }
+    const out = textOf(await server.handle(call('habit_proposeDraft', { category: 'language', text: 'Report in English' })))
+    expect(fake.requests.at(-1)!.method).toBe('habit.proposeDraft')
+    expect(out).toMatchObject({ location: 'Settings > Working habits', requestId: expect.any(String) })
+    expect(out.echo.requestId).toBe(out.requestId)
+  })
+
   it('work_report forwards output references and returns an idempotency ID; gateway rejection preserves forbidden', async () => {
     const fake = await studiod(request => request.method === 'work.report'
       ? { result: { messageId: 'wmsg_done' } }

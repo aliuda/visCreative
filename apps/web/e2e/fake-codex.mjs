@@ -360,6 +360,34 @@ async function runTurn(turnId, text) {
     notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } })
     return replyNow(turnId, `Completed organize proposal: ${args.reason}`)
   }
+  // RFC 0057 Phase 2: the Organize memory task message only starts the run's turn; the test then proposes into the run
+  const organizeTask = text.match(/^Memory task: organize\nrunId: (\S+)/m)
+  if (organizeTask) return replyNow(turnId, `Organize task received: ${organizeTask[1]}`)
+  // RFC 0057: one memory.propose call; the arguments are the proposals list (or { runId, proposals } for a run), the receipt is echoed like a real tool result
+  const memoryProposal = text.match(/^memory-proposal (.+)$/m)
+  if (memoryProposal) {
+    const parsed = JSON.parse(memoryProposal[1])
+    const args = Array.isArray(parsed) ? { proposals: parsed } : parsed
+    const item = { id: `memory-proposal-${crypto.randomUUID()}`, type: 'mcpToolCall', server: 'vis', tool: 'memory_propose', arguments: args, status: 'inProgress' }
+    notify('item/started', { threadId: thread, turnId, item })
+    const result = await workTool('memory_propose', args)
+    notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } })
+    return replyNow(turnId, `Completed memory proposal: ${result.proposals.map(proposal => proposal.status).join(' ')}`)
+  }
+  // RFC 0057 Phase 3: one habit.proposeDraft call with { category, text }; a refusal (such as memory.secret_like) is shown as a failed tool call
+  const habitDraft = text.match(/^habit-draft (.+)$/m)
+  if (habitDraft) {
+    const args = { requestId: `habit-draft-${turnId}`, ...JSON.parse(habitDraft[1]) }
+    const item = { id: `habit-draft-${crypto.randomUUID()}`, type: 'mcpToolCall', server: 'vis', tool: 'habit_proposeDraft', arguments: args, status: 'inProgress' }
+    notify('item/started', { threadId: thread, turnId, item })
+    let result
+    try { result = await workTool('habit_proposeDraft', args) } catch (error) {
+      notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'failed', result: { isError: true, content: [{ type: 'text', text: String(error) }] } } })
+      return replyNow(turnId, `Habit draft refused: ${String(error).includes('memory.secret_like') ? 'memory.secret_like' : 'error'}`)
+    }
+    notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } })
+    return replyNow(turnId, `Habit draft is in ${result.location}. Review and save it there.`)
+  }
   const protectedWrite = text.match(/^scene-protected-write (.+)$/m)
   if (protectedWrite) {
     const payload = JSON.parse(protectedWrite[1])

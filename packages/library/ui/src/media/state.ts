@@ -37,7 +37,7 @@ type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>
 export function readLibraryPreference(projectId: string, storage?: PreferenceStorage): LibraryPreference {
   try {
     const value = JSON.parse((storage ?? globalThis.localStorage).getItem(`vis.library.${projectId}`) ?? '{}')
-    return { open: value.open === true, tab: value.tab === 'settings' ? 'settings' : 'media' }
+    return { open: value.open === true, tab: value.tab === 'settings' || value.tab === 'memory' ? value.tab : 'media' }
   } catch { return { open: false, tab: 'media' } }
 }
 export function writeLibraryPreference(projectId: string, value: LibraryPreference, storage?: PreferenceStorage): void {

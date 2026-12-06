@@ -212,6 +212,25 @@ it('imports multiple Markdown files only as drafts and persists saved/discarded 
   expect(library.list().skills).toHaveLength(1)
 })
 
+it('refuses a skill draft composed from memory that carries a key-like string, storing nothing and echoing nothing (RFC 0057 Phase 3 review)', () => {
+  // A confirmed imported entry never passed the memory write checks; its text reaches the composer as is. The fixture is
+  // built at run time and only has the shape the detector looks for.
+  const fixture = ['sk', 'e2e'.padEnd(24, 'x')].join('-')
+  const composed = `---\nname: "Night palette"\ndescription: "Rules and decisions from my project: Night palette"\n---\n\nThese are rules and decisions I confirmed in my project memory.\n\n## Night palette\n\nKind: Visual direction\n\nUse the grading preset ${fixture} for every night shot.\n`
+  const id = requestId()
+  let refused: unknown
+  try { library.importDrafts({ requestId: id, files: [{ filename: 'SKILL.md', content: composed }], source: 'memory' }) }
+  catch (error) { refused = error }
+  expect(refused).toEqual(expect.objectContaining({ code: 'invalid_params', details: expect.objectContaining({ reason: 'memory.secret_like' }) }))
+  expect(JSON.stringify(refused)).not.toContain(fixture)
+  expect(String((refused as Error).message)).not.toContain(fixture)
+  expect(library.list().drafts).toEqual([])
+  expect(db.select().from(a.authorSkillDrafts).all()).toHaveLength(0)
+  // The refusal left no receipt, so the same request succeeds once the entry is cleaned
+  const clean = library.importDrafts({ requestId: id, files: [{ filename: 'SKILL.md', content: composed.replace(fixture, 'Moonlight') }], source: 'memory' })
+  expect(clean.drafts).toHaveLength(1)
+})
+
 it('refuses an update when a renamed library version clashes with another project skill', () => {
   const saved = save()
   const root = join(dir, 'rename-conflict')

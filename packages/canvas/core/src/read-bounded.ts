@@ -2,7 +2,7 @@
 // (LIMIT, substr, byte lengths) before anything is serialized, and every result is checked against its tool's byte cap.
 // Projections carry IDs and author content only: no session IDs, blob hashes, file paths, media URLs or provider params.
 import { VisError } from '@vis/domain'
-import { jsonByteLength, MCP_LIMITS, MCP_TOOLS, type ScriptDoc, type McpProjectStats, type McpSlotContent, type McpSlotSummary, type McpToolArgs, type McpToolName, type McpToolResult } from '@vis/protocol'
+import { jsonByteLength, MCP_LIMITS, MCP_TOOLS, MEMORY_LIMITS, type ScriptDoc, type McpProjectStats, type McpSlotContent, type McpSlotSummary, type McpToolArgs, type McpToolName, type McpToolResult } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
 
 // project_info needs the grant; comments live with the host (PostgreSQL) and canvas_edit is a write (delegate.ts)
@@ -422,6 +422,102 @@ function entityGet(client: Db, args: McpToolArgs<'entity_get'>): McpToolResult<'
   return result
 }
 
+// -- RFC 0057 Phase 3: confirmed project memory ----------------------------------------------
+
+/** Imported memory stays invisible to every agent until the author confirms it; a project without entries has nothing to hide. */
+function memoryConfirmed(client: Db): boolean {
+  const row = client.prepare(`SELECT (SELECT confirmed_at FROM memory_state WHERE id = 1) AS confirmedAt, EXISTS (SELECT 1 FROM memory_entries) AS hasEntries`)
+    .get() as { confirmedAt: number | null; hasEntries: number }
+  return row.confirmedAt !== null || !row.hasEntries
+}
+
+type MemoryKindValue = McpToolResult<'memory_get'>['kind']
+
+function memoryList(client: Db, args: McpToolArgs<'memory_list'>): McpToolResult<'memory_list'> {
+  if (!memoryConfirmed(client)) return { items: [] }
+  // Only allowlisted columns, cut in SQL; author_quote_source and every local table stay unread
+  const rows = client.prepare(`SELECT id, kind, substr(title, 1, ${MEMORY_LIMITS.title}) AS title, substr(statement, 1, ${MCP_LIMITS.previewChars}) AS statement,
+      status, stale_reason IS NOT NULL AS stale
+    FROM memory_entries WHERE status IN ('active', 'pinned', 'cold') AND id > ? ${args.kind ? 'AND kind = ?' : ''} ORDER BY id LIMIT ?`)
+    .all(...[decodeCursor(args.cursor), ...(args.kind ? [args.kind] : []), args.limit + 1]) as { id: string; kind: MemoryKindValue; title: string; statement: string; status: 'active' | 'pinned' | 'cold'; stale: number }[]
+  return page('memory_list', rows, args.limit, row => ({
+    entryId: row.id, kind: row.kind, title: row.title, statement: row.statement, status: row.status, stale: !!row.stale,
+  }), item => item.entryId)
+}
+
+/** The longest prefix of text, in whole code points, whose JSON string fits room bytes. */
+function fitText(text: string, room: number): string {
+  if (jsonByteLength(text) <= room) return text
+  const chars = [...text]
+  let low = 0
+  let high = chars.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (jsonByteLength(chars.slice(0, mid).join('')) <= room) low = mid
+    else high = mid - 1
+  }
+  return chars.slice(0, low).join('')
+}
+
+function memoryGet(client: Db, args: McpToolArgs<'memory_get'>): McpToolResult<'memory_get'> {
+  const notFound = () => VisError.of('not_found', 'memory.entry_not_found', { entryId: args.entryId }, 'The memory entry does not exist')
+  if (!memoryConfirmed(client)) throw notFound()
+  const row = client.prepare(`SELECT id, kind, substr(title, 1, ${MEMORY_LIMITS.title}) AS title, substr(statement, 1, ${MEMORY_LIMITS.statement}) AS statement,
+      substr(rationale, 1, ${MEMORY_LIMITS.rationale}) AS rationale, substr(author_quote, 1, ${MEMORY_LIMITS.quote}) AS authorQuote, rejected_options AS rejectedOptions,
+      status, stale_reason IS NOT NULL AS stale
+    FROM memory_entries WHERE id = ?`).get(args.entryId) as { id: string; kind: MemoryKindValue; title: string; statement: string; rationale: string; authorQuote: string | null;
+      rejectedOptions: string; status: McpToolResult<'memory_get'>['status']; stale: number } | undefined
+  if (!row) throw notFound()
+  const anchorRows = client.prepare(`SELECT target_kind AS targetKind, substr(target_id, 1, 64) AS targetId, role,
+      substr(json_extract(frozen, '$.label'), 1, ${MCP_LIMITS.labelChars}) AS label, stale_reason IS NOT NULL AS stale
+    FROM memory_anchors WHERE entry_id = ? ORDER BY ordinal LIMIT ?`).all(args.entryId, MEMORY_LIMITS.anchors + 1) as
+    { targetKind: McpToolResult<'memory_get'>['anchors'][number]['targetKind']; targetId: string; role: McpToolResult<'memory_get'>['anchors'][number]['role']; label: unknown; stale: number }[]
+  let options: { label: string; reason: string }[] = []
+  try {
+    const parsed = JSON.parse(row.rejectedOptions) as unknown
+    if (Array.isArray(parsed)) options = parsed.flatMap(option => option && typeof option.label === 'string' && typeof option.reason === 'string'
+      ? [{ label: [...option.label].slice(0, MEMORY_LIMITS.optionLabel).join(''), reason: [...option.reason].slice(0, MEMORY_LIMITS.optionReason).join('') }] : [])
+  } catch {
+    // A stored value that is not JSON projects as no options; the package importer validates real ones
+  }
+  // Fixed fields first, then text in reading order, then whole options and anchors while they fit the budget
+  const result: McpToolResult<'memory_get'> = {
+    entryId: row.id, kind: row.kind, title: row.title, statement: '', rationale: '', rejectedOptions: [], status: row.status, stale: !!row.stale, anchors: [], truncated: false,
+  }
+  let used = jsonByteLength(result)
+  const room = () => budgetOf('memory_get') - used
+  for (const field of ['statement', 'rationale'] as const) {
+    const text = fitText(row[field], room())
+    if (text !== row[field]) result.truncated = true
+    result[field] = text
+    used += jsonByteLength(text) - 2
+  }
+  if (row.authorQuote !== null) {
+    const quote = fitText(row.authorQuote, room() - jsonByteLength({ authorQuote: '' }))
+    if (quote !== row.authorQuote) result.truncated = true
+    if (quote) {
+      result.authorQuote = quote
+      used += jsonByteLength({ authorQuote: quote }) - 1
+    }
+  }
+  for (const option of options.slice(0, MEMORY_LIMITS.rejectedOptions)) {
+    const size = jsonByteLength(option) + 1
+    if (size > room()) { result.truncated = true; break }
+    result.rejectedOptions.push(option)
+    used += size
+  }
+  if (options.length > result.rejectedOptions.length) result.truncated = true
+  for (const anchor of anchorRows.slice(0, MEMORY_LIMITS.anchors)) {
+    const item = { targetKind: anchor.targetKind, targetId: anchor.targetId, role: anchor.role, label: typeof anchor.label === 'string' ? anchor.label : '', stale: !!anchor.stale }
+    const size = jsonByteLength(item) + 1
+    if (size > room()) { result.truncated = true; break }
+    result.anchors.push(item)
+    used += size
+  }
+  if (anchorRows.length > result.anchors.length) result.truncated = true
+  return result
+}
+
 /** A keyset page that also stops before the byte budget; the cursor is the last item that was returned. */
 function page<R, T>(tool: McpToolName, rows: R[], limit: number, project: (row: R) => T, idOf: (item: T) => string): { items: T[]; nextCursor?: string } {
   const items: T[] = []
@@ -446,4 +542,6 @@ const READERS: { [T in BoundedReadTool]: (client: Db, args: McpToolArgs<T>) => M
   asset_get: assetGet,
   entities_list: entitiesList,
   entity_get: entityGet,
+  memory_list: memoryList,
+  memory_get: memoryGet,
 }

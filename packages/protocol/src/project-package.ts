@@ -3,6 +3,7 @@ import { AssetKind, Id, RequestId } from './common'
 import { AssetLabelField } from './asset'
 import { NodeGeneration, FrameView } from './canvas'
 import { EntityKind, EntityMemberRole, EntityRef } from './entity'
+import { AnchorFrozen, MEMORY_LIMITS, MemoryAnchorRole, MemoryLinkRelation, MemoryAnchorStale, MemoryAnchorTarget, MemoryEntrySnapshot, MemoryKind, MemoryOrigin, MemoryQuote, MemoryStaleReason, MemoryStatus, RejectedOption } from './memory'
 import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
 import { ScriptDoc, ShotLink } from './script'
@@ -53,14 +54,42 @@ export const ProjectPackageManifest = z.strictObject({
 })
 export type ProjectPackageManifest = z.infer<typeof ProjectPackageManifest>
 
+// Secret patterns shared by the export scanner and memory writes (RFC 0057 memory.secret_like). The global flag is for
+// matchAll; never call .test on these.
+export const SECRET_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,})/g
+export const RANDOM_TOKEN_PATTERN = /[A-Za-z0-9+/_=-]{32,}/g
+
+function entropy(value: string): number {
+  const counts = new Map<string, number>()
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1)
+  let bits = 0
+  for (const count of counts.values()) {
+    const p = count / value.length
+    bits -= p * Math.log2(p)
+  }
+  return bits
+}
+
+/** Long random-looking tokens: mixed letters and digits with high entropy. Hex digests (one case) stay quiet. */
+export function looksRandomToken(token: string): boolean {
+  return /[a-z]/.test(token) && /[A-Z]/.test(token) && /\d/.test(token) && entropy(token) >= 4
+}
+
+/** Whether text holds something the export scanner would flag as a secret. Never returns the match. */
+export function containsSecretLike(text: string): boolean {
+  for (const _ of text.matchAll(SECRET_PATTERN)) return true
+  for (const match of text.matchAll(RANDOM_TOKEN_PATTERN)) if (looksRandomToken(match[0])) return true
+  return false
+}
+
 export const ExportWarningKind = z.enum(['path', 'email', 'secret_like'])
 export type ExportWarningKind = z.infer<typeof ExportWarningKind>
 
 /** A non-blocking pre-export notice. excerpt is already redacted; the full suspected value never leaves studiod. */
 export const ExportWarning = z.object({
   kind: ExportWarningKind,
-  // Where the text was found: a canvas node, a project setting or an asset label
-  source: z.enum(['node', 'entity', 'asset']),
+  // Where the text was found: a canvas node, a project setting, an asset label or a project memory entry
+  source: z.enum(['node', 'entity', 'asset', 'memory']),
   id: Id,
   label: z.string(),
   // true when the match is only in an older version, which moves only with history
@@ -116,7 +145,7 @@ export const PROJECT_PACKAGE_REASONS = ['space.package_invalid', 'space.package_
 // Import validates every row of a package against these before rebuilding it; RFC 0054 "Untrusted import".
 
 /** Portable content; every other space.db table stays local and must be empty in a package. */
-export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'entities', 'entity_assets'] as const
+export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'entities', 'entity_assets', 'memory_entries', 'memory_revisions', 'memory_anchors', 'memory_links'] as const
 export type PackageContentTable = (typeof PACKAGE_CONTENT_TABLES)[number]
 
 const int = z.number().int().refine(Number.isSafeInteger)
@@ -197,5 +226,22 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
     series_entity_id: localNull, series_revision: localNull, series_base_revision: localNull, series_member_asset_ids: z.unknown().transform(() => '[]'),
   },
   entity_assets: { entity_id: Id, asset_id: Id, role: EntityMemberRole, added_by_proposal_id: localNull },
+  // RFC 0057: health columns are recomputed after the rebuild, so their package values are only shape-checked.
+  memory_entries: {
+    id: Id, kind: MemoryKind, title: text(MEMORY_LIMITS.title).min(1), statement: text(MEMORY_LIMITS.statement).min(1), rationale: text(MEMORY_LIMITS.rationale),
+    author_quote: nullable(text(MEMORY_LIMITS.quote)), author_quote_source: localNull,
+    rejected_options: json(z.array(RejectedOption).max(MEMORY_LIMITS.rejectedOptions)), scope_tags: json(z.array(text(MEMORY_LIMITS.scopeTag).min(1)).max(MEMORY_LIMITS.scopeTags)),
+    status: MemoryStatus, stale_reason: nullable(MemoryStaleReason), locked: bool, superseded_by: nullable(Id), origin: MemoryOrigin, proposed_by: nullable(text(64)),
+    revision: int.min(1), created_at: nat, updated_at: nat,
+    // Phase 3: a series pin is local; packaged entries arrive standalone, as linked settings do
+    series_memory_id: localNull, series_revision: localNull, series_base_revision: localNull,
+  },
+  memory_revisions: { entry_id: Id, revision: int.min(1), snapshot: json(MemoryEntrySnapshot), operation_id: Id, actor_user_id: localNull, created_at: nat },
+  memory_anchors: {
+    entry_id: Id, ordinal: nat, role: MemoryAnchorRole, option_index: nullable(int.min(0).max(MEMORY_LIMITS.rejectedOptions - 1)), target_kind: MemoryAnchorTarget, target_id: Id,
+    pinned_revision: nullable(int.min(1)), quote: nullableJson(MemoryQuote), frozen: json(AnchorFrozen), stale_reason: nullable(MemoryAnchorStale),
+  },
+  // RFC 0057 Phase 2: typed relations between entries move as they are
+  memory_links: { from_id: Id, to_id: Id, relation: MemoryLinkRelation, created_at: nat },
 }
 

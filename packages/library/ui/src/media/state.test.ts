@@ -39,6 +39,11 @@ describe('media library state', () => {
     writeLibraryPreference('a', { open: true, tab: 'settings' }, storage)
     expect(readLibraryPreference('a', storage)).toEqual({ open: true, tab: 'settings' })
     expect(readLibraryPreference('b', storage)).toEqual({ open: false, tab: 'media' })
+    // RFC 0057: the third tab persists too; anything unknown falls back to media
+    writeLibraryPreference('b', { open: true, tab: 'memory' }, storage)
+    expect(readLibraryPreference('b', storage)).toEqual({ open: true, tab: 'memory' })
+    values.set('vis.library.b', '{"open":true,"tab":"habits"}')
+    expect(readLibraryPreference('b', storage)).toEqual({ open: true, tab: 'media' })
     values.set('vis.library.a', '{')
     expect(readLibraryPreference('a', storage)).toEqual({ open: false, tab: 'media' })
     const unavailable = { getItem() { throw new Error('Unavailable storage') }, setItem() { throw new Error('Unavailable storage') } }

@@ -268,3 +268,75 @@ describe('bounded reads for cloud MCP, round 2', () => {
     expect(events[1]).toEqual({ seq: after + 2, kind: 'entity.updated', entityId: 'en_1' })
   })
 })
+
+describe('bounded reads for cloud MCP, RFC 0057 Phase 3 memory', () => {
+  let n = 0
+  function entry(input: Partial<typeof s.memoryEntries.$inferInsert> = {}) {
+    const id = input.id ?? `mem_${String(++n).padStart(4, '0')}`
+    db.insert(s.memoryEntries).values({ id, kind: 'do_not', title: `Rule ${n}`, statement: 'Never rain in act one', status: 'active', origin: 'author', revision: 1, createdAt: clock, updatedAt: clock, ...input }).run()
+    return id
+  }
+  const confirm = () => db.insert(s.memoryState).values({ id: 1, confirmedAt: clock }).run()
+
+  it('lists confirmed open entries by kind with statement previews, leaving out archived, superseded and local fields', () => {
+    confirm()
+    const kept = entry({ statement: '雨'.repeat(400), authorQuote: 'the author said so', authorQuoteSource: { source: 'message', id: 'message-secret' }, proposedBy: 'codex', seriesMemoryId: 'seriesMemory_1', seriesRevision: 2 })
+    entry({ kind: 'world_rule', status: 'pinned' })
+    entry({ status: 'archived' })
+    entry({ status: 'superseded' })
+    const page = read('memory_list', {})
+    expect(page.items.map((item: { entryId: string }) => item.entryId)).toEqual([kept, 'mem_0002'])
+    expect(page.items[0]).toEqual({ entryId: kept, kind: 'do_not', title: 'Rule 1', statement: '雨'.repeat(MCP_LIMITS.previewChars), status: 'active', stale: false })
+    expect(read('memory_list', { kind: 'world_rule' }).items.map((item: { status: string }) => item.status)).toEqual(['pinned'])
+    const text = JSON.stringify(page)
+    for (const local of ['message-secret', 'codex', 'seriesMemory_1', 'the author said so']) expect(text).not.toContain(local)
+    expect(() => read('memory_list', { limit: 101 })).toThrow(expect.objectContaining({ code: 'invalid_params' }))
+    expect(() => read('memory_list', { kind: 'style' })).toThrow(expect.objectContaining({ code: 'invalid_params' }))
+  })
+
+  it('pages by keyset under the 32 KiB cap', () => {
+    confirm()
+    for (let i = 0; i < 100; i++) entry({ title: 't'.repeat(80), statement: '长'.repeat(400) })
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const page = read('memory_list', { limit: 100, ...(cursor ? { cursor } : {}) })
+      expect(jsonByteLength(page)).toBeLessThanOrEqual(MCP_TOOLS.memory_list.cap)
+      seen.push(...page.items.map((item: { entryId: string }) => item.entryId))
+      cursor = page.nextCursor
+    } while (cursor)
+    expect(seen).toHaveLength(100)
+    expect(new Set(seen).size).toBe(100)
+  })
+
+  it('hides imported memory until the author confirms it', () => {
+    const id = entry()
+    expect(read('memory_list', {})).toEqual({ items: [] })
+    expect(() => read('memory_get', { entryId: id })).toThrow(expect.objectContaining({ code: 'not_found' }))
+    confirm()
+    expect(read('memory_get', { entryId: id })).toMatchObject({ entryId: id, truncated: false })
+    expect(() => read('memory_get', { entryId: 'mem_missing' })).toThrow(expect.objectContaining({ code: 'not_found' }))
+  })
+
+  it('reads one entry with options and anchor labels within 16 KiB, flagging what did not fit', () => {
+    confirm()
+    const id = entry({ kind: 'decision_log', statement: 's'.repeat(2000), rationale: '理'.repeat(2000), authorQuote: 'q'.repeat(1000),
+      rejectedOptions: Array.from({ length: 8 }, (_, i) => ({ label: `Option ${i} ${'l'.repeat(100)}`, reason: 'r'.repeat(300) })) })
+    for (let ordinal = 0; ordinal < 20; ordinal++) {
+      db.insert(s.memoryAnchors).values({ entryId: id, ordinal, role: 'reference', optionIndex: null, targetKind: 'node', targetId: `nd_${ordinal}`, pinnedRevision: null, frozen: { label: `Label ${ordinal}`, description: 'private' } }).run()
+    }
+    const detail = read('memory_get', { entryId: id })
+    expect(jsonByteLength(detail)).toBeLessThanOrEqual(MCP_TOOLS.memory_get.cap)
+    expect(MCP_TOOLS.memory_get.result.safeParse(detail).success).toBe(true)
+    expect(detail.statement).toBe('s'.repeat(2000))
+    expect(detail.truncated).toBe(true)
+    expect(JSON.stringify(detail)).not.toContain('private')
+
+    const small = entry({ kind: 'decision_log', rejectedOptions: [{ label: 'Red coat', reason: 'Too loud' }] })
+    db.insert(s.memoryAnchors).values({ entryId: small, ordinal: 0, role: 'subject', optionIndex: null, targetKind: 'node', targetId: 'nd_hero', pinnedRevision: null, frozen: { label: 'Hero' }, staleReason: 'gone' }).run()
+    expect(read('memory_get', { entryId: small })).toMatchObject({
+      rejectedOptions: [{ label: 'Red coat', reason: 'Too loud' }], truncated: false,
+      anchors: [{ targetKind: 'node', targetId: 'nd_hero', role: 'subject', label: 'Hero', stale: true }],
+    })
+  })
+})

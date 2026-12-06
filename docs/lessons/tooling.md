@@ -397,3 +397,59 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** `fs.read` has a custom promisified form that resolves `{ bytesRead, buffer }`.
 - **Instead:** wrap the callback form yourself, or read `bytesRead` from the result. Avoid `as` casts on promisified fs functions.
 - **Found in:** `apps/cli/src/upload-snapshot.ts`.
+
+## A new table breaks import of every older project package
+
+- **Symptom:** once migration 0037 added the memory tables, a level-36 package failed import as `database:unreadable` instead of importing, and the hosted rebuild refused it at validation.
+- **Cause:** package validation looped over the current `PACKAGE_LOCAL_TABLES` and `PACKAGE_CONTENT_TABLES` and queried each one, but an older package has no such table. The hosted rebuild also skipped `openSpaceDb`, which avoids WAL, and so validated an unmigrated file against the current level.
+- **Instead:** check and scan only the tables the package's own level defines (`expectedSchema(level)` and the package's `sqlite_master`, already verified equal). On the hosted path, migrate forward with `openSpaceDbAtMigration(file, latestSpaceMigration())`, which keeps a single rollback-journal file, before validating. Keep a test that builds a package at the previous level and imports it through both paths.
+- **Found in:** [RFC 0057 Phase 1 notes](../rfc/0057-project-memory-and-working-habits.md#phase-1-backend-implementation-notes-2026-12-05), `packages/hosting/src/project-package.ts`, `packages/hosting/src/memory-package.test.ts`.
+
+## Optional work inside a turn transaction needs a savepoint, and SpaceTx has none
+
+- **Symptom:** a memory packing failure would have rolled back the whole snapshot transaction and failed the turn as `ref_unresolvable`.
+- **Cause:** `SpaceTx` is a `Pick` of the database without `transaction`, so a nested drizzle transaction is unavailable, and a bare `try` would keep the failed hook's partial writes.
+- **Instead:** issue `SAVEPOINT` / `ROLLBACK TO` / `RELEASE` on `db.$client` around the optional hook. The connection is synchronous, so the savepoint belongs to the open transaction. Also hand service closures the zod-parsed params, never the raw ones, or defaults such as `edits: {}` are missing (`memory.update` with only `repinAnchors` crashed that way).
+- **Found in:** `packages/workbench/core/src/session-service.ts` (`savepoint`), `packages/library/core/src/memory/service.ts` (`mutate`).
+
+## zod `.partial()` keeps field defaults, so a patch schema fills omitted fields
+
+- **Symptom:** a title-only `memory.update` erased the entry's rationale, rejected options, scope tags and anchors.
+- **Cause:** `MemoryEntryEdits` was `MemoryEntryFields.partial()`. In zod 4 a field with `.default()` still yields its default when the key is absent, even after `.partial()`, so the parsed patch carried `rationale: ''`, `rejectedOptions: []` and `anchors: []`, which then replaced stored values.
+- **Instead:** spell out a patch schema with plain `.optional()` fields and no defaults, and merge only keys whose value is not `undefined`. Test a sparse patch against an entry that has every field filled.
+- **Found in:** [RFC 0057 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-1-review-fixes-2026-12-05), `packages/protocol/src/memory.ts` (`MemoryEntryEdits`, `applyMemoryEdits`).
+
+## An FTS5 table inside `space.db` breaks packages and the table classification test
+
+- **Symptom:** a full-text index for `history.search` created inside `space.db` adds five shadow tables (`_config`, `_content`, `_data`, `_docsize`, `_idx`) that the package schema comparison and the test that classifies every `space.db` table both reject, and they cannot be emptied with `DELETE FROM` on the shadow tables.
+- **Cause:** FTS5 stores its index in real tables named after the virtual table. Anything in `space.db` is part of the package contract.
+- **Instead:** keep derived search data in its own file next to `space.db` (`history-index.db`), rebuild it from per-source watermarks before each query and in full when the file is missing or damaged (drop it on `SQLITE_CORRUPT` / `SQLITE_NOTADB` and retry once), redact text with the export scanner before indexing, and delete it with its `-wal` and `-shm` files when the project is deleted. Transcript items gain revisions while they stream, so their watermark must follow `updated_at` and an updated item replaces its indexed row. Apply visibility in the same SQL `WHERE` as the match, so snippets and counts never see rows the caller may not read. Use `tokenize = 'trigram'` for Chinese infixes and fall back to a bounded `instr()` scan below three characters.
+- **Found in:** [RFC 0057 History search](../rfc/0057-project-memory-and-working-habits.md#history-search-phase-2), `services/studiod/src/history-search.ts`.
+
+## Paths that bypass the canvas callback miss same-transaction health checks
+
+- **Symptom:** a generation delivery, a placeholder release or a series detach changed what a memory anchor pins, but the entry only went stale at the next dispatch sweep.
+- **Cause:** `refreshReviews` runs from the canvas service's `onChanged` callback, and those writers change slots, nodes or settings without going through it.
+- **Instead:** every such writer already appends an event in its own transaction (`slot.revised`, `node.created` / `node.deleted`, `entity.*`), so `refreshMemoryHealth(tx, at, changed?)` reads the events after a watermark kept in `memory_telemetry` and rechecks only anchors on those targets through `memory_anchors_target`; callers that know their targets can pass them as well. Wrap writers that bypass the callback (`memoryAwareDelivery` in `services/studiod/src/memory-context.ts`, the entity and series `onEntitiesChanged` / `onEntityRevised` hooks, the open-time series detach). Never read `node.updated`: layout moves must not trigger a quote scan. A deleted node reports its child slots.
+- **Found in:** [RFC 0057 Phase 2 backend notes](../rfc/0057-project-memory-and-working-habits.md#phase-2-backend-implementation-notes-2026-12-05), `packages/library/core/src/memory/health.ts`.
+
+## FTS5 keeps deleted text in the file, so test deletions by searching
+
+- **Symptom:** a test that a revision emptied of text left no posting behind failed because the old words were still in the bytes of `history-index.db`.
+- **Cause:** FTS5 deletes are logical until segments merge; the raw file keeps the text for a while. The real bug was different: an emptied revision never removed its old posting, so searches still found it.
+- **Instead:** assert behavior (`search('umbrella', …)` returns nothing) rather than file contents, and invalidate a source's postings whenever its new text is empty, not only when it changes. Check the index schema (the FTS5 `docs` table and the required columns) before use and rebuild once; a second failure must surface as a real error instead of looping.
+- **Found in:** `services/studiod/src/history-search.ts` and its tests.
+
+## Match JSON columns on parsed values, and never build one SQL branch per id
+
+- **Symptom:** Forget left a full entry in a replayable receipt when the portable id held a quote (`portable"harbor`), and failed outright with `Expression tree is too large (maximum depth 1000)` once more than a thousand resolved proposals named the entry.
+- **Cause:** `instr(result, id)` compares the raw id with JSON text, where `"` is stored as `\"`; and joining one `instr(...) > 0` per proposal id with `or` grows the expression tree past SQLite's depth limit.
+- **Instead:** select the candidate rows by an indexed column (`method in (...)`), let drizzle parse the JSON, and walk the values against a `Set` of ids in code (`carriesMarker` in `packages/library/core/src/memory/forget.ts`). Test with an id JSON escapes and with more than a thousand markers.
+- **Found in:** [RFC 0057 Phase 2 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-2-review-fixes-2026-12-05), `packages/library/core/src/memory/forget.ts`.
+
+## Never name a render-test flag after a built-in window property
+
+- **Symptom:** a fake-host render test waited for `window.closed` to become `true` after the dialog called `onClose`, and timed out although the recorded calls showed the dialog had finished.
+- **Cause:** `window.closed` is a read-only property of `Window`; assigning to it in a page script is silently ignored, so it always reads `false` in an open page. The same goes for `name`, `status`, `length`, `origin` and other built-ins.
+- **Instead:** use a name the browser does not own (`window.dismissed`, `window.calls`) for flags the harness sets, as `apps/web/src/client/library-series-render.test.ts` already does.
+- **Found in:** [RFC 0057 Phase 3 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-3-review-fixes-2026-12-06), `apps/web/src/client/memory-series-render.test.ts`.

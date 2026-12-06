@@ -292,7 +292,7 @@ export function createWorkService(deps: {
     return item
   }
 
-  function addMessage(t: SpaceTx, input: Pick<MessageRow, 'workItemId' | 'kind' | 'from' | 'to' | 'body'> & Partial<Pick<MessageRow, 'refs' | 'replyTo' | 'targetSessionId'>>) {
+  function addMessage(t: SpaceTx, input: Pick<MessageRow, 'workItemId' | 'kind' | 'from' | 'to' | 'body'> & Partial<Pick<MessageRow, 'refs' | 'replyTo' | 'targetSessionId' | 'authorInput'>>) {
     const message = t.insert(s.workMessages).values({ id: newId('workMessage', now()), ...input, createdAt: now() }).returning().get()
     appendEvent(t, { type: 'work.messageAdded', entityType: 'workMessage', entityId: message.id, payload: messageView(message) }, now())
     return message
@@ -883,7 +883,7 @@ export function createWorkService(deps: {
           if (!session || !draft) throw VisError.of('invalid_params', 'work.queued_message_required', {}, 'The session must belong to this work item and have an unsent user message')
           t.update(s.sessions).set({ archivedAt: null, queuePaused: false }).where(eq(s.sessions.id, session.id)).run()
         } else transition(item, ['done'])
-        if (params.note) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.note })
+        if (params.note) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.note, authorInput: !actor })
         const result = start(t, { ...item, pendingFeedback: !!params.note, activationSeq: currentSeq(t) }, reserved, undefined, item.status === 'in_progress')
         return result
       })
@@ -912,7 +912,7 @@ export function createWorkService(deps: {
           return node?.kind === 'text' && node.purpose === 'working' && node.deletedAt === null ? [change.nodeId] : []
         })
         const refs = working.length ? { ...params.refs, nodeIds: [...new Set([...(params.refs?.nodeIds ?? []), ...working])] } : params.refs ?? {}
-        const message = addMessage(t, { workItemId: item.id, kind: params.kind, from: from(actor), to: 'parent', targetSessionId: parentSession?.id ?? null, body: params.body, refs })
+        const message = addMessage(t, { workItemId: item.id, kind: params.kind, from: from(actor), to: 'parent', targetSessionId: parentSession?.id ?? null, body: params.body, refs, authorInput: !actor })
         t.update(s.workItems).set({ revision: item.revision + 1, ...(params.kind === 'done' ? { status: 'in_review', reviewReportId: message.id, statusChangedAt: now() } : {}) }).where(eq(s.workItems.id, item.id)).run()
         if (params.kind === 'done') released.push(item.id)
         return { messageId: message.id, item: emit(t, item.id) }
@@ -931,7 +931,7 @@ export function createWorkService(deps: {
         }
         row(t, item.id)
         const childSession = mainSession(t, item.id)
-        const message = addMessage(t, { workItemId: item.id, kind: 'reply', from: from(actor), to: 'child', targetSessionId: childSession?.id ?? null, body: params.body, refs: params.refs ?? {}, replyTo: original?.id ?? null })
+        const message = addMessage(t, { workItemId: item.id, kind: 'reply', from: from(actor), to: 'child', targetSessionId: childSession?.id ?? null, body: params.body, refs: params.refs ?? {}, replyTo: original?.id ?? null, authorInput: !actor })
         if (original) t.update(s.workMessages).set({ resolvedBy: message.id }).where(eq(s.workMessages.id, original.id)).run()
         t.update(s.workItems).set({ revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
         emit(t, item.id)
@@ -950,7 +950,7 @@ export function createWorkService(deps: {
         if (actor && !params.feedback) throw VisError.of('invalid_params', 'work.feedback_required', {}, 'Rejection requires feedback')
         if (!actor) resetUnreportedWakes(t, item.id)
         // Without user feedback, only change status and do not notify the Agent.
-        if (params.feedback) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.feedback })
+        if (params.feedback) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.feedback, authorInput: !actor })
         return start(t, { ...item, pendingFeedback: true }, reserved, params.agentKind, true)
       })
     },

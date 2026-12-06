@@ -12,6 +12,7 @@ import { writing } from './guides/writing'
 import { previz } from './guides/previz'
 import { library } from './guides/library'
 import { scene } from './guides/scene'
+import { memory } from './guides/memory'
 
 export type Guide = GuideSummary & { body: string }
 
@@ -34,6 +35,7 @@ export const GUIDES: readonly Guide[] = [
   { topic: 'previz', title: 'Shot previz', when: 'Read when reading panels, linking shots or generating from drawings or imported frames.', body: previz },
   { topic: 'writing', title: 'Manuscript writing', when: 'Read when drafting prose, proposing anchored edits or reading earlier chapters for continuity.', body: writing },
   { topic: 'scene', title: 'Interactive scenes', when: 'Read when building or editing 3D scenes, posing figures, adding motion or rendering scene views.', body: scene },
+  { topic: 'memory', title: 'Project memory', when: 'Read when the author settles a decision, rule or fact later work should keep, or before proposing a memory change.', body: memory },
 ]
 
 export const CORE_INSTRUCTIONS = `
@@ -66,7 +68,7 @@ export function getGuide(topic?: GuideTopic): MethodResult<'guide.get'> {
   return { topics: listGuides(), ...(found ? { guide: { topic: found.topic, title: found.title, body: found.body } } : {}) }
 }
 
-export const CHILD_AGENT_CONFIG_INSTRUCTIONS = 'Set a child session’s model, effort or service tier only when the author asked for it or a skill or workflow the author wrote says so; otherwise omit agentConfig. When the author names a model or effort for a child, call work.agentOptions for that Agent kind, pass the exact ids to work.dispatch (or work.setAgentConfig for an existing direct child), and confirm by reading agentConfig back from work.get. If the name is ambiguous or not listed, show the author the options instead of guessing. Do not pick a model on your own initiative; you cannot change your own session’s config.'
+export const CHILD_AGENT_CONFIG_INSTRUCTIONS = 'Set a child session’s model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig. When the author names a model or effort for a child, call work.agentOptions for that Agent kind, pass the exact ids to work.dispatch (or work.setAgentConfig for an existing direct child), and confirm by reading agentConfig back from work.get. If the name is ambiguous or not listed, show the author the options instead of guessing. Do not pick a model on your own initiative; you cannot change your own session’s config.'
 
 /** Always-loaded instructions: core text, environment line and, for work-item sessions, the workspace block. */
 export function agentInstructions({ environment, work }: { environment: AgentEnvironment; work?: DispatchInput['workContext'] }): string {
@@ -96,10 +98,13 @@ export function turnPrompt(input: DispatchInput): string {
   const selectedBlock = input.skills?.length ? `\n\n<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</selected-skills>` : ''
   const work = input.workContext
   const workBlock = work ? `\n\n<work-item>\nWork item: ${work.workItemId}\nParent work item: ${work.parentId ?? 'none (root workspace)'}\nHas children: ${work.hasChildren ? 'yes' : 'no'}\n</work-item>` : ''
-  const text = `${input.text}\n\n${session}${workBlock}${projectBlock}${selectedBlock}`
-  if (input.refs.length === 0) return text
+  // RFC 0057: the memory block leads the turn only when it changed for this session; the slice follows the references
+  const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
+  const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''
+  const text = `${memoryBlock}${input.text}\n\n${session}${workBlock}${projectBlock}${selectedBlock}`
+  if (input.refs.length === 0) return `${text}${slice}`
   const lines = input.refs.map(ref => ref.revision === null
     ? `- Node ${ref.nodeId} / slot ${ref.slotId}: empty; available as a generation target`
     : `- Node ${ref.nodeId} / slot ${ref.slotId}: revision ${ref.revision}`)
-  return `${text}\n\n<references>\nThe user referenced these canvas contents, with versions fixed for this turn; read with canvas_get and snapshot: "turn":\n${lines.join('\n')}\n</references>`
+  return `${text}\n\n<references>\nThe user referenced these canvas contents, with versions fixed for this turn; read with canvas_get and snapshot: "turn":\n${lines.join('\n')}\n</references>${slice}`
 }

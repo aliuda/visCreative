@@ -12,6 +12,7 @@ export class RpcError extends Error {
 export type RpcClient = {
   call<T = any>(method: string, params?: unknown): Promise<T>
   onSkillsChanged?(listener: () => void): () => void
+  onHabitsChanged?(listener: () => void): () => void
   onProvidersChanged?(listener: () => void): () => void
   close(): void
 }
@@ -33,7 +34,9 @@ export function connectRpc(opts: {
 }): RpcClient {
   const skillListeners = new Set<() => void>()
   const providerListeners = new Set<() => void>()
+  const habitListeners = new Set<() => void>()
   let skillSeq = 0
+  let habitSeq = 0
   let socket: WebSocket | undefined
   let closed = false
   let retryMs = 500
@@ -51,7 +54,9 @@ export function connectRpc(opts: {
     socket = ws
     ws.onopen = () => {
       skillSeq = 0
+      habitSeq = 0
       for (const listener of skillListeners) listener()
+      for (const listener of habitListeners) listener()
       retryMs = 500
       opts.onStatus('open')
       opts.onOpen()
@@ -62,6 +67,11 @@ export function connectRpc(opts: {
         if (msg.method === 'events.skillsChanged') {
           const seq = msg.params?.seq
           if (typeof seq === 'number' && seq > skillSeq) { skillSeq = seq; for (const listener of skillListeners) listener() }
+        }
+        // RFC 0057 Phase 3: Working habits live in app.db, so their changes reach every project, like skills
+        if (msg.method === 'events.habitsChanged') {
+          const seq = msg.params?.seq
+          if (typeof seq === 'number' && seq > habitSeq) { habitSeq = seq; for (const listener of habitListeners) listener() }
         }
         if (msg.method === 'events.providersChanged') for (const listener of providerListeners) listener()
         if (typeof msg.method === 'string') opts.onNotification(msg.method, msg.params)
@@ -100,6 +110,7 @@ export function connectRpc(opts: {
     },
     onProvidersChanged(listener) { providerListeners.add(listener); return () => providerListeners.delete(listener) },
     onSkillsChanged(listener) { skillListeners.add(listener); return () => skillListeners.delete(listener) },
+    onHabitsChanged(listener) { habitListeners.add(listener); return () => habitListeners.delete(listener) },
     close() {
       closed = true
       socket?.close()

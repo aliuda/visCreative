@@ -3,18 +3,25 @@ import { ulid, VisError } from '@vis/domain'
 import type { EntityMember, EntityView, MethodParams, SpaceSeries } from '@vis/protocol'
 import { and, appendEvent, desc, eq, fingerprint, isNull, runIdempotent, seriesSchema, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { assertEntityRevision, entityRow, findEntityByName, readEntity, writeEntity, type EntitiesChanged } from './entities'
+import { detachSeriesMemory } from './memory/series'
 import { copySeriesBlob, seriesBlobPath, seriesRevisionView, type SeriesLibrary, type SeriesMedia, type SeriesRevision } from './series-library'
 
-export function detachSeriesEntities(db: SpaceDb, now: number) {
+/** onRevised runs in the same transaction for every setting whose revision moved (RFC 0057 Phase 2 anchor health). */
+export function detachSeriesEntities(db: SpaceDb, now: number, onRevised?: EntitiesChanged) {
   db.transaction(tx => {
+    const revised: string[] = []
     for (const row of tx.select().from(s.entities).where(isNull(s.entities.deletedAt)).all()) {
       if (!row.seriesEntityId) continue
       tx.update(s.entities).set({ seriesEntityId: null, seriesRevision: null, seriesBaseRevision: null, seriesMemberAssetIds: [], revision: row.revision + 1, updatedAt: now })
         .where(eq(s.entities.id, row.id)).run()
       appendEvent(tx, { type: 'entity.updated', entityType: 'entity', entityId: row.id, payload: { entityId: row.id, revision: row.revision + 1 } }, now)
+      revised.push(row.id)
     }
+    if (revised.length) onRevised?.(tx, revised)
     // Deleted settings must not regain a link after restoring or importing their historical data.
     tx.update(s.entities).set({ seriesEntityId: null, seriesRevision: null, seriesBaseRevision: null, seriesMemberAssetIds: [] }).run()
+    // RFC 0057 Phase 3: series memory copies keep their content and lose only the pin, in the same transaction
+    detachSeriesMemory(tx, now)
   }, { behavior: 'immediate' })
 }
 
@@ -22,6 +29,8 @@ export function createSeriesEntityService(deps: {
   db: SpaceDb; assets: AssetStore; spaceId: string; libraries: SeriesLibrary
   series(): SpaceSeries | null
   now?: () => number; onEntitiesChanged?: EntitiesChanged
+  // Publish and detach bump a setting's revision without changing what scripts show; memory anchors still pin it
+  onEntityRevised?: EntitiesChanged
   afterSeriesWrite?: () => void
 }) {
   const { db, assets, libraries } = deps
@@ -174,10 +183,11 @@ export function createSeriesEntityService(deps: {
         tx.update(s.entities).set({ seriesEntityId: published.seriesEntityId, seriesRevision: published.revision, seriesBaseRevision: revision,
           seriesMemberAssetIds: owned, revision, updatedAt: now() }).where(eq(s.entities.id, row.id)).run()
         appendEvent(tx, { type: 'entity.updated', entityType: 'entity', entityId: row.id, payload: { entityId: row.id, revision } }, now())
+        deps.onEntityRevised?.(tx, [row.id])
         return { entity: view(tx, row.id), seriesEntityId: published.seriesEntityId, seriesRevision: published.revision }
       }, now)
     },
-    detach: () => detachSeriesEntities(db, now()),
+    detach: () => detachSeriesEntities(db, now(), deps.onEntityRevised),
   }
 }
 export type SeriesEntityService = ReturnType<typeof createSeriesEntityService>

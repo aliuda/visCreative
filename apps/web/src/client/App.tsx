@@ -35,7 +35,7 @@ import { TimelineEditor } from '@vis/timeline-ui'
 import '@vis/timeline-ui/timeline.css'
 import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
 // RFC 0027: library shell, media and settings hosts, and per-project panel preferences.
-import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab } from '@vis/library-ui'
+import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
 import '@vis/library-ui/library.css'
 import { libraryCanvasDrop, libraryHost } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
@@ -101,13 +101,20 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const view = useSpaceView(conn)
   const viewError = view.error ? describeSpaceError(view.error, locale) : null
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsSection, setSettingsSection] = useState<'guardrails' | 'mySkills' | 'hosting'>()
+  const [settingsSection, setSettingsSection] = useState<'guardrails' | 'mySkills' | 'workingHabits' | 'hosting'>()
   const [settingsDraft, setSettingsDraft] = useState<string>()
+  const [settingsHabitDraft, setSettingsHabitDraft] = useState<string>()
   const skillDraftHost = useMemo(() => ({
     state: (draftId: string) => conn.rpc.call<MethodResult<'skill.draftState'>>('skill.draftState', { draftId }),
     discard: (draftId: string, expectedRevision: number) => conn.rpc.call('skill.discardDraft', { draftId, expectedRevision }),
     subscribe: (listener: () => void) => conn.rpc.onSkillsChanged?.(listener) ?? (() => {}),
     review: (draftId: string) => { setSettingsDraft(draftId); setSettingsSection('mySkills'); setSettingsOpen(true) },
+  }), [conn])
+  // RFC 0057 Phase 3: an Agent's Working habit draft is reviewed and saved only in Settings > Working habits
+  const habitDraftHost = useMemo(() => ({
+    state: (draftId: string) => conn.rpc.call<MethodResult<'habit.draftState'>>('habit.draftState', { draftId }),
+    subscribe: (listener: () => void) => conn.rpc.onHabitsChanged?.(listener) ?? (() => {}),
+    review: (draftId: string) => { setSettingsHabitDraft(draftId); setSettingsSection('workingHabits'); setSettingsOpen(true) },
   }), [conn])
   const agentModels = useMemo(() => createAgentModelCatalog(kind => conn.rpc.call<MethodResult<'work.agentOptions'>>('work.agentOptions', { agentKind: kind }).then(result => result.models)), [conn])
   const [usageOpen, setUsageOpen] = useState(false)
@@ -583,10 +590,30 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 }))
   }, [])
   const openLibrarySession = useCallback((sessionId: string) => { setOpenSessionId(sessionId); setPanelCollapsed(false) }, [])
+  // RFC 0057: the transcript line opens the Memory tab on its proposal; never a dialog
+  const [memoryFocus, setMemoryFocus] = useState<MemoryFocusRequest>()
+  useEffect(() => setMemoryFocus(undefined), [spaceId])
+  const memoryProposalHost = useMemo(() => ({
+    open: (proposalId: string) => {
+      changeLibrary({ open: true, tab: 'memory' })
+      setMemoryFocus(previous => ({ proposalId, seq: (previous?.seq ?? 0) + 1 }))
+    },
+  }), [changeLibrary])
+  const agents = view.agents
+  const memoryAgentLabel = useCallback((kind: string) => agentLabel(agents ?? EMPTY_AGENTS, kind as AgentKind), [agents])
   const assetLibraryHost = useMemo((): LibraryHost | null => view.ready && spaceId ? {
-    ...libraryHost({ conn, close: closeLibrary, focus: focusLibraryNode, openSession: openLibrarySession, showMedia: showLibraryMedia, entityId: libraryEntityId }),
+    ...libraryHost({ conn, close: closeLibrary, focus: focusLibraryNode, openSession: openLibrarySession, showMedia: showLibraryMedia, entityId: libraryEntityId, agentLabel: memoryAgentLabel }),
     ...createSettingsHost({ conn, assetUrl, showMembers: showLibraryMedia }),
-  } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId])
+    // RFC 0057 Phase 3: Working habits share the always-loaded budget, so the Memory tab rereads its meter when they change
+    onHabitsChanged: (listener: () => void) => conn.rpc.onHabitsChanged?.(listener) ?? (() => {}),
+    // Selected memory entries become an author skill draft: imported like any Markdown, then opened in Settings > My skills
+    async createSkillDraft(file: { filename: string; content: string }) {
+      const { drafts } = await conn.rpc.call<MethodResult<'skill.importDrafts'>>('skill.importDrafts', { requestId: rid(), files: [file], source: 'memory' })
+      const draft = drafts[0]
+      if (!draft) return
+      setSettingsDraft(draft.draftId); setSettingsSection('mySkills'); setSettingsOpen(true)
+    },
+  } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel])
   const dropLibraryMedia = useCallback((data: DataTransfer, at: { x: number; y: number }) => libraryCanvasDrop(conn, data, at, ops => actions.onApply!(ops), fail(() => libraryMessages.import)), [conn, actions, fail, libraryMessages.import])
   const transcript = openSessionId ? view.talk.transcripts.get(openSessionId) : undefined
   useEffect(() => {
@@ -739,10 +766,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {cloud && cloudSignedIn && teamOpen ? <aside className="app-team-panel">
           <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
         </aside> : null}
-        {!cloudCanvas && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })}
+        {!cloudCanvas && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })} memoryFocus={memoryFocus}
           settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
           renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null}
-        {cloudCanvas ? null : <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost}
+        {cloudCanvas ? null : <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
           workTree={work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
@@ -832,7 +859,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)

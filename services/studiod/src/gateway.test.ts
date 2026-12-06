@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, METHODS, PROTOCOL_VERSION, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, spaceSchema as s } from '@vis/storage'
-import type { AgentEvent, DispatchInput, RequestApproval } from '@vis/workbench-core'
+import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
 import type { AgentRuntimeFactory } from './space-host'
 import { startStudiod, type Studiod, type StudiodOptions, StudiodRunningError } from './studiod'
@@ -25,6 +25,9 @@ type Dispatched = DispatchInput & { token: string; instanceId: string; report: (
 let dir: string
 let studiod: Studiod
 let dispatched: Dispatched[]
+// Dispatches the fake runtime rejects before starting anything, and the turns it was asked to interrupt
+let rejectDispatches = 0
+let interrupted: string[]
 let spaceId: string
 let media: MediaTools
 let catalogReads: number
@@ -36,6 +39,10 @@ const fakeRuntime: AgentRuntimeFactory = ({ spaceId, db, report, stream, request
   async agentOptions() { catalogReads++; await catalogGate; return models },
   async ensureReady() {},
   async dispatchTurn(input) {
+    if (rejectDispatches > 0) {
+      rejectDispatches -= 1
+      throw new DispatchError('rejected', 'Fake dispatch rejected')
+    }
     const { token, tokenHash } = issueAgentToken(spaceId)
     const instanceId = newId('agentInstance')
     db.insert(s.agentInstances).values({ id: instanceId, sessionId: input.sessionId, status: 'ready', tokenHash, startedAt: Date.now() }).run()
@@ -48,13 +55,15 @@ const fakeRuntime: AgentRuntimeFactory = ({ spaceId, db, report, stream, request
       },
     })
   },
-  async terminateTurn() {}, async interruptTurn() {},
+  async terminateTurn() {}, async interruptTurn(input) { interrupted.push(input.turnId) },
 })
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vis-studiod-'))
   vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
   dispatched = []
+  rejectDispatches = 0
+  interrupted = []
   catalogReads = 0
   catalogGate = undefined
   media = createFfmpegMedia()
@@ -228,6 +237,248 @@ it('rejects Agent callers of every collaboration method as forbidden, not unavai
       })
     }
   } finally { a?.close(); c.close() }
+})
+
+it('delivers project memory to the turn and lets Agents only read and propose (RFC 0057)', async () => {
+  const c = await ui()
+  let a: Awaited<ReturnType<typeof agent>> | undefined
+  try {
+    await c.call('events.subscribe', { spaceId })
+    const rule = await c.call('memory.create', { requestId: 'memory-rule', entry: { kind: 'do_not', title: 'No dusk warmth', statement: 'Keep the night cold' } }) as { entryId: string }
+    const { sessionId } = await c.call('session.create', { requestId: 'memory-session' })
+    const sent = await c.call('session.sendMessage', { requestId: 'memory-turn', sessionId, text: 'Keep the night cold, never warm.', refs: [] }) as { messageId: string }
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    const turn = dispatched.find(item => item.sessionId === sessionId)!
+    expect(turn.memory?.block).toContain(`[${rule.entryId}] No dusk warmth`)
+    a = await agent(turn.token)
+    expect(((await a.call('memory.list', {})) as { items: unknown[] }).items).toHaveLength(1)
+    await expect(a.call('memory.create', { requestId: 'agent-write', entry: { kind: 'do_not', title: 'X', statement: 'Y' } })).rejects.toMatchObject({
+      code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method: 'memory.create', caller: 'agent' } } },
+    })
+    await expect(a.call('memory.list', { spaceId: 'other-project' })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason: 'runtime.agent_project_forbidden' } } })
+    // The author typed this message, so its words can back a quote
+    const proposed = await a.call('memory.propose', { requestId: 'agent-propose', proposals: [{
+      action: 'create', entry: { kind: 'visual_directive', title: 'Cold night', statement: 'Cold key light', authorQuote: 'never warm' },
+      authorQuoteSource: { source: 'message', id: sent.messageId }, reason: 'The author asked for it',
+    }] }) as { proposals: { status: string }[] }
+    expect(proposed.proposals[0]!.status).toBe('pending')
+    await expect(a.call('memory.propose', { requestId: 'agent-propose-2', proposals: [{ action: 'create', entry: { kind: 'do_not', title: 'Z', statement: 'Z' }, reason: 'More' }] }))
+      .rejects.toMatchObject({ code: 'quota_exceeded', rpc: { data: { reason: 'memory.proposal_limit' } } })
+  } finally { a?.close(); c.close() }
+})
+
+it('replays memory writes after forget as the declared tombstone, without recreating the entry (RFC 0057)', async () => {
+  const c = await ui()
+  try {
+    await c.call('events.subscribe', { spaceId })
+    const create = { requestId: 'forget-create', entry: { kind: 'decision_log', title: 'Private lens', statement: 'First private wording' } }
+    const created = METHODS['memory.create'].result.parse(await c.call('memory.create', create))
+    if (isMemoryForgotten(created)) throw new Error('a fresh create returned a tombstone')
+    const update = { requestId: 'forget-update', entryId: created.entryId, expectedRevision: 1, edits: { statement: 'Second private wording' } }
+    METHODS['memory.update'].result.parse(await c.call('memory.update', update))
+    const pin = { requestId: 'forget-pin', entryId: created.entryId, expectedRevision: 2, status: 'pinned' }
+    METHODS['memory.setStatus'].result.parse(await c.call('memory.setStatus', pin))
+    await c.call('memory.forget', { requestId: 'forget-it', entryId: created.entryId, expectedRevision: 3 })
+
+    const tombstone = { entryId: created.entryId, forgotten: true }
+    for (const [method, params] of [['memory.create', create], ['memory.update', update], ['memory.setStatus', pin]] as const) {
+      const replayed = await c.call(method, params)
+      expect(METHODS[method].result.parse(replayed), method).toEqual(tombstone)
+      expect(JSON.stringify(replayed), method).not.toContain('private wording')
+    }
+    const db = studiod.spaces.get(spaceId)!.db
+    expect(db.select().from(s.memoryEntries).all()).toEqual([])
+    expect(JSON.stringify(db.select().from(s.idempotencyKeys).all())).not.toContain('private wording')
+    // The fingerprint survived: the same requestId with other content is still refused
+    await expect(c.call('memory.create', { ...create, entry: { ...create.entry, title: 'Other' } })).rejects.toMatchObject({ code: 'idempotency_conflict' })
+  } finally { c.close() }
+})
+
+describe('RFC 0057 Phase 2 history search and anchor health', () => {
+  type Hit = { snippet: string }
+  const snippets = (result: { hits: Hit[] }) => result.hits.map(hit => hit.snippet)
+  const turnOf = async (sessionId: string, nth = 0) => {
+    await until(() => dispatched.filter(turn => turn.sessionId === sessionId).length > nth)
+    return dispatched.filter(turn => turn.sessionId === sessionId)[nth]!
+  }
+
+  it('scopes agent reads in SQL: a child never sees parent chat or sibling messages, and other projects are refused', async () => {
+    const c = await ui()
+    const agents: Awaited<ReturnType<typeof agent>>[] = []
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const parent = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: parent.sessionId, text: 'parent harbor chat', refs: [] })
+      const root = await agent((await turnOf(parent.sessionId)).token)
+      agents.push(root)
+      const kid = (await c.call('work.dispatch', { requestId: rid(), parentId: parent.workItemId, title: 'Kid', brief: 'harbor brief for the child', agentKind: 'codex' })).item
+      await c.call('work.dispatch', { requestId: rid(), parentId: parent.workItemId, title: 'Sibling', brief: 'harbor brief for the sibling', agentKind: 'codex' })
+      const child = await agent((await turnOf(kid.sessions[0].sessionId)).token)
+      agents.push(child)
+
+      const seenByChild = snippets(await child.call('history.search', { query: 'harbor' }))
+      expect(seenByChild.some(text => text.includes('harbor brief for the child'))).toBe(true)
+      expect(seenByChild.some(text => text.includes('parent harbor chat') || text.includes('for the sibling'))).toBe(false)
+      // A root reads its own chat and its direct children's messages
+      const seenByRoot = snippets(await root.call('history.search', { query: 'harbor' }))
+      for (const text of ['parent harbor chat', 'harbor brief for the child', 'harbor brief for the sibling']) expect(seenByRoot.some(hit => hit.includes(text)), text).toBe(true)
+      expect(snippets(await c.call('history.search', { query: 'harbor' })).length).toBeGreaterThanOrEqual(3)
+      await expect(child.call('history.search', { query: 'harbor', spaceId: 'other-project' })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason: 'runtime.agent_project_forbidden' } } })
+      expect((await c.call('memory.usage', {})).agents).toEqual([expect.objectContaining({ agentKind: 'codex', searches: 2 })])
+    } finally { for (const a of agents) a.close(); c.close() }
+  })
+
+  it('widens reads only for the organizer turn of an open run, charges its allowance and refuses past it', async () => {
+    const c = await ui()
+    const agents: Awaited<ReturnType<typeof agent>>[] = []
+    try {
+      await c.call('events.subscribe', { spaceId })
+      for (const text of ['first harbor note', 'second harbor note', 'third harbor note']) {
+        const other = await c.call('session.create', { requestId: rid() })
+        await c.call('session.sendMessage', { requestId: rid(), sessionId: other.sessionId, text, refs: [] })
+        ;(await turnOf(other.sessionId)).end()
+      }
+      const organizer = await c.call('session.create', { requestId: rid() })
+      await c.call('memory.setSession', { requestId: rid(), sessionId: organizer.sessionId })
+      const run = await c.call('memory.runStart', { requestId: rid(), sessionId: organizer.sessionId, scope: { kind: 'project' }, budget: { maxItems: 2, maxChars: 60_000 } })
+      await c.call('session.sendMessage', { requestId: `memory-message-${run.runId}`, sessionId: organizer.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
+      const turn = await turnOf(organizer.sessionId)
+      const a = await agent(turn.token)
+      agents.push(a)
+      expect((await c.call('memory.runList', {})).runs[0]).toMatchObject({ runId: run.runId, turnId: turn.turnId })
+
+      // The project scope reaches other work items' chat; hits past the allowance are dropped, not returned uncharged
+      const first = await a.call('history.search', { query: 'harbor note' })
+      expect(first.hits).toHaveLength(2)
+      expect(first).toMatchObject({ truncated: true, budget: { usedItems: 2, maxItems: 2 } })
+      await expect(a.call('history.search', { query: 'harbor note' })).rejects.toMatchObject({ code: 'quota_exceeded', rpc: { data: { reason: 'memory.run_budget' } } })
+
+      // Another turn in the same session reads with normal visibility and is not charged
+      turn.end()
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: organizer.sessionId, text: 'Anything else?', refs: [] })
+      const next = await agent((await turnOf(organizer.sessionId, 1)).token)
+      agents.push(next)
+      const normal = await next.call('history.search', { query: 'harbor note' })
+      expect(normal.hits).toEqual([])
+      expect(normal.budget).toBeUndefined()
+      // Accepting and reverting runs stays with the author
+      await expect(next.call('memory.runRevert', { requestId: rid(), runId: run.runId })).rejects.toMatchObject({
+        code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden', params: { method: 'memory.runRevert', caller: 'agent' } } },
+      })
+    } finally { for (const a of agents) a.close(); c.close() }
+  })
+
+  it('moves the organizer run to the retried turn when the first dispatch was rejected after packing, with its scope and time limit', async () => {
+    const c = await ui()
+    const agents: Awaited<ReturnType<typeof agent>>[] = []
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const other = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: other.sessionId, text: 'harbor note elsewhere', refs: [] })
+      ;(await turnOf(other.sessionId)).end()
+      const host = studiod.spaces.get(spaceId)!
+      const organizer = await c.call('session.create', { requestId: rid() })
+      await c.call('memory.setSession', { requestId: rid(), sessionId: organizer.sessionId })
+      const run = await c.call('memory.runStart', { requestId: rid(), sessionId: organizer.sessionId, scope: { kind: 'project' }, budget: { maxItems: 5, maxChars: 60_000 } })
+      rejectDispatches = 1
+      const sent = await c.call('session.sendMessage', { requestId: `memory-message-${run.runId}`, sessionId: organizer.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
+      await until(() => host.db.select().from(s.messages).where(eq(s.messages.id, sent.messageId)).get()?.deliveryState === 'rejected')
+      // Packing already bound the run to the rejected turn
+      const rejectedTurn = host.db.select().from(s.memoryRuns).where(eq(s.memoryRuns.id, run.runId)).get()!.turnId
+      expect(rejectedTurn).toBeTruthy()
+      // A short limit makes the retried turn's timer observable
+      const row = host.db.select().from(s.memoryRuns).where(eq(s.memoryRuns.id, run.runId)).get()!
+      host.db.update(s.memoryRuns).set({ budget: { ...row.budget, turnMs: 200 } }).where(eq(s.memoryRuns.id, run.runId)).run()
+      await c.call('session.retryMessage', { requestId: rid(), messageId: sent.messageId })
+      const retried = await turnOf(organizer.sessionId)
+      expect(retried.turnId).not.toBe(rejectedTurn)
+      expect((await c.call('memory.runList', {})).runs[0]).toMatchObject({ runId: run.runId, turnId: retried.turnId })
+      const a = await agent(retried.token)
+      agents.push(a)
+      // The project scope and the allowance apply to the retried turn
+      const hits = await a.call('history.search', { query: 'harbor note' })
+      expect(snippets(hits).some(text => text.includes('harbor note elsewhere'))).toBe(true)
+      expect(hits.budget).toMatchObject({ maxItems: 5 })
+      await until(() => interrupted.includes(retried.turnId), 3000)
+    } finally { for (const a of agents) a.close(); c.close() }
+  })
+
+  it('starts a milestone run only when due, idle and a slot is free, at most once a day, through the ordinary task message', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const host = studiod.spaces.get(spaceId)!
+      const organizer = await c.call('session.create', { requestId: rid() })
+      host.db.update(s.sessions).set({ agentModel: 'model-a' }).where(eq(s.sessions.id, organizer.sessionId)).run()
+      const budget = { maxItems: 50, maxChars: 10_000 }
+      await expect(c.call('memory.setAutoOrganize', { requestId: rid(), autoOrganize: { agentKind: 'codex', model: 'model-a', everyDone: 1, budget } }))
+        .rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'memory.session_required' } } })
+      await c.call('memory.setSession', { requestId: rid(), sessionId: organizer.sessionId })
+      await expect(c.call('memory.setAutoOrganize', { requestId: rid(), autoOrganize: { agentKind: 'codex', model: 'other-model', everyDone: 1, budget } }))
+        .rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'memory.auto_session_mismatch' } } })
+      await c.call('memory.setAutoOrganize', { requestId: rid(), autoOrganize: { agentKind: 'codex', model: 'model-a', everyDone: 1, budget } })
+      // Not due yet: nothing moved to done
+      expect(host.autoOrganize(() => true)).toBeNull()
+      // Another turn keeps the project busy while the milestone is reached
+      const busy = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: busy.sessionId, text: 'Working', refs: [] })
+      const busyTurn = await turnOf(busy.sessionId)
+      host.db.update(s.workItems).set({ status: 'done', statusChangedAt: Date.now() + 60_000 }).where(eq(s.workItems.id, busy.workItemId)).run()
+      expect(host.autoOrganize(() => false)).toBeNull()
+      expect(host.autoOrganize(() => true)).toBeNull()
+      expect(host.db.select().from(s.memoryRuns).all()).toEqual([])
+      // Once the project is idle, the gateway's own trigger starts the run with the real slot check
+      busyTurn.end()
+      await until(() => host.db.select().from(s.memoryRuns).all().length > 0)
+      const runId = host.db.select().from(s.memoryRuns).get()!.id
+      const turn = await turnOf(organizer.sessionId)
+      expect(turn.text).toContain(`runId: ${runId}`)
+      expect((await c.call('memory.runList', {})).runs[0]).toMatchObject({ runId, trigger: 'milestone', turnId: turn.turnId, budget: { maxItems: 50, maxChars: 10_000 } })
+      turn.end()
+      await until(() => !host.db.select().from(s.turns).all().some(row => row.status === 'running'))
+      // At most one automatic run per project per day
+      expect(host.autoOrganize(() => true)).toBeNull()
+      expect(host.db.select().from(s.memoryRuns).all()).toHaveLength(1)
+      await c.call('memory.setAutoOrganize', { requestId: rid(), autoOrganize: null })
+      expect((await c.call('memory.list', {})).state.organizer).toMatchObject({ sessionId: organizer.sessionId, autoOrganize: null })
+    } finally { c.close() }
+  })
+
+  it('marks memory stale in the same transaction as canvas writes, undo and entity edits; a stale do_not still loads with its warning', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const host = studiod.spaces.get(spaceId)!
+      const { idMap } = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'n', kind: 'text', content: { text: 'The lantern stays unlit.' } }] })
+      const nodeId = idMap.n as string
+      const slotId = (await c.call('canvas.get')).nodes.find((node: { nodeId: string }) => node.nodeId === nodeId).slots[0].slotId as string
+      const hero = await c.call('entity.create', { requestId: rid(), kind: 'character', name: 'Hero' })
+      const make = async (kind: string, anchor: object) => (await c.call('memory.create', { requestId: rid(), entry: { kind, title: `On ${kind}`, statement: 'Holds', anchors: [anchor] } })).entryId as string
+      const onSlot = await make('continuity_fact', { targetKind: 'slot', targetId: slotId })
+      const onNode = await make('do_not', { targetKind: 'node', targetId: nodeId })
+      const onHero = await make('world_rule', { targetKind: 'entity', targetId: hero.id })
+      const stale = (id: string) => host.db.select({ reason: s.memoryEntries.staleReason }).from(s.memoryEntries).where(eq(s.memoryEntries.id, id)).get()!.reason
+      const states = () => [stale(onSlot), stale(onNode), stale(onHero)]
+      expect(states()).toEqual([null, null, null])
+
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.layout', nodeId, x: 500 }] })
+      expect(states()).toEqual([null, null, null])
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId, body: 'The lantern is lit.', expectedRevision: 1 }] })
+      expect(states()).toEqual(['anchor_changed', null, null])
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.delete', nodeId }] })
+      expect(states()).toEqual(['anchor_gone', 'anchor_gone', null])
+      await c.call('canvas.undo', { requestId: rid() })
+      expect(stale(onNode)).toBeNull()
+      await c.call('entity.update', { requestId: rid(), entityId: hero.id, expectedRevision: hero.revision, description: 'Taller now' })
+      expect(stale(onHero)).toBe('anchor_changed')
+
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.delete', nodeId }] })
+      expect(stale(onNode)).toBe('anchor_gone')
+      const { sessionId } = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Continue', refs: [] })
+      expect((await turnOf(sessionId)).memory?.block).toContain(`[${onNode}] On do_not${MEMORY_STALE_MARKER}`)
+    } finally { c.close() }
+  })
 })
 
 it('rejects Agent callers of every cloud and team inbox method before validation or configuration (RFC 0055)', async () => {
@@ -1134,6 +1385,60 @@ describe('Author skill permissions (0033)', () => {
     const a = await agent(dispatched[0]!.token)
     await expect(a.call('skill.proposeDraft', { requestId: rid(), name: 'method', description: 'Method', body: 'My method' })).rejects.toMatchObject({ code: 'forbidden' })
     expect((await c.call('skill.libraryList')).drafts).toEqual([])
+    a.close()
+    c.close()
+  })
+})
+
+describe('Working habits and series memory permissions (RFC 0057 Phase 3)', () => {
+  it('lets a linked active Agent only draft a habit; every effective habit write and every series memory method is UI-only', async () => {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const work = await c.call('work.create', { requestId: rid(), title: 'Habits', chat: { agentKind: 'codex' } })
+    const sessionId = work.item.sessions[0].sessionId
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Remember that I want reports in English', refs: [] })
+    await until(() => dispatched.length === 1)
+    const a = await agent(dispatched[0]!.token)
+    const params = { requestId: rid(), category: 'language', text: 'Report in English' }
+    const proposed = await a.call('habit.proposeDraft', params)
+    expect(proposed).toMatchObject({ location: 'Settings > Working habits', draft: { spaceId, sessionId, text: 'Report in English' } })
+    expect(await a.call('habit.proposeDraft', params)).toEqual(proposed)
+    // A draft is not a habit
+    expect(await c.call('habit.list')).toMatchObject({ habits: [], drafts: [{ draftId: proposed.draft.draftId }] })
+    await until(() => c.notifications.some(item => item.method === 'events.habitsChanged'))
+
+    for (const [method, input] of [
+      ['habit.list', {}], ['habit.draftState', { draftId: proposed.draft.draftId }],
+      ['habit.create', { ...params, requestId: rid(), draftId: proposed.draft.draftId, expectedRevision: 1 }],
+      ['habit.update', { requestId: rid(), habitId: 'habit_x', expectedRevision: 1, enabled: true }],
+      ['habit.delete', { requestId: rid(), habitId: 'habit_x', expectedRevision: 1 }],
+      ['habit.discardDraft', { draftId: proposed.draft.draftId, expectedRevision: 1 }],
+      ['memory.seriesList', {}], ['memory.linkSeries', { requestId: rid(), seriesMemoryId: 'seriesMemory_x' }],
+      ['memory.seriesDiff', { entryId: 'mem_x' }], ['memory.updateFromSeries', { requestId: rid(), entryId: 'mem_x', expectedRevision: 1 }],
+      ['memory.publish', { requestId: rid(), entryId: 'mem_x', expectedRevision: 1 }], ['memory.resetToSeries', { requestId: rid(), entryId: 'mem_x', expectedRevision: 1 }],
+    ] as const) await expect(a.call(method, input), method).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(c.call('habit.proposeDraft', { ...params, requestId: rid() })).rejects.toMatchObject({ code: 'forbidden' })
+
+    // The author saves it; the next turn's block carries it
+    const saved = await c.call('habit.create', { ...params, requestId: rid(), draftId: proposed.draft.draftId, expectedRevision: 1 })
+    expect((await c.call('habit.list')).habits).toEqual([saved])
+    expect(await c.call('habit.draftState', { draftId: proposed.draft.draftId })).toEqual({ status: 'saved' })
+    dispatched[0]!.end()
+    await expect(a.call('habit.proposeDraft', { ...params, requestId: rid() })).rejects.toMatchObject({ code: 'forbidden' })
+    a.close()
+    c.close()
+  })
+
+  it('refuses habit drafts from sessions without a work item', async () => {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const { sessionId } = await c.call('session.create', { requestId: rid() })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Draft', refs: [] })
+    await until(() => dispatched.length === 1)
+    studiod.spaces.get(spaceId)!.db.update(s.sessions).set({ workItemId: null }).where(eq(s.sessions.id, sessionId)).run()
+    const a = await agent(dispatched[0]!.token)
+    await expect(a.call('habit.proposeDraft', { requestId: rid(), category: 'naming', text: 'Name files by shot' })).rejects.toMatchObject({ code: 'forbidden' })
+    expect((await c.call('habit.list')).drafts).toEqual([])
     a.close()
     c.close()
   })

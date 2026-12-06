@@ -85,10 +85,28 @@ describe('capabilities', () => {
       'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'font.list',
       // The gateway additionally checks work item API permissions by workspace relationships.
       'work.list', 'work.get', 'work.dispatch', 'work.agentOptions', 'work.setAgentConfig', 'work.activate', 'work.recall', 'work.requestDelete', 'work.report', 'work.reply', 'work.review',
-      'skill.proposeDraft', 'capabilities.list', 'capabilities.describe', 'guide.get', 'slot.history',
+      'skill.proposeDraft',
+      // RFC 0057 Phase 3: an Agent only drafts a working habit; the author saves it
+      'habit.proposeDraft',
+      'capabilities.list', 'capabilities.describe', 'guide.get', 'slot.history',
       'entity.list', 'entity.get', 'entity.create', 'entity.update', 'entity.propose', 'entity.proposalList',
+      // RFC 0057: reads and proposals only; every effective memory write is UI-only.
+      'memory.list', 'memory.get', 'memory.query', 'memory.propose', 'memory.proposalList',
+      // RFC 0057 Phase 2: local history search, scoped in the service
+      'history.search',
       'series.entityList', 'entity.link',
     ])
+    for (const method of ['memory.create', 'memory.update', 'memory.setStatus', 'memory.setLocked', 'memory.supersede', 'memory.restoreRevision', 'memory.forget', 'memory.confirm', 'memory.export', 'memory.proposalResolve', 'memory.usage', 'memory.usageReset',
+      // Phase 2: the organizer, links and the milestone trigger are author actions
+      'memory.setSession', 'memory.runStart', 'memory.runList', 'memory.runAccept', 'memory.runRevert', 'memory.link', 'memory.unlink', 'memory.setAutoOrganize',
+      // Phase 3: series memory, linking included, and every effective Working habits write
+      'memory.seriesList', 'memory.linkSeries', 'memory.seriesDiff', 'memory.updateFromSeries', 'memory.publish', 'memory.resetToSeries',
+      'habit.list', 'habit.create', 'habit.update', 'habit.delete', 'habit.discardDraft', 'habit.draftState']) {
+      expect(agent.map(capability => capability.method)).not.toContain(method)
+      expect(METHODS[method as keyof typeof METHODS].callers).toEqual(['ui'])
+    }
+    // Phase 2 history search: the UI and agents of the same project
+    expect(METHODS['history.search'].callers).toEqual(['ui', 'agent'])
     expect(agent.find(capability => capability.method === 'generation.submit')?.command).toBe('gen submit')
     expect(capabilities.list.result.safeParse({ capabilities: agent }).success).toBe(true)
     for (const capability of agent) {
@@ -199,6 +217,7 @@ describe('capabilities', () => {
       const capability = describeCapability(method, 'agent')!
       expect(capability.description).toContain('only when the author asked')
       expect(capability.description).toContain('skill or workflow the author wrote')
+      expect(capability.description).toContain('a saved delegation working habit says so')
       expect(capability.description).toContain('otherwise omit agentConfig')
     }
     expect(describeCapability('work.agentOptions', 'ui')).toBeDefined()

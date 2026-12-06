@@ -470,6 +470,19 @@
 .vis-skill-draft-card button { padding: 5px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-bg); color: var(--vis-text); font: inherit; cursor: pointer; margin-right: 8px; }
 .vis-skill-draft-card button:hover { border-color: var(--vis-accent); }
 .vis-skill-draft-card button:disabled { opacity: .5; cursor: default; }
+/* RFC 0057 Phase 3: an Agent's Working habit draft. Dashed edge: a proposal, not yet the author's; saving happens in Settings */
+.vis-habit-draft-card { margin: 10px 0; padding: 10px 12px; border: 1px dashed var(--vis-border-strong); border-radius: var(--vis-radius-sm); background: var(--vis-panel); font-size: 12px; overflow-wrap: anywhere; }
+.vis-habit-draft-card header { display: flex; align-items: center; gap: 6px; color: var(--vis-text-dim); }
+.vis-habit-draft-card header strong { color: var(--vis-text); font-weight: 600; }
+.vis-habit-draft-card header small { padding: 1px 6px; border-radius: var(--vis-radius-sm); background: var(--vis-bg); color: var(--vis-text-dim); }
+.vis-habit-draft-card > p { margin: 8px 0; line-height: 1.55; }
+.vis-habit-draft-card > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.vis-habit-draft-note { color: var(--vis-text-dim); }
+.vis-habit-draft-card [role=status] { color: var(--vis-text-dim); }
+.vis-habit-draft-card button { padding: 3px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-bg); color: var(--vis-text); font: inherit; cursor: pointer; }
+.vis-habit-draft-card button:hover { border-color: var(--vis-accent); }
+.vis-habit-draft-card button:disabled { opacity: .5; cursor: default; }
+.vis-habit-draft-card button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
 .vis-session-save-skill { flex: none; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
 
 .vis-scene-proposal-card { margin: 10px 0; padding: 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); font-size: 12px; }
@@ -481,3 +494,9 @@
 .vis-organize-proposal-card { margin: 10px 0; padding: 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); font-size: 12px; }
 .vis-organize-proposal-card p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .vis-organize-proposal-card [role=status] { color: var(--vis-text-dim); margin-right: 12px; }
+/* RFC 0057: a memory proposal is one quiet line, never a card or dialog; the review happens in the Memory tab */
+.vis-memory-proposal-line { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: var(--vis-text-dim); font-size: 12px; }
+.vis-memory-proposal-line svg { flex: none; }
+.vis-memory-proposal-line button { padding: 1px 8px; font-size: 12px; background: transparent; border-color: var(--vis-panel-border); }
+.vis-memory-proposal-line button:hover { border-color: var(--vis-border-strong); }
+.vis-memory-proposal-line button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }

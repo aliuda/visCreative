@@ -2,11 +2,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ulid, VisError } from '@vis/domain'
-import type { EntityKind, SeriesRevisionView } from '@vis/protocol'
+import type { EntityKind, MemoryKind, RejectedOption, SeriesMemoryRevisionView, SeriesRevisionView } from '@vis/protocol'
 import { and, desc, eq, isNull, openSeriesDb, seriesSchema as s, sql, type SeriesDb } from '@vis/storage'
 
 export type SeriesMedia = s.SeriesMedia
 export type SeriesRevision = typeof s.seriesEntityRevisions.$inferSelect
+export type SeriesMemoryRevision = typeof s.seriesMemoryRevisions.$inferSelect
+/** The portable content of a memory entry that a series revision holds: never anchors, provenance or local fields. */
+export type SeriesMemoryContent = { kind: MemoryKind; title: string; statement: string; rationale: string; authorQuote: string | null; rejectedOptions: RejectedOption[]; scopeTags: string[] }
 
 function digestFile(path: string) {
   const file = openSync(path, 'r')
@@ -53,12 +56,23 @@ export function copySeriesBlob(source: string, target: string, media: Pick<Serie
   }
 }
 
+/** The fingerprint of a first-publish provenance receipt: a tagged form no request fingerprint (a hex digest) can take. */
+const provenanceFingerprint = (key: string) => `provenance:${key}`
+
 export function seriesRevisionView(row: SeriesRevision): SeriesRevisionView {
   return {
     revision: row.revision, name: row.name, description: row.description,
     refs: row.refs.map(({ refId, mime, width, height }) => ({ refId, mime, ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) })),
     hasVoice: row.voice !== null, publishedAt: row.publishedAt,
     ...(row.publishedFromSpaceId ? { publishedFromSpaceId: row.publishedFromSpaceId } : {}),
+  }
+}
+
+export function seriesMemoryRevisionView(row: SeriesMemoryRevision): SeriesMemoryRevisionView {
+  return {
+    revision: row.revision, kind: row.kind, title: row.title, statement: row.statement, rationale: row.rationale,
+    ...(row.authorQuote !== null ? { authorQuote: row.authorQuote } : {}), rejectedOptions: row.rejectedOptions, scopeTags: row.scopeTags,
+    publishedAt: row.publishedAt, ...(row.publishedFromSpaceId ? { publishedFromSpaceId: row.publishedFromSpaceId } : {}),
   }
 }
 
@@ -97,8 +111,71 @@ export function createSeriesLibrary(deps: { dataDir: string; now?: () => number 
         sql`${s.seriesEntityRevisions.revision} = (select max(r.revision) from series_entity_revisions r where r.series_entity_id = ${s.seriesEntities.id})`))
       .where(isNull(s.seriesEntities.deletedAt)).orderBy(s.seriesEntities.createdAt, s.seriesEntities.id).all()
   }
+  // -- RFC 0057 Phase 3: series memory -----------------------------------------------------
+  function memoryEntry(seriesId: string, id: string) {
+    const row = open(seriesId).db.select().from(s.seriesMemoryEntries).where(and(eq(s.seriesMemoryEntries.id, id), isNull(s.seriesMemoryEntries.deletedAt))).get()
+    if (!row) throw VisError.of('not_found', 'series.memory_not_found', { seriesMemoryId: id }, 'Series memory does not exist')
+    return row
+  }
+  function memoryRevision(seriesId: string, id: string, pin?: number) {
+    memoryEntry(seriesId, id)
+    const row = open(seriesId).db.select().from(s.seriesMemoryRevisions)
+      .where(and(eq(s.seriesMemoryRevisions.seriesMemoryId, id), pin === undefined ? undefined : eq(s.seriesMemoryRevisions.revision, pin)))
+      .orderBy(desc(s.seriesMemoryRevisions.revision)).get()
+    if (!row) throw VisError.of('not_found', 'series.revision_not_found', {}, 'Series memory revision does not exist')
+    return row
+  }
+  function memoryLatest(seriesId: string) {
+    return open(seriesId).db.select({ entry: s.seriesMemoryEntries, latest: s.seriesMemoryRevisions }).from(s.seriesMemoryEntries)
+      .innerJoin(s.seriesMemoryRevisions, and(eq(s.seriesMemoryEntries.id, s.seriesMemoryRevisions.seriesMemoryId),
+        sql`${s.seriesMemoryRevisions.revision} = (select max(r.revision) from series_memory_revisions r where r.series_memory_id = ${s.seriesMemoryEntries.id})`))
+      .where(isNull(s.seriesMemoryEntries.deletedAt)).orderBy(s.seriesMemoryEntries.createdAt, s.seriesMemoryEntries.id).all()
+  }
   return {
-    open, entity, revision, latest,
+    open, entity, revision, latest, memoryEntry, memoryRevision, memoryLatest,
+    latestMemoryRevisions: (seriesId: string) => new Map(memoryLatest(seriesId).map(row => [row.entry.id, row.latest.revision])),
+    /**
+     * Appends the next immutable revision (or a new series memory) and its publish receipt in one immediate series
+     * transaction. The caller pins the project copy afterwards; a retry with the same request finds the receipt.
+     */
+    /**
+     * provenanceKey (first publishes only) names the project, entry and entry revision the content came from. Its own
+     * receipt lets a retry under a fresh requestId find the series memory that publish already created.
+     */
+    publishMemory(seriesId: string, input: { requestId: string; fingerprint: string; seriesMemoryId?: string; provenanceKey?: string; content: SeriesMemoryContent; spaceId: string }) {
+      const now = (deps.now ?? Date.now)()
+      return open(seriesId).db.transaction(tx => {
+        const receipt = (requestId: string) => tx.select().from(s.seriesMemoryPublishRequests).where(eq(s.seriesMemoryPublishRequests.requestId, requestId)).get()
+        const known = receipt(input.requestId)
+        if (known) {
+          if (known.fingerprint !== input.fingerprint) throw VisError.of('idempotency_conflict', 'request.id_conflict', {}, 'Publication request has different content')
+          return { seriesMemoryId: known.seriesMemoryId, revision: known.revision }
+        }
+        // requestIds are caller-chosen, so an ordinary receipt can sit under a provenance key. Only a receipt whose
+        // fingerprint is that exact provenance tag (kind, space, entry and entry revision) is recovery evidence; an
+        // ordinary receipt's fingerprint is a request digest and never equals it
+        const provenance = input.provenanceKey ? provenanceFingerprint(input.provenanceKey) : undefined
+        const found = input.provenanceKey ? receipt(input.provenanceKey) : undefined
+        const origin = found && found.fingerprint === provenance ? found : undefined
+        if (origin) {
+          tx.insert(s.seriesMemoryPublishRequests).values({ requestId: input.requestId, fingerprint: input.fingerprint, seriesMemoryId: origin.seriesMemoryId, revision: origin.revision }).run()
+          return { seriesMemoryId: origin.seriesMemoryId, revision: origin.revision }
+        }
+        const id = input.seriesMemoryId ?? `seriesMemory_${ulid(now)}`
+        const previous = input.seriesMemoryId ? memoryRevision(seriesId, id) : undefined
+        const number = (previous?.revision ?? 0) + 1
+        const { content } = input
+        if (previous) tx.update(s.seriesMemoryEntries).set({ kind: content.kind }).where(eq(s.seriesMemoryEntries.id, id)).run()
+        else tx.insert(s.seriesMemoryEntries).values({ id, kind: content.kind, createdAt: now }).run()
+        tx.insert(s.seriesMemoryRevisions).values({ seriesMemoryId: id, revision: number, kind: content.kind, title: content.title, statement: content.statement,
+          rationale: content.rationale, authorQuote: content.authorQuote, rejectedOptions: content.rejectedOptions, scopeTags: content.scopeTags,
+          publishedAt: now, publishedFromSpaceId: input.spaceId }).run()
+        tx.insert(s.seriesMemoryPublishRequests).values({ requestId: input.requestId, fingerprint: input.fingerprint, seriesMemoryId: id, revision: number }).run()
+        // A key an ordinary receipt already holds keeps that receipt; recovery then relies on the original requestId
+        if (input.provenanceKey && !found) tx.insert(s.seriesMemoryPublishRequests).values({ requestId: input.provenanceKey, fingerprint: provenance!, seriesMemoryId: id, revision: number }).run()
+        return { seriesMemoryId: id, revision: number }
+      }, { behavior: 'immediate' })
+    },
     latestRevisions: (seriesId: string) => new Map(latest(seriesId).map(row => [row.entity.id, row.latest.revision])),
     mediaGet(seriesId: string, refId: string) {
       const rows = open(seriesId).db.select().from(s.seriesEntityRevisions)

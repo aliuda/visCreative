@@ -96,3 +96,36 @@ export const authorSkillEvents = sqliteTable('author_skill_events', {
   payload: text('payload', { mode: 'json' }).notNull(),
   createdAt: integer('created_at').notNull(),
 })
+
+// RFC 0057 Phase 3: Working Habits are personal collaboration habits, written or saved only by the author. They live
+// here, never in a project, so they never enter a package, a transfer or a team projection.
+export const workingHabits = sqliteTable('working_habits', {
+  id: text('id').primaryKey(),
+  category: text('category', { enum: ['language', 'reporting', 'options', 'confirmation', 'naming', 'delegation', 'budget'] }).notNull(),
+  text: text('text').notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  revision: integer('revision').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  deletedAt: integer('deleted_at'),
+})
+
+// Drafts an Agent staged when the author asked; only the author saves one into working_habits.
+export const workingHabitDrafts = sqliteTable('working_habit_drafts', {
+  status: text('status', { enum: ['draft', 'saved', 'discarded'] }).notNull().default('draft'),
+  id: text('id').primaryKey(),
+  revision: integer('revision').notNull(),
+  category: text('category', { enum: ['language', 'reporting', 'options', 'confirmation', 'naming', 'delegation', 'budget'] }).notNull(),
+  text: text('text').notNull(),
+  spaceId: text('space_id').notNull(),
+  sessionId: text('session_id').notNull(),
+  createdAt: integer('created_at').notNull(),
+})
+
+// Habit changes are global, like the skill library; their sequence outlives any project.
+export const workingHabitEvents = sqliteTable('working_habit_events', {
+  seq: integer('seq').primaryKey({ autoIncrement: true }),
+  type: text('type').notNull(),
+  payload: text('payload', { mode: 'json' }).notNull(),
+  createdAt: integer('created_at').notNull(),
+})
