@@ -61,7 +61,7 @@ const edit = async (title: string, statement: string) => {
 }
 const publish = async (title: string) => {
   const entry = await entryNamed(title)
-  return admin.call('memory.publish', { requestId: rid(), entryId: entry.entryId, expectedRevision: entry.revision }) as Promise<{ seriesRevision: number }>
+  return admin.call('memory.publish', { requestId: rid(), entryId: entry.entryId, expectedRevision: entry.revision }) as Promise<{ seriesMemoryId: string; seriesRevision: number }>
 }
 /** Edit episode two's copy and publish it, moving the series on. */
 const publishFromTwo = (title: string, statement: string) => inProject(episodeTwo, async () => { await edit(title, statement); return publish(title) })
@@ -346,13 +346,18 @@ describe.skipIf(!ready)('Project memory, Phase 3 UI', () => {
     const en = ui('en')
     await open(episodeOne)
     await setLanguage('en')
+    const { seriesMemoryId, seriesRevision } = await inProject(episodeTwo, async () => {
+      await create('Harbor palette', 'Keep the harbor lights warm at night')
+      return publish('Harbor palette')
+    })
+    await admin.call('memory.linkSeries', { requestId: rid(), seriesMemoryId })
     await create('Quiet endings', 'End each chapter on a held, silent shot')
     await en.memory()
     // From a card: that entry is preselected
     await (await en.menu('Quiet endings')).getByRole('menuitem', { name: en.c.memory.skillDraft, exact: true }).click()
     const pick = en.dialog(en.c.memory.skillDraft)
     expect(await pick.getByRole('checkbox', { name: /Quiet endings/ }).isChecked()).toBe(true)
-    expect(await pick.getByRole('checkbox', { name: /Night palette/ }).isChecked()).toBe(false)
+    expect(await pick.getByRole('checkbox', { name: /Harbor palette/ }).isChecked()).toBe(false)
     await pick.getByRole('button', { name: en.c.memory.skillDraftCreate, exact: true }).click()
     const skills = en.settings().getByRole('region', { name: en.c.skills.title, exact: true })
     await expect.poll(() => skills.getByLabel(en.c.skills.name, { exact: true }).inputValue()).toBe('Quiet endings')
@@ -362,10 +367,10 @@ describe.skipIf(!ready)('Project memory, Phase 3 UI', () => {
     await setLanguage('zh-CN')
     const zh = ui('zh-CN')
     await zh.memory()
-    await zh.card('Night palette').getByText(zh.c.memory.seriesRevision('5'), { exact: true }).waitFor()
+    await zh.card('Harbor palette').getByText(zh.c.memory.seriesRevision(String(seriesRevision)), { exact: true }).waitFor()
     await zh.library().getByRole('group', { name: zh.c.memory.actionsLabel, exact: true }).getByRole('button', { name: zh.c.memory.skillDraft, exact: true }).click()
     const zhPick = zh.dialog(zh.c.memory.skillDraft)
-    await zhPick.getByRole('checkbox', { name: /Night palette/ }).check()
+    await zhPick.getByRole('checkbox', { name: /Harbor palette/ }).check()
     await zhPick.getByRole('checkbox', { name: /Quiet endings/ }).check()
     await zhPick.getByText(zh.c.memory.skillDraftCount('2'), { exact: true }).waitFor()
     await shot('memory-skill-draft-zh.png')
@@ -376,6 +381,7 @@ describe.skipIf(!ready)('Project memory, Phase 3 UI', () => {
     const ids = (await entries()).map(entry => entry.entryId)
     const { drafts } = await admin.call('skill.libraryList', {})
     expect(drafts.map(draft => draft.name).sort()).toEqual(['Quiet endings', zh.c.memory.skillMultiName].sort())
+    expect(drafts.find(draft => draft.name === zh.c.memory.skillMultiName)?.body).toContain('Harbor palette')
     for (const draft of drafts) {
       expect(draft.body).toContain('Quiet endings')
       for (const id of ids) expect(draft.body).not.toContain(id)

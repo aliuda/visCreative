@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page } from 'playwright-core'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryEntryView, MemoryProposalView, WorkItemView } from '@vis/protocol'
 import { spaceSchema as s } from '../../../packages/storage/src/index'
 import { codexRuntime } from '../../../services/studiod/src/codex'
@@ -26,6 +26,7 @@ let admin: StudiodLink
 let browser: Browser
 let page: Page
 let projectId: string
+let projectNumber = 0
 const errors: string[] = []
 const rid = () => crypto.randomUUID()
 const entries = async (): Promise<MemoryEntryView[]> => (await admin.call('memory.list', { limit: 200 })).items
@@ -44,6 +45,12 @@ const editor = (name: string) => page.getByRole('dialog', { name, exact: true })
 const selected = async () => library().getByRole('tab', { selected: true }).textContent()
 const shot = (name: string) => page.screenshot({ path: join(shots, name), animations: 'disabled' })
 
+async function openMemory() {
+  if (!await library().isVisible()) await page.getByRole('button', { name: 'Library', exact: true }).click()
+  const memory = tab(/^Memory/)
+  if (await memory.getAttribute('aria-selected') !== 'true') await memory.click()
+}
+
 async function workSession(title: string) {
   const { item } = await admin.call('work.create', { requestId: rid(), title, chat: { agentKind: 'codex' } }) as { item: WorkItemView }
   return item.sessions[0]!.sessionId
@@ -53,7 +60,7 @@ async function propose(sessionId: string, list: unknown[]) {
   await admin.call('session.sendMessage', { requestId: rid(), sessionId, text: `memory-proposal ${JSON.stringify(list)}`, refs: [] })
   await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId })).items.slice(before).some(item =>
     item.kind === 'assistant_text' && String(item.payload.text).startsWith('Completed memory proposal')), { timeout: 20_000 }).toBe(true)
-  await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId ?? null).toBeNull()
+  await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId ?? null, { timeout: 20_000 }).toBeNull()
 }
 
 describe.skipIf(!ready)('Project memory', () => {
@@ -66,11 +73,13 @@ describe.skipIf(!ready)('Project memory', () => {
       runtimes: { codex: codexRuntime({ dataDir: dir, socketPath: studiodEndpoint(dir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) },
       providers: [], defaults: {}, secretStore: createMemorySecretStore(),
     })
-    projectId = daemon.spaces.create('Memory acceptance').spaceId
     admin = await openStudiodLink({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath })
-    await admin.call('events.subscribe', { spaceId: projectId })
     host = await createWebHost({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath, staticDir: join(root, 'apps/web/dist/client') })
     browser = await chromium.launch({ executablePath: chromePath(), headless: true })
+  })
+  beforeEach(async () => {
+    projectId = daemon.spaces.create(`Memory acceptance ${++projectNumber}`).spaceId
+    await admin.call('events.subscribe', { spaceId: projectId })
     page = await browser.newPage({ locale: 'en-US', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2, reducedMotion: 'reduce', acceptDownloads: true })
     page.setDefaultTimeout(10_000)
     page.on('pageerror', error => errors.push(error.message))
@@ -79,8 +88,10 @@ describe.skipIf(!ready)('Project memory', () => {
     await page.goto(url.href)
     await page.locator('.react-flow__pane').waitFor()
   })
-  afterAll(async () => {
+  afterEach(async () => {
     await page?.close()
+  })
+  afterAll(async () => {
     await browser?.close()
     admin?.close()
     await host?.close()
@@ -93,24 +104,25 @@ describe.skipIf(!ready)('Project memory', () => {
     await page.getByRole('button', { name: 'Library', exact: true }).click()
     await tab('Media').click()
     await tab('Media').press('ArrowRight')
-    expect(await selected()).toBe('Settings')
+    await expect.poll(selected).toBe('Settings')
     await expect.poll(() => tab('Settings').evaluate(element => element === document.activeElement)).toBe(true)
     await page.keyboard.press('ArrowRight')
-    expect(await selected()).toBe('Memory')
+    await expect.poll(selected).toBe('Memory')
     await page.keyboard.press('ArrowRight')
-    expect(await selected()).toBe('Media')
+    await expect.poll(selected).toBe('Media')
     await page.keyboard.press('ArrowLeft')
-    expect(await selected()).toBe('Memory')
+    await expect.poll(selected).toBe('Memory')
     await page.keyboard.press('Home')
-    expect(await selected()).toBe('Media')
+    await expect.poll(selected).toBe('Media')
     await page.keyboard.press('End')
-    expect(await selected()).toBe('Memory')
+    await expect.poll(selected).toBe('Memory')
     await expect.poll(() => tab('Memory').evaluate(element => element === document.activeElement)).toBe(true)
     await library().getByText('No project memory yet', { exact: true }).waitFor()
     expect(await library().getByRole('searchbox', { name: 'Search memory', exact: true }).isVisible()).toBe(true)
   })
 
   it('lets the author create, edit, restore, pin, lock, supersede, archive and forget entries', async () => {
+    await openMemory()
     await library().getByRole('button', { name: 'New memory', exact: true }).first().click()
     const create = editor('New memory')
     await create.getByLabel('Title', { exact: true }).fill('Night palette')
@@ -200,6 +212,7 @@ describe.skipIf(!ready)('Project memory', () => {
   })
 
   it('links a proposal from the transcript and lets the author edit-and-accept, reject with a reason and pick between conflicts', async () => {
+    await openMemory()
     const partner = await workSession('Memory partner')
     await propose(partner, [{ action: 'create', reason: 'The author asked for this twice', entry: { kind: 'visual_directive', title: 'Handheld only in chases', statement: 'Use handheld camera only during chase scenes' } }])
     await expect.poll(() => tab(/^Memory/).textContent()).toBe('Memory · 1 to review')
@@ -209,10 +222,11 @@ describe.skipIf(!ready)('Project memory', () => {
     await line.getByText('Agent suggested 1 memory', { exact: true }).waitFor()
     await shot('memory-transcript-line-dark.png')
     await line.getByRole('button', { name: 'Review this suggestion in the Memory tab', exact: true }).click()
-    expect(await selected()).toBe('Memory · 1 to review')
+    await expect.poll(selected).toBe('Memory · 1 to review')
     const proposal = library().getByRole('article', { name: /suggests: Handheld only in chases$/ })
-    await expect.poll(() => proposal.evaluate(element => element === document.activeElement)).toBe(true)
-    expect(await proposal.getAttribute('class')).toContain('is-highlighted')
+    await expect.poll(() => proposal.evaluate(element => ({
+      focused: element === document.activeElement, highlighted: element.classList.contains('is-highlighted'),
+    }))).toEqual({ focused: true, highlighted: true })
     await shot('memory-proposal-dark.png')
 
     await proposal.getByRole('button', { name: 'Edit first', exact: true }).click()
@@ -241,14 +255,16 @@ describe.skipIf(!ready)('Project memory', () => {
     await expect.poll(() => pair.getByRole('article').count()).toBe(2)
     await shot('memory-conflict-dark.png')
     await pair.getByRole('article').filter({ hasText: 'Fights stay locked off' }).getByRole('button', { name: 'Accept', exact: true }).click()
-    await expect.poll(async () => (await entryNamed('Handheld only in chase scenes'))?.statement).toBe('Handheld for chases; tripod for fights')
+    await pair.waitFor({ state: 'detached' })
+    expect((await entryNamed('Handheld only in chase scenes'))?.statement).toBe('Handheld for chases; tripod for fights')
     // The losing side is no longer a conflict; the author can still reject it
-    const loser = library().getByRole('article', { name: /suggests: Handheld only in chase scenes$/ })
-    if (await loser.count()) {
-      await loser.getByRole('button', { name: 'Reject', exact: true }).click()
-      await loser.getByRole('button', { name: 'Reject', exact: true }).click()
-    }
-    await expect.poll(async () => (await proposals('open')).length).toBe(0)
+    const loser = library().getByRole('article', { name: /suggests: Handheld only in chase scenes$/ }).filter({ hasText: 'Chases need energy' })
+    await loser.getByRole('button', { name: 'Reject', exact: true }).click()
+    await loser.getByRole('textbox', { name: 'Reason (optional)', exact: true }).waitFor()
+    await loser.getByRole('button', { name: 'Reject', exact: true }).click()
+    await loser.waitFor({ state: 'detached' })
+    expect((await proposals()).find(item => item.reason === 'Chases need energy')?.status).toBe('rejected')
+    expect(await proposals('open')).toEqual([])
     await expect.poll(() => tab(/^Memory/).textContent()).toBe('Memory')
 
     // A draft written against one version never lands on a newer one: the target changes while the editor is open
@@ -269,6 +285,7 @@ describe.skipIf(!ready)('Project memory', () => {
   })
 
   it('names the entries to move when always-loaded memory is full', async () => {
+    await openMemory()
     let created = 0
     for (; created < 200; created++) {
       try {
@@ -292,11 +309,13 @@ describe.skipIf(!ready)('Project memory', () => {
   })
 
   it('asks the author to confirm imported memory and exports MEMORY.md as a download', async () => {
+    await admin.call('memory.create', { requestId: rid(), entry: { kind: 'decision_log', title: 'Night palette, revised', statement: 'Teal shadows, amber practicals' } })
+    await admin.call('memory.create', { requestId: rid(), entry: { kind: 'visual_directive', title: 'Handheld in chases, day or night', statement: 'Handheld for every chase, day or night' } })
     // An imported project arrives without a confirmation row
     daemon.spaces.get(projectId)!.db.delete(s.memoryState).run()
     await page.reload()
     await page.locator('.react-flow__pane').waitFor()
-    if (await tab(/^Memory/).getAttribute('aria-selected') !== 'true') await tab(/^Memory/).click()
+    await openMemory()
     const banner = library().getByRole('region', { name: 'This memory came with an imported project', exact: true })
     await banner.waitFor()
     expect((await admin.call('memory.list', { limit: 1 })).state.confirmed).toBe(false)

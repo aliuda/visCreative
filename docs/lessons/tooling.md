@@ -1,5 +1,11 @@
 # Tooling lessons
 
+## Memory browser tests need both a rendered result and their own fixtures
+
+On Ubuntu CI, a linked card received focus before React committed its highlight. Both conflict cards also still matched the Reject locator after the database had applied the winning proposal. Early assertions left the link in the project and interrupted the proposal edit, so later revert and export cases failed on data they inherited. See the [memory browser tests](../../apps/web/e2e/project-memory.e2e.ts), [link and revert cases](../../apps/web/e2e/project-memory-phase2.e2e.ts), and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47599820753).
+
+Poll focus and the temporary highlight in one browser read. Wait for a conflict group to detach before using the remaining proposal, and identify it by its distinct reason. Seed export and run-revert fixtures in the cases that use them. Revert should remove the run-created edge and preserve a separate author-created edge.
+
 ## Pagination fixtures need explicit timestamps
 
 Working Habits pagination tests expected the last inserted row on page two, but fast runners inserted several rows in the same millisecond. The database orders tied rows by UUID, so the page boundary could fall before a different row. See the [Working Habits tests](../../services/studiod/src/working-habits.test.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47595701473).

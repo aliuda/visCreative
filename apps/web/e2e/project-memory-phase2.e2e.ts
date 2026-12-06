@@ -183,6 +183,7 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
   it('links entries from either end, jumps between them and removes a link', async () => {
     await create({ kind: 'visual_directive', title: 'Lantern light', statement: 'Paper lanterns are the only practicals' })
     await create({ kind: 'world_rule', title: 'Night market', statement: 'The market opens after dusk' })
+    await gotoMemory(page)
     await (await menu('Lantern light')).getByRole('menuitem', { name: 'Link to another entry', exact: true }).click()
     const link = dialog('Link “Lantern light” to another entry')
     const options = await link.getByLabel('Other entry', { exact: true }).locator('option').allTextContents()
@@ -198,8 +199,9 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     await incoming.waitFor()
     await shot(page, 'memory-p2-links-dark.png')
     await incoming.click()
-    await expect.poll(() => card('Lantern light').evaluate(element => element === document.activeElement)).toBe(true)
-    expect(await card('Lantern light').getAttribute('class')).toContain('is-highlighted')
+    await expect.poll(() => card('Lantern light').evaluate(element => ({
+      focused: element === document.activeElement, highlighted: element.classList.contains('is-highlighted'),
+    }))).toEqual({ focused: true, highlighted: true })
     // The backend refuses a self link with a localized reason; the UI never sends one
     const lantern = (await entryNamed('Lantern light'))!
     await expect(admin.call('memory.link', { requestId: rid(), fromId: lantern.entryId, toId: lantern.entryId, relation: 'refines' })).rejects.toMatchObject({ data: { reason: 'memory.link_self' } })
@@ -278,9 +280,9 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     const rule = await create({ kind: 'do_not', title: 'No lens flares', statement: 'Never add lens flares' })
     const colors = await create({ kind: 'production_note', title: 'Market colors', statement: 'Red and gold awnings' })
     const dupe = await create({ kind: 'production_note', title: 'Market colours (copy)', statement: 'Awnings are red and gold' })
-    const lantern = (await entryNamed('Lantern light'))!
-    const market = (await entryNamed('Night market'))!
-    await page.reload()
+    const lamps = await create({ kind: 'visual_directive', title: 'Harbor lamps', statement: 'Warm lamps at every wharf entrance' })
+    const wharf = await create({ kind: 'world_rule', title: 'Wharf', statement: 'The wharf opens after dusk' })
+    const { link: authorLink } = await admin.call('memory.link', { requestId: rid(), fromId: lamps.entryId, toId: wharf.entryId, relation: 'depends_on' })
     await gotoMemory(page)
     await library().getByRole('button', { name: 'Organize memory', exact: true }).click()
     const organize = dialog('Organize memory')
@@ -300,7 +302,7 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
       { action: 'update', group: 'audit', targetEntryId: rule.entryId, baseRevision: rule.revision, reason: 'The author allowed one exception', entry: { kind: 'do_not', title: 'No lens flares', statement: 'Never add lens flares, except in the finale' } },
       { action: 'create', group: 'repeat_rejection', reason: 'Rejected in three reviews', entry: { kind: 'do_not', title: 'No dutch angles', statement: 'Keep the horizon level' } },
       { action: 'merge', group: 'merge_repair', targetEntryId: colors.entryId, baseRevision: colors.revision, mergeEntryIds: [{ entryId: dupe.entryId, baseRevision: dupe.revision }], reason: 'Two entries say the same', entry: { kind: 'production_note', title: 'Market colors', statement: 'Red and gold awnings throughout the market' } },
-      { action: 'link', group: 'merge_repair', targetEntryId: lantern.entryId, baseRevision: lantern.revision, link: { toId: market.entryId, relation: 'constrains' }, reason: 'Lanterns light the market' },
+      { action: 'link', group: 'merge_repair', targetEntryId: lamps.entryId, baseRevision: lamps.revision, link: { toId: wharf.entryId, relation: 'constrains' }, reason: 'Lamps light the wharf' },
     ] })
     const bundle = library().getByRole('region', { name: /^Organize memory · / })
     await bundle.waitFor()
@@ -318,7 +320,7 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     const merge = bundle.getByRole('article', { name: 'Merge: Market colors', exact: true })
     await merge.getByText('Merge into: Market colors', { exact: true }).waitFor()
     await merge.getByText('Market colours (copy)', { exact: true }).waitFor()
-    await bundle.getByRole('article', { name: 'Link: Lantern light', exact: true }).getByText('“Lantern light” constrains “Night market”', { exact: true }).waitFor()
+    await bundle.getByRole('article', { name: 'Link: Harbor lamps', exact: true }).getByText('“Harbor lamps” constrains “Wharf”', { exact: true }).waitFor()
     const boxes = bundle.getByRole('checkbox')
     expect(await boxes.count()).toBe(3)
     for (const box of await boxes.all()) expect(await box.isChecked()).toBe(true)
@@ -337,7 +339,7 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     await card('Rain on night exteriors').waitFor()
     await expect.poll(async () => (await entryNamed('Market colors'))?.statement).toBe('Red and gold awnings throughout the market')
     expect((await entryNamed('Market colours (copy)'))?.status).toBe('superseded')
-    await card('Lantern light').getByRole('button', { name: 'Constrains “Night market”', exact: true }).waitFor()
+    await card('Harbor lamps').getByRole('button', { name: 'Constrains “Wharf”', exact: true }).waitFor()
     // The review-only proposal is accepted on its own, after the bulk accept closed the run to new suggestions
     await locked.getByRole('button', { name: 'Accept this one', exact: true }).click()
     await expect.poll(async () => (await entryNamed('No lens flares'))?.statement).toBe('Never add lens flares, except in the finale')
@@ -356,13 +358,13 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     const report = library().getByRole('status', { name: 'Revert result', exact: true })
     await report.getByText('Withdrew 1 pending suggestion and reverted 3 accepted changes. 1 change was kept.', { exact: true }).waitFor()
     await report.getByText('“Rain on night exteriors”: changed since, so its current content stays', { exact: true }).waitFor()
+    await runItem.getByText('Reverted', { exact: true }).waitFor()
+    await bundle.waitFor({ state: 'detached' })
     await shot(page, 'memory-p2-revert-dark.png')
-    await expect.poll(async () => (await entryNamed('Market colours (copy)'))?.status).toBe('active')
+    expect((await entryNamed('Market colours (copy)'))?.status).toBe('active')
     expect((await entryNamed('No lens flares'))?.statement).toBe('Never add lens flares')
     expect((await entryNamed('Rain on night exteriors'))?.statement).toBe('Wet streets on most night exteriors')
-    expect((await admin.call('memory.get', { entryId: lantern.entryId })).links).toEqual([])
-    await runItem.getByText('Reverted', { exact: true }).waitFor()
-    expect(await bundle.count()).toBe(0)
+    expect((await admin.call('memory.get', { entryId: lamps.entryId })).links).toEqual([authorLink])
   })
 
   it('validates and keeps Memory settings for the milestone trigger, off by default', async () => {
