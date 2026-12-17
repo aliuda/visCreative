@@ -7,7 +7,7 @@ import { Transform } from 'node:stream'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { VisError } from '@vis/domain'
 import {
-  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, UserId,
+  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, TIMELINE_SNAPSHOT_LIMITS, UserId,
   type AssetKind, type EntityRef, type PrevizDoc, type SceneDoc, type TimelineDoc,
 } from '@vis/protocol'
 import { latestSpaceMigration, openSpaceDbReadOnly, openSpaceDb, openSpaceDbAtMigration, openSqliteFile, type SpaceDb, type SqliteClient } from '@vis/storage'
@@ -71,11 +71,15 @@ function stripStatements(includeHistory: boolean): string[] {
     // Deleted canvas content only serves the local undo stack, which stays behind.
     `DELETE FROM node_inputs WHERE node_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL) OR input_node_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `DELETE FROM slot_revisions WHERE slot_id IN (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL)`,
+    // Foreign keys are off here, so the snapshot cascade does not fire: snapshots of a deleted timeline go first.
+    `DELETE FROM timeline_snapshots WHERE slot_id IN (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL)`,
     `DELETE FROM slots WHERE deleted_at IS NOT NULL OR node_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `UPDATE nodes SET frame_id = NULL WHERE frame_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `DELETE FROM nodes WHERE deleted_at IS NOT NULL`,
     ...(includeHistory ? [] : [
       `DELETE FROM slot_revisions WHERE revision <> (SELECT current_revision FROM slots WHERE slots.id = slot_revisions.slot_id)`,
+      // Named snapshots are timeline history (RFC 0024 #45); a package without history carries none
+      `DELETE FROM timeline_snapshots`,
       // Memory history goes with canvas history; the current revision stays so the entry can still be restored to itself.
       `DELETE FROM memory_revisions WHERE revision <> (SELECT revision FROM memory_entries WHERE memory_entries.id = memory_revisions.entry_id)`,
     ]),
@@ -484,6 +488,11 @@ function checkRelations(db: SqliteClient) {
   if (any('SELECT 1 FROM slots s WHERE s.current_revision <> COALESCE((SELECT max(revision) FROM slot_revisions WHERE slot_id = s.id), 0)')) refuse('rows', 'slots.current_revision')
   if (any('SELECT 1 FROM entities e WHERE pending_source_node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = e.pending_source_node_id)')) refuse('references', 'entity')
   if (any('SELECT hash FROM blobs EXCEPT SELECT blob_hash FROM asset_versions')) refuse('blobs', 'unreferenced')
+  // Level 40 (RFC 0024 #45): snapshots belong to timeline slots and stay within the per-timeline cap
+  if (tablesOf(db).has('timeline_snapshots')) {
+    if (any("SELECT 1 FROM timeline_snapshots t JOIN slots s ON s.id = t.slot_id WHERE s.content_type <> 'timeline'")) refuse('rows', 'timeline_snapshots.slot')
+    if (any('SELECT 1 FROM timeline_snapshots GROUP BY slot_id HAVING count(*) > ' + TIMELINE_SNAPSHOT_LIMITS.perTimeline)) refuse('rows', 'timeline_snapshots.limit')
+  }
 }
 
 export type ActorPolicy = { kind: 'local' } | { kind: 'author'; userId: string }

@@ -8,10 +8,11 @@ import { createAssetStore, detectVideoEncoder, probeTimelineSource, renderTimeli
 import { createCanvasService } from '@vis/canvas-core'
 import { createNodeWithSlot, insertOperation, writeSlotRevision } from '../../../packages/canvas/core/src/write'
 import { VisError } from '@vis/domain'
+import { renderProjectTimeline } from '@vis/hosting'
 import type { MediaTaskProgress, TimelineClip, TimelineDoc, TimelineTrack } from '@vis/protocol'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { createMediaTaskService, MediaScheduler, readActiveMediaTasks } from './media-tasks'
-import type { TimelineExportTools } from './timeline-export'
+import { exportTimeline, type TimelineExportTools } from './timeline-export'
 
 const exec = promisify(execFile)
 const encoder: VideoEncoder = { name: 'libx264', hardware: false, args: ['-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p'] }
@@ -112,6 +113,51 @@ it('rejects stale revisions, empty documents, and non-timeline slots before enqu
   const image = createNodeWithSlot(f.db, { kind: 'text', x: 400, y: 0, w: 200, h: 100, content: { text: 'Content' } }, 'seed', 1)
   await expect(f.service.process(user, { ...f.params, nodeId: image.nodeId, slotId: image.slotId })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.kind_mismatch' } })
   expect(f.db.select().from(s.mediaTasks).all()).toEqual([])
+})
+
+it('issue #35 I1/I3: renders {} as the whole timeline and hands a stored In/Out range to the renderer', async () => {
+  const f = await fixture()
+  const full = await f.service.process(user, f.params)
+  await expect.poll(() => f.pending.length).toBe(1)
+  expect(vi.mocked(f.render).mock.calls[0]![2]).not.toHaveProperty('range')
+  f.pending[0]!.complete()
+  expect(await f.service.get({ taskId: full.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+  const ranged = await f.service.process(user, { ...f.params, requestId: 'range', params: { range: { startMs: 200, endMs: 800 } } })
+  await expect.poll(() => f.pending.length).toBe(2)
+  expect(vi.mocked(f.render).mock.calls[1]![2]).toMatchObject({ range: { startMs: 200, endMs: 800 } })
+  expect(f.db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, ranged.taskId)).get()!.params).toEqual({ range: { startMs: 200, endMs: 800 } })
+  expect(await f.service.get({ taskId: ranged.taskId })).toMatchObject({ range: { startMs: 200, endMs: 800 } })
+  expect(await f.service.get({ taskId: full.taskId })).not.toHaveProperty('range')
+  f.pending[1]!.complete()
+  const done = await f.service.get({ taskId: ranged.taskId, waitMs: 1000 })
+  expect(done).toMatchObject({ status: 'succeeded', range: { startMs: 200, endMs: 800 } })
+  // Issue #35: the excerpt records its window; the full export's exportOf stays exactly as before
+  const [fullNode] = f.canvas.get({ nodeIds: (await f.service.get({ taskId: full.taskId })).nodeIds! }).nodes
+  const [excerpt] = f.canvas.get({ nodeIds: done.nodeIds! }).nodes
+  expect(fullNode!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
+  expect(excerpt!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1, range: { startMs: 200, endMs: 800 } })
+})
+
+it('issue #35: an explicit [0, duration] range is a full export, not an excerpt', async () => {
+  const f = await fixture()
+  const task = await f.service.process(user, { ...f.params, requestId: 'whole', params: { range: { startMs: 0, endMs: 1000 } } })
+  expect(f.db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, task.taskId)).get()!.params).toEqual({})
+  expect(task).not.toHaveProperty('range')
+  await expect.poll(() => f.pending.length).toBe(1)
+  expect(vi.mocked(f.render).mock.calls[0]![2]).not.toHaveProperty('range')
+  f.pending[0]!.complete()
+  const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  expect(f.canvas.get({ nodeIds: done.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
+})
+
+it('issue #35 F1: rejects a range outside the submitted revision before enqueueing', async () => {
+  const f = await fixture()
+  for (const range of [{ startMs: 500, endMs: 1500 }, { startMs: 1000, endMs: 1200 }]) {
+    await expect(f.service.process(user, { ...f.params, requestId: `range-${range.startMs}`, params: { range } }))
+      .rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'timeline.range_outside' } })
+  }
+  expect(f.db.select().from(s.mediaTasks).all()).toEqual([])
+  expect(f.render).not.toHaveBeenCalled()
 })
 
 it.each(['version', 'blob'] as const)('rejects a missing source %s in the project before rendering', async missing => {
@@ -224,6 +270,134 @@ it('recovers queued and running timeline exports as interrupted without renderin
     expect(f.db.select().from(s.mediaTasks).all().map(task => task.error?.code)).toEqual(['media.interrupted', 'media.interrupted'])
     expect(f.render).toHaveBeenCalledTimes(1)
   } finally { await recovered.stop() }
+})
+
+describe('timeline export options', () => {
+  it('renders {} exactly as before: H.264 detection and no option keys reach the renderer (I1)', async () => {
+    const f = await fixture()
+    const task = await f.service.process(user, f.params)
+    await expect.poll(() => f.pending.length).toBe(1)
+    expect(f.detectEncoder).toHaveBeenCalledTimes(1)
+    const opts = vi.mocked(f.render).mock.calls[0]![2]
+    expect(opts.encoder).toEqual(encoder)
+    expect(opts).not.toHaveProperty('audioOnly')
+    expect(opts).not.toHaveProperty('quality')
+    expect(f.db.select().from(s.mediaTasks).get()!.params).toEqual({})
+    f.pending[0]!.complete()
+    expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+  })
+  it('passes audioOnly without detecting a video encoder, and quality to the renderer', async () => {
+    const f = await fixture()
+    await f.service.process(user, { ...f.params, params: { audioOnly: true } })
+    await expect.poll(() => f.pending.length).toBe(1)
+    expect(f.detectEncoder).not.toHaveBeenCalled()
+    expect(vi.mocked(f.render).mock.calls[0]![2]).toMatchObject({ audioOnly: true, encoder: { name: 'none' } })
+    await f.service.process(user, { ...f.params, requestId: 'draft', params: { quality: 'draft' } })
+    await expect.poll(() => f.pending.length).toBe(2)
+    expect(vi.mocked(f.render).mock.calls[1]![2]).toMatchObject({ quality: 'draft', encoder })
+    expect(vi.mocked(f.render).mock.calls[1]![2]).not.toHaveProperty('audioOnly')
+  })
+  it('renders an In/Out range with audio only or another quality, and keeps both on the task view', async () => {
+    const f = await fixture()
+    const audio = await f.service.process(user, { ...f.params, requestId: 'range-audio', params: { range: { startMs: 200, endMs: 800 }, audioOnly: true } })
+    await expect.poll(() => f.pending.length).toBe(1)
+    expect(vi.mocked(f.render).mock.calls[0]![2]).toMatchObject({ range: { startMs: 200, endMs: 800 }, audioOnly: true, encoder: { name: 'none' } })
+    expect(audio).toMatchObject({ range: { startMs: 200, endMs: 800 }, exportOptions: { audioOnly: true } })
+    await f.service.process(user, { ...f.params, requestId: 'range-high', params: { range: { startMs: 0, endMs: 500 }, quality: 'high' } })
+    await expect.poll(() => f.pending.length).toBe(2)
+    expect(vi.mocked(f.render).mock.calls[1]![2]).toMatchObject({ range: { startMs: 0, endMs: 500 }, quality: 'high', encoder })
+  })
+  it('keeps the submitted options on the task view, so a retry after reopening resubmits them', async () => {
+    const f = await fixture()
+    const plain = await f.service.process(user, f.params)
+    const audio = await f.service.process(user, { ...f.params, requestId: 'audio', params: { audioOnly: true } })
+    expect(plain).not.toHaveProperty('exportOptions')
+    expect(audio.exportOptions).toEqual({ audioOnly: true })
+    expect((await f.service.get({ taskId: audio.taskId })).exportOptions).toEqual({ audioOnly: true })
+  })
+})
+
+describe('timeline export cancellation (I2)', () => {
+  it('stops a running render, writes nothing and allows an immediate new export', async () => {
+    const f = await fixture()
+    const task = await f.service.process(user, f.params)
+    await expect.poll(() => f.pending.length).toBe(1)
+    const signal = vi.mocked(f.render).mock.calls[0]![2].signal!
+    expect(f.service.cancel(task.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+    expect(signal.aborted).toBe(true)
+    // Idempotent: a second cancel returns the same task without another state change
+    const events = readEventsAfter(f.db, 0).length
+    expect(f.service.cancel(task.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+    expect(readEventsAfter(f.db, 0)).toHaveLength(events)
+    await expect.poll(() => f.service.get({ taskId: task.taskId }).then(view => view.progress)).toBeUndefined()
+    expect(readActiveMediaTasks(f.db)).toEqual([])
+    expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
+    expect(await f.assets.findOrphanBlobs(f.db)).toEqual([])
+    const again = await f.service.process(user, { ...f.params, requestId: 'export-again' })
+    await expect.poll(() => f.pending.length).toBe(2)
+    f.pending[1]!.complete()
+    expect(await f.service.get({ taskId: again.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded', nodeIds: [expect.any(String)] })
+  })
+  it('exits before probing the encoder when the task is already cancelled', async () => {
+    const f = await fixture()
+    const controller = new AbortController()
+    controller.abort(new Error('cancelled'))
+    await expect(exportTimeline(f.db, f.assets, { slotId: f.node.slotId, expectedRevision: 1 }, { signal: controller.signal }, { detectEncoder: f.detectEncoder, render: f.render })).rejects.toThrow('cancelled')
+    // A captions-only revision has no source loop to notice the cancel; it must still stop before fonts and the probe.
+    f.revise({ version: 1, tracks: [], textTracks: [{ id: 'subs', hidden: false, clips: [{ id: 'caption', startMs: 0, durationMs: 1000, text: 'Hello', style: { preset: 'cinema' }, fadeInMs: 0, fadeOutMs: 0 }] }] })
+    const fontPath = vi.fn(() => '/missing-font.ttf')
+    await expect(renderProjectTimeline(f.db, f.assets, { slotId: f.node.slotId, expectedRevision: 2 }, { signal: controller.signal }, { builtinFontPath: fontPath, detectEncoder: f.detectEncoder, render: f.render })).rejects.toThrow('cancelled')
+    expect(fontPath).not.toHaveBeenCalled()
+    expect(f.detectEncoder).not.toHaveBeenCalled()
+    expect(f.render).not.toHaveBeenCalled()
+  })
+  it('cancels a queued export before it ever renders', async () => {
+    const f = await fixture()
+    // Two slots: fill them so the third export waits in the queue
+    const tasks = await Promise.all(['a', 'b', 'c'].map(requestId => f.service.process(user, { ...f.params, requestId })))
+    await expect.poll(() => f.pending.length).toBe(2)
+    expect(f.service.cancel(tasks[2]!.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+    f.pending[0]!.complete()
+    f.pending[1]!.complete()
+    for (const task of tasks.slice(0, 2)) expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+    expect(f.render).toHaveBeenCalledTimes(2)
+    expect(await f.service.get({ taskId: tasks[2]!.taskId })).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+  })
+  it('leaves a finished export untouched when the cancel arrives late (F2)', async () => {
+    const f = await fixture()
+    const task = await f.service.process(user, f.params)
+    await expect.poll(() => f.pending.length).toBe(1)
+    f.pending[0]!.complete()
+    const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+    expect(done).toMatchObject({ status: 'succeeded' })
+    expect(f.service.cancel(task.taskId)).toEqual(done)
+    expect(f.canvas.get({}).nodes).toHaveLength(2)
+    // A failed task stays failed with its own error
+    const failing = await fixture({ timeline: { detectEncoder: async () => { throw VisError.of('unavailable', 'media.encoder_missing', {}, 'No usable H.264 encoder was found') } } })
+    const failed = await failing.service.process(user, failing.params)
+    await failing.service.get({ taskId: failed.taskId, waitMs: 1000 })
+    expect(failing.service.cancel(failed.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.encoder_missing' } })
+  })
+  it('lets the cancel win when the render finishes in the same tick, without an output node or orphan blob (F2)', async () => {
+    const f = await fixture()
+    const task = await f.service.process(user, f.params)
+    await expect.poll(() => f.pending.length).toBe(1)
+    f.pending[0]!.complete()
+    f.service.cancel(task.taskId)
+    expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+    await expect.poll(() => f.pending[0]!.disposed.mock.calls.length).toBe(1)
+    expect(f.canvas.get({}).nodes).toHaveLength(1)
+    expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
+    expect(await f.assets.findOrphanBlobs(f.db)).toEqual([])
+  })
+  it('refuses to cancel other local operations', async () => {
+    const f = await fixture()
+    f.db.insert(s.mediaTasks).values({ id: 'trim', requestId: 'trim', status: 'running', operation: 'video.trim', nodeId: f.node.nodeId, slotId: f.node.slotId, expectedRevision: 1, sourceLayoutRevision: 1, params: { startMs: 0, endMs: 500 }, createdAt: 1, updatedAt: 1 }).run()
+    let refusal: unknown
+    try { f.service.cancel('trim') } catch (error) { refusal = error }
+    expect(refusal).toMatchObject({ code: 'invalid_params', details: { reason: 'media.kind_mismatch' } })
+    expect(f.db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, 'trim')).get()!.status).toBe('running')
+  })
 })
 
 const available = (() => {

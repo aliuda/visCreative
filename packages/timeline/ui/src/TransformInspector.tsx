@@ -5,6 +5,7 @@ import type { EditorPartProps } from './types'
 import { timelineEditorMessages } from './messages'
 import { subscribePlaybackFrames } from './player'
 import { applyClipTransform } from './model/transform'
+import { trackOfClip } from './model/tracks'
 import { adjacentKey, aspectLocks, canAddKey, cropAspect, editAnimated, editCrop, keyAt, keyLimitTitle, normalizeCropValue, normalizeNumberValue, playheadSourceTime, propertyLabel, timelineTimeAt, refitCrop, removeKey, round, setKey, setKeyEase, transformValue, withTransformValue, type AspectLock, type TransformProperty } from './model/keys'
 import { useClipAspectLock, useTransformEditor } from './transform-context'
 import { canPresetPlacement, boundedPlacement, croppedAspectAt, presetPlacement, resolvePlacement, type PlacementPreset } from './overlay/placement'
@@ -130,7 +131,7 @@ function PlacementPresets({ sourceAspect, output, onChange, onLimited, ...parts 
   }}><option value="" disabled>{m.overlayPlacement}</option>{presets.map(preset => <option key={preset} value={preset}>{m[preset]}</option>)}</select>
 }
 
-export function TransformInspector({ sourceAspect, output, ...parts }: FieldProps & { sourceAspect?: number | undefined; output: { width: number; height: number } }) {
+export function TransformInspector({ sourceAspect, output, children, ...parts }: FieldProps & { children?: React.ReactNode; sourceAspect?: number | undefined; output: { width: number; height: number } }) {
   const m = useMessages(timelineEditorMessages)
   const f = useFormat()
   const editor = useTransformEditor()
@@ -148,8 +149,9 @@ export function TransformInspector({ sourceAspect, output, ...parts }: FieldProp
   }
   const changeGeometry = (next: TimelineClip) => { if (!change(next) && sourceAspect) editor.setLock(clip.id, lock) }
   const fieldParts = { ...parts, onChange: change, onInvalid: () => setError(m.invalid) }
-  return <fieldset className="vis-tl-transform" disabled={!!draft.conflict}><legend>{m.transform}</legend>
+  return <fieldset className="vis-tl-transform" disabled={!!draft.conflict || !!parts.tracks?.locked.has(trackOfClip(draft.doc, clip.id) ?? '')}><legend>{m.transform}</legend>
     {(error || invalidAspect) && <p role="status" className="vis-tl-notice">{error || m.aspectUnavailable}</p>}
+    {children}
     <div className="vis-tl-transform-heading"><span>{m.crop}</span><KeyControls {...parts} property="crop" onChange={change} /></div>
     {(['x', 'y', 'width', 'height'] as const).map(field => <TransformField {...fieldParts} onChange={changeGeometry} key={field} property="crop" cropField={field} label={m[`crop${field === 'x' ? 'X' : field === 'y' ? 'Y' : field === 'width' ? 'Width' : 'Height'}`]} aspect={activeAspect} />)}
     <label className="vis-tl-field"><span>{m.aspectLock}</span><select aria-label={m.aspectLock} value={lock} disabled={!sourceAspect} onChange={event => {
@@ -170,7 +172,7 @@ export function TransformInspector({ sourceAspect, output, ...parts }: FieldProp
       <PlacementPresets {...parts} sourceAspect={sourceAspect} output={output} onChange={change} onLimited={() => setError(keyLimitTitle(true, m.keyLimit, f.number))} />
     </>}
     <button type="button" onClick={() => {
-      if (!change({ ...clip, crop: undefined, ...(clip.overlay ? { overlay: boundedPlacement(resolvePlacement(clip.overlay, playheadSourceTime(clip, clock.now()))) } : {}) })) editor.setLock(clip.id, undefined)
+      if (!change({ ...clip, crop: undefined, transform: undefined, opacity: undefined, ...(clip.overlay ? { overlay: boundedPlacement(resolvePlacement(clip.overlay, playheadSourceTime(clip, clock.now()))) } : {}) })) editor.setLock(clip.id, undefined)
       editor.editCrop(null)
     }}>{m.resetTransform}</button>
     <small className="vis-tl-key-hint">{m.keyHint(f.number(TIMELINE_LIMITS.transformKeys))}</small>

@@ -1,4 +1,4 @@
-import { isAudioTrack, isMainVideoTrack, timelineDurationMs, type NodeView, type TimelineClip, type TimelineDoc, type TimelineTrackKind } from '@vis/protocol'
+import { clipDurationMs, isAudioTrack, isMainVideoTrack, timelineDurationMs, type NodeView, type TimelineClip, type TimelineDoc, type TimelineTrackKind } from '@vis/protocol'
 import { DEFAULT_OVERLAY, addAudioTrack, canPlace, insertVideo, newId, placeAudio, type EditResult } from './edit'
 
 export const MEDIA_DRAG_TYPE = 'application/x-vis-timeline-media'
@@ -40,9 +40,17 @@ export function appendMedia(doc: TimelineDoc, node: NodeView, durationMs: number
   const clip = mediaClip(doc, node, durationMs)
   if (!clip) return { ok: false, reason: 'duration' }
   if (node.kind !== 'audio') return insertVideo(doc, [clip], doc.tracks.find(isMainVideoTrack)?.clips.length ?? 0)
+  return appendAudioClip(doc, clip, playhead)
+}
+
+/**
+ * Place an audio clip at the playhead on the first audio track with room, adding a track when none has room. Tracks
+ * in `locked` are passed over, so a library add (issue #29) never lands on a locked track.
+ */
+export function appendAudioClip(doc: TimelineDoc, clip: TimelineClip, playhead: number, locked: ReadonlySet<string> = new Set()): EditResult {
   const start = Math.max(0, Math.round(playhead))
   let next = doc
-  let track = next.tracks.find(track => isAudioTrack(track) && canPlace(track, start, clip.outMs))
+  let track = next.tracks.find(track => isAudioTrack(track) && !locked.has(track.id) && canPlace(track, start, clipDurationMs(clip)))
   if (!track) {
     const result = addAudioTrack(next)
     if (!result.ok) return result
@@ -52,9 +60,19 @@ export function appendMedia(doc: TimelineDoc, node: NodeView, durationMs: number
   return placeAudio(next, track.id, clip, start)
 }
 
-export function latestExport(nodes: readonly NodeView[], nodeId: string) {
-  return nodes.filter(node => node.exportOf?.timelineNodeId === nodeId && nodeAsset(node))
-    .sort((a, b) => (b.exportOf!.timelineRevision - a.exportOf!.timelineRevision) || b.z - a.z).at(0)
+/** Issue #29: a whole-length audio clip of a library asset, pinned to the canvas node the host resolved for it */
+export function sourceClip(doc: TimelineDoc, source: { nodeId: string; assetVersionId: string }, durationMs: number | undefined): TimelineClip | null {
+  if (!durationMs || !Number.isFinite(durationMs) || durationMs < 1) return null
+  return { id: newId(doc), source: { nodeId: source.nodeId, assetVersionId: source.assetVersionId }, startMs: 0, inMs: 0, outMs: Math.round(durationMs), volume: 1, fadeInMs: 0, fadeOutMs: 0 }
+}
+
+/**
+ * The newest export of the whole timeline, and within one revision a video over an audio-only one (canvas timeline-card
+ * agrees); In/Out excerpts (issue #35) count only when `excerpts` asks for them.
+ */
+export function latestExport(nodes: readonly NodeView[], nodeId: string, opts: { excerpts?: boolean } = {}) {
+  return nodes.filter(node => node.exportOf?.timelineNodeId === nodeId && (opts.excerpts || !node.exportOf.range) && nodeAsset(node))
+    .sort((a, b) => (b.exportOf!.timelineRevision - a.exportOf!.timelineRevision) || Number(b.kind === 'video') - Number(a.kind === 'video') || b.z - a.z).at(0)
 }
 
 export function defaultTimelineEnd(doc: TimelineDoc): number { return Math.max(10_000, timelineDurationMs(doc)) }

@@ -465,3 +465,17 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** `window.closed` is a read-only property of `Window`; assigning to it in a page script is silently ignored, so it always reads `false` in an open page. The same goes for `name`, `status`, `length`, `origin` and other built-ins.
 - **Instead:** use a name the browser does not own (`window.dismissed`, `window.calls`) for flags the harness sets, as `apps/web/src/client/library-series-render.test.ts` already does.
 - **Found in:** [RFC 0057 Phase 3 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-3-review-fixes-2026-12-06), `apps/web/src/client/memory-series-render.test.ts`.
+
+## An inherited TMPDIR can point at a deleted directory
+
+- **Symptom:** uploads, local media processing and timeline renders all fail with `ENOENT` from `mkdtemp`, while the source files exist.
+- **Cause:** `os.tmpdir()` returns `TMPDIR` as is. A process started from a short-lived launcher keeps that launcher's temporary directory after the launcher has removed it.
+- **Instead:** create runtime temporary directories with `makeTempDir` from `@vis/assets` (the web host has its own copy in `apps/web/src/host/temp-dir.ts`). On POSIX it falls back to `/tmp` rather than recreating the stale directory. See the [helper](../../packages/assets/src/temp-dir.ts).
+
+## A pure helper added to a fully mocked module disappears from its consumers' tests
+
+- **Symptom:** render execution tests fail with "No encoderForQuality export is defined on the ./encoders mock" after a new export is added to `encoders.ts`.
+- **Cause:** `timeline-render-execution.test.ts` replaces `./encoders` with a factory that returns only `detectVideoEncoder`; any other export the renderer imports from that module becomes undefined under the mock.
+- **Instead:** keep pure helpers out of modules that tests mock wholesale (export quality lives in `encoder-quality.ts`), or make the mock spread the original module.
+- **Found in:** `packages/assets/src/encoder-quality.ts`, RFC 0024 amendment (2026-12-15).
+

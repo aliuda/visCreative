@@ -49,7 +49,7 @@ const CropRect = z.strictObject({ x: Decimals(0, 1, 3), y: Decimals(0, 1, 3), wi
 // clip.crop?: Animated<CropRect>; the rect must lie inside the frame (x + width ≤ 1, y + height ≤ 1).
 ```
 
-- On the **main track**, the cropped region is fitted to the output exactly as the whole frame is today (keep aspect, bars if the aspects differ). Cropping to the output's aspect therefore fills the frame without bars, and a crop window that shrinks over time **is** the push-in: keyframed scaling on the main track is a keyframed crop. No separate scale property, so there is one way to express a move.
+- On the **main track**, the cropped region is fitted to the output exactly as the whole frame is today (keep aspect, bars if the aspects differ). Cropping to the output's aspect therefore fills the frame without bars, and a crop window that shrinks over time **is** the push-in: keyframed scaling on the main track is a keyframed crop. For a static scale or offset after fit, see [RFC 0024, picture adjustments](0024-timeline-editing.md#picture-adjustments-and-transitions-issue-46).
 - Every key of one clip's crop must have the same aspect ratio (in source pixels, tolerance 0.5 %). Otherwise the fitted size and the bars would wobble during the move. Validation message: `crop keys must keep one aspect ratio`.
 - On **overlay** clips, the overlay shows only the cropped region; its height follows the crop's aspect (the 0024e rule "height follows the source aspect" becomes "follows the cropped aspect").
 

@@ -6,6 +6,7 @@ import type { GenerationOperation, MediaKind } from '@vis/protocol'
 import { z } from 'zod'
 import { boundedBody, OutputSizeLimitError } from '../download'
 import { containsKey, isObject as object, providerEndpoint, providerPaths } from '../http'
+import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
 import { stageSyncOutput } from '../sync'
 import { providerHttpError, providerTransportError, testModelEndpoint } from '../transport'
@@ -104,10 +105,6 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
     if (frames.some(input => input.frameRole === 'last') && typeof duration === 'number' && duration > OMNI_FRAMES_MAX_SECONDS) {
       throw new ProviderError('rejected', `Gemini first-and-last-frame videos allow at most ${OMNI_FRAMES_MAX_SECONDS} seconds`, 'generation.provider_input_unsupported')
     }
-  }
-  function prepareRequest(req: ProviderRequest): ProviderRequest {
-    const texts = req.inputs.flatMap(input => input.type === 'text' && input.text.trim() && input.text !== req.prompt ? [input.text] : [])
-    return { ...req, prompt: [req.prompt, ...texts].filter(Boolean).join('\n\n'), inputs: req.inputs.filter(input => input.type === 'asset') }
   }
   async function bodyFor(original: ProviderRequest, signal?: AbortSignal) {
     const req = prepareRequest(original)

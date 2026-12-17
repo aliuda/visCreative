@@ -2,9 +2,10 @@ import { readFile, stat } from 'node:fs/promises'
 import type { GenerationOperation, MediaKind } from '@vis/protocol'
 import { boundedBody, OutputSizeLimitError } from '../download'
 import { isObject as object, providerEndpoint, providerPaths } from '../http'
+import { prepareRequest } from '../prepare-request'
 import { stageSyncOutput } from '../sync'
 import { providerHttpError, providerTransportError, testModelEndpoint } from '../transport'
-import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest } from '../types'
+import { ProviderError, type ProviderAdapter, type ProviderInputMetadata } from '../types'
 import { imageOutput } from './image'
 import { OPENAI_ENDPOINTS, OPENAI_MAX_INPUT_BYTES, OPENAI_MAX_OUTPUT_BYTES, OPENAI_REFERENCE_LIMIT, openaiParamsSchema } from './params'
 
@@ -29,11 +30,6 @@ function validateInputs(kind: MediaKind, _model: string, inputs: ProviderInputMe
   if (inputs.some(input => input.mime === 'image/svg+xml')) throw new ProviderError('rejected', 'Export SVG references as PNG before image generation', 'generation.svg_reference_unsupported')
   if (inputs.some(input => input.kind !== 'image' || !mimeTypes.includes(input.mime))) throw new ProviderError('rejected', 'Image references must be PNG, JPEG or WebP', 'generation.provider_input_unsupported')
   if (inputs.length > OPENAI_REFERENCE_LIMIT) throw new ProviderError('rejected', 'At most four image references are supported', 'generation.provider_input_unsupported')
-}
-
-function prepareRequest(request: ProviderRequest): ProviderRequest {
-  const texts = request.inputs.flatMap(input => input.type === 'text' && input.text.trim() && input.text !== request.prompt ? [input.text] : [])
-  return { ...request, prompt: [request.prompt, ...texts].filter(Boolean).join('\n\n'), inputs: request.inputs.filter(input => input.type === 'asset') }
 }
 
 export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapter {

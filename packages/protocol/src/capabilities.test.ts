@@ -82,13 +82,15 @@ describe('capabilities', () => {
       'asset.list', 'asset.label', 'library.state',
       'text.requestDelete', 'scene.propose', 'scene.proposal.list', 'text.propose', 'text.proposal.list', 'series.textList', 'series.textRead',
       'session.setTitle',
-      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'font.list',
+      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'timeline.validate', 'font.list',
       // The gateway additionally checks work item API permissions by workspace relationships.
       'work.list', 'work.get', 'work.dispatch', 'work.agentOptions', 'work.setAgentConfig', 'work.activate', 'work.recall', 'work.requestDelete', 'work.report', 'work.reply', 'work.review',
       'skill.proposeDraft',
       // RFC 0057 Phase 3: an Agent only drafts a working habit; the author saves it
       'habit.proposeDraft',
       'capabilities.list', 'capabilities.describe', 'guide.get', 'slot.history',
+      // RFC 0024 named snapshots (#45): the gateway keeps the author's snapshots out of an Agent's rename and delete
+      'timeline.snapshotCreate', 'timeline.snapshotList', 'timeline.snapshotGet', 'timeline.snapshotRename', 'timeline.snapshotDelete',
       'entity.list', 'entity.get', 'entity.create', 'entity.update', 'entity.propose', 'entity.proposalList',
       // RFC 0057: reads and proposals only; every effective memory write is UI-only.
       'memory.list', 'memory.get', 'memory.query', 'memory.propose', 'memory.proposalList',

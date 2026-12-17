@@ -12,6 +12,7 @@ import { writing } from './guides/writing'
 import { previz } from './guides/previz'
 import { library } from './guides/library'
 import { scene } from './guides/scene'
+import { baku3d } from './guides/baku-3d'
 import { memory } from './guides/memory'
 
 export type Guide = GuideSummary & { body: string }
@@ -36,6 +37,7 @@ export const GUIDES: readonly Guide[] = [
   { topic: 'writing', title: 'Manuscript writing', when: 'Read when drafting prose, proposing anchored edits or reading earlier chapters for continuity.', body: writing },
   { topic: 'scene', title: 'Interactive scenes', when: 'Read when building or editing 3D scenes, posing figures, adding motion or rendering scene views.', body: scene },
   { topic: 'memory', title: 'Project memory', when: 'Read when the author settles a decision, rule or fact later work should keep, or before proposing a memory change.', body: memory },
+  { topic: 'baku-3d', title: 'Local Baku 3D rendering', when: 'Read when rendering procedural 3D stills or animation with Baku.', body: baku3d },
 ]
 
 export const CORE_INSTRUCTIONS = `

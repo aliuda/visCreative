@@ -1,15 +1,15 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { readFile, rm, stat } from 'node:fs/promises'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { CloudErrorEnvelope, WRITING_LIMITS, RequestId, type AssetVersionView, type ErrorData } from '@vis/protocol'
 import { WebSocketServer } from 'ws'
 import { HOST_ID_PREFIX, LinkError, openStudiodLink, type StudiodLink } from './studiod-link'
 import { builtinFontFile } from './fonts'
+import { makeTempDir } from './temp-dir'
 
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
@@ -97,7 +97,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
 
   const server = createServer((req, res) => {
     void handle(req, res).catch(error => {
-      if (!res.headersSent) sendError(res, error instanceof LinkError && error.code === 'unavailable' ? 503 : 500, errorCode(error), errorMessage(error), error instanceof LinkError ? error.data : undefined)
+      if (!res.headersSent) sendError(res, error instanceof LinkError && error.code === 'unavailable' ? 503 : error instanceof LinkError && error.code === 'forbidden' ? 403 : 500, errorCode(error), errorMessage(error), error instanceof LinkError ? error.data : undefined)
       else res.destroy()
     })
   })
@@ -285,7 +285,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     const limit = writingUpload ? Math.min(maxUpload, WRITING_LIMITS.uploadBytes) : modelUpload ? Math.min(maxUpload, 32 * 1024 ** 2) : fontLimit ? 50 * 1024 ** 2 : maxUpload
     const tooLarge = () => sendError(res, 413, 'invalid_params', 'File too large', modelLimit ? { reason: 'asset.model_too_large' } : fontLimit ? { reason: 'asset.font_too_large' } : { reason: 'upload.too_large', params: { maxBytes: limit } })
     if (Number(req.headers['content-length'] ?? 0) > limit) return tooLarge()
-    const dir = await mkdtemp(join(tmpdir(), 'vis-web-upload-'))
+    const dir = await makeTempDir('vis-web-upload-')
     let view: unknown
     try {
       try {
@@ -315,6 +315,8 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
       }
     } catch (error) {
       if (error instanceof LinkError && (error.code === 'invalid_params' || error.code === 'not_found')) return sendError(res, 400, error.code, error.message, error.data)
+      // A source studiod cannot read (file mode, macOS privacy) is a permission failure, not a server fault.
+      if (error instanceof LinkError && error.code === 'forbidden') return sendError(res, 403, error.code, error.message, error.data)
       throw error
     }
     sendJson(res, 200, view)

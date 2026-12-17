@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync,
 import type { Server } from 'node:net'
 import { join, resolve } from 'node:path'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
-import { parseCloudApiBase } from '@vis/protocol'
+import { isBuiltinProviderType, parseCloudApiBase } from '@vis/protocol'
 import { readJobView, localDate, type ProviderAdapter, type ProviderDefaults, type ProviderType } from '@vis/generation'
 import { acquireFileLock, LockHeldError, openAppDb, openSpaceDb, appSchema, spaceSchema, eq, and, asc, inArray, isNull } from '@vis/storage'
 import { VisError } from '@vis/domain'
@@ -185,7 +185,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
         for (const job of spaceDb.select().from(spaceSchema.generationJobs).all()) {
           const configuration = (job.params as { providerConfiguration?: { type?: string } }).providerConfiguration
           const type = configuration?.type ?? providers.adapters().find(adapter => adapter.id === job.provider)?.type ?? job.provider
-          if (type === 'mock' || type === 'render') continue
+          if (isBuiltinProviderType(type)) continue
           // Backfill daily counts for legacy jobs; unfinished jobs must also pass the global concurrency gate.
           if (job.quotaDate === null) {
             job.quotaDate = localDate(job.createdAt)
@@ -303,6 +303,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       await cloud.close()
       await serverClosed
       await spaces.closeAll()
+      await Promise.all(opts.providers.map(adapter => adapter.shutdown?.()))
       await outbound?.close()
       db.$client.close()
       rmSync(tokenPath, { force: true })

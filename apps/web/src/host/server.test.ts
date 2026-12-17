@@ -20,6 +20,7 @@ let host: WebHost
 let imported: { path: string; existed: boolean; content: string; displayName?: string }[]
 let staged: { params: { spaceId: string; path: string }; existed: boolean; content: string }[]
 let stageError: string | undefined
+let importError: string | undefined
 let rpcErrorData: Omit<ErrorData, 'code'> | undefined
 let assetMetadata: { kind: 'image' | 'video' | 'model'; mime: string; displayName?: string }
 let previewPath: string | undefined
@@ -72,6 +73,7 @@ function startFakeStudiod(socketPath: string) {
             break
           case 'asset.import':
             imported.push({ path: msg.params.path, existed: existsSync(msg.params.path), content: readFileSync(msg.params.path, 'utf8'), displayName: msg.params.displayName })
+            if (importError) { fail(importError); break }
             send({ id: msg.id, result: { assetVersionId: 'astv_2', displayName: msg.params.displayName } })
             break
           case 'skill.stage':
@@ -98,6 +100,7 @@ beforeEach(async () => {
   previewError = undefined
   previewPath = assetFile()
   stageError = undefined
+  importError = undefined
   rpcErrorData = undefined
   assetMetadata = { kind: 'video', mime: 'video/mp4' }
   mkdirSync(join(dir, 'run'))
@@ -371,6 +374,29 @@ describe('Uploads', () => {
     expect(staged).toEqual([])
   })
 
+  it('returns 403 when studiod cannot read the uploaded file and still removes it', async () => {
+    importError = 'forbidden'
+    rpcErrorData = { reason: 'asset.file_unreadable', params: { path: '/x/upload.png' } }
+    const res = await http(`/upload?${t()}&space=spc&name=a.png`, { method: 'POST', body: 'pixels', headers: { origin: origin() } })
+    expect(res.status).toBe(403)
+    expect(JSON.parse(res.body)).toEqual({ error: { code: 'forbidden', message: 'forbidden', data: { code: 'forbidden', ...rpcErrorData } } })
+    expect(existsSync(imported[0]!.path)).toBe(false)
+  })
+
+  it('stages uploads outside a stale TMPDIR whose directory was deleted', async () => {
+    const previous = process.env.TMPDIR
+    process.env.TMPDIR = join(tmpdir(), `vis-missing-${randomUUID()}`)
+    try {
+      const res = await http(`/upload?${t()}&space=spc&name=a.png`, { method: 'POST', body: 'pixels', headers: { origin: origin() } })
+      expect(res.status).toBe(200)
+      expect(imported).toEqual([{ path: expect.stringMatching(/upload\.png$/), existed: true, content: 'pixels', displayName: 'a.png' }])
+      expect(existsSync(process.env.TMPDIR)).toBe(false)
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = previous
+    }
+  })
+
   it('rejects Origin mismatches; successful uploads import via temporary files and delete them afterward', async () => {
     expect((await http(`/upload?${t()}&space=spc&name=a.png`, { method: 'POST', body: 'x', headers: { origin: 'http://evil.example' } })).status).toBe(403)
     const res = await http(`/upload?${t()}&space=spc&name=${encodeURIComponent('../镜头.png')}`, { method: 'POST', body: 'pixels', headers: { origin: origin() } })
@@ -412,6 +438,7 @@ describe('Uploads', () => {
   it.each([
     ['invalid_params', 400],
     ['not_found', 400],
+    ['forbidden', 403],
     ['internal', 500],
   ])('Skill staging failure %s also cleans temporary directories before acknowledgment', async (code, status) => {
     stageError = code
@@ -426,6 +453,7 @@ describe('Uploads', () => {
   it.each([
     ['invalid_params', 400],
     ['not_found', 400],
+    ['forbidden', 403],
     ['internal', 500],
   ])('Skill staging failure %s returns reason, params, and revision data unchanged over HTTP', async (code, status) => {
     stageError = code

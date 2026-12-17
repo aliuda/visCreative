@@ -16,12 +16,20 @@ export function timelineSummary(doc: TimelineDoc, locale: Locale): string {
   return messagesFor(timelineMessages, locale).summary(format.number(timelineClipCount(doc)), timelineTimecode(timelineDurationMs(doc), value => format.number(value)))
 }
 
+/**
+ * The export that stands for the timeline: the newest revision, and within one revision a video over an audio-only
+ * export (an M4A of the same cut is a by-product, not the picture), then the topmost node. In/Out excerpts
+ * (exportOf.range, issue #35) never stand in for it.
+ */
 export function latestTimelineExport(nodeId: string, nodes: readonly NodeView[]): NodeView | undefined {
-  return nodes.filter(node => node.exportOf?.timelineNodeId === nodeId && (node.kind === 'video' || node.kind === 'audio')
+  const rank = (node: NodeView) => [node.exportOf!.timelineRevision, node.kind === 'video' ? 1 : 0, node.z] as const
+  return nodes.filter(node => node.exportOf?.timelineNodeId === nodeId && !node.exportOf.range && (node.kind === 'video' || node.kind === 'audio')
     && node.slots.some(slot => slot.slotKey === 'main' && slot.content.type === 'asset'))
-    .reduce<NodeView | undefined>((latest, node) => !latest
-      || node.exportOf!.timelineRevision > latest.exportOf!.timelineRevision
-      || node.exportOf!.timelineRevision === latest.exportOf!.timelineRevision && node.z >= latest.z ? node : latest, undefined)
+    .reduce<NodeView | undefined>((latest, node) => {
+      if (!latest) return node
+      const [a, b] = [rank(node), rank(latest)]
+      return a[0] !== b[0] ? (a[0] > b[0] ? node : latest) : a[1] !== b[1] ? (a[1] > b[1] ? node : latest) : a[2] >= b[2] ? node : latest
+    }, undefined)
 }
 
 export function timelineOutOfDate(revision: number, exported: NodeView | undefined): boolean {

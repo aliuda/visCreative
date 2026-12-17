@@ -1,5 +1,5 @@
 import type { EditorPartProps } from '../types'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BUILTIN_FONTS, BUILTIN_FONT_FAMILIES, TEXT_PRESETS, fontKey, type FontView, type TextClip, type TextStyle } from '@vis/protocol'
 import { useFormat, useMessages } from '@vis/ui-kit'
 import { timelineEditorMessages } from '../messages'
@@ -8,7 +8,7 @@ import { captionFamily, loadCaptionFont } from './fonts'
 import './text.css'
 
 /** Shown instead of the clip inspector when the selection is one text clip. 0024d seam: D2 implements. */
-export function TextInspector({ host, draft, clipId, select }: EditorPartProps & { clipId: string }) {
+export function TextInspector({ host, draft, clipId, select, tracks, banner }: EditorPartProps & { clipId: string; banner?: ReactNode }) {
   const m = useMessages(timelineEditorMessages)
   const f = useFormat()
   const clip = locateText(draft.doc, clipId)?.clip
@@ -39,6 +39,8 @@ export function TextInspector({ host, draft, clipId, select }: EditorPartProps &
     return () => { active = false }
   }, [clip, host, draft.doc.output, m])
   if (!clip) return null
+  // Inspection stays available on a locked track; every field is read-only until the author unlocks it.
+  const locked = !!tracks?.locked.has(locateText(draft.doc, clip.id)!.track.id)
   const preset = TEXT_PRESETS[clip.style.preset]
   const font = clip.style.font ?? { builtin: preset.font }
   const apply = (patch: Partial<Omit<TextClip, 'id'>>, immediate = true) => {
@@ -53,7 +55,9 @@ export function TextInspector({ host, draft, clipId, select }: EditorPartProps &
       onBlur={event => { const next = Number(event.currentTarget.value); if (Number.isFinite(next) && next >= min && next <= max) commit(next); else setNotice(m.invalid) }}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
   return <aside className="vis-tl-inspector has-selection" aria-label={m.textContent}>
-    <fieldset disabled={!!draft.conflict}><legend>{m.textContent}</legend>
+    {banner}
+    {locked && <p className="vis-tl-locked-note" role="note">{m.lockedTrackHint}</p>}
+    <fieldset disabled={!!draft.conflict || locked}><legend>{m.textContent}</legend>
       <label className="vis-tl-field"><span>{m.textContent}</span><textarea className="vis-tl-text-input" aria-label={m.textContent} value={text} maxLength={200}
         onChange={event => {
           const value = event.currentTarget.value

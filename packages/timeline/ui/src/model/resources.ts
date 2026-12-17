@@ -46,6 +46,22 @@ export function createResources(host: TimelineEditorHost) {
       pending.set(key, promise)
       return promise
     },
+    /** Issue #28: beats share the preview map under `beats:<id>`; hosts without detectBeats never get here */
+    beats(id: string): Promise<void> {
+      const key = `beats:${id}`
+      const detect = this.host.detectBeats
+      if (!detect) return Promise.resolve()
+      if (pending.has(key)) return pending.get(key)!
+      // A failure is dropped when asked again, so the author can retry at once after fixing the cause
+      errors.delete(key); expires.delete(key)
+      if (previews.has(key)) return Promise.resolve()
+      const promise = detect.call(this.host, id).then(result => { previews.set(key, result) }, error => failed(key, error))
+        .then(() => { pending.delete(key); emit() })
+      pending.set(key, promise)
+      emit()
+      return promise
+    },
+    pendingKey: (key: string) => pending.has(key),
     preview(id: string, kind: 'peaks' | 'filmstrip'): Promise<void> {
       const key = `${kind}:${id}`
       if (pending.has(key)) return pending.get(key)!

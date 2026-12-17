@@ -5,10 +5,11 @@ import { createTextDeletionService } from './text-deletion'
 import { readSeriesTexts } from './series-text'
 import { createTextProposalService } from './text-proposals'
 import { createSceneProposalService } from './scene-proposals'
+import { createTimelineSnapshotService, type TimelineSnapshotService } from './timeline-snapshots'
 import { createSkillService, type SkillService } from './skills'
 import { attachmentPath } from './attachment'
 import { createSpaceLifecycle } from './space-lifecycle'
-import { accessSync, constants, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { importProjectPackage, PackageRefused, packageError, safeDirectoryName } from './project-package'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -124,6 +125,7 @@ export type SpaceHost = {
   mediaPreviews: MediaPreviewService
   textDeletion: ReturnType<typeof createTextDeletionService>
   sceneProposals: ReturnType<typeof createSceneProposalService>
+  timelineSnapshots: TimelineSnapshotService
   organizeProposals: ReturnType<typeof createOrganizeProposalService>
   textProposals: ReturnType<typeof createTextProposalService>
   canvas: CanvasService
@@ -189,6 +191,10 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const canvas = createCanvasService({ db, now, onChanged: tx => { refreshReviews(tx, now()) } })
   const organizeProposals = createOrganizeProposalService({ db, now, onChanged: tx => { refreshReviews(tx, now()) } })
   const sceneProposals = createSceneProposalService(db, now)
+  // Restore checks the files themselves, not only their rows: export refuses a missing blob or font file
+  const timelineSnapshots = createTimelineSnapshotService(db, now, { blobExists: hash => {
+    try { return statSync(assets.blobPath(hash)).isFile() } catch { return false }
+  } })
   const textProposals = createTextProposalService(db, now)
   const textDeletion = createTextDeletionService(db, now)
   const ownSeriesLibrary = opts.seriesLibraries ? undefined : createSeriesLibrary({ dataDir: dir, now })
@@ -297,7 +303,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
 
   return {
-    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
     async close() {
       for (const timer of organizerTimers) clearTimeout(timer)
       organizerTimers.clear()

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id, MediaKind, NodeKind, RequestId, Revision } from './common'
+import { TimelineExportRange } from './timeline'
 
 // 0021: node operation catalog. Components know only these operation IDs, never providers or models.
 
@@ -37,6 +38,38 @@ const Ms = z.int().nonnegative()
 const TimeRange = z.strictObject({ startMs: Ms, endMs: Ms.positive() })
   .refine(p => p.endMs > p.startMs, { message: 'endMs must be greater than startMs' })
 
+/** Whether a range lies inside a timeline of this duration; renderers and submitters share one rule */
+export function exportRangeFits(range: TimelineExportRange, durationMs: number): boolean {
+  return range.startMs < durationMs && range.endMs <= durationMs
+}
+
+/** A range covering [0, duration] is the whole timeline: it is dropped so the export is not labeled an excerpt */
+export function partialExportRange(range: TimelineExportRange | undefined, durationMs: number): TimelineExportRange | undefined {
+  return range && (range.startMs > 0 || range.endMs < durationMs) ? range : undefined
+}
+
+/** Video encoder effort and size for timeline export; standard keeps the encoder settings used before these options existed */
+export const TimelineExportQuality = z.enum(['draft', 'standard', 'high'])
+export type TimelineExportQuality = z.infer<typeof TimelineExportQuality>
+// What the author chooses in Export options. Every field is optional and an omitted field means the original behavior,
+// so `{}` exports exactly as before. The In/Out range (issue #35) is a separate param that composes with both.
+export const TimelineExportParams = z.strictObject({
+  // Mix the timeline's sound into an M4A even when it has pictures; silent timelines give a silent track
+  audioOnly: z.boolean().optional(),
+  quality: TimelineExportQuality.optional(),
+})
+export type TimelineExportParams = z.infer<typeof TimelineExportParams>
+
+/**
+ * Export options from a stored task's params. Tasks written before these options, or by hosts that store other keys
+ * (a grant's `origin`, a `range`), read as the defaults for what they lack; this never throws, because a running task
+ * cannot be re-validated.
+ */
+export function timelineExportOptions(params: unknown): { audioOnly: boolean; quality: TimelineExportQuality } {
+  const record = params && typeof params === 'object' ? params as Record<string, unknown> : {}
+  return { audioOnly: record.audioOnly === true, quality: TimelineExportQuality.safeParse(record.quality).data ?? 'standard' }
+}
+
 export const LOCAL_OPERATION_PARAMS = {
   'image.crop': z.strictObject({ x: z.int().nonnegative(), y: z.int().nonnegative(), w: z.int().positive(), h: z.int().positive() }),
   'image.gridSplit': z.strictObject({ rows: z.int().min(2).max(3), cols: z.int().min(2).max(3) }),
@@ -50,8 +83,9 @@ export const LOCAL_OPERATION_PARAMS = {
     .refine(p => p.pointsMs.every((ms, i) => i === 0 || ms > p.pointsMs[i - 1]!), { message: 'pointsMs must be strictly increasing' }),
   // Pitch-preserving speed change in 0.25 steps; 1x is meaningless
   'audio.speed': z.strictObject({ rate: z.literal([0.5, 0.75, 1.25, 1.5, 1.75, 2]) }),
-  // Exports the revision named by expectedRevision; later edits do not conflict
-  'timeline.export': z.strictObject({}),
+  // Exports the revision named by expectedRevision; later edits do not conflict. range narrows it to an In/Out window;
+  // audioOnly and quality apply to a range export as to the whole timeline.
+  'timeline.export': TimelineExportParams.extend({ range: TimelineExportRange.optional() }),
 } as const satisfies Record<LocalOperation, z.ZodType>
 
 /** replace: replace the node asset (new version); new_nodes: create nodes whose inputs link to the source node, which stays unchanged */
@@ -71,6 +105,8 @@ export const LOCAL_OPERATION_OUTPUT = {
 export const MEDIA_EXPORT_RETENTION_MS = 60 * 60_000
 
 export const MEDIA_MAX_WAIT_MS = 30_000
+/** Issue #28: most beats one media.preview beats answer carries (30 minutes at 200 BPM is 6000) */
+export const MEDIA_BEATS_MAX = 10_000
 /** Time limit for one local task; on timeout ffmpeg is stopped and the task fails */
 export const MEDIA_TASK_TIMEOUT_MS = 30 * 60_000
 
@@ -114,8 +150,36 @@ export const MediaTaskView = z.object({
   operationId: Id.optional(),
   // failed only; media.timeout on timeout, media.interrupted when a restart interrupted it
   error: z.object({ code: z.string(), message: z.string() }).optional(),
+  // timeline.export only: the In/Out window it renders (issue #35), so a retry after reopening the editor keeps it
+  range: TimelineExportRange.optional(),
+  // timeline.export only, when the task was submitted with options: what Retry resubmits after the editor reopens
+  exportOptions: TimelineExportParams.optional(),
 })
 export type MediaTaskView = z.infer<typeof MediaTaskView>
+
+// #44 Part B: speech transcription of a node's audio, or a video's soundtrack, with word timing. Times are source
+// milliseconds of the analyzed asset version, so a timeline maps them through each clip's inMs and speed.
+export const TRANSCRIPT_LIMITS = { segments: 5000, wordsPerSegment: 1000, segmentChars: 4000, wordChars: 200 } as const
+export const TranscribeEngine = z.enum(['openai', 'local'])
+export type TranscribeEngine = z.infer<typeof TranscribeEngine>
+// Every span is positive, and words are ascending and disjoint, so a cut between two words never removes part of either
+export const TranscriptWord = z.strictObject({ startMs: Ms, endMs: Ms, word: z.string().min(1).max(TRANSCRIPT_LIMITS.wordChars) })
+  .refine(word => word.endMs > word.startMs, { message: 'endMs must be greater than startMs' })
+export type TranscriptWord = z.infer<typeof TranscriptWord>
+export const TranscriptSegment = z.strictObject({
+  startMs: Ms, endMs: Ms, text: z.string().max(TRANSCRIPT_LIMITS.segmentChars),
+  words: z.array(TranscriptWord).max(TRANSCRIPT_LIMITS.wordsPerSegment).optional(),
+}).refine(segment => segment.endMs > segment.startMs, { message: 'endMs must be greater than startMs' })
+  .refine(segment => (segment.words ?? []).every((word, i, words) => i === 0 || word.startMs >= words[i - 1]!.endMs), { message: 'words must be ascending and must not overlap' })
+export type TranscriptSegment = z.infer<typeof TranscriptSegment>
+export const Transcript = z.strictObject({
+  engine: TranscribeEngine,
+  language: z.string().max(32).optional(),
+  /** Length of the transcribed audio: the requested range, or the whole source */
+  durationMs: Ms,
+  segments: z.array(TranscriptSegment).max(TRANSCRIPT_LIMITS.segments),
+})
+export type Transcript = z.infer<typeof Transcript>
 
 export const media = {
   process: {
@@ -137,17 +201,47 @@ export const media = {
       operation: z.literal('audio.silence'),
       nodeId: Id,
       slotId: Id,
+      // Pack C: analyze this earlier version of the slot (a timeline clip's pinned source) instead of the current one
+      assetVersionId: Id.optional(),
       params: z.strictObject({
         minSilenceMs: z.int().min(100).max(5000).optional(),
         thresholdDb: z.number().min(-90).max(-10).optional(),
       }).optional(),
     }),
-    // pointsMs: midpoint of each silence, ascending, as candidate split points
-    result: z.object({ durationMs: z.int().nonnegative(), pointsMs: z.array(z.int().nonnegative()) }),
+    // pointsMs: midpoint of each silence, ascending, as candidate split points.
+    // intervals (Pack C, additive): each detected silence as source milliseconds, ascending and non-overlapping.
+    result: z.object({
+      durationMs: z.int().nonnegative(),
+      pointsMs: z.array(z.int().nonnegative()),
+      intervals: z.array(z.strictObject({ startMs: z.int().nonnegative(), endMs: z.int().nonnegative() })).optional(),
+    }),
   },
-  // 0024b: cached waveform peaks, filmstrips, video posters and image thumbnails; asset versions are immutable, so results never change
+  // #44 Part B: read-only, but the openai engine is a paid call made with the author's own OpenAI service key, so only
+  // the UI may start it. auto prefers a locally installed whisper CLI (free, and the audio
+  // stays on this computer), then the configured OpenAI service.
+  transcribe: {
+    params: z.strictObject({
+      nodeId: Id,
+      slotId: Id,
+      // A timeline clip's pinned source; only versions this slot has held may be read, as with media.analyze
+      assetVersionId: Id.optional(),
+      engine: z.enum(['auto', 'openai', 'local']).optional(),
+      // Source milliseconds to transcribe, such as a clip's inMs..outMs; the whole source when absent
+      range: TimeRange.optional(),
+      // ISO 639-1 hint; detected when absent
+      language: z.string().regex(/^[a-z]{2,3}$/).optional(),
+    }),
+    result: Transcript,
+  },
+  /** Which transcription engines this studiod can use now; never reveals keys, paths or provider settings */
+  transcribeEngines: {
+    params: z.strictObject({}),
+    result: z.strictObject({ openai: z.boolean(), local: z.boolean() }),
+  },
+  // 0024b: cached waveform peaks, filmstrips, video posters and image thumbnails; asset versions are immutable, so results never change.
+  // Issue #28 adds beats, detected from the same 8 kHz decode as peaks and cached the same way.
   preview: {
-    params: z.object({ assetVersionId: Id, kind: z.enum(['peaks', 'filmstrip', 'poster', 'thumbnail']) }),
+    params: z.object({ assetVersionId: Id, kind: z.enum(['peaks', 'filmstrip', 'poster', 'thumbnail', 'beats']) }),
     result: z.discriminatedUnion('kind', [
       // peaks are 0–1, at most 90000; binsPerSecond is the actual density and may be below the requested 50
       z.object({ kind: z.literal('peaks'), durationMs: z.number().nonnegative(), binsPerSecond: z.number().positive(), peaks: z.array(z.number().min(0).max(1)) }),
@@ -158,10 +252,14 @@ export const media = {
       // One horizontal JPEG strip of `frames` frames, `intervalMs` apart. Like asset.get, `path` is for the web host's
       // preview route; the browser loads the strip from that route, never from the path
       z.object({ kind: z.literal('filmstrip'), durationMs: z.number().nonnegative(), frameWidth: z.int().positive(), frameHeight: z.int().positive(), intervalMs: z.number().positive(), frames: z.int().positive(), path: z.string().optional() }),
+      // Source milliseconds of each beat, ascending. Silent, very short or arrhythmic audio has no beats and no bpm;
+      // confidence (0–1) is how regular the onsets are. Audio assets and video soundtracks; media.no_audio without sound.
+      z.object({ kind: z.literal('beats'), durationMs: z.number().nonnegative(), bpm: z.number().positive().max(300).optional(), beatsMs: z.array(z.int().nonnegative()).max(MEDIA_BEATS_MAX), confidence: z.number().min(0).max(1).optional() }),
     ]),
   },
 } as const
 export type MediaPreview = z.infer<typeof media.preview.result>
+export type MediaBeats = Extract<MediaPreview, { kind: 'beats' }>
 
 // Reference markers in prompts (0021 §8): store node IDs; numbers are computed from the current input order when shown and submitted
 export const PROMPT_REF_PATTERN = /\{\{ref:([^{}\s]{1,64})\}\}/g

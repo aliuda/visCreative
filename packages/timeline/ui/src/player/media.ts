@@ -13,6 +13,7 @@ export function createMediaPlayer(
   onChange: (state: { clipId?: string; audioIds: string[]; loading: boolean; unavailable: boolean }) => void,
   assetInfo: (id: string) => AssetInfo | undefined,
   onSize?: (id: string, size: MediaSize) => void,
+  white?: HTMLElement,
 ) {
   const videos = [...initialVideos]
   const images = [...initialImages]
@@ -53,9 +54,12 @@ export function createMediaPlayer(
     const container = document.createElement('div')
     container.className = 'vis-tl-picture'
     container.append(element)
-    initial.parentElement?.parentElement?.append(container)
+    const shot = document.createElement('div')
+    shot.className = 'vis-tl-shot'
+    shot.append(container)
+    initial.parentElement?.parentElement?.parentElement?.append(shot)
     extraElements.push(element)
-    extraContainers.push(container)
+    extraContainers.push(shot)
   }
   const prepareVideo = (clip: TimelineClip, preferred: number) => {
     const element = videos.find(video => assigned.get(video) === clip.id) ?? videos[preferred]!
@@ -87,6 +91,19 @@ export function createMediaPlayer(
     const current = activeClip(videoTrack, position)
     const next = nextVideoClip(videoTrack, position)
     const visible = visualClips(videoTrack, position)
+    if (white) writeStyle(white.style, 'opacity', String(visible[0]?.white ?? 0))
+    const show = (element: HTMLVideoElement | HTMLImageElement, item?: typeof visible[number]) => {
+      const known = item && paint(element, item.clip, position)
+      writeStyle(element.style, 'visibility', known ? 'visible' : 'hidden')
+      writeStyle(element.style, 'opacity', String(item?.opacity ?? 0))
+      // Move or mask the output-sized layer, including bars, independently of the crop inside it.
+      const shot = element.parentElement?.parentElement
+      if (shot) {
+        writeStyle(shot.style, 'mixBlendMode', item?.blend ? 'plus-lighter' : 'normal')
+        writeStyle(shot.style, 'transform', item?.transform ?? '')
+        writeStyle(shot.style, 'clipPath', item?.clipPath ?? '')
+      }
+    }
     // Back-to-back overlaps occupy both original elements until the next cut starts.
     // A third spare lets that incoming shot load and seek while the current pair still plays.
     if (visible.filter(item => !isImage(item.clip)).length === videos.length && next && !isImage(next) && videos.length === initialVideos.length) {
@@ -135,10 +152,7 @@ export function createMediaPlayer(
     }
     for (const entry of videoSounds) {
       const item = activeVideos.get(entry.element as HTMLVideoElement)
-      const known = item && paint(entry.element as HTMLVideoElement, item.clip, position)
-      writeStyle(entry.element.style, 'visibility', known ? 'visible' : 'hidden')
-      writeStyle(entry.element.style, 'opacity', String(item?.opacity ?? 0))
-      if (entry.element.parentElement) writeStyle(entry.element.parentElement.style, 'mixBlendMode', item?.blend ? 'plus-lighter' : 'normal')
+      show(entry.element as HTMLVideoElement, item)
       if (item && videoTrack) playMedia(entry, item.clip, videoTrack, position, clock as AudioClock, force)
       else entry.element.pause()
     }
@@ -152,10 +166,7 @@ export function createMediaPlayer(
     }
     for (const image of images) {
       const item = activeImages.get(image)
-      const known = item && paint(image, item.clip, position)
-      writeStyle(image.style, 'visibility', known ? 'visible' : 'hidden')
-      writeStyle(image.style, 'opacity', String(item?.opacity ?? 0))
-      if (image.parentElement) writeStyle(image.parentElement.style, 'mixBlendMode', item?.blend ? 'plus-lighter' : 'normal')
+      show(image, item)
     }
     const sounding = upcomingClips(draft.doc, position).filter(({ track }) => isAudioTrack(track))
     const keep = new Set(sounding.map(({ clip }) => clip.id))

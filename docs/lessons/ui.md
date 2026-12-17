@@ -476,3 +476,77 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** `reviewOnly` was computed once for `memory.runList` and the UI trusted it; the edits and the links a merge moves were never part of the check.
 - **Instead:** treat the UI's lock as a convenience and recompute `reviewOnly(tx, row, edits)` inside the accepting transaction, including edits and moved edge ends; a bulk request that contains such an item fails as a whole (`memory.review_only_required`) and only `mode: 'single'` accepts it. Send reviewed digests per item too, never one run-wide list, or one item's frozen editor digest is replaced by another item's newer view of the same entry.
 - **Found in:** [RFC 0057 Phase 2 review fixes](../rfc/0057-project-memory-and-working-habits.md#phase-2-review-fixes-2026-12-05), `packages/library/core/src/memory/proposals.ts`, `runs.ts`.
+
+## Match Alt shortcuts by physical key
+
+- **Symptom:** Alt+X never clears the timeline In/Out marks on macOS.
+- **Cause:** Option+X types a symbol (`≈` on a US layout), so `event.key` is never `x` while Option is held.
+- **Instead:** match Alt (Option) shortcuts with `event.code` (`KeyX`), and keep plain-letter shortcuts on `event.key` so other layouts still work. Run the text-entry guard first in either case.
+- **Found in:** [RFC 0024 review speed pack](../rfc/0024-timeline-editing.md#review-speed-pack-issue-35-2026-12-15), `packages/timeline/ui/src/model/shortcuts.ts` (`rangeAction`).
+
+## An async editor action must re-read the live draft before it edits
+
+- **Symptom:** while a clip's silences were analyzed, selecting and deleting another clip brought the deleted clip back; Use new version during analysis cut the new version at the old version's pauses.
+- **Cause:** the Inspector part that started the analysis held the draft from its last render. After it unmounted, its result was applied to that stale document, and nothing checked that the clip still played the media that was analyzed.
+- **Instead:** drop a pending result when its caller unmounts or changes target (a generation counter), read the draft through a getter at apply time, and require the same clip, pinned version, range and speed; otherwise report that the clip changed and edit nothing. Keep the async flow outside React (`av-polish-actions.ts`) so these races are tested with the real draft controller and deferred host promises.
+- **Found in:** [RFC 0024 Pack C review corrections](../rfc/0024-timeline-editing.md#review-corrections-2026-12-15), `av-polish-actions.ts` and `av-polish-actions.test.ts`, 2026-12-15.
+
+## A grid of form rows grows to the longest select option
+
+- **Symptom:** at 1440×900 the Inspector's Loudness select (`-16 LUFS (Mobile/Podcast)`) and the output preset select beside it ran 32 px past the panel's right padding, although each select had `min-width: 0; max-width: 100%`.
+- **Cause:** `.vis-tl-output` was `display: grid` with an implicit `auto` column. An auto track sizes to its items' min-content, and a `<select>`'s min-content is its widest option, so the column, and every row in it, widened. The `min-width: 0` on the select only lets it shrink inside its own flex row.
+- **Instead:** give such grids `grid-template-columns: minmax(0, 1fr)` and let selects shrink with `text-overflow: ellipsis`. When an e2e measures layout in the timeline editor, open the page with `reducedMotion: 'reduce'`: the dialog's open animation scales from 0.98, which skews edges by a pixel or two.
+- **Found in:** [RFC 0024 Pack C with range export](../rfc/0024-timeline-editing.md#pack-c-with-range-export-2026-12-15), `timeline-area.css`, `timeline-av-polish.e2e.ts`, 2026-12-15.
+
+## A render harness on about:blank has no crypto.randomUUID
+
+- **Symptom:** a timeline editor browser test renders nothing and every locator times out.
+- **Cause:** `about:blank` is not a secure context, so `crypto.randomUUID` is undefined; `newId` calls it while the timeline area renders (a `useRef` initial value is evaluated on every render).
+- **Instead:** shim `crypto.randomUUID` in the test page before loading the bundle, and print `pageerror` messages before suspecting the feature. The app itself always runs in a secure context.
+- **Found in:** [timeline quick wins render test](../../apps/web/src/client/timeline-quick-wins-render.test.ts), RFC 0024 amendment (2026-12-15).
+
+## A memo comparator that skips callbacks keeps their old closures
+
+- **Symptom:** after a track is unlocked, dragging its clip still says the track is locked, but only when the clip was selected while it was locked.
+- **Cause:** `ClipView`'s `memo` comparator deliberately ignores callback props (`startDrag`), so a clip redraws only when a compared prop changes. A redraw during the lock captured a `startDrag` that sees the lock; unlocking changed no compared prop, so that closure stayed.
+- **Instead:** any state a skipped callback reads must also be a compared prop. `ClipView` takes `locked` for exactly this, even though it only reads it through `startDrag`. Test it by changing the state after a redraw that captured the old value, not only from a fresh render.
+- **Found in:** [timeline quick wins render test](../../apps/web/src/client/timeline-quick-wins-render.test.ts), `TimelineArea.tsx` (`ClipView`), RFC 0024 amendment (2026-12-15).
+
+## A button disabled while it works drops focus out of its dialog
+
+- **Symptom:** after Save snapshot, Escape no longer closes the Snapshots panel; the e2e polls forever for the panel to go away.
+- **Cause:** the Save button is disabled while the request runs, and a focused element that becomes disabled loses focus to `body`. The editor's Escape handling is a React `onKeyDown` on the editor root, so a key pressed on `body` never reaches it.
+- **Instead:** when an action disables its own control, put focus back inside the dialog once it settles (the panel refocuses its name field in the next frame). Test keyboard dismissal right after the action, not only from a freshly opened dialog.
+- **Found in:** [timeline snapshots e2e](../../apps/web/e2e/timeline-snapshots.e2e.ts), `SnapshotsPanel.tsx`, RFC 0024 amendment (issue #45, 2026-12-15).
+
+## An await between a click and an edit lets the document change underneath
+
+- **Symptom:** Restore from the Snapshots panel silently overwrote another client's revision: the save went out with the newer `expectedRevision` and no conflict appeared.
+- **Cause:** the restore awaited `timeline.snapshotGet` before editing. Meanwhile an unedited draft adopts incoming revisions (`draft.ts` `updateHost`), so when the read returned, the edit was based on a revision the author never saw. The server's revision check cannot catch this; the client sent the newest revision itself.
+- **Instead:** capture the document the author chose to replace at the click, and let the draft controller compare it with its live document when the edit applies (`draft.replace(next, base)`), refusing on any change other than an acknowledged save of the same document. Test with the read delayed, not only the write.
+- **Found in:** Wave 1C review of issue #45, `TimelineEditor.tsx` (`restoreSnapshot`), [snapshot render test](../../apps/web/src/client/timeline-snapshots-render.test.ts) (2026-12-15).
+
+## A rendered draft snapshot misses an edit made in the same turn
+
+- **Symptom:** a library drop and a click waiting on the same node creation both reported success, but only the click's clip was saved.
+- **Cause:** both adds resumed in one microtask flush. Each read the draft through its part's latest render, and the second part had not rendered since the first add's `draft.edit`, so it edited a document without the first clip and replaced it.
+- **Instead:** after an await, read the draft through `draft.latest()`, which returns the controller's newest snapshot, and build the edit on that. Test it with two pending host promises resolved together while the caller holds an old snapshot.
+- **Found in:** [RFC 0024 markers review corrections](../rfc/0024-timeline-editing.md#markers-beats-and-library-audio-issues-2729-2026-12-15), `library-audio-actions.test.ts` and `timeline-markers.e2e.ts`, 2026-12-15.
+
+## Read an option's disabled state from the element, after the data that sets it arrives
+
+- **Symptom:** in the Transcript e2e, `locator('option[value="openai"]').isDisabled()` returned `false` although the option rendered with `disabled` and the label "(unavailable)"; an earlier poll on the local option also passed before the engine list had loaded.
+- **Cause:** Playwright's `isDisabled()` does not report the `disabled` attribute of an `<option>`. Separately, the panel enables every engine until `media.transcribeEngines` answers, so polling for "enabled" succeeds on the first render.
+- **Instead:** poll for something only the loaded state shows (the "(unavailable)" label), then read `(option as HTMLOptionElement).disabled` with `evaluateAll`. See [the transcript e2e](../../apps/web/e2e/timeline-transcript.e2e.ts) (#44 Part B).
+
+## Built-in caption fonts 404 in a checkout without the fetched font files
+
+- **Symptom:** a browser e2e that collects console errors fails with `Failed to load resource: 404` for `/fonts/noto-sans-sc` as soon as a caption is on screen.
+- **Cause:** the bundled fonts live in `resources/fonts/files`, which CI fetches but a fresh worktree does not have; the preview requests the font for every caption.
+- **Instead:** fail on page errors and on console errors other than the `/fonts/` route, or fetch the fonts first. Do not hide other resource errors. See [the transcript e2e](../../apps/web/e2e/timeline-transcript.e2e.ts).
+
+## A threshold that means "silence" deletes words when another edit reuses it
+
+- **Symptom:** at 4× speed, cutting every word but one deleted the whole clip, including the word the author kept (#44 review).
+- **Cause:** text cuts reused silence removal's rule that a range under 100 ms at a clip's edge is a sliver. A 250 ms word plays for 62 ms at 4×, and the range holding it was the only one left, so it counted as an edge.
+- **Instead:** pass the edit's own notion of what must stay (`protect` in `rippleCutClip`: ranges holding unselected speech) and refuse explicitly when it cannot be kept. Test short words at high speed with a nonzero In, not only one-second words at 1×. See `packages/timeline/ui/src/model/transcript.test.ts` and [RFC 0024 review corrections](../rfc/0024-timeline-editing.md#review-corrections-round-1-2026-12-15).

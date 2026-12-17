@@ -88,6 +88,26 @@ describe('Work-item review data', () => {
     await expect(loadReviewMessages({ call } as unknown as RpcClient, params, () => true)).rejects.toThrow('消息历史分页没有前进')
   })
 
+  it('issue #35: previews a timeline revision with its full export, never with a partial In/Out excerpt of it', () => {
+    const doc = { version: 1 as const, tracks: [] }
+    const timeline: NodeView = { nodeId: 'cut', kind: 'timeline', title: 'Cut', x: 0, y: 0, w: 100, h: 100, z: 1, layoutRevision: 1,
+      slots: [{ slotId: 'slot', slotKey: 'main', contentType: 'timeline', revision: 3, content: { type: 'timeline', doc } }] }
+    const output = (nodeId: string, z: number, range?: { startMs: number; endMs: number }): NodeView => ({
+      nodeId, kind: 'video', x: 0, y: 0, w: 100, h: 100, z, layoutRevision: 1,
+      slots: [{ slotId: `${nodeId}-slot`, slotKey: 'main', contentType: 'video', revision: 1, content: { type: 'asset', assetVersionId: `${nodeId}-asset` } as never }],
+      exportOf: { timelineNodeId: 'cut', timelineRevision: 3, ...(range ? { range } : {}) },
+    })
+    const timelineChange: WorkChange = { ...change, nodeId: 'cut', nodeKind: 'timeline', fromRevision: null, toRevision: 3, change: 'created' }
+    const versions: SlotVersionView[] = [{ revision: 3, content: { type: 'timeline', doc }, createdAt: 3, actor: 'agent', isCurrent: true }]
+    // Only an excerpt of r3 exists: the revision has no export to play
+    const excerpt = output('excerpt', 9, { startMs: 0, endMs: 1000 })
+    expect(reviewChangePreview(timelineChange, timeline, versions, assetUrl, undefined, 'en', [timeline, excerpt]).after).toMatchObject({ kind: 'text' })
+    // With the full export too, the full one is shown even though the excerpt is newer on the canvas
+    const full = output('full', 2)
+    expect(reviewChangePreview(timelineChange, timeline, versions, assetUrl, undefined, 'en', [timeline, excerpt, full]).after)
+      .toMatchObject({ kind: 'video', src: '/assets/space/full-asset' })
+  })
+
   it('compares exact revisions; titles use the first line of the text main slot without substituting current content for history', () => {
     const node: NodeView = { nodeId: 'node', kind: 'text', x: 0, y: 0, w: 100, h: 100, z: 1, layoutRevision: 8,
       slots: [{ slotId: 'slot', slotKey: 'main', contentType: 'text', revision: 8, content: { type: 'text', body: '当前标题\n正文' } }] }
@@ -96,6 +116,17 @@ describe('Work-item review data', () => {
     expect(preview.before).toEqual({ kind: 'text', text: '之前', label: '当前标题' })
     expect(preview.after).toEqual({ kind: 'text', text: '之后', label: '当前标题' })
     expect(reviewChangePreview(change, node, [version(8, '最新')], assetUrl).before).toEqual({ kind: 'missing', label: '修订 r1 没有可用预览' })
+  })
+
+  it('previews a timeline revision with its MP4 even when an audio-only M4A of the same revision sits above it', () => {
+    const doc = { version: 1 as const, tracks: [] }
+    const versions: SlotVersionView[] = [{ ...version(3, ''), content: { type: 'timeline', doc } }]
+    const output = (nodeId: string, kind: 'video' | 'audio', z: number): NodeView => ({ nodeId, kind, x: 0, y: 0, w: 100, h: 100, z, layoutRevision: 1,
+      exportOf: { timelineNodeId: 'timeline', timelineRevision: 3 },
+      slots: [{ slotId: `${nodeId}-main`, slotKey: 'main', contentType: kind, revision: 1, content: { type: 'asset', assetVersionId: `${nodeId}-asset`, mime: kind === 'video' ? 'video/mp4' : 'audio/mp4' } }] })
+    const timelineChange: WorkChange = { ...change, nodeId: 'timeline', nodeKind: 'timeline', fromRevision: null, toRevision: 3, change: 'created' }
+    const preview = reviewChangePreview(timelineChange, undefined, versions, assetUrl, undefined, 'en', [output('mp4', 'video', 1), output('m4a', 'audio', 9)])
+    expect(preview.after).toMatchObject({ kind: 'video', src: '/assets/space/mp4-asset' })
   })
 
   it('without node metadata, uses media types from changes; the added side is empty and read errors are visible', () => {

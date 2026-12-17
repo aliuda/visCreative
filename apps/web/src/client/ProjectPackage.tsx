@@ -66,6 +66,8 @@ export function ExportProjectDialog({ rpc, spaceId, name, defaultDir, onPickDire
           <ul className="vis-package-list">
             <li>{m.movesNodes(n(preview.moves.nodes), n(preview.moves.frames))}</li>
             <li>{m.movesVersions(n(preview.moves.currentVersions), n(includeHistory ? preview.moves.olderVersions : 0))}</li>
+            {/* Named timeline snapshots are history (RFC 0024 #45): listed only when they actually move */}
+            {includeHistory && preview.moves.timelineSnapshots ? <li>{m.movesSnapshots(n(preview.moves.timelineSnapshots))}</li> : null}
             <li>{m.movesAssets(n(preview.moves.assets), n(preview.moves.assetVersions), format.bytes(preview.blobBytes))}</li>
             <li>{m.movesEntities(n(preview.moves.entities))}</li>
           </ul>

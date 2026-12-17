@@ -127,6 +127,13 @@ describe('Local media host actions', () => {
     expect(notify).toHaveBeenCalled()
     expect(call).toHaveBeenCalledTimes(1)
   })
+  it('ends a cancelled task with media.cancelled but no error notice, since the author asked for it', async () => {
+    const { actions, call, record, notify } = setup()
+    call.mockResolvedValueOnce({ ...task, operation: 'timeline.export', status: 'failed', error: { code: 'media.cancelled', message: 'Local media processing was cancelled' } })
+    await expect(actions.onMediaProcess!({ operation: 'timeline.export', nodeId: 'image', slotId: 'main', expectedRevision: 7, params: {} })).rejects.toMatchObject({ code: 'media.cancelled' })
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+    expect(notify).not.toHaveBeenCalled()
+  })
   it('routes silence analysis and stops waiting when the selected project changes', async () => {
     const { actions, call, view } = setup()
     expect(await actions.onMediaAnalyze!('audio', 'audio-main')).toEqual({ durationMs: 3000, pointsMs: [1000] })
@@ -189,6 +196,12 @@ describe('Media task snapshots and event state', () => {
     const done = applyEvent(running, event(12, { ...task, status: 'succeeded' }))
     expect(nodeDecorations(done).byNode.get('image')?.mediaTask).toBeUndefined()
     expect(recordMediaTask(done, task)).toBe(done)
+  })
+  it('shows no canvas failure for an export the author cancelled, but keeps one for a cancel caused by a stopped session', () => {
+    const state = { ...emptyState(), nodes: new Map([[node.nodeId, node]]) }
+    const cancelled = { ...task, operation: 'timeline.export' as const, status: 'failed' as const, error: { code: 'media.cancelled', message: 'Local media processing was cancelled' } }
+    expect(nodeDecorations(recordMediaTask(state, cancelled)).byNode.get('image')?.mediaTask).toBeUndefined()
+    expect(nodeDecorations(recordMediaTask(state, { ...cancelled, sessionId: 'agent' })).byNode.get('image')?.mediaTask?.status).toBe('failed')
   })
   it('dismisses failures only and prefers the most recent task for a node', () => {
     let state = { ...emptyState(), nodes: new Map([[node.nodeId, node]]) }

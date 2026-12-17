@@ -1,9 +1,8 @@
 import { captureTool, probeAccess, type ToolSpawner } from './tool-spawner'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { VisError } from '@vis/domain'
-import { TimelineDoc, TIMELINE_LIMITS, FALLBACK_OUTPUT, FULL_CROP, clipDurationMs, clipTransformAt, effectiveFades, evaluateAnimated, imageMaxMs, isAnimated, isOverlayTrack, overlayTracks, sourceTimeAt, timelineDurationMs, visibleTextTracks, type Animated, type CropRect } from '@vis/protocol'
+import { TimelineDoc, TimelineExportRange, TIMELINE_LIMITS, type TimelineExportQuality, FALLBACK_OUTPUT, FULL_CROP, colorCorrection, clipDurationMs, exportRangeFits, clipTransformAt, effectiveFades, evaluateAnimated, imageMaxMs, isAnimated, isOverlayTrack, overlayTracks, sourceTimeAt, timelineDurationMs, visibleTextTracks, type Animated, type CropRect } from '@vis/protocol'
 import { abortError, runMedia, tool } from './media'
 import { planCaptions, type CaptionFonts } from './timeline-captions'
 import type { VideoEncoder } from './video-encoder'
@@ -11,6 +10,9 @@ import { streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
 import { requireFfmpeg7 } from './ffmpeg-version'
 import { detectVideoEncoder, type EncoderRunner } from './encoders'
+import { makeTempDir } from './temp-dir'
+import { audioPolishActive, planAudioMix, trackDucking, type MixStream } from './timeline-audio-polish'
+import { encoderForQuality } from './encoder-quality'
 
 // Keep the browser/container rounding allowance aligned with local media operations (0021).
 const DURATION_SLACK_MS = 50
@@ -47,7 +49,8 @@ export type TimelineSource = {
 }
 
 export type ProbedStreams = {
-  video?: { codec: string; width: number; height: number; pixelFormat: string; frameRate: string; timeBase: string; rotation?: number; hasAlpha?: boolean }
+  /** frames: the container's frame count (nb_frames) when it records one */
+  video?: { codec: string; width: number; height: number; pixelFormat: string; frameRate: string; timeBase: string; rotation?: number; hasAlpha?: boolean; frames?: number }
   audio?: { codec: string; sampleRate: number; channels: number; channelLayout: string; timeBase: string }
   probedDurationMs?: number
 }
@@ -116,6 +119,8 @@ function copyEligible(doc: TimelineDoc, sources: Sources) {
   const tracks = doc.tracks.filter(track => track.kind === 'video')
   const track = tracks[0]
   if (visibleTextTracks(doc).length || doc.tracks.some(track => isOverlayTrack(track) && track.clips.length)) return false
+  // Pack C: ducking and loudness are filters, so they always encode
+  if (audioPolishActive(doc)) return false
   if (tracks.length !== 1 || !track?.clips.length || track.muted || track.volume !== 1 || doc.tracks.some(t => t.kind === 'audio' && t.clips.length)) return false
   const last = track.clips.at(-1)!
   if (timelineDurationMs(doc) > last.startMs + clipDurationMs(last)) return false
@@ -131,6 +136,7 @@ function copyEligible(doc: TimelineDoc, sources: Sources) {
     if (source.kind !== 'video' || source.video?.codec !== 'h264' || source.audio?.codec !== 'aac' || source.video.rotation) return false
     if (!source.video.pixelFormat || !source.video.timeBase || !source.audio.sampleRate || source.audio.channels !== 2 || !source.audio.timeBase || /[\r\n]/.test(source.path)) return false
     if (clip.inMs !== 0 || Math.abs(clip.outMs - (source.probedDurationMs ?? duration(source)!)) > DURATION_SLACK_MS || clip.volume !== 1 || clip.fadeInMs || clip.fadeOutMs || (clip.speed ?? 1) !== 1 || clip.transitionIn || clip.crop) return false
+    if (colorCorrection(clip.color) || hasPlacement(clip) || (clip.opacity ?? 1) !== 1) return false
     if (signature(source) !== signature(first)) return false
     if (doc.output && (doc.output.width !== source.video.width || doc.output.height !== source.video.height || doc.output.fps !== fpsValue(source.video.frameRate))) return false
   }
@@ -236,7 +242,41 @@ function cropSampler(clip: Clip, visual: NonNullable<Source['video']>, expressio
   return `geq=${planes.join(':')}:interpolation=bilinear`
 }
 
+function colorFilters(clip: Clip) {
+  const correction = colorCorrection(clip.color)
+  if (!correction) return []
+  // Correct straight RGB before sampling, so neither alpha nor fitted black bars receive a grade.
+  const { gains, offset, matrix } = correction
+  const filters = ['format=rgba']
+  if (offset || gains.some(gain => gain !== 1)) {
+    const channels = gains.map((gain, index) => `${'rgb'[index]}='val*${gain}+(${offset * 255})'`)
+    filters.push(`lutrgb=${channels.join(':')}`)
+  }
+  if (clip.color?.saturation) filters.push(`colorchannelmixer=${matrix.map((value, i) => `${'rgb'[Math.floor(i / 3)]}${'rgb'[i % 3]}=${value}`).join(':')}`)
+  return filters
+}
+
+function hasPlacement({ transform }: Clip) {
+  return (transform?.scale ?? 1) !== 1 || !!transform?.x || !!transform?.y
+}
+
 function mainPictureFilters(clip: Clip, visual: NonNullable<Source['video']>, width: number, height: number, fps: number) {
+  if (!hasPlacement(clip)) return fitPicture(clip, visual, width, height, fps)
+  // Fit directly at the scaled size. Pad only where offset exposes black, then take the output window.
+  const { scale = 1, x = 0, y = 0 } = clip.transform!
+  const even = (n: number) => 2 * Math.round(n / 2)
+  const w = even(width * scale)
+  const h = even(height * scale)
+  const left = even((width - w) / 2 + x * width)
+  const top = even((height - h) / 2 + y * height)
+  const dx = Math.max(0, -left)
+  const dy = Math.max(0, -top)
+  return [fitPicture(clip, visual, w, h, fps),
+    `pad=${Math.max(w + left, width) + dx}:${Math.max(h + top, height) + dy}:${left + dx}:${top + dy}:color=black`,
+    `crop=${width}:${height}:${dx}:${dy}`].join(',')
+}
+
+function fitPicture(clip: Clip, visual: NonNullable<Source['video']>, width: number, height: number, fps: number) {
   if (isAnimated(clip.crop)) {
     // The sampler's black/neutral/opaque constants use the export's eight-bit limited range.
     const format = visual.hasAlpha ? 'yuva444p' : /^yuvj?420p/.test(visual.pixelFormat) ? 'yuv420p' : 'yuv444p'
@@ -246,28 +286,75 @@ function mainPictureFilters(clip: Clip, visual: NonNullable<Source['video']>, wi
     `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`].join(',')
 }
 
+/**
+ * Issue #35 I3/F1: the window a partial export renders, or undefined for the whole timeline. A range covering
+ * [0, duration] is the whole timeline, so it keeps every full-export path (stream copy included).
+ */
+export function exportWindow(range: TimelineExportRange | undefined, durationMs: number): TimelineExportRange | undefined {
+  if (!range) return undefined
+  const parsed = TimelineExportRange.safeParse(range)
+  if (!parsed.success || !exportRangeFits(parsed.data, durationMs)) {
+    invalid('range_outside', 'The export range must lie within the timeline duration', { startMs: range.startMs, endMs: range.endMs, durationMs })
+  }
+  return parsed.data.startMs === 0 && parsed.data.endMs === durationMs ? undefined : parsed.data
+}
+
+/**
+ * Issue #35 F3: cut the assembled picture (frames on the output grid at k/fps) by whole frames. It keeps the frame
+ * shown at startMs and every frame starting before endMs, at least one, so a window shorter than a frame or between
+ * two frame times (67–100 ms at 30 fps) still has a picture. Bounds sit half a frame before each kept frame time, so
+ * timestamp rounding cannot drop or add one.
+ */
+export function frameTrim(range: TimelineExportRange, fps: number): string {
+  const first = Math.floor(range.startMs * fps / 1000 + 1e-6)
+  const end = Math.max(first + 1, Math.ceil(range.endMs * fps / 1000 - 1e-6))
+  const at = (frame: number) => (Math.max(0, frame - 0.5) / fps).toFixed(6)
+  return `trim=start=${at(first)}:end=${at(end)}`
+}
+
+/**
+ * Main-track clips are counted in whole frames from absolute timeline boundaries. Rounding each clip's own length
+ * up instead let every cut add up to a frame of picture, so many cuts pushed the picture far behind its sound.
+ */
+// Each clip clones its last frame without limit and trim=end_frame cuts it to its exact count: a fixed pad ran out
+// when a low-rate source's last frame came early. concat estimates a one-frame input's duration as zero, so its
+// output gets fresh frame-numbered timestamps, rounded like settb's so overlays at 24 fps still meet the same frames.
+const frameAt = (ms: number, fps: number) => Math.round(ms * fps / 1000)
+const frameSpan = (startMs: number, endMs: number, fps: number) => Math.max(1, frameAt(endMs, fps) - frameAt(startMs, fps))
+// Millisecond-exact times print like seconds(); fractional frame rates keep microseconds
+const frameSeconds = (frames: number, fps: number) => (frames / fps).toFixed(6).replace(/0{1,3}$/, '')
+/** Options of one export (timeline.export params); omitted fields keep the original video export. */
+export type TimelineRenderOptions = { audioOnly?: boolean | undefined; quality?: TimelineExportQuality | undefined }
+
 /** Compile a validated edit document without filesystem access or process execution. */
-export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: { encoder: VideoEncoder; fonts?: CaptionFonts; plan?: 'encode-only' }): TimelinePlan {
+export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: { encoder: VideoEncoder; fonts?: CaptionFonts; plan?: 'encode-only'; range?: TimelineExportRange } & TimelineRenderOptions): TimelinePlan {
   const parsed = TimelineDoc.safeParse(input)
   if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
   const doc = parsed.data
   validateSources(doc, sources)
   const durationMs = timelineDurationMs(doc)
   if (!durationMs) invalid('empty', 'The timeline has no clips to export')
-  const videoTrack = doc.tracks.find(track => track.kind === 'video' && track.clips.length)
+  const slice = exportWindow(opts.range, durationMs)
+  const outputMs = slice ? slice.endMs - slice.startMs : durationMs
+  // An audio-only export keeps every clip's sound but plans no picture: no main video, overlays or captions.
+  const audioOnly = !!opts.audioOnly
+  const encoder = encoderForQuality(opts.encoder, opts.quality)
+  const videoTrack = audioOnly ? undefined : doc.tracks.find(track => track.kind === 'video' && track.clips.length)
   const first = videoTrack ? sourceFor(sources, videoTrack.clips[0]!) : undefined
   const visual = first?.video
   // Overlays and text without main video clips draw on a black background.
-  const overlays = overlayTracks(doc)
-  const blackBase = !videoTrack && (overlays.length > 0 || visibleTextTracks(doc).length > 0)
+  const overlays = audioOnly ? [] : overlayTracks(doc)
+  const blackBase = !audioOnly && !videoTrack && (overlays.length > 0 || visibleTextTracks(doc).length > 0)
   const visualOutput = !!videoTrack || blackBase
   const fallback = blackBase ? FALLBACK_OUTPUT : undefined
   const fps = doc.output?.fps ?? fallback?.fps ?? (first?.kind === 'image' ? 30 : visual ? fpsValue(visual.frameRate) : undefined)
   const width = doc.output?.width ?? fallback?.width ?? (visual ? Math.floor(visual.width / 2) * 2 : undefined)
   const height = doc.output?.height ?? fallback?.height ?? (visual ? Math.floor(visual.height / 2) * 2 : undefined)
   if (visualOutput && (!width || !height || !fps || !Number.isFinite(fps))) invalid('output_invalid', 'Cannot determine the output size or frame rate')
-  const base = { output: visualOutput ? 'video' as const : 'audio' as const, ext: visualOutput ? 'mp4' as const : 'm4a' as const, durationMs, ...(visualOutput ? { width: width!, height: height!, fps: fps! } : {}) }
-  if (opts.plan !== 'encode-only' && copyEligible(doc, sources)) {
+  const base = { output: visualOutput ? 'video' as const : 'audio' as const, ext: visualOutput ? 'mp4' as const : 'm4a' as const, durationMs: outputMs, ...(visualOutput ? { width: width!, height: height!, fps: fps! } : {}) }
+  // Stream copy concatenates whole files without changing the encoding, so only a default whole-timeline export may
+  // take it: a window needs frame-exact cuts (F3), and audio only or another quality re-encodes.
+  if (!slice && opts.plan !== 'encode-only' && !audioOnly && (opts.quality ?? 'standard') === 'standard' && copyEligible(doc, sources)) {
     return {
       ...base, mode: 'copy',
       args: ['-f', 'concat', '-safe', '0', '-i', 'list.txt', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart'],
@@ -293,7 +380,7 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     return `[${label}]`
   }
   const videos: string[] = []
-  const audios: string[] = []
+  const audios: MixStream[] = []
   for (const track of doc.tracks) for (const [index, clip] of track.clips.entries()) {
     const source = sourceFor(sources, clip)
     const length = clipDurationMs(clip)
@@ -301,12 +388,16 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     const start = sourceTimeAt(clip, clip.startMs)
     const fades = effectiveFades(track, index)
     const end = source.kind === 'image' ? clip.outMs : Math.min(clip.outMs, duration(source)!)
-    if (track.kind === 'video') {
+    if (track.kind === 'video' && videoTrack) {
       const label = `v${videos.length}`
       const opening = source.kind === 'image' ? `loop=loop=-1:size=1:start=0,setpts=N/(30*TB),trim=duration=${seconds(length)}` : `trim=start=${seconds(start)}:end=${seconds(end)},setpts=${speed === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${speed}`}`
       const animated = isAnimated(clip.crop)
       const clock = animated ? `,fps=${fps},tpad=stop_mode=clone:stop_duration=${seconds(DURATION_SLACK_MS / Math.min(1, speed))},trim=duration=${seconds(length)},settb=AVTB,setpts=N/(${fps}*TB)` : ''
-      graph.push(`${use(source, 'video')}${opening}${clock},${mainPictureFilters(clip, source.video!, width!, height!, fps!)}${animated ? '' : `,fps=${fps}`},setsar=1,${source.video?.hasAlpha ? 'format=yuva420p,premultiply=inplace=1,' : ''}format=yuv420p,tpad=stop_mode=clone:stop_duration=${seconds(DURATION_SLACK_MS / Math.min(1, speed))},trim=duration=${seconds(length)},settb=AVTB[${label}]`)
+      const filters = [...colorFilters(clip), mainPictureFilters(clip, source.video!, width!, height!, fps!)]
+      // Multiplying straight RGB by opacity before source alpha is equivalent to compositing over black.
+      const opacity = clip.opacity ?? 1
+      if (opacity !== 1) filters.push(`colorchannelmixer=rr=${opacity}:gg=${opacity}:bb=${opacity}`)
+      graph.push(`${use(source, 'video')}${opening}${clock},${filters.join(',')}${animated ? '' : `,fps=${fps}`},setsar=1,${source.video?.hasAlpha ? 'format=yuva420p,premultiply=inplace=1,' : ''}format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=${frameSpan(clip.startMs, clip.startMs + length, fps!)},settb=AVTB[${label}]`)
       videos.push(`[${label}]`)
     }
     if ((!isOverlayTrack(track) || source.kind === 'video') && !track.muted && track.volume && clip.volume && source.audio) {
@@ -322,7 +413,8 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
         `adelay=${clip.startMs}:all=1`,
       ]
       graph.push(`${use(source, 'audio')}${filters.join(',')}[${label}]`)
-      audios.push(`[${label}]`)
+      const duck = trackDucking(track)
+      audios.push(duck ? { label, duck } : { label })
     }
   }
   let folded: string | undefined
@@ -331,17 +423,20 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     for (let index = 1; index < videos.length; index++) {
       const clip = videoTrack.clips[index]!
       const transition = clip.transitionIn
+      // Frame-aligned like each clip's frame count, so the outgoing stream ends exactly where the fade does
+      const from = frameAt(clip.startMs, fps!)
       const joiner = transition
-        ? `xfade=transition=${transition.kind === 'dip' ? 'fadeblack' : 'fade'}:duration=${seconds(transition.durationMs)}:offset=${seconds(clip.startMs)}`
-        : 'concat=n=2:v=1:a=0'
+        ? `xfade=transition=${transition.kind === 'dip' ? 'fadeblack' : transition.kind === 'crossfade' ? 'fade' : transition.kind}:duration=${frameSeconds(frameAt(clip.startMs + transition.durationMs, fps!) - from, fps!)}:offset=${frameSeconds(from, fps!)}`
+        : `concat=n=2:v=1:a=0,setpts=round(N/(${fps}*TB))`
       // concat marks its output rate unknown; xfade requires a constant rate and matching timebases.
       graph.push(`${folded}${videos[index]}${joiner},fps=${fps},settb=AVTB[fold${index}]`)
       folded = `[fold${index}]`
     }
   }
   const picture = videos.length
-    ? `${folded ?? `${videos.join('')}concat=n=${videos.length}:v=1:a=0,`}tpad=stop_mode=clone:stop_duration=${seconds(durationMs)},trim=duration=${seconds(durationMs)}`
-    : blackBase ? `color=c=black:s=${width}x${height}:r=${fps},trim=duration=${seconds(durationMs)},format=yuv420p,setsar=1` : undefined
+    ? `${folded ?? `${videos.join('')}concat=n=${videos.length}:v=1:a=0,setpts=round(N/(${fps}*TB)),`}tpad=stop_mode=clone:stop_duration=${seconds(durationMs)},trim=duration=${seconds(durationMs)}`
+    // color runs on a 1/fps timebase, where frameTrim's half-frame bounds would round onto one tick; a window moves it to AVTB like the clips
+    : blackBase ? `color=c=black:s=${width}x${height}:r=${fps}${slice ? ',settb=AVTB' : ''},trim=duration=${seconds(durationMs)},format=yuv420p,setsar=1` : undefined
   let composite = picture
   if (picture && overlays.length) {
     const animatedComposition = overlays.some(track => track.clips.some(animatedOverlay))
@@ -394,7 +489,7 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
         ...opening,
         // Evaluate fades on the output frame clock, including starts between output frames.
         `setpts=round((N+${firstFrame})/(${fps}*TB))-${seconds(clip.startMs)}/TB`,
-        ...transform,
+        ...colorFilters(clip), ...transform,
         // Framesync passes the base through just after the last overlay PTS, before trim's EOF time.
         // Hold one extra frame and let the half-open timeline interval control visibility.
         'tpad=stop_mode=clone:stop=1',
@@ -408,12 +503,14 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     }
     composite = `${base}format=yuv420p`
   }
+  // A window cuts the assembled picture, so transitions, overlays and keyframes keep their full-timeline clock,
+  // then restarts it at zero; captions are compiled on that output clock (shifted by -startMs).
+  const cut = slice && fps ? `,${frameTrim(slice, fps)},setpts=PTS-STARTPTS` : ''
   // Text is burned in after the picture is assembled, on top of everything else.
-  const captions = picture ? planCaptions(doc, { width: width!, height: height! }, opts.fonts) : undefined
-  if (composite) graph.push(`${composite}${captions ? ',' + localCaptionFilter : ''}${opts.encoder.filter ? `,${opts.encoder.filter}` : ''}[video]`)
+  const captions = picture ? planCaptions(doc, { width: width!, height: height! }, opts.fonts, slice) : undefined
+  if (composite) graph.push(`${composite}${cut}${captions ? ',' + localCaptionFilter : ''}${encoder.filter ? `,${encoder.filter}` : ''}[video]`)
   // A finite silent bed retains gaps and makes every video export concatenable downstream.
-  graph.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${seconds(durationMs)}[silence]`)
-  graph.push(`[silence]${audios.join('')}amix=inputs=${audios.length + 1}:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=${seconds(durationMs)}[audio]`)
+  graph.push(...planAudioMix(audios, { durationMs, loudnessTargetLufs: doc.loudnessTargetLufs, range: slice }))
   const splits = inputs.flatMap((input, index) => (['video', 'audio'] as const).flatMap(kind => {
     const uses = input[kind]
     if (!uses.length) return []
@@ -422,11 +519,11 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
   }))
   const cwd = inputs.length ? commonDirectory(inputs.map(input => input.path)) : process.cwd()
   const args = [
-    ...(visualOutput ? opts.encoder.inputArgs ?? [] : []),
+    ...(visualOutput ? encoder.inputArgs ?? [] : []),
     ...inputs.flatMap(input => [...input.decoder, '-i', relative(cwd, input.path) || input.path]),
     '-/filter_complex', 'filter.txt',
-    ...(visualOutput ? ['-map', '[video]', '-c:v', opts.encoder.name, ...opts.encoder.args] : ['-vn']),
-    '-map', '[audio]', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', seconds(durationMs), '-movflags', '+faststart',
+    ...(visualOutput ? ['-map', '[video]', '-c:v', encoder.name, ...encoder.args] : ['-vn']),
+    '-map', '[audio]', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', seconds(outputMs), '-movflags', '+faststart',
   ]
   checkCommandBudget(args)
   return {
@@ -443,7 +540,7 @@ export async function probeTimelineSource(path: string, opts: { ffprobePath?: st
   if (opts.signal?.aborted) throw abortError(opts.signal)
   try {
     const { stdout } = await captureTool('ffprobe', ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], probeAccess(path, !!opts.spawn), opts.spawn, opts.signal)
-    type Stream = AlphaStream & { codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; time_base?: string; sample_rate?: string; channels?: number; channel_layout?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] }
+    type Stream = AlphaStream & { codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; nb_frames?: string; time_base?: string; sample_rate?: string; channels?: number; channel_layout?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] }
     const info = JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string } }
     const v = info.streams?.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic)
     const a = info.streams?.find(stream => stream.codec_type === 'audio')
@@ -451,7 +548,7 @@ export async function probeTimelineSource(path: string, opts: { ffprobePath?: st
     const swapped = Math.abs(rotation % 180) === 90
     const durations = [v?.duration, a?.duration, info.format?.duration].map(value => Number(value) * 1000).filter(value => Number.isFinite(value) && value > 0)
     return {
-      ...(v ? { video: { codec: v.codec_name ?? '', width: (swapped ? v.height : v.width) ?? 0, height: (swapped ? v.width : v.height) ?? 0, pixelFormat: v.pix_fmt ?? '', hasAlpha: streamHasAlpha(v), frameRate: fpsValue(v.avg_frame_rate ?? '') > 0 ? v.avg_frame_rate! : v.r_frame_rate ?? '', timeBase: v.time_base ?? '', ...(rotation ? { rotation } : {}) } } : {}),
+      ...(v ? { video: { codec: v.codec_name ?? '', width: (swapped ? v.height : v.width) ?? 0, height: (swapped ? v.width : v.height) ?? 0, pixelFormat: v.pix_fmt ?? '', hasAlpha: streamHasAlpha(v), frameRate: fpsValue(v.avg_frame_rate ?? '') > 0 ? v.avg_frame_rate! : v.r_frame_rate ?? '', timeBase: v.time_base ?? '', ...(rotation ? { rotation } : {}), ...(v.nb_frames !== undefined && /^\d+$/.test(v.nb_frames) ? { frames: Number(v.nb_frames) } : {}) } } : {}),
       ...(a ? { audio: { codec: a.codec_name ?? '', sampleRate: Number(a.sample_rate), channels: a.channels ?? 0, channelLayout: a.channel_layout ?? '', timeBase: a.time_base ?? '' } } : {}),
       ...(durations.length ? { probedDurationMs: durations[0]! } : {}),
     }
@@ -473,11 +570,13 @@ export type RenderedTimeline = {
   dispose(): Promise<void>
 }
 
-export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<string, TimelineSource>, opts: {
+export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<string, TimelineSource>, opts: TimelineRenderOptions & {
   encoder: VideoEncoder
   fonts?: CaptionFonts
   spawn?: ToolSpawner
   plan?: 'encode-only'
+  /** Issue #35: render only this window of the timeline; absent renders [0, duration] */
+  range?: TimelineExportRange
   timeoutMs?: number
   ffmpegPath?: string
   ffprobePath?: string
@@ -491,7 +590,7 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
   if (signal.aborted) throw abortError(signal)
   const parsed = TimelineDoc.safeParse(doc)
   if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
-  if (visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg, opts.spawn))) {
+  if (!opts.audioOnly && visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg, opts.spawn))) {
     throw VisError.of('unavailable', 'media.captions_unavailable', {}, 'This ffmpeg executable does not provide the ASS caption filter')
   }
   const probed = new Map<string, Source>()
@@ -522,7 +621,7 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
       plan = planTimelineRender(parsed.data, probed, { ...opts, encoder })
     }
   }
-  const dir = await mkdtemp(join(tmpdir(), 'vis-timeline-'))
+  const dir = await makeTempDir('vis-timeline-')
   const dispose = () => rm(dir, { recursive: true, force: true })
   try {
     const path = join(dir, `output.${plan.ext}`)
@@ -580,8 +679,12 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
     if (signal.aborted) throw abortError(signal)
     // Copy mode preserves real source lengths, which can differ from the document within its rounding allowance.
     const rendered = await probeTimelineSource(path, { ...opts, signal })
+    // A video export without a single picture frame is a broken file, never a result (issue #35 F3)
+    if (plan.output === 'video' && (!rendered.video || rendered.video.frames === 0)) {
+      throw VisError.of('unavailable', 'timeline.empty_output', {}, 'The export produced no video frames')
+    }
     const fps = plan.output === 'video' ? videoFrameRate(rendered.video?.frameRate) : undefined
-    console.info(`[timeline.export] mode=${plan.mode} encoder=${plan.mode === 'copy' ? 'copy' : plan.output === 'audio' ? 'aac' : encoder.name} attempts=${attempts}`)
+    console.info(`[timeline.export] mode=${plan.mode} encoder=${plan.mode === 'copy' ? 'copy' : plan.output === 'audio' ? 'aac' : encoder.name} quality=${opts.quality ?? 'standard'}${opts.audioOnly ? ' audioOnly' : ''} attempts=${attempts}`)
     opts.onProgress?.(1)
     return { path, kind: plan.output, mime: plan.output === 'video' ? 'video/mp4' : 'audio/mp4', ...(plan.width ? { width: plan.width, height: plan.height! } : {}), ...(fps !== undefined ? { fps } : {}), durationMs: Math.round(rendered.probedDurationMs ?? plan.durationMs), mode: plan.mode, dispose }
   } catch (error) {

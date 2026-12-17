@@ -1,7 +1,7 @@
-import { clipTransformAt, isAnimated, overlayOpacityAt, sourceTimeAt, type TimelineClip, type TimelineOutput } from '@vis/protocol'
+import { clipTransformAt, colorCorrection, isAnimated, type ClipColor, overlayOpacityAt, sourceTimeAt, type TimelineClip, type TimelineOutput } from '@vis/protocol'
 
 export type MediaSize = { width: number; height: number }
-export type PreviewClip = Pick<TimelineClip, 'id' | 'crop' | 'overlay' | 'startMs' | 'inMs' | 'outMs' | 'speed' | 'fadeInMs' | 'fadeOutMs'>
+export type PreviewClip = Pick<TimelineClip, 'id' | 'crop' | 'overlay' | 'color' | 'transform' | 'opacity' | 'startMs' | 'inMs' | 'outMs' | 'speed' | 'fadeInMs' | 'fadeOutMs'>
 type Placement = TimelineClip['overlay']
 
 /** Percentages keep the mapping independent of preview size, including fullscreen. */
@@ -29,7 +29,11 @@ export function mediaSize(element: HTMLVideoElement | HTMLImageElement | null, f
   return fallback?.width && fallback.height ? { width: fallback.width, height: fallback.height } : undefined
 }
 
-export function writeStyle(style: CSSStyleDeclaration, key: 'visibility' | 'opacity' | 'mixBlendMode' | 'objectFit' | 'transform' | 'clipPath', value: string) {
+export function colorFilterId(color: ClipColor) {
+  return 'vis-grade-' + [color.exposure, color.contrast, color.saturation, color.warmth].map(n => Math.round((n ?? 0) * 1000)).join('-')
+}
+
+export function writeStyle(style: CSSStyleDeclaration, key: 'visibility' | 'opacity' | 'mixBlendMode' | 'objectFit' | 'transform' | 'clipPath' | 'filter', value: string) {
   if (style[key] !== value) style[key] = value
 }
 
@@ -57,6 +61,9 @@ export function paintTransform(container: HTMLElement, media: HTMLVideoElement |
     const style = previewTransform(placement === clip.overlay ? clip : { ...clip, overlay: placement }, position, output, source ?? { width: 1, height: 1 })
     for (const key of ['left', 'top', 'width', 'height'] as const) if (container.style[key] !== style.box[key]) container.style[key] = style.box[key]
     if (media && known) {
+      if (!sameClip || previous.media !== media || !previous.known) {
+        writeStyle(media.style, 'filter', clip.color && colorCorrection(clip.color) ? `url("#${colorFilterId(clip.color)}")` : '')
+      }
       writeStyle(media.style, 'objectFit', 'fill')
       writeStyle(media.style, 'transform', style.transform)
       // Overlay selection handles belong to the unclipped container, outside the picture.

@@ -46,7 +46,7 @@ it('resolves only registered project versions and rejects unsupported preview ki
   writeFileSync(image, 'fake still')
   const id = await version(f.host, image, 'image')
   await expect(f.host.mediaPreviews.get({ assetVersionId: 'unknown', kind: 'peaks' })).rejects.toMatchObject({ code: 'not_found', details: { reason: 'asset.version_not_found' } })
-  for (const kind of ['peaks', 'filmstrip', 'poster'] as const) {
+  for (const kind of ['peaks', 'filmstrip', 'poster', 'beats'] as const) {
     await expect(f.host.mediaPreviews.get({ assetVersionId: id, kind })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.kind_mismatch' } })
   }
   const audio = await version(f.host, image, 'audio')
@@ -145,6 +145,30 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     }
     const silentId = await version(f.host, silent, 'video')
     await expect(f.host.mediaPreviews.get({ assetVersionId: silentId, kind: 'peaks' })).rejects.toMatchObject({ details: { reason: 'media.no_audio' } })
+  })
+
+  it('detects contract-valid beats for audio and video soundtracks once per version (issue #28)', async () => {
+    const f = fixture()
+    const click = join(f.dir, 'click.wav')
+    childProcess.execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'aevalsrc=if(lt(mod(t\\,0.5)\\,0.01)\\,0.8*sin(2*PI*2000*t)\\,0):s=44100:d=6', '-y', click], { windowsHide: true, shell: false })
+    const clickId = await version(f.host, click, 'audio', 6000)
+    const beats = await f.host.mediaPreviews.get({ assetVersionId: clickId, kind: 'beats' })
+    expect(media.preview.result.safeParse(beats).success).toBe(true)
+    expect(beats).toMatchObject({ kind: 'beats', durationMs: 6000 })
+    if (beats.kind === 'beats') {
+      expect(Math.abs(beats.bpm! - 120)).toBeLessThan(2)
+      expect(beats.beatsMs.length).toBeGreaterThanOrEqual(10)
+    }
+    const decodes = vi.mocked(childProcess.spawn).mock.calls.length
+    expect(await f.host.mediaPreviews.get({ assetVersionId: clickId, kind: 'beats' })).toEqual(beats)
+    expect(vi.mocked(childProcess.spawn).mock.calls.length).toBe(decodes)
+    // A steady tone under a video has no rhythm: an empty, valid answer instead of an error
+    const videoId = await version(f.host, video, 'video')
+    const steady = await f.host.mediaPreviews.get({ assetVersionId: videoId, kind: 'beats' })
+    expect(steady).toMatchObject({ kind: 'beats', beatsMs: [] })
+    expect(media.preview.result.safeParse(steady).success).toBe(true)
+    const silentId = await version(f.host, silent, 'video')
+    await expect(f.host.mediaPreviews.get({ assetVersionId: silentId, kind: 'beats' })).rejects.toMatchObject({ details: { reason: 'media.no_audio' } })
   })
 
   it('generates contract-valid posters once per immutable video version through the preview queue', async () => {

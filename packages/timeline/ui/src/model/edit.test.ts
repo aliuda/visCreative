@@ -36,6 +36,15 @@ describe('timeline edit model', () => {
     const older = exported('older', 1, 10)
     expect(latestExport([low, older, high], 'timeline')).toBe(high)
     expect(latestExport([high, older, low], 'timeline')).toBe(high)
+    // Issue #35: a newer In/Out excerpt never replaces the whole-timeline export, unless excerpts are asked for
+    const excerpt = { ...exported('excerpt', 3, 20), exportOf: { timelineNodeId: 'timeline', timelineRevision: 3, range: { startMs: 0, endMs: 1000 } } }
+    expect(latestExport([low, excerpt, high], 'timeline')).toBe(high)
+    expect(latestExport([excerpt], 'timeline')).toBeUndefined()
+    expect(latestExport([low, excerpt, high], 'timeline', { excerpts: true })).toBe(excerpt)
+    // An audio-only export of the same revision never stands in for its video
+    const m4a = { ...exported('m4a', 2, 50), kind: 'audio' as const }
+    expect(latestExport([low, m4a, high], 'timeline')).toBe(high)
+    expect(latestExport([m4a, older], 'timeline')).toBe(m4a)
   })
   it('inserts multiple video clips and ripples without mutating the original', () => {
     const original = document()

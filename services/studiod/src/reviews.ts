@@ -21,7 +21,11 @@ export function manuscript(tx: SpaceTx, slotId: string) {
 export function refreshTextProposals(tx: SpaceTx, at: number) {
   for (const row of tx.select().from(s.textProposals).where(eq(s.textProposals.status, 'open')).all()) {
     let body: string | null = null
-    try { body = manuscript(tx, row.slotId).body } catch { /* Deleted or converted manuscripts invalidate pending anchors. */ }
+    try {
+      body = manuscript(tx, row.slotId).body
+    } catch (error) {
+      if (!(error instanceof VisError) || error.code !== 'invalid_params' || error.details?.reason !== 'writing.manuscript_required') throw error
+    }
     let dirty = false
     const edits = row.edits.map(edit => {
       if (edit.status !== 'pending' || (body !== null && textEditAnchor(body, edit))) return edit

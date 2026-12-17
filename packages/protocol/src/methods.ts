@@ -17,8 +17,10 @@ import { session } from './session'
 import { agents } from './agents'
 import { work } from './work'
 import { previz } from './previz'
+import { timelineSnapshot } from './timeline-snapshots'
 import { writing, text, seriesText } from './writing'
 import { scene } from './scene'
+import { timeline } from './timeline-patch'
 import { comment, presence, review } from './collaboration'
 import { projectPackage } from './project-package'
 import { transfer } from './transfer'
@@ -167,7 +169,7 @@ const CORE_METHODS = {
     ...canvas.apply,
     callers: both,
     summary: 'Apply a batch of canvas changes',
-    description: 'Executes canvas operations in one transaction: all succeed or none take effect. Read slots before content edits and supply expectedRevision; layout edits need no revision condition. Any revision conflict rejects the whole batch with revision_conflict and the conflicting slots’ current revisions. Within the batch, tempId refers to a newly created node and tempId:main to its slot. node.create.inputNodeIds and node.setInputs declare reference inputs for generation nodes or source nodes for an artifact, such as scripts, code, characters or scenes. These appear as canvas edges; inputs are deduplicated, exclude the node itself, refer to undeleted nodes, support earlier tempIds and require no expectedRevision. node.create may omit x, y, w and h: the server chooses a non-overlapping position and default dimensions for the type. Agent nodes with supplied positions that overlap existing nodes move to nearby free space; placements reports final positions. category is free text, such as character, scene, prop, shot or storyboard, for organizing the canvas. purpose: working marks text, script and timeline working documents such as discussions, plans or drafts, hidden on the canvas by default; deliverables use the default artifact. Agents cannot create media nodes (image, video or audio) with purpose: working or change existing media from artifact to working: the whole batch is refused with forbidden (canvas.working_media_forbidden). Setting working on media that is already working is allowed. Identical retries replay their first result before this permission check. Leave purpose unset (artifact) for media. Only the author can mark media as working. format selects plain, markdown or code display for text nodes. node.setMeta updates these three fields. Deleting a node does not cancel generation jobs. A script node’s main slot holds a storyboard document: script.replace writes the whole document with expectedRevision, shots and assets reference each other by tempId, and the server assigns id and rev. script.patch edits rows; update and delete require that row’s current rev, and different rows do not conflict. Cells reference assets with {{asset:<asset id>}}. node.setMeta.shot associates a generation node with a shot. A timeline node’s main slot holds an editing document. node.create accepts content.timelineFrom: node IDs in the given order, placing videos and images in the video track and audio in the first audio track, with durations read by the server. An image entry may be {nodeId, durationMs} for a duration of 500–30000 ms, default 3000. timeline.set replaces the whole document with expectedRevision: read, modify, then write back. Clips lock media versions with source.nodeId and source.assetVersionId and can reference only this project’s assets. Limits are one video track and four audio tracks. Video clips are contiguous starting at 0, without gaps or overlaps; clips within an audio track do not overlap. The server synchronizes node input edges from clips. Requires requestId; identical retries return the first result.',
+    description: 'Executes canvas operations in one transaction: all succeed or none take effect. Read slots before content edits and supply expectedRevision; layout edits need no revision condition. Any revision conflict rejects the whole batch with revision_conflict and the conflicting slots’ current revisions. Within the batch, tempId refers to a newly created node and tempId:main to its slot. node.create.inputNodeIds and node.setInputs declare reference inputs for generation nodes or source nodes for an artifact, such as scripts, code, characters or scenes. These appear as canvas edges; inputs are deduplicated, exclude the node itself, refer to undeleted nodes, support earlier tempIds and require no expectedRevision. node.create may omit x, y, w and h: the server chooses a non-overlapping position and default dimensions for the type. Agent nodes with supplied positions that overlap existing nodes move to nearby free space; placements reports final positions. category is free text, such as character, scene, prop, shot or storyboard, for organizing the canvas. purpose: working marks text, script and timeline working documents such as discussions, plans or drafts, hidden on the canvas by default; deliverables use the default artifact. Agents cannot create media nodes (image, video or audio) with purpose: working or change existing media from artifact to working: the whole batch is refused with forbidden (canvas.working_media_forbidden). Setting working on media that is already working is allowed. Identical retries replay their first result before this permission check. Leave purpose unset (artifact) for media. Only the author can mark media as working. format selects plain, markdown or code display for text nodes. node.setMeta updates these three fields. Deleting a node does not cancel generation jobs. A script node’s main slot holds a storyboard document: script.replace writes the whole document with expectedRevision, shots and assets reference each other by tempId, and the server assigns id and rev. script.patch edits rows; update and delete require that row’s current rev, and different rows do not conflict. Cells reference assets with {{asset:<asset id>}}. node.setMeta.shot associates a generation node with a shot. A timeline node’s main slot holds an editing document. node.create accepts content.timelineFrom: node IDs in the given order, placing videos and images in the video track and audio in the first audio track, with durations read by the server. An image entry may be {nodeId, durationMs} for a duration of 500–30000 ms, default 3000. timeline.set replaces the whole document with expectedRevision: read, modify, then write back. timeline.patch applies 1–100 ops (clip.insert, clip.split, clip.trim, clip.delete, clip.update, clip.move, transition.set, track.add, track.update, track.delete, text.add, text.update, text.delete, output.set) in order to the current document with expectedRevision and writes one revision; the whole patch is refused if any op or the resulting document is invalid, with a zero-based opIndex in the error params when available. Dry-run either with timeline.validate first. Clips lock media versions with source.nodeId and source.assetVersionId and can reference only this project’s assets. Limits are one main video track, two overlay tracks, four audio tracks and two text tracks. Main video clips start at 0 and overlap only by their transitions. Clips on each other track cannot overlap. The server synchronizes node input edges from clips. Requires requestId; identical retries return the first result.',
   },
   'canvas.undo': { ...canvas.undo, callers: ui, summary: '撤销画布操作', description: '撤销最近的用户画布批次，整步原子执行。内容被其他调用方修改或节点被删除时返回 revision_conflict，不跳过冲突条目。须携带 requestId。' },
   'canvas.redo': { ...canvas.redo, callers: ui, summary: '重做画布操作', description: '重做最近撤销的用户画布批次，新用户操作清空重做栈。冲突时整步拒绝。须携带 requestId。' },
@@ -222,9 +224,9 @@ const CORE_METHODS = {
     ...media.process,
     callers: both,
     summary: 'Process node media locally: crop, split, trim, extract frames or audio, change speed, or export a timeline',
-    description: 'Processes the asset in a node’s current slot locally with ffmpeg, without generation services or charges. image.crop, video.trim, audio.trim and audio.speed write a new version of the same node. image.gridSplit, video.frame, video.extractAudio and audio.split create nodes beside the source with input edges to it, leaving the source unchanged. timeline.export creates a video node from a timeline, or an audio node if it has only audio tracks. It exports the version identified by expectedRevision; later timeline edits cause no conflict. The new node’s exportOf records the source timeline and revision. Prefer this method for cropping, trimming and splitting instead of submitting generation jobs. Requires expectedRevision: read before writing. The revision is checked again at writeback; intervening node edits fail with revision_conflict. Returns a task, directly as succeeded if completed within waitMs; otherwise poll media.get. Each task is limited to 30 minutes. Requires requestId; identical retries return the same task. video.exportMov is UI-only, produces a temporary download without canvas changes, and is forbidden to Agents. Operation params: image.crop {x, y, w, h} in integer source pixels; image.gridSplit {rows, cols}, each 2–3; video.trim and audio.trim {startMs, endMs}; video.frame {atMs}; video.extractAudio {}; audio.split {pointsMs}, 1–20 strictly increasing cut points in milliseconds; audio.speed {rate}, one of 0.5, 0.75, 1.25, 1.5, 1.75, 2; timeline.export {}. Timeline export requires ffmpeg 7 or newer; a recognized older release fails the task with error.code media.ffmpeg_version_unsupported and a message naming the found version and requirement. Unrecognized build versions are allowed to run.',
+    description: 'Processes the asset in a node’s current slot locally with ffmpeg, without generation services or charges. image.crop, video.trim, audio.trim and audio.speed write a new version of the same node. image.gridSplit, video.frame, video.extractAudio and audio.split create nodes beside the source with input edges to it, leaving the source unchanged. timeline.export creates a video node from a timeline, or an audio node if it has only audio tracks. It exports the version identified by expectedRevision; later timeline edits cause no conflict. The new node’s exportOf records the source timeline and revision, plus the range for a partial export, which never counts as the export of the whole revision. Prefer this method for cropping, trimming and splitting instead of submitting generation jobs. Requires expectedRevision: read before writing. The revision is checked again at writeback; intervening node edits fail with revision_conflict. Returns a task, directly as succeeded if completed within waitMs; otherwise poll media.get. Each task is limited to 30 minutes. Requires requestId; identical retries return the same task. video.exportMov is UI-only, produces a temporary download without canvas changes, and is forbidden to Agents. Operation params: image.crop {x, y, w, h} in integer source pixels; image.gridSplit {rows, cols}, each 2–3; video.trim and audio.trim {startMs, endMs}; video.frame {atMs}; video.extractAudio {}; audio.split {pointsMs}, 1–20 strictly increasing cut points in milliseconds; audio.speed {rate}, one of 0.5, 0.75, 1.25, 1.5, 1.75, 2; timeline.export {range?: {startMs, endMs}, audioOnly?, quality?}, all optional, and {} keeps the default video export of the whole timeline. The optional range exports only that window of the timeline in integer milliseconds (startMs < endMs <= the timeline duration, else timeline.range_outside) and the result starts at 0. audioOnly: true writes an M4A audio node with the timeline’s mixed sound even when it has pictures (a timeline without sound gives a silent track). quality is draft, standard (default) or high and only changes video encoding: draft is faster and smaller, high is larger. Both combine with range. Timeline export requires ffmpeg 7 or newer; a recognized older release fails the task with error.code media.ffmpeg_version_unsupported and a message naming the found version and requirement. Unrecognized build versions are allowed to run.',
   },
-  'media.cancel': { ...media.cancel, callers: ui, summary: '取消本机 MOV 导出' },
+  'media.cancel': { ...media.cancel, callers: ui, summary: '取消本机 MOV 导出或时间线导出', description: 'Cancels a queued or running MOV export or timeline export and stops ffmpeg. Idempotent: a task that already finished is returned unchanged. A cancelled task fails with error.code media.cancelled and writes nothing to the canvas.' },
   'media.dismiss': { ...media.dismiss, callers: ui, summary: '关闭本机 MOV 导出并移除文件' },
   'media.exportDownload': { ...media.exportDownload, callers: ui, summary: '读取已完成的本机 MOV 导出文件' },
   'media.get': {
@@ -265,9 +267,17 @@ const CORE_METHODS = {
     ...media.analyze,
     callers: both,
     summary: 'Find silence in an audio asset',
-    description: 'audio.silence detects silence in a node’s audio asset. Returns the total duration and silence midpoints in ascending order, usable as candidate cut points for media.process audio.split. Read-only: no canvas changes or charges.',
+    description: 'audio.silence detects silence in a node’s audio asset, or in the soundtrack of a video asset. Returns the total duration, silence midpoints in ascending order (candidate cut points for media.process audio.split) and intervals: each silence as { startMs, endMs }. assetVersionId analyzes an earlier version of the same slot, such as a timeline clip’s pinned source. Read-only: no canvas changes or charges.',
   },
-  'media.preview': { ...media.preview, callers: ui, summary: '读取媒体波形、缩略图条和视频封面' },
+  'media.transcribe': { ...media.transcribe, callers: ui, summary: '转写片段语音（含逐词时间）' },
+  'media.transcribeEngines': { ...media.transcribeEngines, callers: ui, summary: '查询可用的语音转写引擎' },
+  'media.preview': { ...media.preview, callers: ui, summary: '读取媒体波形、缩略图条、视频封面和节拍' },
+  'timeline.validate': {
+    ...timeline.validate,
+    callers: both,
+    summary: 'Dry-run a timeline document or patch without writing or rendering',
+    description: 'This read-only check never runs ffmpeg. Pass doc for a full timeline.set candidate or slotId and ops for a timeline.patch preview. Include expectedRevision to detect stale edits (timeline.revision_conflict). Use the same linkCaptions setting for both calls. The response includes valid, writable, issues, the current slot revision when available and a summary of duration and clip counts for a parsed document. Each issue carries severity, stage (write or export), code, message and where available a path, zero-based opIndex, clipId and trackId. Write errors block saving. Export errors include missing local files or fonts and zero duration. Warnings such as a deleted source node with a pinned version block neither. returnDoc: true includes the writable document with provisional generated IDs. Stream and filter availability still require export.',
+  },
   'font.list': {
     ...font.list,
     callers: both,
@@ -427,13 +437,44 @@ const CORE_METHODS = {
     callers: agent,
     command: ['guide'],
     summary: 'Read a guide for specialist work',
-    description: 'Returns the list of guides (topic, title, when to read it). With topic, also returns that guide as Markdown. Read the matching guide before the first write of that kind in a session: script documents, timelines, code-rendered video, local media processing, generation inputs, canvas nodes, previz panels, manuscript writing, 3D scene nodes, project memory proposals.',
+    description: 'Returns the list of guides (topic, title, when to read it). With topic, also returns that guide as Markdown. Read the matching guide before the first write of that kind in a session: script documents, timelines, code-rendered video, local media processing, generation inputs, canvas nodes, previz panels, manuscript writing, 3D scene nodes, project memory proposals, local Baku renders.',
   },
   'slot.history': {
     ...slot.history,
     callers: both,
     summary: 'Read slot revision history',
     description: 'Reads content revisions of an undeleted slot in the current space, newest revision first, including revisions that clear content. Only the UI may use includeDeleted: true for deleted nodes or slots; agents receive forbidden for true. limit defaults to 50, at most 200. beforeRevision is an exclusive cursor: pass the last revision on the page to read the next page; hasMore indicates older revisions. Generation provenance comes from the job that actually delivered the revision, using persisted prompts and parameters. Input nodes follow the job’s fixed input order, deduplicated and excluding the node itself. Restore historical content with canvas.apply and the current expectedRevision, producing a new revision.',
+  },
+  // RFC 0024 named snapshots (#45): stored beside revision history; restoring is an ordinary timeline.set
+  'timeline.snapshotCreate': {
+    ...timelineSnapshot.create,
+    callers: both,
+    summary: 'Save a named snapshot of a timeline',
+    description: 'Saves a named copy of a timeline slot\'s document so the author can compare it with the current edit and restore it later. doc omitted saves the slot\'s current revision; a supplied doc must pass the same checks as timeline.set. Names are trimmed, 1–80 characters and unique per timeline (timeline.snapshot_name_taken); notes are at most 280 characters. At most 50 snapshots per timeline: past that the call fails with timeline.snapshot_limit and nothing is removed. Snapshots never change the timeline, its revisions or undo. Offer a snapshot before a large restructuring the author asked for, so they can compare versions. Requires requestId; identical retries return the first result.',
+  },
+  'timeline.snapshotList': {
+    ...timelineSnapshot.list,
+    callers: both,
+    summary: 'List the named snapshots of a timeline',
+    description: 'Newest first, with duration, media clip count, text clip count, the revision each was taken from and whether the author or an Agent saved it. Read one with timeline.snapshotGet.',
+  },
+  'timeline.snapshotGet': {
+    ...timelineSnapshot.get,
+    callers: both,
+    summary: 'Read a timeline snapshot with its document',
+    description: 'Returns the snapshot document and issues checked against the project now: source_missing and font_missing (and invalid, with the timeline.set reason) block a restore; source_deleted and version_changed are informational. To restore, write doc with timeline.set and the slot\'s current expectedRevision, only when the author asked for it.',
+  },
+  'timeline.snapshotRename': {
+    ...timelineSnapshot.rename,
+    callers: both,
+    summary: 'Rename a timeline snapshot or change its note',
+    description: 'note omitted keeps the note; null or an empty string removes it. Agents can rename only snapshots an Agent saved; the author\'s snapshots return forbidden (timeline.snapshot_author_owned).',
+  },
+  'timeline.snapshotDelete': {
+    ...timelineSnapshot.delete,
+    callers: both,
+    summary: 'Delete a timeline snapshot',
+    description: 'Removes the snapshot only; the timeline and its revisions stay. Agents can delete only snapshots an Agent saved; the author\'s snapshots return forbidden (timeline.snapshot_author_owned).',
   },
 } as const satisfies Record<string, MethodSpec>
 

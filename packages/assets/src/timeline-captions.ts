@@ -12,11 +12,34 @@ export type CaptionPlan = {
   fonts: { name: string; path: string }[]
 }
 
+/** A partial export window on the timeline clock; the rendered output starts at its startMs */
+export type CaptionWindow = { startMs: number; endMs: number }
+
+/**
+ * The alpha override of a caption cut by an export window. `cutMs` is how much of its start the window removed and
+ * `lengthMs` its full timeline length. \fad would restart the fade at the cut and time the fade-out from the new end,
+ * so a cut event gets the general \fade form tracing the same linear curve on the original clock: it starts at the
+ * alpha the original had at the cut (partly faded in, or already partly faded out) and keeps libass times t >= 0.
+ */
+export function clippedFade(fadeInMs: number, fadeOutMs: number, cutMs: number, lengthMs: number): string {
+  // ASS alpha: 0 is opaque, 255 transparent. Same curve as \fad(fadeInMs, fadeOutMs) at original time u.
+  const alphaAt = (u: number) => Math.round(255 * Math.max(
+    fadeInMs && u < fadeInMs ? 1 - u / fadeInMs : 0,
+    fadeOutMs && u > lengthMs - fadeOutMs ? 1 - (lengthMs - u) / fadeOutMs : 0,
+  ))
+  const fadedIn = Math.max(0, fadeInMs - cutMs)
+  const fadeOutAt = Math.max(fadedIn, lengthMs - fadeOutMs - cutMs)
+  const end = Math.max(fadeOutAt, lengthMs - cutMs)
+  return `\\fade(${alphaAt(cutMs)},${alphaAt(cutMs + fadedIn)},${alphaAt(lengthMs)},0,${fadedIn},${fadeOutAt},${end})`
+}
+
 /**
  * Compile the visible text tracks into one ASS script for the given output size, or undefined when
  * nothing is drawn. Every font a clip uses must be in fonts (timeline.font_missing otherwise).
+ * With a window (a partial export) events are shifted by -startMs, clamped to the window and dropped outside it,
+ * so the burned-in text stays on the trimmed picture's clock.
  */
-export function planCaptions(doc: TimelineDoc, output: { width: number; height: number }, fonts: CaptionFonts | undefined): CaptionPlan | undefined {
+export function planCaptions(doc: TimelineDoc, output: { width: number; height: number }, fonts: CaptionFonts | undefined, window?: CaptionWindow): CaptionPlan | undefined {
   const tracks = visibleTextTracks(doc)
   if (!tracks.length) return undefined
   const styles: string[] = []
@@ -34,6 +57,16 @@ export function planCaptions(doc: TimelineDoc, output: { width: number; height: 
   const escape = (text: string) => text.replace(/\\/g, '\\\u2060').replace(/{/g, '\\{').replace(/}/g, '\\}').replace(/\n/g, '\\N')
   tracks.forEach((track, layer) => {
     for (const clip of track.clips) {
+      const clipEnd = textClipEndMs(clip)
+      let span = { start: clip.startMs, end: clipEnd, fade: `\\fad(${clip.fadeInMs},${clip.fadeOutMs})` }
+      if (window) {
+        const start = Math.max(clip.startMs, window.startMs)
+        const end = Math.min(clipEnd, window.endMs)
+        if (end <= start) continue
+        const cut = start - clip.startMs
+        const fade = (clip.fadeInMs || clip.fadeOutMs) && (cut || end < clipEnd) ? clippedFade(clip.fadeInMs, clip.fadeOutMs, cut, clipEnd - clip.startMs) : span.fade
+        span = { start: start - window.startMs, end: end - window.startMs, fade }
+      }
       const preset = TEXT_PRESETS[clip.style.preset]
       const key = fontKey(clip.style.font ?? { builtin: preset.font })
       const font = fonts?.get(key)
@@ -55,9 +88,11 @@ export function planCaptions(doc: TimelineDoc, output: { width: number; height: 
         styleKeys.set(styleKey, name)
         styles.push(`Style: ${name},${values.join(',')}`)
       }
-      events.push(`Dialogue: ${layer},${time(clip.startMs)},${time(textClipEndMs(clip))},${name},,0,0,0,,{\\fad(${clip.fadeInMs},${clip.fadeOutMs})}${escape(clip.text)}`)
+      events.push(`Dialogue: ${layer},${time(span.start)},${time(span.end)},${name},,0,0,0,,{${span.fade}}${escape(clip.text)}`)
     }
   })
+  // A window that leaves no text draws nothing, so the render needs no caption filter at all.
+  if (window && !events.length) return undefined
   return {
     ass: [
       '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${output.width}`, `PlayResY: ${output.height}`,

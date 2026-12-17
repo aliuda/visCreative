@@ -24,6 +24,14 @@ it('explains a missing Antigravity sign-in in both languages, alone and inside d
   expect(describeError({ message, data: { reason: 'session.models_unavailable', params: { detail: message } } }, 'zh-CN')).toBe(`无法读取模型列表：${zh}`)
 })
 
+it('localizes an unreadable import source with the Agent hint only for Agent imports', () => {
+  const error = (importer: string) => ({ code: 'forbidden', data: { reason: 'asset.file_unreadable', params: { path: '/x/a.png', importer } } })
+  expect(describeError(error('agent'), 'en')).toBe('Permission denied reading /x/a.png. Agents can import only files in the working directory or the project assets directory; ask the author to import other local files from the canvas')
+  expect(describeError(error('agent'), 'zh-CN')).toBe('没有权限读取文件 /x/a.png。Agent 只能导入工作目录或项目 assets 目录内的文件，其他本地文件请作者在画布上导入')
+  expect(describeError(error('author'), 'en')).toBe('Permission denied reading /x/a.png. Check the file permissions or system privacy settings')
+  expect(describeError(error('author'), 'zh-CN')).toBe('没有权限读取文件 /x/a.png，请检查文件权限或系统隐私设置')
+})
+
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const directories = ['packages/domain', 'packages/storage/src/idempotency.ts', 'packages/storage/src/work-messages.ts', 'services', 'packages/canvas/core', 'packages/generation', 'packages/assets', 'packages/library/core', 'packages/workbench/core', 'apps/web/src/host', 'packages/ui-kit/src/errors.ts']
 

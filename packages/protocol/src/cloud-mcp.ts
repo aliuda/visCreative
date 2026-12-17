@@ -183,7 +183,7 @@ export const PROMPT_SLOT_KEY = 'prompt'
 /** Every CanvasOp variant the C2a surface refuses; the allowed ones are McpCanvasOp's own. */
 export const MCP_REFUSED_CANVAS_OPS = [
   'frame.create', 'frame.move', 'frame.update', 'node.layout', 'node.setMeta', 'node.setInputs', 'node.setGeneration', 'node.setPrompt',
-  'node.delete', 'timeline.set', 'script.patch', 'script.replace', 'scene.set', 'previz.set',
+  'node.delete', 'timeline.set', 'timeline.patch', 'script.patch', 'script.replace', 'scene.set', 'previz.set',
 ] as const
 /** Fields of allowed CanvasOp variants that McpCanvasOp leaves out on purpose (the rest of NodeMeta, prompt, generation, timelineFrom). */
 export const MCP_REFUSED_CANVAS_FIELDS = {

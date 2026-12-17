@@ -8,6 +8,7 @@ import { createCanvasService, readNodes } from '@vis/canvas-core'
 import { PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PROJECT_PACKAGE_LIMITS, type NodeView, type ProjectPackageManifest } from '@vis/protocol'
 import { eq, latestSpaceMigration, openSpaceDb, openSqliteFile, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { copyBounded, exportProjectPackage, importProjectPackage, PACKAGE_BOOKKEEPING_TABLES, PACKAGE_LOCAL_TABLES, PackageRefused, safeDirectoryName } from './project-package'
+import { createTimelineSnapshotService } from './timeline-snapshots'
 
 const cleanups: string[] = []
 afterEach(() => { for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -63,6 +64,13 @@ async function fixture() {
     ...doc!, textTracks: [{ id: 'captions', hidden: false, clips: [{ id: 'c1', startMs: 0, durationMs: 1000, text: 'Hello', style: { preset: 'subtitle', font: { assetVersionId: font.assetVersionId } }, fadeInMs: 0, fadeOutMs: 0 }] }],
   } }] })
   canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.delete', nodeId: ids.gone }] })
+  // Named snapshots (RFC 0024 #45): two on the live timeline, one on a deleted timeline that must stay local.
+  const snapshots = createTimelineSnapshotService(db, () => at)
+  snapshots.create({ requestId: rid(), slotId: timeline.slotId, name: 'Rough cut', note: 'before captions' }, user)
+  snapshots.create({ requestId: rid(), slotId: timeline.slotId, name: 'Agent option' }, { kind: 'agent', authorize: () => {} })
+  const oldCut = canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'old', kind: 'timeline', x: 3000, y: 0, w: 400, h: 200 }] }).idMap.old!
+  snapshots.create({ requestId: rid(), slotId: main(oldCut).slotId, name: 'Deleted timeline snapshot' }, user)
+  canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.delete', nodeId: oldCut }] })
 
   // A setting linked from a series: its media already live in the project, only the link stays behind.
   db.insert(s.entities).values({ id: 'entity-hero', kind: 'character', name: 'Hero', description: 'Lead', refs: [{ assetVersionId: image.assetVersionId, sourceNodeId: ids.image }],
@@ -169,6 +177,13 @@ describe('project packages (RFC 0054)', () => {
         refs: [{ assetVersionId: f.image.assetVersionId, sourceNodeId: f.ids.image }] })])
       expect(imported.db.select().from(s.entityAssets).all()).toEqual([{ entityId: 'entity-hero', assetId: f.image.assetId, role: 'image', addedByProposalId: null }])
 
+      // Named timeline snapshots move with history; the deleted timeline's snapshot stays behind.
+      const snapshotRows = (db: SpaceDb) => db.select({ id: s.timelineSnapshots.id, slotId: s.timelineSnapshots.slotId, name: s.timelineSnapshots.name, note: s.timelineSnapshots.note, doc: s.timelineSnapshots.timelineDoc, actor: s.timelineSnapshots.actorKind })
+        .from(s.timelineSnapshots).all().filter(row => row.name !== 'Deleted timeline snapshot').sort((a, b) => a.name.localeCompare(b.name))
+      expect(snapshotRows(imported.db)).toEqual(snapshotRows(f.db))
+      expect(snapshotRows(imported.db).map(row => [row.name, row.actor])).toEqual([['Agent option', 'agent'], ['Rough cut', 'user']])
+      expect(rows(imported.db, 'timeline_snapshots')).toBe(2)
+
       // Nothing local survives the rebuild (the product writes its own migration marker on open).
       for (const table of PACKAGE_LOCAL_TABLES.filter(table => table !== 'contract_migrations')) expect(rows(imported.db, table), table).toBe(0)
       expect(existsSync(join(imported.targetDir, '.package'))).toBe(false)
@@ -186,6 +201,8 @@ describe('project packages (RFC 0054)', () => {
       expect(stale).toEqual({ n: 0 })
       expect(rows(imported.db, 'slot_revisions')).toBe(manifest.counts.versions)
       expect(manifest.counts.versions).toBeLessThan(rows(f.db, 'slot_revisions'))
+      // Snapshots are timeline history, so a package without history carries none
+      expect(rows(imported.db, 'timeline_snapshots')).toBe(0)
       // The canvas keeps working on the rebuilt project: the next edit follows the current revision.
       const textSlot = readNodes(imported.db, [f.ids.text])[0]!.slots.find(slot => slot.slotKey === 'main')!
       createCanvasService({ db: imported.db }).apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'slot.setText', slotId: textSlot.slotId, body: 'after import', expectedRevision: textSlot.revision }] })
@@ -289,6 +306,10 @@ describe('untrusted package refusals (RFC 0054)', () => {
     ['a scene still pointing at a missing asset version', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE slot_revisions SET scene_doc = ? WHERE scene_doc IS NOT NULL`).run(JSON.stringify({
       version: 1, rev: 1, objects: [], views: [{ id: 'v1', name: 'Wide', camera: { position: [0, 1, 5], target: [0, 1, 0], roll: 0, focalLengthMm: 35 }, aspectRatio: '16:9', still: 'missing-version' }],
     })) }, 'references:scene'],
+    ['a timeline snapshot whose clip names a missing asset version', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE timeline_snapshots SET timeline_doc = json_set(timeline_doc, '$.tracks[0].clips[0].source.assetVersionId', 'missing-version')`).run() }, 'references:timeline'],
+    ['a timeline snapshot on a slot that is not a timeline', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE timeline_snapshots SET slot_id = (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE n.kind = 'text' AND s.slot_key = 'main')`).run() }, 'rows:timeline_snapshots.slot'],
+    ['a timeline snapshot for a missing slot', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE timeline_snapshots SET slot_id = 'missing-slot'`).run() }, 'references'],
+    ['an overlong snapshot name', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE timeline_snapshots SET name = ?`).run('x'.repeat(81)) }, 'rows:timeline_snapshots.name'],
     ['a setting reference to a missing asset version', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE entities SET refs = '[{"assetVersionId":"missing-version"}]' WHERE id = 'entity-hero'`).run() }, 'references:entity'],
     ['a setting waiting on a missing node', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE entities SET pending_source_node_id = 'missing-node' WHERE id = 'entity-hero'`).run() }, 'references:entity'],
     ['a blob row no asset version uses', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`INSERT INTO blobs (hash, byte_size, created_at) VALUES (?, 4, 1)`).run('ab'.repeat(32)) }, 'blobs:unreferenced'],

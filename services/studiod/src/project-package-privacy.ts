@@ -136,6 +136,13 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
         if (doc === row.timeline && row.current) for (const id of fontRefs(parsed as TimelineDoc)) usedFonts.add(id)
       }
     }
+    // Named timeline snapshots (RFC 0024 #45) move only with history, so their matches are history matches.
+    const snapshots = client.prepare(`SELECT n.id AS nodeId, t.name, t.note, t.timeline_doc AS doc FROM timeline_snapshots t JOIN slots s ON s.id = t.slot_id
+      JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NULL AND n.deleted_at IS NULL ORDER BY n.created_at, t.created_at DESC, t.id`).iterate() as Iterable<{ nodeId: string; name: string; note: string | null; doc: string }>
+    for (const row of snapshots) {
+      const label = labels.get(row.nodeId) ?? row.nodeId
+      for (const text of [row.name, row.note, ...strings(parse(row.doc))]) report('node', row.nodeId, label, true, text)
+    }
     for (const entity of client.prepare(`SELECT id, name, description FROM entities WHERE deleted_at IS NULL ORDER BY created_at, id`).all() as { id: string; name: string; description: string }[]) {
       report('entity', entity.id, entity.name, false, entity.name)
       report('entity', entity.id, entity.name, false, entity.description)
@@ -182,6 +189,7 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
         slots: count(db, `SELECT count(*) AS n ${liveSlots}`),
         currentVersions: count(db, `SELECT count(*) AS n FROM slot_revisions r JOIN slots s ON s.id = r.slot_id JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NULL AND n.deleted_at IS NULL AND r.revision = s.current_revision`),
         olderVersions: count(db, `SELECT count(*) AS n FROM slot_revisions r JOIN slots s ON s.id = r.slot_id JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NULL AND n.deleted_at IS NULL AND r.revision <> s.current_revision`),
+        timelineSnapshots: count(db, `SELECT count(*) AS n FROM timeline_snapshots t JOIN slots s ON s.id = t.slot_id JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NULL AND n.deleted_at IS NULL`),
         assets: count(db, `SELECT count(*) AS n FROM assets`),
         assetVersions: count(db, `SELECT count(*) AS n FROM asset_versions`),
         entities: count(db, `SELECT count(*) AS n FROM entities WHERE deleted_at IS NULL`),

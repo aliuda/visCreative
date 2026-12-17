@@ -230,7 +230,12 @@ export function nodeDecorations(state: SpaceState, locale: Locale = 'zh-CN', pre
     if (!state.nodes.has(task.nodeId) || (latest.get(task.nodeId)?.createdAt ?? -1) > task.createdAt) continue
     latest.set(task.nodeId, task)
   }
-  for (const task of latest.values()) if (task.status !== 'succeeded') at(task.nodeId).mediaTask = task
+  for (const task of latest.values()) {
+    // The author's own cancel (from the timeline editor) is not a failure to dismiss; a cancel because an Agent's session
+    // stopped still shows, since nothing the author clicked explains it.
+    if (task.status === 'succeeded' || task.error?.code === 'media.cancelled' && !task.sessionId) continue
+    at(task.nodeId).mediaTask = task
+  }
   const latestBatches = new Map<string, BatchView>()
   for (const batch of state.scriptBatches.values()) {
     if ((latestBatches.get(batch.scriptNodeId)?.createdAt ?? -1) <= batch.createdAt) latestBatches.set(batch.scriptNodeId, batch)

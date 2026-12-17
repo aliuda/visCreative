@@ -118,6 +118,7 @@ beforeEach(async () => {
       async process() { throw new Error('Unexpected local processing') },
       async analyzeSilence() { throw new Error('Unexpected silence analysis') },
       async probe(path) {
+        if (path.endsWith('.wav')) return { kind: 'audio', mime: 'audio/wav', durationMs: 1000 }
         return path.endsWith('.mp4')
           ? { kind: 'video', mime: 'video/mp4', width: 320, height: 180, durationMs: 1000 }
           : { kind: 'image', mime: 'image/png', width: 1, height: 1 }
@@ -521,6 +522,59 @@ describe('Provider Gateway integration', () => {
     await expect(c.call('generation.submit', { requestId: rid(), kind: 'audio', prompt: '音乐' })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(requests).toHaveLength(0)
     expect((await c.call('generation.usage')).audio).toBe(0)
+  })
+
+  it('adds music to an existing MiniMax account, delivers one audio version and enforces paid agent quota', async () => {
+    const mock = createMockProvider({ latencyMs: 0 })
+    const tone = await mock.submit({ operation: 'generate', kind: 'audio', model: 'mock-sfx-1', prompt: 'Tone', params: { duration: 1 }, inputs: [] }, { idempotencyKey: 'fixture' })
+    const wav = await mock.download({ ref: tone.externalTaskId, outputIndex: 0 })
+    let audio = Buffer.from(wav.data).toString('hex')
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ base_resp: { status_code: 0 }, data: { status: 2, audio }, extra_info: { music_duration: 1234 } }))
+    vi.stubGlobal('fetch', fetcher)
+    const c = await client()
+    const providerId = 'studio-minimax'
+    const model = 'music-3.0'
+    const entry = { id: providerId, label: 'MiniMax', type: 'minimax', baseUrl: origin, imageModels: [{ id: 'image-01', label: 'Image' }], videoModels: [] }
+    const before = await c.call('providers.update', { config: { providers: [entry], defaults: {} } })
+    expect(before.providers.find((p: { id: string }) => p.id === providerId).models.map((m: { kind: string }) => m.kind)).toEqual(['image'])
+    await c.call('providers.setKey', { providerId, apiKey: SECRET })
+    const catalog = await c.call('providers.update', { config: {
+      providers: [{ ...entry, audioModels: [{ id: model, label: 'Song' }] }],
+      defaults: { audio: { provider: providerId, model } }, limits: { dailyAudio: 1 },
+    } })
+    expect(catalog.defaults.audio).toEqual({ provider: providerId, model })
+    expect(catalog.providers.find((p: { id: string }) => p.id === providerId)).toMatchObject({
+      hasKey: true, models: [{ kind: 'image' }, { id: model, kind: 'audio', operations: ['generate'], paramsSchema: { properties: {
+        lyrics: { type: 'string' }, instrumental: { default: false }, format: { default: 'mp3' },
+      } } }],
+    })
+    await c.call('events.subscribe', { spaceId })
+    await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'song', kind: 'audio', prompt: 'Piano' }] })
+    const main = (node: NodeView) => node.slots.find(slot => slot.slotKey === 'main')!
+    const slotId = main((await c.call('canvas.get')).nodes[0]).slotId
+    const { sessionId } = await c.call('session.create', { requestId: rid(), title: 'Music' })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Generate music', refs: [] })
+    await until(() => agentToken !== undefined)
+    const agent = await client(agentToken!)
+    const request = { requestId: rid(), kind: 'audio', prompt: 'Piano', params: { instrumental: true, format: 'wav' }, targets: [{ outputIndex: 0, kind: 'slot', slotId }] }
+    const job = await agent.call('generation.submit', request)
+    expect(await agent.call('generation.submit', request)).toEqual(job)
+    expect(await finish(c, job.jobId)).toMatchObject({ status: 'succeeded', outputs: [{ delivery: { status: 'delivered', slotId } }] })
+    const db = studiod.spaces.get(spaceId)!.db
+    const versions = db.select().from(s.assetVersions).all()
+    expect(versions).toMatchObject([{ sourceJobId: job.jobId, mime: 'audio/wav', durationMs: 1000 }])
+    expect(main((await c.call('canvas.get')).nodes[0])).toMatchObject({ slotId, contentType: 'audio', content: { type: 'asset', assetVersionId: versions[0]!.id } })
+    expect(await c.call('generation.usage')).toMatchObject({ audio: 1, agent: { audio: 1 } })
+    await expect(agent.call('generation.submit', { ...request, requestId: rid() })).rejects.toMatchObject({ code: 'quota_exceeded' })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls[0]?.[0]).toBe(`${origin}/v1/music_generation`)
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${SECRET}`)
+    audio = '494433'
+    const corrupt = await c.call('generation.submit', { requestId: rid(), kind: 'audio', prompt: 'Flute' })
+    expect(await finish(c, corrupt.jobId)).toMatchObject({ status: 'failed', error: { data: { reason: 'generation.output_type_invalid' } } })
+    expect(db.select().from(s.assetVersions).all()).toEqual(versions)
+    expect(db.select().from(s.blobs).all()).toHaveLength(1)
+    expectNoPersistedSecret()
   })
 
   it('consecutive UI paid submissions bypass Agent daily limits; total and Agent usage are returned separately', async () => {

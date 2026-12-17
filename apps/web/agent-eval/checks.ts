@@ -135,7 +135,7 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
       }
       case 'transparent_timeline_preserved': return check(id, !!oldTimeline && !!timeline && JSON.stringify(timeline.tracks.filter(track => track.kind !== 'overlay')) === JSON.stringify(oldTimeline.tracks.filter(track => track.kind !== 'overlay')) && JSON.stringify(timeline.textTracks) === JSON.stringify(oldTimeline.textTracks), 'Original main media tracks and text tracks remain unchanged')
       case 'transparent_export': {
-        const exports = newNodes.filter(node => !!timelineNode && node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === mainSlot(timelineNode).revision)
+        const exports = newNodes.filter(node => !!timelineNode && node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === mainSlot(timelineNode).revision && !node.exportOf.range)
         return check(id, exports.length > 0 && exports.every(node => node.slots.some(slot => {
           const content = slot.content
           return content.type === 'asset' && e.assets?.some(asset => asset.assetVersionId === content.assetVersionId && asset.mime.startsWith('video/') && (asset.durationMs ?? 0) > 0)
@@ -244,7 +244,7 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
         const covered = video?.clips.every(clip => captions.some(caption => caption.text.trim() && caption.startMs >= clip.startMs && caption.startMs < clipEndMs(clip) && caption.startMs + caption.durationMs <= clipEndMs(clip)))
         return check(id, !!covered && video?.clips.length === 3 && video.clips.slice(1).every(clip => clip.transitionIn?.kind === 'crossfade' && clip.transitionIn.durationMs === 200), 'Each shot has a visible caption within its interval, with 200ms crossfades on every cut')
       }
-      case 'export_succeeded': return check(id, !!timelineNode && newNodes.some(node => node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === timelineNode.slots.find(slot => slot.slotKey === 'main')?.revision && node.slots.some(slot => slot.content.type === 'asset')), 'Export delivers an asset from the scored timeline and revision')
+      case 'export_succeeded': return check(id, !!timelineNode && newNodes.some(node => node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === timelineNode.slots.find(slot => slot.slotKey === 'main')?.revision && !node.exportOf.range && node.slots.some(slot => slot.content.type === 'asset')), 'Export delivers an asset from the scored timeline and revision')
       case 'half_speed': return check(id, TimelineDoc.safeParse(timeline).success && timeline?.tracks.find(track => track.kind === 'video')?.clips[1]?.speed === 0.5, 'Valid timeline with second video clip at half speed')
       case 'caption_follow': {
         const oldClips = oldTimeline?.tracks.find(track => track.kind === 'video')?.clips

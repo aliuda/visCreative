@@ -103,8 +103,57 @@ describe.skipIf(!available)('Local media operations', () => {
     expect(result.pointsMs).toHaveLength(2)
     expect(result.pointsMs[0]).toBeCloseTo(250, -1)
     expect(result.pointsMs[1]).toBeCloseTo(1500, -1)
+    // Pack C: the actual spans, additive to the midpoints above
+    const intervals = result.intervals!
+    expect(intervals).toHaveLength(2)
+    expect(intervals[0]!.startMs).toBe(0)
+    expect(intervals[0]!.endMs).toBeCloseTo(500, -1)
+    expect(intervals[1]!.startMs).toBeCloseTo(1000, -1)
+    expect(intervals[1]!.endMs).toBe(2000)
     await expect(media.analyzeSilence(image)).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })
   })
+
+  it('detects silence in the soundtrack of an MP4 video and refuses video without sound', async () => {
+    const path = join(dir, 'speech-video.mp4')
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=20:duration=3', '-f', 'lavfi', '-i', 'aevalsrc=if(between(t\\,1.0\\,2.0)\\,0\\,0.5*sin(2*PI*440*t)):s=48000:d=3',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-y', path])
+    const result = await media.analyzeSilence(path, { minSilenceMs: 300, thresholdDb: -40 })
+    const [silence, ...rest] = result.intervals!
+    expect(rest).toEqual([])
+    // AAC priming and frame boundaries move the edges by a few tens of milliseconds
+    expect(Math.abs(silence!.startMs - 1000)).toBeLessThan(60)
+    expect(Math.abs(silence!.endMs - 2000)).toBeLessThan(60)
+    expect(result.pointsMs).toEqual([Math.round((silence!.startMs + silence!.endMs) / 2)])
+    await expect(media.analyzeSilence(silentVideo)).rejects.toMatchObject({ details: { reason: 'media.no_audio' } })
+  }, 20_000)
+
+  it('counts a soundtrack that ends before the picture as silent to the end of the video', async () => {
+    const loud = join(dir, 'short-sound.mp4')
+    const quiet = join(dir, 'short-silence.mp4')
+    // 4 s of picture with only 2 s of sound: a tone, or silence
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=20:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', loud])
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=20:duration=4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', quiet])
+    const tail = await media.analyzeSilence(loud, { minSilenceMs: 300, thresholdDb: -40 })
+    expect(tail.durationMs).toBeGreaterThanOrEqual(3990)
+    expect(tail.intervals).toHaveLength(1)
+    expect(Math.abs(tail.intervals![0]!.startMs - 2000)).toBeLessThan(60)
+    expect(tail.intervals![0]!.endMs).toBe(tail.durationMs)
+    const whole = await media.analyzeSilence(quiet, { minSilenceMs: 300, thresholdDb: -40 })
+    expect(whole.intervals).toEqual([{ startMs: 0, endMs: whole.durationMs }])
+  }, 20_000)
+
+  it('keeps legacy stream choice and midpoints for unpinned audio, and reads the first stream for timeline clips', async () => {
+    const multi = join(dir, 'two-streams.m4a')
+    // Stream 0: mono tone without pauses. Stream 1: stereo with a pause at 1–2 s, flagged default, so FFmpeg's own choice picks it.
+    ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-f', 'lavfi', '-i', 'aevalsrc=if(between(t\\,1\\,2)\\,0\\,0.4*sin(2*PI*660*t))|if(between(t\\,1\\,2)\\,0\\,0.4*sin(2*PI*660*t)):s=48000:d=3',
+      '-map', '0:a', '-map', '1:a', '-c:a', 'aac', '-disposition:a:0', '0', '-disposition:a:1', 'default', '-y', multi])
+    const legacy = await media.analyzeSilence(multi, { minSilenceMs: 300, thresholdDb: -40 })
+    expect(legacy.pointsMs).toHaveLength(1)
+    expect(Math.abs(legacy.pointsMs[0]! - 1500)).toBeLessThan(40)
+    const pinned = await media.analyzeSilence(multi, { minSilenceMs: 300, thresholdDb: -40, firstStream: true })
+    expect(pinned.pointsMs).toEqual([])
+    expect(pinned.intervals).toEqual([])
+  }, 20_000)
 
   it('honors abort and timeout before processing and reports mismatched source kinds', async () => {
     await expect(process(audio, 'image.crop', { x: 0, y: 0, w: 1, h: 1 })).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })

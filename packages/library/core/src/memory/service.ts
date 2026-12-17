@@ -151,7 +151,7 @@ export function createMemoryService(deps: {
     }),
 
     create: raw => mutate('memory.create', raw, (tx, at, params) => {
-      const content = parseMemoryEntry(params.entry)
+      const content = params.entry
       assertNoSecret(entryTexts(content))
       confirmOnFirstWrite(tx, at)
       const status = params.status ?? (content.kind === 'do_not' ? 'pinned' : 'active')
@@ -195,7 +195,7 @@ export function createMemoryService(deps: {
       assertRevision(row, params.expectedRevision)
       assertUnlocked(row)
       if (closed(row.status)) throw VisError.of('invalid_transition', 'memory.target_closed', { entryId: row.id }, 'The memory entry is already superseded or archived')
-      const content = parseMemoryEntry(params.entry)
+      const content = params.entry
       assertNoSecret(entryTexts(content))
       const next = insertEntry(tx, { content, status: params.status ?? (content.kind === 'do_not' || row.status === 'pinned' ? 'pinned' : 'active'), origin: 'author' }, { kind: 'user' }, at)
       changeEntry(tx, row, { status: 'superseded', supersededBy: next.id }, { kind: 'user' }, at, 'Supersede memory entry')

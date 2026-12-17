@@ -1,5 +1,5 @@
 import { VisError } from '@vis/domain'
-import { DAILY_LIMIT_KEY, type GenerationLimits, type JobView, type MediaKind } from '@vis/protocol'
+import { DAILY_LIMIT_KEY, isBuiltinProviderType, type GenerationLimits, type JobView, type MediaKind } from '@vis/protocol'
 import { and, eq, inArray, isNotNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import type { ProviderAdapter } from './providers/types'
 
@@ -21,7 +21,7 @@ export function localDate(now: number): string {
 
 export function isPaidProvider(adapter: ProviderAdapter): boolean {
   const type = adapter.type ?? adapter.configuration?.type
-  return type !== 'mock' && type !== 'render'
+  return !isBuiltinProviderType(type ?? '')
 }
 
 export function paidJobCount(tx: SpaceTx, date: string, kind: MediaKind, byAgent = false): number {

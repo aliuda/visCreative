@@ -9,7 +9,7 @@ import { newId } from '@vis/domain'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import {
   enqueueTimelineExport, exportRegistrationFields, failTimelineExport, finishTimelineExport, MCP_EXPORT_METHOD, pendingTimelineExports, readMediaTask,
-  refuseTimelineExport, timelineExportRefusal, timelineExportsToReconcile,
+  refuseTimelineExport, taskExportRange, timelineExportRefusal, timelineExportsToReconcile,
 } from './index'
 
 // C019 C3b §4.4: a grant's export task, its attributed registration and its isolation from a person's task feed.
@@ -286,5 +286,50 @@ describe('delegated timeline export (C019 C3b)', () => {
     const first = timelineExportsToReconcile(db, { statuses, limit: 2 })
     const rest = timelineExportsToReconcile(db, { statuses, limit: 2, afterTaskId: first.at(-1)!.taskId })
     expect([...first, ...rest].map(task => task.taskId)).toEqual(scan().map(([taskId]) => taskId))
+  })
+})
+
+describe('issue #35: a person\'s In/Out export on a hosted project', () => {
+  const params = (taskId: string) => db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()!.params
+  it('I1: keeps params {} for a full export and stores a range only when asked', () => {
+    expect(params(enqueueTimelineExport(store, { requestId: 'full', ...timeline }).taskId)).toEqual({})
+    const ranged = enqueueTimelineExport(store, { requestId: 'range', ...timeline, range: { startMs: 100, endMs: 900 } })
+    expect(params(ranged.taskId)).toEqual({ range: { startMs: 100, endMs: 900 } })
+    expect(taskExportRange(params(ranged.taskId))).toEqual({ startMs: 100, endMs: 900 })
+    expect(taskExportRange({})).toBeUndefined()
+    expect(taskExportRange({ origin: 'mcp' })).toBeUndefined()
+  })
+  it('records the window in the task view and on the excerpt\'s exportOf; a full export keeps the old exportOf', async () => {
+    const full = enqueueTimelineExport(store, { requestId: 'full', ...timeline })
+    const ranged = enqueueTimelineExport(store, { requestId: 'range', ...timeline, range: { startMs: 100, endMs: 900 } })
+    expect(readMediaTask(db, ranged.taskId).range).toEqual({ startMs: 100, endMs: 900 })
+    expect(readMediaTask(db, full.taskId)).not.toHaveProperty('range')
+    const exportOf = async (taskId: string) => {
+      db.update(s.mediaTasks).set({ status: 'running' }).where(eq(s.mediaTasks.id, taskId)).run()
+      const { input } = await descriptor()
+      const { delegate: _delegate, nodeId: _nodeId, ...plain } = input
+      const view = finishTimelineExport(store, taskId, plain)
+      expect(view).toMatchObject({ status: 'succeeded' })
+      return canvas.get({ nodeIds: readMediaTask(db, taskId).nodeIds! }).nodes[0]!.exportOf
+    }
+    expect(await exportOf(full.taskId)).toEqual({ timelineNodeId: timeline.nodeId, timelineRevision: timeline.revision })
+    expect(await exportOf(ranged.taskId)).toEqual({ timelineNodeId: timeline.nodeId, timelineRevision: timeline.revision, range: { startMs: 100, endMs: 900 } })
+    // An explicit [0, duration] is the whole revision: no range in the task or on exportOf
+    const whole = enqueueTimelineExport(store, { requestId: 'whole', ...timeline, range: { startMs: 0, endMs: 1000 } })
+    expect(params(whole.taskId)).toEqual({})
+    expect(readMediaTask(db, whole.taskId)).not.toHaveProperty('range')
+    expect(await exportOf(whole.taskId)).toEqual({ timelineNodeId: timeline.nodeId, timelineRevision: timeline.revision })
+    // A failed range export still names its window, so the editor's Retry repeats it after a reopen
+    const failing = enqueueTimelineExport(store, { requestId: 'failing', ...timeline, range: { startMs: 0, endMs: 500 } })
+    db.update(s.mediaTasks).set({ status: 'failed', error: { code: 'media.timeout', message: 'Timed out' } }).where(eq(s.mediaTasks.id, failing.taskId)).run()
+    expect(readMediaTask(db, failing.taskId)).toMatchObject({ status: 'failed', range: { startMs: 0, endMs: 500 } })
+  })
+  it('F1: refuses a range outside the revision or a malformed one, and never stores a range for a grant', () => {
+    for (const range of [{ startMs: 500, endMs: 1001 }, { startMs: 1000, endMs: 1500 }, { startMs: 600, endMs: 400 }]) {
+      expect(() => enqueueTimelineExport(store, { requestId: `bad-${range.startMs}`, ...timeline, range })).toThrow(expect.objectContaining({ details: expect.objectContaining({ reason: 'timeline.range_outside' }) }))
+    }
+    expect(() => taskExportRange({ range: { startMs: 5, endMs: 1 } })).toThrow(expect.objectContaining({ details: expect.objectContaining({ reason: 'timeline.range_outside' }) }))
+    const grant = enqueueTimelineExport(store, { requestId: mcpKey(GRANT, 'ranged'), ...timeline, origin: 'mcp', range: { startMs: 100, endMs: 900 } })
+    expect(params(grant.taskId)).toEqual({ origin: 'mcp' })
   })
 })

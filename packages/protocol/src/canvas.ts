@@ -5,6 +5,7 @@ import { SCRIPT_LIMITS, ScriptDoc, ScriptDocInput, ScriptOp, ShotLink } from './
 import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
 import { ExportOf, TIMELINE_LIMITS, TimelineDoc } from './timeline'
+import { TimelinePatchOps } from './timeline-patch'
 import { GenerationOperation } from './operations'
 import { UserId } from './collaboration'
 
@@ -179,6 +180,9 @@ export const CanvasOp = z.discriminatedUnion('op', [
   z.object({ op: z.literal('script.replace'), slotId: Id, expectedRevision: Revision, doc: ScriptDocInput }),
   // 0024: replace the whole timeline document; the server checks sources and syncs the node inputs
   z.object({ op: z.literal('timeline.set'), slotId: Id, expectedRevision: Revision, doc: TimelineDoc }),
+  // 0024f: atomic granular edits on the current document, one revision for the whole patch. linkCaptions moves text that
+  // starts inside a main-track clip with that clip and deletes it with the clip, as the editor's caption linkage does.
+  z.object({ op: z.literal('timeline.patch'), slotId: Id, expectedRevision: Revision, ops: TimelinePatchOps, linkCaptions: z.boolean().optional() }),
   z.object({ op: z.literal('previz.set'), slotId: Id, expectedRevision: Revision, doc: PrevizDoc }),
   z.object({ op: z.literal('scene.set'), slotId: Id, expectedRevision: Revision, doc: SceneDoc }),
 ])

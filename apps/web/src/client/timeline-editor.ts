@@ -1,6 +1,6 @@
-import type { CanvasActions } from '@vis/canvas-ui'
-import type { MediaPreview, MethodResult, NodeView } from '@vis/protocol'
-import type { TimelineEditorHost } from '@vis/timeline-ui'
+import { extensionPosition, type CanvasActions } from '@vis/canvas-ui'
+import type { CanvasOp, LibraryAsset, MediaPreview, MethodResult, NodeView } from '@vis/protocol'
+import type { LibraryAudioItem, LibraryAudioSource, TimelineEditorHost, TimelineExportRequest, TimelineSnapshotsHost } from '@vis/timeline-ui'
 import { messagesFor, type Locale } from '@vis/ui-kit'
 import { useMemo, useRef } from 'react'
 import type { SpaceConnection } from './space'
@@ -10,6 +10,34 @@ import { RpcError } from './rpc'
 
 type AssetInfo = Awaited<ReturnType<TimelineEditorHost['assetInfo']>>
 const metadata = new WeakMap<SpaceConnection, Map<string, Promise<AssetInfo>>>()
+// One seam per project, timeline slot and locale, so the editor keeps the same object while canvas events rebuild the host
+const snapshotSeams = new WeakMap<SpaceConnection, Map<string, TimelineSnapshotsHost>>()
+
+/** RFC 0024 named snapshots (#45) of one timeline slot, kept current by timeline.snapshotChanged events */
+export function timelineSnapshotsHost(conn: SpaceConnection, spaceId: string, slotId: string, assertProject: () => void, key: string): TimelineSnapshotsHost {
+  const seams = snapshotSeams.get(conn) ?? new Map<string, TimelineSnapshotsHost>()
+  snapshotSeams.set(conn, seams)
+  const cacheKey = `${spaceId}:${slotId}:${key}`
+  const cached = seams.get(cacheKey)
+  if (cached) return cached
+  // Async, so a project switch rejects like any RPC failure instead of throwing into the caller's effect
+  const call = async <T>(method: string, params: Record<string, unknown>) => { assertProject(); return conn.rpc.call<T>(method, params) }
+  const seam: TimelineSnapshotsHost = {
+    list: () => call<MethodResult<'timeline.snapshotList'>>('timeline.snapshotList', { slotId }),
+    get: snapshotId => call<MethodResult<'timeline.snapshotGet'>>('timeline.snapshotGet', { snapshotId }),
+    create: ({ name, note, doc }) => call<MethodResult<'timeline.snapshotCreate'>>('timeline.snapshotCreate', { requestId: `web-${crypto.randomUUID()}`, slotId, name, ...(note ? { note } : {}), doc }),
+    rename: (snapshotId, { name, note }) => call<MethodResult<'timeline.snapshotRename'>>('timeline.snapshotRename', { snapshotId, name, ...(note !== undefined ? { note } : {}) }),
+    delete: async snapshotId => { await call<MethodResult<'timeline.snapshotDelete'>>('timeline.snapshotDelete', { snapshotId }) },
+    subscribe(listener) {
+      return conn.onEvent?.(event => {
+        if (event.type !== 'timeline.snapshotChanged' || conn.getView().space?.spaceId !== spaceId) return
+        if ((event.payload as { slotId?: string } | undefined)?.slotId === slotId) listener()
+      }) ?? (() => {})
+    },
+  }
+  seams.set(cacheKey, seam)
+  return seam
+}
 
 /** Retain the host's node selection when a canvas event only changes an unrelated node. */
 export function useTimelineEditorNodes(node: NodeView | undefined, nodes: readonly NodeView[]): readonly NodeView[] {
@@ -26,6 +54,17 @@ export function useTimelineEditorNodes(node: NodeView | undefined, nodes: readon
     previous.current = selected
     return selected
   }, [node, nodes])
+}
+
+/** The params of a timeline.export request: only non-default options, so a default export stays exactly `{}`. */
+export function timelineExportRequest(options: TimelineExportRequest | undefined): TimelineExportRequest {
+  return {
+    // Issue #35: an In/Out export adds range; it composes with audioOnly and quality
+    ...(options?.range ? { range: { startMs: options.range.startMs, endMs: options.range.endMs } } : {}),
+    ...(options?.audioOnly ? { audioOnly: true } : {}),
+    // Quality only changes video encoding; an audio-only export leaves it out.
+    ...(!options?.audioOnly && options?.quality && options.quality !== 'standard' ? { quality: options.quality } : {}),
+  }
 }
 
 type TimelineMedia = Pick<TimelineEditorHost, 'assetUrl' | 'filmstripUrl' | 'fontUrl'> & { hosted: boolean }
@@ -55,6 +94,110 @@ export function timelineMedia(conn: SpaceConnection, spaceId: string): TimelineM
   }
 }
 
+/** Issue #29: the library request the media bin makes; the newest version of each live audio asset, used or not */
+export const LIBRARY_AUDIO_QUERY = { kind: 'audio', archived: false, usage: 'all', limit: 200 } as const
+
+export function libraryAudioItem(asset: LibraryAsset, fallbackTitle: string): LibraryAudioItem {
+  return {
+    assetId: asset.assetId,
+    assetVersionId: asset.latest.assetVersionId,
+    title: asset.displayName ?? asset.latest.displayName ?? fallbackTitle,
+    tags: asset.tags,
+    ...(asset.latest.durationMs !== undefined ? { durationMs: asset.latest.durationMs } : {}),
+    onCanvas: asset.usage.count > 0,
+    // The usage list is capped; only a complete one can tell that every using node is gone
+    ...(asset.usage.nodeIds.length === asset.usage.count ? { usageNodeIds: asset.usage.nodeIds } : {}),
+  }
+}
+
+/**
+ * A live audio node whose main slot holds exactly this version, newest first, so adding the same library asset twice
+ * reuses one node instead of piling copies on the canvas.
+ */
+export function findAudioNode(nodes: Iterable<NodeView>, assetVersionId: string): NodeView | undefined {
+  return [...nodes].filter(node => node.kind === 'audio' && node.slots.some(slot => slot.slotKey === 'main' && slot.content.type === 'asset' && slot.content.assetVersionId === assetVersionId))
+    .sort((a, b) => b.z - a.z || (a.nodeId < b.nodeId ? 1 : -1))[0]
+}
+
+/**
+ * A library node exactly as node.create made it, taken from that call's response rather than from a later read, so an
+ * edit made before the editor first sees the node still counts as an edit. A new node starts at layout revision 1.
+ */
+export type CreatedAudioNode = { nodeId: string; title: string; placement?: { x: number; y: number; w: number; h: number }; slotRevisions: Record<string, number> }
+
+type AudioFlight = { node: Promise<{ nodeId: string; created?: CreatedAudioNode }>; holders: number; used: boolean; cleanup?: Promise<void> }
+/** Issue #29: library node creations in progress, per connection and keyed by project and version, across host rebuilds */
+const audioFlights = new WeakMap<SpaceConnection, Map<string, AudioFlight>>()
+/** Nodes this connection discarded; the canvas view may still list one until its delete event arrives */
+const discardedNodes = new WeakMap<SpaceConnection, Set<string>>()
+
+/**
+ * Resolve the canvas node a library add pins its clip to. While one creation for a version is in flight, every other
+ * call for it (a drop and a click, or a host rebuilt by a canvas event) joins it instead of creating a second node.
+ * Each resolved call must release once, saying whether it placed a clip. When the last holder releases a node this
+ * flight created and none placed a clip, discard may remove it again. The flight stays registered until that cleanup
+ * settles, so a retry waits for it and then reuses the kept node or creates a fresh one, never a node being deleted.
+ */
+export async function ensureLibraryAudioNode(conn: SpaceConnection, spaceId: string, item: Pick<LibraryAudioItem, 'assetVersionId'>, ops: {
+  create(): Promise<CreatedAudioNode>
+  /** Resolves true when it deleted the node */
+  discard(created: CreatedAudioNode): Promise<boolean>
+}): Promise<LibraryAudioSource> {
+  const flights = audioFlights.get(conn) ?? new Map<string, AudioFlight>()
+  audioFlights.set(conn, flights)
+  const discarded = discardedNodes.get(conn) ?? new Set<string>()
+  discardedNodes.set(conn, discarded)
+  const key = `${spaceId}:${item.assetVersionId}`
+  let flight = flights.get(key)
+  while (flight?.cleanup) {
+    await flight.cleanup
+    flight = flights.get(key)
+  }
+  if (!flight) {
+    const live = [...conn.getView().state.nodes.values()].filter(candidate => !discarded.has(candidate.nodeId))
+    const existing = findAudioNode(live, item.assetVersionId)
+    if (existing) return { nodeId: existing.nodeId, assetVersionId: item.assetVersionId }
+    const started: AudioFlight = { holders: 0, used: false, node: ops.create().then(created => ({ nodeId: created.nodeId, created })) }
+    // A failed creation is forgotten at once, so the next add tries again
+    started.node.catch(() => { if (flights.get(key) === started) flights.delete(key) })
+    flights.set(key, started)
+    flight = started
+  }
+  const current = flight
+  current.holders++
+  let node: { nodeId: string; created?: CreatedAudioNode }
+  try { node = await current.node } catch (error) { current.holders--; throw error }
+  let released = false
+  return {
+    nodeId: node.nodeId, assetVersionId: item.assetVersionId,
+    release(placed) {
+      if (released) return
+      released = true
+      current.used ||= placed
+      if (--current.holders > 0) return
+      const forget = () => { if (flights.get(key) === current) flights.delete(key) }
+      if (current.used || !node.created) { forget(); return }
+      const created = node.created
+      current.cleanup = ops.discard(created).then(deleted => { if (deleted) discarded.add(created.nodeId) }, () => {}).finally(forget)
+    },
+  }
+}
+
+/**
+ * True when a node created for a library add is still exactly as node.create made it (layout revision 1, same title,
+ * placement and slot revisions, no other slots) and no node pins it as an input or a timeline clip source. Callers pass
+ * a fresh server read: any doubt keeps the node.
+ */
+export function unusedLibraryNode(nodes: Iterable<NodeView>, created: CreatedAudioNode): boolean {
+  const all = [...nodes]
+  const live = all.find(candidate => candidate.nodeId === created.nodeId)
+  if (!live || live.layoutRevision !== 1 || (live.title ?? '') !== created.title) return false
+  if (created.placement && (['x', 'y', 'w', 'h'] as const).some(side => live[side] !== created.placement![side])) return false
+  if (!live.slots.length || live.slots.some(slot => created.slotRevisions[slot.slotId] !== slot.revision)) return false
+  return !all.some(candidate => candidate.inputs?.includes(created.nodeId) || candidate.slots.some(entry => entry.content.type === 'timeline' &&
+    entry.content.doc.tracks.some(track => track.clips.some(clip => clip.source.nodeId === created.nodeId))))
+}
+
 export function timelineEditorHost(options: {
   conn: SpaceConnection
   node: NodeView
@@ -74,9 +217,11 @@ export function timelineEditorHost(options: {
   const assertProject = () => {
     if (!conn.getView().ready || conn.getView().space?.spaceId !== spaceId) throw new Error(messagesFor(actionMessages, locale).projectChanged)
   }
-  const task = [...conn.getView().state.mediaTasks.values()].filter(task => task.nodeId === node.nodeId && task.operation === 'timeline.export').sort((a, b) => b.createdAt - a.createdAt)[0]
+  // Newest first; the editor follows the author's own task among them, so an Agent's export never drives its state
+  const timelineSlot = node.slots.find(slot => slot.slotKey === 'main' && slot.contentType === 'timeline')
+  const exportTasks = [...conn.getView().state.mediaTasks.values()].filter(task => task.nodeId === node.nodeId && task.operation === 'timeline.export').sort((a, b) => b.createdAt - a.createdAt)
   return {
-    node, nodes, exportTask: task,
+    node, nodes, exportTask: exportTasks[0], exportTasks,
     ...media,
     listFonts: async () => {
       assertProject()
@@ -112,6 +257,72 @@ export function timelineEditorHost(options: {
       assertProject()
       return conn.rpc.call<MediaPreview>('media.preview', { assetVersionId, kind })
     },
+    // Issues #28/#29: beats need studiod's local analysis and the library its asset.list; hosted projects offer neither yet
+    ...(hosted ? {} : {
+      async detectBeats(assetVersionId: string) {
+        assertProject()
+        const result = await conn.rpc.call<MediaPreview>('media.preview', { assetVersionId, kind: 'beats' })
+        if (result.kind !== 'beats') throw new Error('Unexpected beats preview')
+        return result
+      },
+      async libraryAudio() {
+        assertProject()
+        const result = await conn.rpc.call<MethodResult<'asset.list'>>('asset.list', LIBRARY_AUDIO_QUERY)
+        return result.items.filter(asset => asset.kind === 'audio').map(asset => libraryAudioItem(asset, messagesFor(actionMessages, locale).audio))
+      },
+      ensureAudioNode(item: LibraryAudioItem) {
+        assertProject()
+        return ensureLibraryAudioNode(conn, spaceId, item, {
+          async create() {
+            // The backend accepts a clip only when its source node exists, so the asset is placed beside the timeline first
+            const all = [...conn.getView().state.nodes.values()]
+            const timeline = conn.getView().state.nodes.get(node.nodeId) ?? node
+            const at = extensionPosition(timeline, 'audio', all)
+            const title = item.title.slice(0, 60)
+            const ops: CanvasOp[] = [{ op: 'node.create', tempId: 'library-audio', kind: 'audio', title, ...at, w: 360, h: 140, content: { assetVersionId: item.assetVersionId } }]
+            const result = await conn.rpc.call<MethodResult<'canvas.apply'>>('canvas.apply', { requestId: crypto.randomUUID(), ops, description: messagesFor(actionMessages, locale).addLibraryAudio })
+            const nodeId = result.idMap['library-audio']
+            if (!nodeId) throw new Error('The audio node was not created')
+            // The baseline for a later discard comes from this response, before anything else can touch the node
+            const placement = result.placements?.['library-audio']
+            const created: CreatedAudioNode = { nodeId, title, slotRevisions: { ...result.slotRevisions }, ...(placement ? { placement } : {}) }
+            await conn.refreshNodes([nodeId])
+            assertProject()
+            return created
+          },
+          async discard(created) {
+            // Only in the same project, and only after a fresh read shows the node untouched and pinned by nothing.
+            // node.delete takes no revision, so this read is the guard; the flight keeps retries out until it settles.
+            const sameProject = () => conn.getView().ready && conn.getView().space?.spaceId === spaceId
+            if (!sameProject()) return false
+            const fresh = await conn.rpc.call<MethodResult<'canvas.get'>>('canvas.get', {})
+            if (!sameProject() || !unusedLibraryNode(fresh.nodes, created)) return false
+            await conn.rpc.call<MethodResult<'canvas.apply'>>('canvas.apply', { requestId: crypto.randomUUID(), ops: [{ op: 'node.delete', nodeId: created.nodeId }], description: messagesFor(actionMessages, locale).discardLibraryAudio })
+            return true
+          },
+        })
+      },
+    }),
+    async analyzeSilence(source, params) {
+      assertProject()
+      const slot = conn.getView().state.nodes.get(source.nodeId)?.slots.find(slot => slot.slotKey === 'main')
+      if (!slot) throw new Error(messagesFor(actionMessages, locale).nodeDeleted)
+      const result = await conn.rpc.call<MethodResult<'media.analyze'>>('media.analyze', { operation: 'audio.silence', nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId, params })
+      return { durationMs: result.durationMs, intervals: result.intervals ?? null }
+    },
+    // #44 Part B: transcription runs on the local studiod only (its OpenAI key or the author's whisper CLI)
+    ...(hosted ? {} : {
+      async transcribe(source: { nodeId: string; assetVersionId: string }, options: { engine: 'auto' | 'openai' | 'local'; range: { startMs: number; endMs: number } }) {
+        assertProject()
+        const slot = conn.getView().state.nodes.get(source.nodeId)?.slots.find(slot => slot.slotKey === 'main')
+        if (!slot) throw new Error(messagesFor(actionMessages, locale).nodeDeleted)
+        return conn.rpc.call<MethodResult<'media.transcribe'>>('media.transcribe', { nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId, engine: options.engine, range: options.range })
+      },
+      async transcribeEngines() {
+        assertProject()
+        return conn.rpc.call<MethodResult<'media.transcribeEngines'>>('media.transcribeEngines', {})
+      },
+    }),
     assetInfo(assetVersionId) {
       assertProject()
       const key = `${spaceId}:${assetVersionId}`
@@ -143,12 +354,23 @@ export function timelineEditorHost(options: {
         throw error
       }
     },
-    async export(expectedRevision) {
+    async export(expectedRevision, options, onStarted) {
       assertProject()
       const slot = conn.getView().state.nodes.get(node.nodeId)?.slots.find(slot => slot.slotKey === 'main')
       if (!slot) throw new Error(messagesFor(actionMessages, locale).nodeDeleted)
-      await actions.onMediaProcess!({ operation: 'timeline.export', nodeId: node.nodeId, slotId: slot.slotId, expectedRevision, params: {} })
+      // Default exports keep sending `{}`; only a range (issue #35) and the options the author changed travel with it.
+      const request = { operation: 'timeline.export' as const, nodeId: node.nodeId, slotId: slot.slotId, expectedRevision, params: timelineExportRequest(options) }
+      // The submitted task's ID is what the editor's Cancel, progress, error and Retry follow.
+      await (onStarted ? actions.onMediaProcess!(request, task => onStarted(task.taskId)) : actions.onMediaProcess!(request))
     },
+    // studiod honours audioOnly and quality and can stop a render; a hosted project's export runner does neither yet.
+    ...(hosted ? {} : { exportOptions: true }),
+    ...(!hosted && actions.onMediaCancel ? {
+      async cancelExport(taskId: string) {
+        assertProject()
+        await actions.onMediaCancel!(taskId)
+      },
+    } : {}),
     async rename(title) {
       assertProject()
       await actions.onApply!([{ op: 'node.setMeta', nodeId: node.nodeId, title }], messagesFor(actionMessages, locale).renameTimeline)
@@ -159,6 +381,8 @@ export function timelineEditorHost(options: {
       if (view.space?.spaceId !== spaceId) return undefined
       return mainWriterName(view, node.nodeId, locale)
     },
+    // A hosted project's relay does not serve snapshots yet, so the editor hides them there.
+    ...(!hosted && timelineSlot ? { snapshots: timelineSnapshotsHost(conn, spaceId, timelineSlot.slotId, assertProject, locale) } : {}),
     showOnCanvas(nodeId) { options.close(); options.focus(nodeId) },
     upload: options.upload,
     onClose: options.close,

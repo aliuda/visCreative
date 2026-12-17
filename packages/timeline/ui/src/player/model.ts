@@ -1,4 +1,4 @@
-import { clipDurationMs, clipEndMs, type TimelineClip, type TimelineDoc, type TimelineTrack, type TimelineTransition } from '@vis/protocol'
+import { clipDurationMs, clipEndMs, transitionOpacity, type TimelineClip, type TimelineDoc, type TimelineTrack, type TimelineTransition } from '@vis/protocol'
 
 export function activeClips(track: TimelineTrack | undefined, ms: number): TimelineClip[] {
   return track?.clips.filter(clip => clip.startMs <= ms && clipEndMs(clip) > ms) ?? []
@@ -8,18 +8,36 @@ export function activeClip(track: TimelineTrack | undefined, ms: number): Timeli
   return activeClips(track, ms).at(-1)
 }
 
-export function transitionOpacity(kind: TimelineTransition['kind'], progress: number) {
-  const p = Math.max(0, Math.min(1, progress))
-  return kind === 'crossfade' ? { outgoing: 1 - p, incoming: p } : { outgoing: Math.max(0, 1 - p * 2), incoming: Math.max(0, p * 2 - 1) }
+export { transitionOpacity }
+
+function transitionMask(kind: TimelineTransition['kind'], p: number, incoming: boolean) {
+  const distance = 100 * (incoming ? p - 1 : p)
+  const hidden = 100 * (incoming ? 1 - p : p)
+  switch (kind) {
+    case 'slideleft': return { transform: `translateX(${-distance}%)` }
+    case 'slideright': return { transform: `translateX(${distance}%)` }
+    case 'wipeleft': case 'wiperight':
+      return { clipPath: (kind === 'wipeleft') === incoming ? `inset(0 0 0 ${hidden}%)` : `inset(0 ${hidden}% 0 0)` }
+    case 'wipeup': case 'wipedown':
+      return { clipPath: (kind === 'wipeup') === incoming ? `inset(${hidden}% 0 0 0)` : `inset(0 0 ${hidden}% 0)` }
+    default: return {}
+  }
 }
 
-export function visualClips(track: TimelineTrack | undefined, ms: number) {
+type Picture = { clip: TimelineClip; opacity: number; blend: boolean; transform?: string; clipPath?: string; white?: number }
+
+export function visualClips(track: TimelineTrack | undefined, ms: number): Picture[] {
   const clips = activeClips(track, ms)
   const incoming = clips.at(-1)
   const transition = incoming?.transitionIn
-  if (clips.length < 2 || !transition) return clips.map(clip => ({ clip, opacity: 1, blend: false }))
-  const opacity = transitionOpacity(transition.kind, (ms - incoming.startMs) / transition.durationMs)
-  return clips.map((clip, index) => ({ clip, opacity: index ? opacity.incoming : opacity.outgoing, blend: transition.kind === 'crossfade' }))
+  if (clips.length < 2 || !transition) return clips.map(clip => ({ clip, opacity: clip.opacity ?? 1, blend: false }))
+  const p = (ms - incoming.startMs) / transition.durationMs
+  const { kind } = transition
+  const { outgoing: a, incoming: b } = transitionOpacity(kind, p)
+  return clips.map((clip, index) => ({
+    clip, opacity: (index ? b : a) * (clip.opacity ?? 1), blend: kind === 'crossfade' || kind === 'fadewhite',
+    white: kind === 'fadewhite' ? 1 - a - b : 0, ...transitionMask(kind, p, index > 0),
+  }))
 }
 
 export function upcomingClips(doc: TimelineDoc, ms: number, lookaheadMs = 500) {
@@ -60,6 +78,7 @@ export function gainRamp(clip: TimelineClip, ms: number, fades: Fades = clip) {
   ]
 }
 
-export function shouldRealign(actualSeconds: number, expectedMs: number): boolean {
-  return Math.abs(actualSeconds * 1000 - expectedMs) > 80
+/** Frame-time jitter covers more source time at a faster monitoring rate, so the tolerance scales with it */
+export function shouldRealign(actualSeconds: number, expectedMs: number, monitorRate = 1): boolean {
+  return Math.abs(actualSeconds * 1000 - expectedMs) > 80 * Math.max(1, monitorRate)
 }

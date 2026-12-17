@@ -170,7 +170,11 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
         }
         if (task.status === 'failed') throw new RpcError(task.error?.code ?? 'media.failed', task.error?.message ?? m().processMedia)
         return task
-      } catch (error) { return fail(() => m().processMedia)(error) }
+      } catch (error) {
+        // The author's own tasks are cancelled only by the author (media.cancel), so this is not a failure to report.
+        if (error instanceof RpcError && error.code === 'media.cancelled') throw error
+        return fail(() => m().processMedia)(error)
+      }
     },
 
     onMediaAnalyze: (nodeId, slotId) => call<{ durationMs: number; pointsMs: number[] }>('media.analyze', { operation: 'audio.silence', nodeId, slotId })

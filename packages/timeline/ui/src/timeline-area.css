@@ -16,11 +16,27 @@
 .vis-tl-ruler { position: sticky; top: 0; z-index: 7; height: 24px; background: var(--vis-bg); cursor: crosshair; touch-action: none; }
 .vis-tl-ruler-header { position: sticky; left: 0; z-index: 9; width: 168px; height: 24px; background: var(--vis-panel); }
 .vis-tl-tick { position: absolute; top: 0; height: 24px; padding: 3px 0 0 5px; border-left: 1px solid var(--vis-panel-border); color: var(--vis-text-faint); font: 11px var(--vis-mono); pointer-events: none; }
+.vis-tl-range-span { position: absolute; top: 0; height: 24px; background: var(--vis-accent-soft); pointer-events: none; }
+.vis-tl-range-mark { position: absolute; top: 2px; width: 5px; height: 20px; border: solid var(--vis-accent); border-width: 2px 0; pointer-events: none; }
+.vis-tl-range-mark.is-in { border-left-width: 2px; }
+.vis-tl-range-mark.is-out { margin-left: -5px; border-right-width: 2px; }
 .vis-tl-track { position: relative; display: flex; margin-bottom: 4px; height: 48px; }
 .vis-tl-track.is-video { height: 64px; }
 .vis-tl-track.is-new-overlay .vis-tl-track-header { color: var(--vis-text-faint); font-size: 11px; }
 .vis-tl-track.is-new-overlay .vis-tl-lane::before { border-color: var(--vis-accent); }
-.vis-tl-track-header { position: sticky; left: 0; z-index: 5; width: 168px; flex: 0 0 168px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--vis-panel); }
+.vis-tl-track-header { position: sticky; left: 0; z-index: 5; width: 168px; flex: 0 0 168px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 4px; padding: 0 8px; background: var(--vis-panel); }
+/* Name on the first row, the track's toggles on the second, so solo and lock never squeeze the name */
+.vis-tl-track-controls { display: flex; flex: 0 0 100%; justify-content: flex-end; gap: 2px; }
+.vis-tl-track-controls .vis-tl-track-mute { width: 22px; height: 20px; padding: 2px; }
+.vis-tl-track-controls .vis-tl-track-mute svg { width: 14px; height: 14px; }
+.vis-tl-track-solo { font-size: 11px; font-weight: 700; line-height: 1; color: var(--vis-text-dim); border-radius: var(--vis-radius-sm); }
+.vis-tl-track-mute.vis-tl-track-solo[aria-pressed="true"] { color: var(--vis-bg); background: var(--vis-warn); }
+.vis-tl-track-mute.vis-tl-track-lock[aria-pressed="true"] { color: var(--vis-accent); }
+.vis-tl-track.is-locked .vis-tl-lane { background-image: repeating-linear-gradient(135deg, transparent 0 7px, color-mix(in srgb, var(--vis-text-faint) 14%, transparent) 7px 8px); }
+.vis-tl-track.is-locked .vis-tl-clip { cursor: not-allowed; }
+.vis-tl-track.is-locked .vis-tl-trim, .vis-tl-track.is-locked .vis-tl-fade-handle { cursor: not-allowed; }
+.vis-tl-menu-note { margin: 2px 10px 6px; font-size: 11px; color: var(--vis-text-faint); }
+.vis-tl-locked-note { margin: 0 0 8px; font-size: 12px; color: var(--vis-text-dim); }
 .vis-tl-track-header > svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--vis-text-dim); }
 .vis-tl-track-name { width: 78px; min-width: 0; flex: 1; padding: 3px 1px; color: var(--vis-text); font: inherit; font-size: 12px; border: 0; background: transparent; text-overflow: ellipsis; }
 .vis-tl-track-name:focus { background: var(--vis-bg); }
@@ -28,8 +44,9 @@
 .vis-tl-track-mute svg { width: 16px; height: 16px; }
 .vis-tl-track-mute[aria-pressed="true"] { color: var(--vis-text-faint); }
 .vis-tl-track-handle { color: var(--vis-text-faint); cursor: grab; width: 8px; padding: 4px 0; }
-.vis-tl-track-gain { position: absolute; z-index: 10; left: 8px; right: 8px; bottom: -5px; display: none; padding: 4px; border-radius: var(--vis-radius-sm); background: var(--vis-node); box-shadow: var(--vis-shadow); }
-.vis-tl-track-header:hover .vis-tl-track-gain, .vis-tl-track-header:focus-within .vis-tl-track-gain { display: flex; }
+/* Volume opens from the controls row and covers the name row, never the toggles beside it; typing a name keeps it closed */
+.vis-tl-track-gain { position: absolute; z-index: 10; left: 8px; right: 8px; top: 2px; display: none; padding: 4px; border-radius: var(--vis-radius-sm); background: var(--vis-node); box-shadow: var(--vis-shadow); }
+.vis-tl-track-header:has(.vis-tl-track-controls:hover, .vis-tl-track-controls :focus-visible) .vis-tl-track-gain, .vis-tl-track-gain:hover, .vis-tl-track-gain:focus-within { display: flex; }
 .vis-tl-track-gain .vis-tl-volume { display: flex; gap: 3px; padding: 0; min-width: 0; flex: 1; }
 .vis-tl-track-gain .vis-tl-volume > span { display: none; }
 .vis-tl-track-gain input { width: 70px; min-width: 0; }
@@ -60,9 +77,10 @@
 .vis-tl-cut { position: absolute; z-index: 4; top: 22px; transform: translateX(-50%); display: grid; place-items: center; width: 22px; height: 20px; padding: 3px; border: 1px solid var(--vis-input-edge); border-radius: 4px; background: var(--vis-panel); color: var(--vis-text-dim); }
 .vis-tl-cut.has-transition { color: var(--vis-accent); border-color: var(--vis-accent); }
 .vis-tl-cut svg { width: 14px; height: 14px; }
-.vis-tl-transition-popover { position: fixed; z-index: 40; display: grid; gap: 4px; width: 250px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-transition-popover { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: min(275px, 90vh); overflow-y: auto; position: fixed; z-index: 40; display: grid; gap: 4px; width: 250px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-transition-popover button { border: 0; background: transparent; text-align: left; padding: 5px; }
 .vis-tl-transition-popover button[aria-pressed="true"] { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.vis-tl-transition-popover label, .vis-tl-transition-popover button:first-child { grid-column: 1 / -1; }
 .vis-tl-transition-popover label { display: grid; gap: 6px; font-size: 11px; color: var(--vis-text-dim); }
 .vis-tl-transition-popover input { width: 100%; padding: 5px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
 .vis-tl-output-frame { isolation: isolate; }
@@ -94,6 +112,14 @@
 .vis-tl-scroll.is-conflict .vis-tl-track { opacity: .6; }
 .vis-tl-scroll.is-conflict .vis-tl-lane { pointer-events: none; }
 .vis-tl-area-notice { position: absolute; z-index: 12; top: 40px; right: 12px; max-width: 80%; padding: 6px 10px; color: var(--vis-warn); background: var(--vis-panel); border-radius: var(--vis-radius-sm); font-size: 12px; }
+.vis-tl-area-notice.has-actions { display: flex; align-items: center; gap: 8px; border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-shadow); }
+.vis-tl-area-notice.has-actions button { padding: 3px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); }
+.vis-tl-area-notice.has-actions button:hover { border-color: var(--vis-accent); }
+.vis-tl-area-notice .vis-tl-notice-dismiss { padding: 0 4px; border: 0; background: transparent; color: var(--vis-text-faint); }
+.vis-tl-playhead-banner { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; padding: 8px 10px; font-size: 11px; line-height: 1.5; color: var(--vis-warn); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-left: 2px solid var(--vis-warn); border-radius: var(--vis-radius-sm); }
+.vis-tl-playhead-banner > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.vis-tl-playhead-banner button { padding: 3px 8px; font-size: 11px; color: var(--vis-text); background: transparent; border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); }
+.vis-tl-playhead-banner button:hover { border-color: var(--vis-accent); color: var(--vis-accent); }
 .vis-tl-differences { position: absolute; top: 40px; right: 12px; z-index: 20; display: flex; flex-direction: column; max-height: 260px; min-width: 260px; overflow: auto; padding: 8px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-differences button { text-align: left; margin: 2px; background: transparent; border: 0; }
 .vis-tl-menu-backdrop { position: fixed; inset: 0; z-index: 39; }
@@ -104,7 +130,9 @@
 .vis-tl-inspector h3 { margin: 14px 0 10px; font-size: 12px; font-weight: 500; color: var(--vis-text-dim); }
 .vis-tl-inspector h3:first-child { margin-top: 0; }
 .vis-tl-inspector fieldset, .vis-tl-output { min-width: 0; margin: 0; padding: 0; border: 0; }
-.vis-tl-output { display: grid; gap: 10px; }
+/* minmax(0, 1fr): an auto column grows to a select's longest option (-16 LUFS (Mobile/Podcast)) and pushes past the padding */
+.vis-tl-output { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.vis-tl-field select { flex: 0 1 auto; text-overflow: ellipsis; }
 .vis-tl-output legend { margin-bottom: 12px; color: var(--vis-text-dim); }
 .vis-tl-inspector input, .vis-tl-inspector select, .vis-tl-output select { min-width: 0; max-width: 100%; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-input-edge); border-radius: 4px; font: 12px var(--vis-mono); padding: 5px 6px; }
 .vis-tl-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
@@ -127,6 +155,33 @@
 .vis-tl-danger { margin-top: 16px; border: 0; background: transparent; color: var(--vis-danger); padding-left: 0; }
 .vis-tl-track-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 5px; padding: 8px 0; }
 .vis-tl-track-summary .vis-tl-volume { width: 100%; padding: 3px 0; }
+/* Pack C: audio tools in the Inspector and the ducking mark on track headers */
+.vis-tl-av-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; }
+.vis-tl-av-tools > button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
+.vis-tl-av-tools > button[aria-busy="true"] { color: var(--vis-text-dim); }
+.vis-tl-av-settings { width: 100%; color: var(--vis-text-dim); }
+.vis-tl-av-settings summary { cursor: pointer; font-size: 12px; }
+/* #44 Part B: Transcript panel; words wrap inside the 280px Inspector and scroll in their own box */
+.vis-tl-transcript { margin: 12px 0 0; }
+.vis-tl-transcript summary { cursor: pointer; font-size: 12px; color: var(--vis-text-dim); }
+.vis-tl-transcript-run, .vis-tl-transcript-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }
+.vis-tl-transcript-run .vis-tl-field, .vis-tl-transcript-actions .vis-tl-field { flex: 1 1 100%; min-width: 0; }
+.vis-tl-transcript-run > button, .vis-tl-transcript-actions > button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
+.vis-tl-transcript-actions > button.vis-tl-transcript-cut { color: var(--vis-danger); }
+.vis-tl-transcript-run > button[aria-busy="true"] { color: var(--vis-text-dim); }
+.vis-tl-transcript-run > button:disabled, .vis-tl-transcript-actions > button:disabled { opacity: 0.5; }
+.vis-tl-transcript small { display: block; margin-top: 6px; line-height: 1.4; }
+.vis-tl-transcript-words { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 6px; background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; line-height: 1.7; overflow-wrap: anywhere; }
+.vis-tl-transcript-words p { margin: 0 0 4px; }
+.vis-tl-word-fixed { display: inline-block; color: var(--vis-text-dim); cursor: default; }
+.vis-tl-transcript-notice { margin: 8px 0 0; color: var(--vis-text); line-height: 1.4; }
+.vis-tl-transcript-time { margin-right: 4px; padding: 0 3px; font-size: 11px; color: var(--vis-text-faint); background: transparent; border: 0; font-variant-numeric: tabular-nums; }
+.vis-tl-word { padding: 0 2px; margin: 0 1px; color: var(--vis-text); background: transparent; border: 0; border-radius: 3px; font-size: 12px; }
+.vis-tl-word:hover { background: var(--vis-accent-soft); }
+.vis-tl-word[aria-pressed="true"] { color: var(--vis-text); background: color-mix(in srgb, var(--vis-danger) 28%, transparent); text-decoration: line-through; }
+.vis-tl-ducking { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--vis-text-dim); }
+.vis-tl-ducking label { display: inline-flex; align-items: center; gap: 4px; }
+.vis-tl-duck-badge { flex: none; padding: 0 4px; font-size: 10px; line-height: 16px; color: var(--vis-accent); border: 1px solid var(--vis-accent); border-radius: 3px; }
 .vis-tl-export-card { display: flex; flex-direction: column; width: 100%; padding: 0; gap: 6px; overflow: hidden; text-align: left; background: transparent; border: 0; }
 .vis-tl-export-card video { width: 100%; max-height: 140px; object-fit: cover; border-radius: var(--vis-radius-sm); }
 .vis-tl-dim { color: var(--vis-text-faint); }
@@ -194,3 +249,29 @@
 .vis-tl-crop-limit { position: absolute; bottom: 24px; color: var(--vis-warn); font-size: 11px }
 
 .vis-tl-timeline-key svg { max-width: 100% }
+
+/* Issues #27–#29: ruler markers, beat ticks, beat tools and library audio */
+.vis-tl-marker { position: absolute; z-index: 8; top: 0; width: 11px; height: 12px; margin-left: -5px; padding: 0; border: 0; border-radius: 0; cursor: pointer; background: var(--vis-tl-marker-color, var(--vis-frame-amber)); clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
+.vis-tl-marker.is-beat { top: 14px; width: 7px; height: 8px; margin-left: -3px; background: var(--vis-tl-marker-color, var(--vis-frame-teal)); opacity: .8; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.vis-tl-marker[aria-expanded="true"] { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+.vis-tl-marker-popover { position: fixed; z-index: 40; display: grid; gap: 8px; width: 260px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-marker-popover input { min-width: 0; padding: 5px 7px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); font: inherit; font-size: 12px; }
+.vis-tl-marker-actions { display: flex; gap: 6px; }
+.vis-tl-marker-popover button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; font-size: 12px; }
+.vis-tl-marker-popover button.vis-tl-danger { color: var(--vis-danger); }
+.vis-tl-beat-ticks { position: absolute; inset: 4px 0 auto 0; height: 38px; pointer-events: none; }
+.vis-tl-beat-ticks span { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--vis-frame-teal) 70%, transparent); }
+.vis-tl-beat-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; }
+.vis-tl-beat-tools > button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
+.vis-tl-beat-tools > button[aria-busy="true"] { color: var(--vis-text-dim); }
+.vis-tl-beat-tools > small { flex-basis: 100%; }
+.vis-tl-audio-source { margin-top: 6px; }
+.vis-tl-library-card { cursor: grab; }
+.vis-tl-library-add { position: absolute; top: 3px; right: 3px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; color: var(--vis-text); background: var(--vis-panel); font-size: 14px; line-height: 1; }
+.vis-tl-library-add:disabled { opacity: .5; }
+.vis-tl-library-tags { display: block; overflow: hidden; color: var(--vis-text-faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.vis-tl-color summary { cursor: pointer; font-weight: 600; padding-block: 6px; }
+.vis-tl-adjustment { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; }
+.vis-tl-adjustment output { color: var(--vis-text-dim); font-variant-numeric: tabular-nums; }
+.vis-tl-color fieldset { display: grid; gap: 8px; margin-bottom: 10px; }
+.vis-tl-inspector .vis-tl-adjustment input { padding: 0; grid-column: 1 / -1; min-width: 0; width: 100%; margin: 0; accent-color: var(--vis-accent); }

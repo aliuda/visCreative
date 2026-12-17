@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { captureTool, detectVideoEncoder, type ToolSpawner, readAssFontFamily, renderTimeline, type AssetStore, type MediaRunOptions, type ProcessedMedia, type TimelineSource, type VideoEncoder } from '@vis/assets'
 import { VisError } from '@vis/domain'
-import { type BuiltinFontId, TEXT_PRESETS, fontKey, isMediaKind, overlayTracks, visibleTextTracks, TimelineDoc } from '@vis/protocol'
+import { type BuiltinFontId, TEXT_PRESETS, TimelineExportRange, fontKey, isMediaKind, overlayTracks, timelineExportOptions, visibleTextTracks, TimelineDoc } from '@vis/protocol'
 import { and, eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
 
 export type TimelineExportTools = {
@@ -16,11 +16,26 @@ export type TimelineExportTools = {
 
 const AUDIO_ONLY_ENCODER: VideoEncoder = { name: 'none', args: [], hardware: false }
 
-/** Resolve the submitted revision in the project's own database, never the current slot content. */
-export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number }, opts: MediaRunOptions, tools: TimelineExportTools): Promise<ProcessedMedia> {
+/** The optional In/Out window stored in a timeline.export task's params (issue #35); absent exports the whole timeline */
+export function taskExportRange(params: Record<string, unknown> | null | undefined): TimelineExportRange | undefined {
+  if (params?.range === undefined) return undefined
+  const parsed = TimelineExportRange.safeParse(params.range)
+  if (!parsed.success) throw VisError.of('invalid_params', 'timeline.range_outside', {}, 'The export range is invalid')
+  return parsed.data
+}
+
+/**
+ * Resolve the submitted revision in the project's own database, never the current slot content. The task's params
+ * carry the export options and range; a task without them (or a grant's `{ origin }`) exports exactly as before.
+ */
+export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number; params?: Record<string, unknown> | null }, opts: MediaRunOptions, tools: TimelineExportTools): Promise<ProcessedMedia> {
+  // A task cancelled while queued exits before any disk or encoder work.
+  opts.signal?.throwIfAborted()
+  const { audioOnly, quality } = timelineExportOptions(task.params)
   const revision = tx.select().from(s.slotRevisions).where(and(eq(s.slotRevisions.slotId, task.slotId), eq(s.slotRevisions.revision, task.expectedRevision))).get()
   const parsed = TimelineDoc.safeParse(revision?.timelineDoc)
   if (!parsed.success) throw VisError.of('invalid_params', 'timeline.invalid_doc', {}, 'The submitted timeline revision is invalid')
+  const range = taskExportRange(task.params)
   const sources = new Map<string, TimelineSource>()
   for (const clip of parsed.data.tracks.flatMap(track => track.clips)) {
     opts.signal?.throwIfAborted()
@@ -41,7 +56,8 @@ export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { sl
     })
   }
   const fonts = new Map<string, { path: string; family: string }>()
-  for (const track of visibleTextTracks(parsed.data)) for (const clip of track.clips) {
+  // An audio-only export draws no captions, so it neither needs nor checks their fonts.
+  for (const track of audioOnly ? [] : visibleTextTracks(parsed.data)) for (const clip of track.clips) {
     const font = clip.style.font ?? { builtin: TEXT_PRESETS[clip.style.preset].font }
     const key = fontKey(font)
     if (fonts.has(key)) continue
@@ -65,11 +81,15 @@ export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { sl
     ...(tools.ffmpegPath ? { ffmpegPath: tools.ffmpegPath } : {}),
     ...(tools.ffprobePath ? { ffprobePath: tools.ffprobePath } : {}),
   }
+  // The encoder probe spawns ffmpeg, so a cancel during font loading stops here rather than after it.
+  opts.signal?.throwIfAborted()
   // Audio-only documents never reach the video encoder, so a machine without H.264 can still export them.
-  const hasVideo = parsed.data.tracks.some(track => track.kind === 'video' && track.clips.length > 0) || overlayTracks(parsed.data).length > 0 || visibleTextTracks(parsed.data).length > 0
+  const hasVideo = !audioOnly && (parsed.data.tracks.some(track => track.kind === 'video' && track.clips.length > 0) || overlayTracks(parsed.data).length > 0 || visibleTextTracks(parsed.data).length > 0)
   const encoder = hasVideo ? await (tools.detectEncoder ?? detectVideoEncoder)(paths) : AUDIO_ONLY_ENCODER
   opts.signal?.throwIfAborted()
   // The renderer probes the resolved blobs, plans copy/encode, and owns its temporary files.
-  const rendered = await (tools.render ?? renderTimeline)(parsed.data, sources, { ...paths, ...opts, encoder, fonts })
+  const rendered = await (tools.render ?? renderTimeline)(parsed.data, sources, { ...paths, ...opts, encoder, fonts, ...(range ? { range } : {}),
+    // Only non-default options are passed, so a default export calls the renderer exactly as before.
+    ...(audioOnly ? { audioOnly } : {}), ...(quality !== 'standard' ? { quality } : {}) })
   return { outputs: [rendered], dispose: () => rendered.dispose() }
 }

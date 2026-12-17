@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { open, readFile, rm } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { VisError } from '@vis/domain'
 import { LOCAL_OPERATION_PARAMS, MEDIA_TOOL_REQUIREMENTS, operationKind, type LocalOperation, type MediaKind } from '@vis/protocol'
@@ -10,6 +9,7 @@ import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
 import { detectVideoEncoder, SOFTWARE_FIRST_H264_ENCODERS, type EncoderRunner } from './encoders'
 import { captureTool, probeAccess, type ToolLaunch, type ToolSpawner } from './tool-spawner'
+import { makeTempDir } from './temp-dir'
 
 const MIME_BY_EXT: Record<string, string> = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
@@ -23,16 +23,19 @@ type StreamInfo = { kind: MediaKind; video?: VideoStream; durationMs?: number; f
 export type ExtractedFrame = { atMs: number; data: Uint8Array; mime: string; width: number; height: number }
 export type MediaRunOptions = { signal?: AbortSignal; onProgress?: (progress: number) => void }
 export type ProcessedMedia = { outputs: (MediaInfo & { path: string })[]; dispose(): Promise<void> }
+// intervals is optional on the port like in the protocol; the ffmpeg implementation always reports it
+export type SilenceAnalysis = { durationMs: number; pointsMs: number[]; intervals?: { startMs: number; endMs: number }[] }
 
 /** Local media processing (ffmpeg / ffprobe); the caller registers the output assets. */
 export interface MediaTools {
   readonly paths?: { ffmpegPath?: string; ffprobePath?: string }
   /** expectedMime supplies the known type of an extensionless asset blob. */
-  probe(path: string, expectedMime?: string): Promise<MediaInfo>
+  probe(path: string, expectedMime?: string, signal?: AbortSignal): Promise<MediaInfo>
   /** Extract segment midpoints for a count, or explicit millisecond timestamps, with the long side no larger than maxSide. */
   extractFrames(path: string, selection: number | readonly number[], maxSide?: number): Promise<ExtractedFrame[]>
   process(path: string, operation: LocalOperation, params: Record<string, unknown>, opts?: MediaRunOptions): Promise<ProcessedMedia>
-  analyzeSilence(path: string, params?: { minSilenceMs?: number; thresholdDb?: number }, opts?: MediaRunOptions): Promise<{ durationMs: number; pointsMs: number[] }>
+  /** firstStream reads the first soundtrack padded to the media length (timeline clips); videos always do. */
+  analyzeSilence(path: string, params?: { minSilenceMs?: number; thresholdDb?: number; firstStream?: boolean }, opts?: MediaRunOptions): Promise<SilenceAnalysis>
 }
 
 export function mimeOf(path: string): string | undefined {
@@ -200,7 +203,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
           plans.push({ args: [...decoder, '-i', path, '-vn', '-af', `atempo=${p.rate}`, '-c:a', 'pcm_s16le'], ext: 'wav', durationMs: durationMs / p.rate })
           break
       }
-      const dir = await mkdtemp(join(tmpdir(), 'vis-process-'))
+      const dir = await makeTempDir('vis-process-')
       const dispose = () => rm(dir, { recursive: true, force: true })
       try {
         const outputs: ProcessedMedia['outputs'] = []
@@ -228,27 +231,61 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
     async analyzeSilence(path, params = {}, options = {}) {
       const signal = options.signal ?? new AbortController().signal
       const info = await streams(path, signal)
-      if (info.kind !== 'audio') throw mediaError('invalid_params', 'media.kind_mismatch', 'Silence analysis requires an audio source')
+      // Pack C: a video's soundtrack is analyzed like an audio file; image and silent video have nothing to read.
+      if (info.kind === 'image' || (info.kind === 'video' && !info.hasAudio)) {
+        throw mediaError('invalid_params', info.kind === 'video' ? 'media.no_audio' : 'media.kind_mismatch', info.kind === 'video' ? 'The video contains no audio stream' : 'Silence analysis requires an audio source')
+      }
       if (!info.durationMs) throw mediaError('invalid_params', 'media.duration_missing', 'Cannot read the source duration')
       const min = params.minSilenceMs ?? 500
       const threshold = params.thresholdDb ?? -35
       if (!Number.isInteger(min) || min < 100 || min > 5000 || !Number.isFinite(threshold) || threshold < -90 || threshold > -10) throw mediaError('invalid_params', 'media.invalid_params', 'Invalid silence detection parameters')
-      const pointsMs: number[] = []
+      const durationMs = info.durationMs
+      const detect = `silencedetect=noise=${threshold}dB:d=${min / 1000}`
+      // Timeline clips and videos read the first soundtrack, the one export and preview play, padded with silence to
+      // the media's length: a soundtrack that ends early is silent for the rest of the picture. An unpinned audio
+      // node keeps the original call, FFmpeg's default stream choice and midpoint arithmetic, so audio.split points
+      // stay exactly as they were.
+      const first = params.firstStream === true || info.kind === 'video'
+      const args = first
+        ? ['-v', 'info', '-nostdin', '-i', path, '-map', '0:a:0', '-af', `apad=whole_dur=${(durationMs / 1000).toFixed(3)},${detect}`, '-f', 'null', '-']
+        : ['-v', 'info', '-nostdin', '-i', path, '-af', detect, '-f', 'null', '-']
+      const spans: { start: number; end: number }[] = []
       let start: number | undefined
-      await runMedia(ffmpeg, ['-v', 'info', '-nostdin', '-i', path, '-af', `silencedetect=noise=${threshold}dB:d=${min / 1000}`, '-f', 'null', '-'], {
+      const legacyPoints: number[] = []
+      let legacyStart: number | undefined
+      await runMedia(ffmpeg, args, {
         signal, ...launch(path),
         onLine(line) {
-          const opening = /silence_start: ([\d.]+)/.exec(line)
-          if (opening) start = Number(opening[1]) * 1000
+          // silencedetect can print a slightly negative start for silence at the very beginning
+          const opening = /silence_start: (-?[\d.]+)/.exec(line)
+          if (opening) start = Math.max(0, Number(opening[1]) * 1000)
           const closing = /silence_end: ([\d.]+)/.exec(line)
           if (closing && start !== undefined) {
-            pointsMs.push(Math.round((start + Number(closing[1]) * 1000) / 2))
+            spans.push({ start, end: Number(closing[1]) * 1000 })
             start = undefined
+          }
+          // The original parser, kept verbatim for pointsMs of unpinned audio
+          const legacyOpening = /silence_start: ([\d.]+)/.exec(line)
+          if (legacyOpening) legacyStart = Number(legacyOpening[1]) * 1000
+          if (closing && legacyStart !== undefined) {
+            legacyPoints.push(Math.round((legacyStart + Number(closing[1]) * 1000) / 2))
+            legacyStart = undefined
           }
         },
       })
-      if (start !== undefined) pointsMs.push(Math.round((start + info.durationMs) / 2))
-      return { durationMs: info.durationMs, pointsMs: [...new Set(pointsMs)].filter(ms => ms > 0 && ms < info.durationMs!) }
+      if (start !== undefined) spans.push({ start, end: durationMs })
+      if (legacyStart !== undefined) legacyPoints.push(Math.round((legacyStart + durationMs) / 2))
+      const pointsMs = first ? spans.map(span => Math.round((span.start + Math.min(span.end, durationMs)) / 2)) : legacyPoints
+      const intervals: { startMs: number; endMs: number }[] = []
+      for (const span of spans) {
+        const startMs = Math.max(0, Math.min(durationMs, Math.round(span.start)))
+        const endMs = Math.max(0, Math.min(durationMs, Math.round(span.end)))
+        const previous = intervals.at(-1)
+        if (endMs <= startMs) continue
+        if (previous && startMs <= previous.endMs) previous.endMs = Math.max(previous.endMs, endMs)
+        else intervals.push({ startMs, endMs })
+      }
+      return { durationMs, pointsMs: [...new Set(pointsMs)].filter(ms => ms > 0 && ms < durationMs), intervals }
     },
     async extractFrames(path, selection, maxSide = 1024) {
       const info = await streams(path)
@@ -259,7 +296,7 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
       if (times.some(atMs => !Number.isInteger(atMs) || atMs < 0 || atMs >= info.durationMs!)) {
         throw VisError.of('invalid_params', 'asset.frame_time_invalid', {}, 'Frame timestamps must be nonnegative milliseconds before the video end')
       }
-      const dir = await mkdtemp(join(tmpdir(), 'vis-frames-'))
+      const dir = await makeTempDir('vis-frames-')
       try {
         const frames: ExtractedFrame[] = []
         const scale = info.video.width >= info.video.height ? `scale='min(${maxSide},iw)':-2` : `scale=-2:'min(${maxSide},ih)'`
