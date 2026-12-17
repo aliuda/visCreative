@@ -1,8 +1,9 @@
-import type { MediaKind } from '@vis/protocol'
+import { AudioGenerationParams, type MediaKind } from '@vis/protocol'
 import { z } from 'zod'
 
 export const MINIMAX_MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 export const MINIMAX_IMAGE_MAX_OUTPUT_BYTES = 50_000_000
+export const MINIMAX_AUDIO_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 // The current image reference does not publish a latency SLA. Leave ample time for synchronous generation.
 export const MINIMAX_IMAGE_TIMEOUT_MS = 300_000
 const ratio = z.enum(['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'])
@@ -33,6 +34,18 @@ const image = z.strictObject({
   if ((params.width === undefined) !== (params.height === undefined)) ctx.addIssue({ code: 'custom', message: 'Width and height must be provided together' })
   if (params.aspect_ratio !== undefined && params.width !== undefined) ctx.addIssue({ code: 'custom', message: 'Choose dimensions or an aspect ratio' })
 })
+
+// https://platform.minimax.io/docs/api-reference/music-generation.md (2026-12-15)
+// Duration is measured from the output. The music endpoint has no duration control.
+export const musicParams = AudioGenerationParams.omit({ duration: true }).extend({
+  n: z.literal(1).default(1).meta({ 'x-vis-label': { zh: '数量', en: 'Count' } }),
+  lyrics: z.string().max(3500).optional().meta({
+    'x-vis-label': { zh: '歌词', en: 'Lyrics' },
+    'x-vis-description': { zh: '留空时根据提示词生成歌词，纯音乐模式除外。', en: 'Leave blank to generate lyrics from the prompt unless instrumental mode is on.' },
+  }),
+  instrumental: AudioGenerationParams.shape.instrumental.default(false).meta({ 'x-vis-label': { zh: '纯音乐', en: 'Instrumental' } }),
+  format: z.enum(['mp3', 'wav']).default('mp3').meta({ 'x-vis-label': { zh: '音频格式', en: 'Audio format' } }),
+}).refine(params => !params.instrumental || !params.lyrics?.trim(), { message: 'Instrumental music cannot include lyrics' })
 
 // Official documentation rechecked 2026-11-08: existing scalar ranges/enums/defaults match.
 // https://platform.minimax.cn/docs/api-reference/video-generation-v2-create.md (China host: api.minimax.cn)
@@ -65,8 +78,10 @@ export const MINIMAX_INTERNATIONAL_ONLY: readonly string[] = ['MiniMax-H3-Max-Tu
 export const MINIMAX_MODELS = [
   ...Object.entries(VIDEO_SPECS).map(([id, spec]) => ({ id, label: id, kind: 'video' as const, schema: video(spec), references: 9, promptLength: 7000 })),
   { id: 'image-01', label: 'MiniMax Image 01', kind: 'image' as const, schema: image, references: 1, promptLength: 1500 },
+  ...['music-3.0', 'music-2.6'].map(id => ({ id, label: `MiniMax Music ${id.slice(6)}`, kind: 'audio' as const, schema: musicParams, references: 0, promptLength: 2000 })),
 ]
 
 export function minimaxParamsSchema(kind: MediaKind, model: string): z.ZodType<Record<string, unknown>> {
+  if (kind === 'audio') return musicParams
   return MINIMAX_MODELS.find(entry => entry.kind === kind && entry.id === model)?.schema ?? z.never()
 }

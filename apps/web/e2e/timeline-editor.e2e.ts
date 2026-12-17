@@ -293,6 +293,78 @@ describe.skipIf(!ready)('Timeline editor acceptance', () => {
     await expect.poll(() => editor.count()).toBe(0)
   })
 
+  it('issue #35: marks In and Out, loops, changes the monitoring speed and exports only the range', async () => {
+    const { editor, nodeId } = await openCut('Review range')
+    const before = JSON.stringify(document((await nodes()).find(node => node.nodeId === nodeId)!))
+    const position = editor.getByRole('textbox', { name: 'Playback position', exact: true })
+    const stage = editor.getByRole('group', { name: 'Preview', exact: true })
+    const speed = editor.getByRole('combobox', { name: 'Playback speed', exact: true })
+    const chip = editor.getByRole('status').filter({ hasText: /^In / })
+    const seekAndFocus = async (value: string) => {
+      await position.fill(value)
+      await position.press('Enter')
+      await stage.click({ position: { x: 10, y: 10 } })
+    }
+    await seekAndFocus('1')
+    await page.keyboard.press('i')
+    await seekAndFocus('3')
+    await page.keyboard.press('o')
+    await expect.poll(() => chip.textContent()).toBe('In 00:01.00Out 00:03.00×')
+    expect(await editor.locator('.vis-tl-range-span').count()).toBe(1)
+    await editor.getByRole('button', { name: 'Export range 00:01.00 – 00:03.00', exact: true }).waitFor()
+    await editor.getByRole('button', { name: 'Export full', exact: true }).waitFor()
+    // Typing in a text field never marks
+    await position.focus()
+    await position.press('o')
+    await position.press('i')
+    await position.press('Escape')
+    await stage.click({ position: { x: 10, y: 10 } })
+    expect(await chip.textContent()).toBe('In 00:01.00Out 00:03.00×')
+
+    // Monitoring speed: the picker, L shuttle and K reset; the document keeps its clip speeds
+    await speed.selectOption('2')
+    await expect.poll(() => speed.inputValue()).toBe('2')
+    await page.keyboard.press('k')
+    await expect.poll(() => speed.inputValue()).toBe('1')
+    await page.keyboard.press('l')
+    await expect.poll(() => editor.getByRole('button', { name: 'Pause', exact: true }).count()).toBe(1)
+    await page.keyboard.press('l')
+    await expect.poll(() => speed.inputValue()).toBe('2')
+    await page.keyboard.press('l')
+    await expect.poll(() => speed.inputValue()).toBe('4')
+    await page.keyboard.press('k')
+    await expect.poll(() => speed.inputValue()).toBe('1')
+    await expect.poll(() => editor.getByRole('button', { name: 'Play', exact: true }).count()).toBe(1)
+
+    // Loop: starting from Out jumps back to In and playback stays inside the span
+    const loop = editor.getByRole('button', { name: 'Loop', exact: true })
+    await loop.click()
+    await expect.poll(() => loop.getAttribute('aria-pressed')).toBe('true')
+    await seekAndFocus('3')
+    await page.keyboard.press('Space')
+    await expect.poll(() => position.inputValue()).toMatch(/^00:0[12]\./)
+    await page.keyboard.press('k')
+    await loop.click()
+    expect(JSON.stringify(document((await nodes()).find(node => node.nodeId === nodeId)!))).toBe(before)
+
+    await editor.getByRole('button', { name: 'Export range 00:01.00 – 00:03.00', exact: true }).click()
+    await editor.getByText('Exported', { exact: true }).waitFor({ timeout: 20_000 })
+    const exported = (await nodes()).find(node => node.exportOf?.timelineNodeId === nodeId)!
+    const asset = main(exported).content
+    if (asset.type !== 'asset') throw new Error('Expected an exported asset')
+    const space = daemon.spaces.get(spaceId)!
+    const version = space.assets.getVersion(space.db, asset.assetVersionId)!
+    const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_format', '-of', 'json', space.assets.blobPath(version.blobHash)], { encoding: 'utf8', shell: false, windowsHide: true }))
+    expect(Math.abs(Number(info.format.duration) * 1000 - 2000)).toBeLessThan(100)
+
+    await page.keyboard.press('Alt+x')
+    await expect.poll(() => chip.count()).toBe(0)
+    await editor.getByRole('button', { name: 'Export', exact: true }).waitFor()
+    await editor.getByRole('button', { name: 'Close editor', exact: true }).click()
+    await expect.poll(() => editor.count()).toBe(0)
+    expect(errors).toEqual([])
+  }, 60_000)
+
   it('keeps both host identities across shell state changes and unrelated App renders', async () => {
     const { editor } = await openCut('Host identity')
     const clip = editor.getByRole('group', { name: 'Video', exact: true }).getByRole('button', { name: /^Shot 1,/ })

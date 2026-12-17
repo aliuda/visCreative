@@ -29,6 +29,7 @@ export type ProviderRequest = {
   kind: MediaKind
   model: string
   prompt: string
+  /** Audio models specialize AudioGenerationParams from @vis/protocol in paramsSchemaFor. */
   params: Record<string, unknown>
   inputs: ProviderInput[]
   frames?: { first: ProviderInput; last?: ProviderInput }
@@ -52,6 +53,7 @@ export type DownloadedOutput = {
   mime: string
   width?: number
   height?: number
+  /** Generated audio carries its measured length here, independent of any duration hint in seconds. */
   durationMs?: number
   fps?: number
   hasAlpha?: boolean
@@ -109,6 +111,10 @@ export interface ProviderAdapter {
   prepareRequest?(request: ProviderRequest): ProviderRequest
   /** Optional read-only connectivity check, invoked explicitly by the author. */
   testConnection?(): Promise<void>
+  /** Local tools are discovered without launching them during startup or catalog reads. */
+  installed?(): boolean
+  /** Shared local providers stop after all spaces close. */
+  shutdown?(): Promise<void>
   readonly paramsSchemas?: Partial<Record<MediaKind, z.ZodType<Record<string, unknown>>>>
   readonly paramsSchema: z.ZodType<Record<string, unknown>>
   /** Optional model-specific parameter constraints; otherwise use paramsSchemas by media type, then fall back to paramsSchema */

@@ -6,3 +6,14 @@
 .vis-tl-captions { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
 .vis-tl-caption { position: absolute; left: 50%; display: none; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; white-space: pre; line-height: 1.2; text-align: center; font-weight: 400; pointer-events: auto; cursor: pointer; }
 .vis-tl-caption[aria-selected="true"] { outline: 1px dashed var(--vis-accent); outline-offset: 4px; }
+/* Issue #44: SRT / WebVTT menu beside Add text, styled like the Add track menu */
+.vis-tl-subtitles { position: relative; }
+.vis-tl-subtitle-menu { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; min-width: 170px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-subtitle-menu [role="group"] { display: flex; flex-direction: column; }
+.vis-tl-toolbar .vis-tl-subtitle-menu button { text-align: left; }
+.vis-tl-subtitle-menu button:hover:enabled { background: var(--vis-node); }
+.vis-tl-subtitle-menu [role="menuitemradio"]::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 8px; border: 1px solid var(--vis-text-dim); border-radius: 50%; vertical-align: 1px; }
+.vis-tl-subtitle-menu [role="menuitemradio"][aria-checked="true"] { color: var(--vis-accent); }
+.vis-tl-subtitle-menu [role="menuitemradio"][aria-checked="true"]::before { background: var(--vis-accent); border-color: var(--vis-accent); }
+.vis-tl-menu-separator { height: 1px; margin: 4px 2px; background: var(--vis-panel-border); }
+.vis-tl-menu-heading, .vis-tl-menu-note { padding: 4px 7px 2px; font-size: 11px; color: var(--vis-text-dim); }

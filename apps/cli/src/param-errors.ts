@@ -46,7 +46,7 @@ export function formatParamsError(method: string, error: { issues: readonly obje
       if (issue.path[0] !== 'ops' || typeof issue.path[1] !== 'number') continue
       const op = (ops[issue.path[1]] as { op?: unknown } | undefined)?.op
       if (op === 'script.replace' || op === 'script.patch') topics.add('script')
-      if (op === 'timeline.set') topics.add('timeline')
+      if (op === 'timeline.set' || op === 'timeline.patch') topics.add('timeline')
     }
     for (const topic of topics) lines.push(`See guide "${topic}".`)
   }

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ExportWarning } from '@vis/protocol'
 import { scanProjectForExport, scanText, strings } from './project-package-privacy'
+import { createTimelineSnapshotService } from './timeline-snapshots'
 
 // Synthetic credentials are assembled at run time so the repository never holds a key-shaped literal.
 const openAiLike = ['sk', 'proj4f7Q9xZ2LmN8vB3kR6tY1wPa'].join('-')
@@ -145,6 +146,23 @@ describe('export privacy checklist (RFC 0054)', () => {
       expect(JSON.stringify(preview)).not.toContain(githubLike)
     } finally {
       db.$client.close()
+    }
+  })
+
+  it('scans named timeline snapshots as history and counts the ones that move (RFC 0024 #45)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
+    const db = openSpaceDb(join(dir, 'space.db'))
+    try {
+      const canvas = createCanvasService({ db })
+      canvas.apply({ kind: 'user' }, { requestId: 's1', ops: [{ op: 'node.create', tempId: 'tl', kind: 'timeline', x: 0, y: 0, w: 100, h: 100, title: 'Cut' }] })
+      const timeline = readNodes(db).find(node => node.kind === 'timeline')!
+      createTimelineSnapshotService(db).create({ requestId: 's2', slotId: timeline.slots[0]!.slotId, name: 'Rough', note: 'from /home/alice/cuts' }, { kind: 'user' })
+      const preview = scanProjectForExport(db, { projectName: 'Demo', series: false })
+      expect(preview.warnings).toEqual([{ source: 'node', id: timeline.nodeId, label: 'Cut', history: true, kind: 'path', excerpt: '/home/alice/cuts' }])
+      expect(preview.moves.timelineSnapshots).toBe(1)
+    } finally {
+      db.$client.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

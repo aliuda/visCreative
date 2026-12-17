@@ -238,6 +238,49 @@ describe.skipIf(!available)('Streaming media previews', () => {
     expect(readdirSync(cacheDir).every(name => /^[a-zA-Z0-9_.-]+$/.test(name))).toBe(true)
   })
 
+  it('detects a 120 BPM click track from the waveform decode and caches beats by version', async () => {
+    const click = join(dir, 'click 120.wav')
+    // A 10 ms 2 kHz burst every 500 ms, starting at 250 ms, decoded from 44.1 kHz like an imported file
+    ffmpeg(['-f', 'lavfi', '-i', "aevalsrc=if(lt(mod(t-0.25\\,0.5)\\,0.01)*gte(t\\,0.25)\\,0.8*sin(2*PI*2000*t)\\,0):s=44100:d=8", '-y', click])
+    const { cache, cacheDir, limit } = newCache()
+    const spawn = vi.mocked(childProcess.spawn)
+    const first = await cache.beats('click', click)
+    expect(first.bpm).toBeGreaterThan(118)
+    expect(first.bpm).toBeLessThan(122)
+    expect(first.durationMs).toBe(8000)
+    expect(first.beatsMs.length).toBeGreaterThanOrEqual(14)
+    for (const beat of first.beatsMs) {
+      const offset = (beat - 250 + 500) % 500
+      expect(Math.min(offset, 500 - offset)).toBeLessThanOrEqual(20)
+    }
+    const decodes = spawn.mock.calls.length
+    expect(limit).toHaveBeenCalledTimes(1)
+    // Second request: served from the sha256-checked file without ffmpeg or the limiter
+    expect(await cache.beats('click', click)).toEqual(first)
+    expect(spawn.mock.calls.length).toBe(decodes)
+    expect(limit).toHaveBeenCalledTimes(1)
+    // A tampered entry is regenerated
+    const cached = join(cacheDir, readdirSync(cacheDir).find(name => name.includes('-beats1-'))!)
+    const tampered = JSON.parse(readFileSync(cached, 'utf8'))
+    tampered.beatsMs = [1]
+    writeFileSync(cached, JSON.stringify(tampered))
+    expect(await cache.beats('click', click)).toEqual(first)
+    expect(limit).toHaveBeenCalledTimes(2)
+  })
+
+  it('answers silent and 200 ms audio with no beats, and refuses video without sound', async () => {
+    const quiet = join(dir, 'quiet.wav')
+    const blip = join(dir, 'blip.wav')
+    ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=22050:cl=mono', '-t', '4', '-y', quiet])
+    ffmpeg(['-f', 'lavfi', '-i', 'aevalsrc=0.8*sin(2*PI*2000*t):s=8000:d=0.2', '-y', blip])
+    const { cache, cacheDir } = newCache()
+    expect(await cache.beats('quiet', quiet)).toEqual({ durationMs: 4000, beatsMs: [] })
+    expect(await cache.beats('blip', blip)).toEqual({ durationMs: 200, beatsMs: [] })
+    // Both empty answers were written, so repeated requests stay instant too
+    expect(readdirSync(cacheDir).filter(name => name.includes('-beats1-'))).toHaveLength(2)
+    await expect(cache.beats('silent-video', silent)).rejects.toMatchObject({ details: { reason: 'media.no_audio' } })
+  })
+
   it('regenerates partial or corrupt peak entries and retries failed generation', async () => {
     const { cache, cacheDir, limit } = newCache()
     await expect(cache.peaks('missing', join(dir, 'missing.wav'))).rejects.toBeDefined()

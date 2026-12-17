@@ -21,6 +21,10 @@ export function createMediaPreviewService(deps: { db: SpaceDb; assets: AssetStor
       if (p.kind === 'peaks' && (version.kind === 'audio' || version.kind === 'video')) {
         return { kind: 'peaks', ...await cache.peaks(version.id, path) }
       }
+      // Issue #28: same decode and cache as peaks, so a second request is a file read
+      if (p.kind === 'beats' && (version.kind === 'audio' || version.kind === 'video')) {
+        return { kind: 'beats', ...await cache.beats(version.id, path) }
+      }
       if (p.kind === 'filmstrip' && version.kind === 'video') {
         return { kind: 'filmstrip', ...await cache.filmstrip(version.id, path) }
       }

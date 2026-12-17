@@ -181,7 +181,7 @@ export class Transfers {
       const manifestBytes = statSync(join(path, 'manifest.json')).size
       const oversizedFiles = this.oversizedFiles(params.spaceId)
       return { preview, oversizedFiles, warnings: preview.warnings.filter(item => !item.history || params.includeHistory), fonts: preview.fonts,
-        portable: { ...preview.moves, olderVersions: params.includeHistory ? preview.moves.olderVersions : 0 }, staysLocal: preview.stays,
+        portable: { ...preview.moves, olderVersions: params.includeHistory ? preview.moves.olderVersions : 0, timelineSnapshots: params.includeHistory ? preview.moves.timelineSnapshots ?? 0 : 0 }, staysLocal: preview.stays,
         totalSize: manifest.totalSize, manifestBytes, overLimit: oversizedFiles.length > 0 || manifestBytes > limits.maxManifestBytes || manifest.totalSize > limits.maxTotalBytes ||
           manifest.counts.nodes > limits.maxNodes || manifest.blobs.length > limits.maxBlobs || statSync(join(path, 'project.db')).size > limits.maxDatabaseBytes }
     } finally { await rm(temp, { recursive: true, force: true }) }

@@ -1,13 +1,13 @@
 import { ulid, VisError } from '@vis/domain'
 import {
-  MEMORY_REASONS, MEMORY_RUN_LIMITS, memoryLinkKey, MemoryAutoOrganizeInput, parseMemoryEntry,
+  MEMORY_REASONS, MEMORY_RUN_LIMITS, memoryLinkKey, parseMemoryEntry,
   type MemoryAutoOrganize, type MemoryEntrySnapshot, type MemoryLinkRow, type MemoryQuoteSource, type MemoryRunBudget, type MemoryRunView, type MethodParams, type MethodResult,
 } from '@vis/protocol'
 import { and, desc, eq, inArray, or, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { requireAgentWriteSession } from '../state'
 import { canonicalJson, memoryContentDigest } from './digest'
 import {
-  assertPrefixBudget, bump, changeEntry, emitState, entryRow, readState, recordReferences, snapshotOf, visibleToAgents, worstCasePrefix, type EntryRow, type MemoryActor,
+  assertPrefixBudget, bump, changeEntry, emitState, entryRow, recordReferences, snapshotOf, visibleToAgents, worstCasePrefix, type EntryRow, type MemoryActor,
 } from './entries'
 import { forgetEntry } from './forget'
 import { deleteLink, insertLink, readLink } from './links'
@@ -47,7 +47,6 @@ export function setMemorySession(tx: SpaceTx, sessionId: string | null, at: numb
   if (sessionId !== null) requireMemorySession(tx, sessionId)
   upsertState(tx, { sessionId })
   emitState(tx, at)
-  return readState(tx)
 }
 
 // -- Milestone trigger -------------------------------------------------------------
@@ -62,11 +61,10 @@ function milestoneCounts(tx: SpaceTx, since: number) {
  * Enabling names the agent and model the run uses. The run happens in the memory session, so both must match it now:
  * the trigger never changes the session's configuration behind the author's back.
  */
-export function setAutoOrganize(tx: SpaceTx, input: MethodParams<'memory.setAutoOrganize'>['autoOrganize'], at: number) {
-  if (input === null) {
+export function setAutoOrganize(tx: SpaceTx, config: MethodParams<'memory.setAutoOrganize'>['autoOrganize'], at: number) {
+  if (config === null) {
     upsertState(tx, { autoOrganize: null })
   } else {
-    const config = MemoryAutoOrganizeInput.parse(input)
     const sessionId = usableMemorySession(tx)
     if (!sessionId) throw VisError.of('invalid_params', 'memory.session_required', {}, 'Choose a memory session before enabling automatic runs')
     const session = tx.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!
@@ -78,7 +76,6 @@ export function setAutoOrganize(tx: SpaceTx, input: MethodParams<'memory.setAuto
     upsertState(tx, { autoOrganize: stored })
   }
   emitState(tx, at)
-  return readState(tx)
 }
 
 /**

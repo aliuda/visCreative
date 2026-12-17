@@ -10,6 +10,7 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 //   VIS_MCODE_PATH   Optional MiniMax Code executable; searches PATH then ~/.minimax-code/bin/mcode
 //   VIS_AGY_PATH     Optional Antigravity executable; searches PATH then the official install location
 //   VIS_CLAUDE_MODEL Optional override for the default Claude model
+//   VIS_BAKU_PATH   Optional absolute path to an externally installed ba executable
 //   VIS_CHROME_PATH Optional Chrome for code rendering; defaults to the system Google Chrome installation
 //   VIS_FFMPEG_PATH  Optional ffmpeg (RFC 0046: the desktop app's bundled build); defaults to ffmpeg on PATH
 //   VIS_FFPROBE_PATH Optional ffprobe; defaults to the one beside VIS_FFMPEG_PATH, else ffprobe on PATH
@@ -26,7 +27,7 @@ import { reserveAgentRoots } from '@vis/workbench-core'
 import { registerAgents } from './agents'
 import { fileURLToPath } from 'node:url'
 import { query } from '@anthropic-ai/claude-agent-sdk'
-import { createMockProvider, createRenderProvider } from '@vis/generation'
+import { createBakuProvider, createMockProvider, createRenderProvider } from '@vis/generation'
 import { createFfmpegMedia } from '@vis/assets'
 import { mediaBinaries } from './media-binaries'
 import { claudeRuntime } from './claude'
@@ -124,7 +125,7 @@ const studiod = await startStudiod({
       ...(process.env.VIS_CLAUDE_MODEL ? { model: process.env.VIS_CLAUDE_MODEL } : {}),
     }) },
   ]),
-  // Built-in providers are always available; Ark providers and default models load from providers.json and can be updated at runtime.
+  // Optional local tools are probed only on demand. Configured services load from providers.json.
   providers: [
     createMockProvider(binaries.ffmpegPath ? { ffmpegPath: binaries.ffmpegPath } : {}),
     createRenderProvider({
@@ -135,6 +136,7 @@ const studiod = await startStudiod({
       ...(process.env.VIS_CHROME_PATH ? { chromePath: process.env.VIS_CHROME_PATH } : {}),
       ...(binaries.ffmpegPath ? { ffmpegPath: binaries.ffmpegPath } : {}),
     }),
+    createBakuProvider({ workDir: join(dataDir, 'baku'), ...(binaries.ffmpegPath ? { ffmpegPath: binaries.ffmpegPath } : {}) }),
   ],
   defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } },
 }).catch(error => {

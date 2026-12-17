@@ -36,6 +36,25 @@ describe('Timeline playback planning', () => {
     expect(transitionOpacity('crossfade', -1)).toEqual({ outgoing: 1, incoming: 0 })
     expect(transitionOpacity('dip', 2)).toEqual({ outgoing: 0, incoming: 1 })
   })
+  it('fades the first shot out by 20% and reveals only the incoming shot at the white midpoint', () => {
+    expect(transitionOpacity('fadewhite', 0)).toEqual({ outgoing: 1, incoming: 0 })
+    expect(transitionOpacity('fadewhite', 0.1).outgoing).toBeCloseTo(0.45, 8)
+    expect(transitionOpacity('fadewhite', 0.2).outgoing).toBe(0)
+    expect(transitionOpacity('fadewhite', 0.5)).toMatchObject({ outgoing: 0, incoming: expect.closeTo(0.341796875, 8) })
+    expect(transitionOpacity('fadewhite', 1)).toEqual({ outgoing: 0, incoming: 1 })
+  })
+  it('moves and masks complete frames and multiplies opacity by the shot weight', () => {
+    const incoming = { ...clip('b', 500), opacity: 0.5, transitionIn: { kind: 'slideleft', durationMs: 500 } } as TimelineClip
+    const shots = { ...track, clips: [clip('a', 0), incoming] }
+    expect(visualClips(shots, 625)).toMatchObject([{ transform: 'translateX(-25%)' }, { transform: 'translateX(75%)', opacity: 0.5 }])
+    incoming.transitionIn!.kind = 'wipedown'
+    expect(visualClips(shots, 625)).toMatchObject([{ clipPath: 'inset(25% 0 0 0)' }, { clipPath: 'inset(0 0 75% 0)' }])
+    incoming.transitionIn!.kind = 'fadewhite'
+    const [a, b] = visualClips(shots, 750)
+    expect(a!.white).toBeCloseTo(0.658203125, 8)
+    expect(a!.opacity + 2 * b!.opacity + a!.white!).toBeCloseTo(1)
+    expect(visualClips(shots, 1000)).toEqual([{ clip: incoming, opacity: 0.5, blend: false }])
+  })
   it('plays both clips in an overlap, chooses incoming as current, and preloads before its start', () => {
     const overlapping: TimelineTrack = { ...track, clips: [
       { ...clip('a', 0), speed: 0.5 }, { ...clip('b', 1500), transitionIn: { kind: 'crossfade', durationMs: 500 } },

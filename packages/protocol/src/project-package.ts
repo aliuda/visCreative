@@ -8,6 +8,7 @@ import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
 import { ScriptDoc, ShotLink } from './script'
 import { ExportOf, TimelineDoc } from './timeline'
+import { TIMELINE_SNAPSHOT_LIMITS, TimelineSnapshotActor } from './timeline-snapshots'
 import { PROJECT_NAME_MAX, SpaceSummary } from './runtime'
 
 // RFC 0054: portable project packages. A package is a directory holding manifest.json, project.db and
@@ -106,6 +107,8 @@ export const ExportPreview = z.object({
   moves: z.object({
     nodes: Count, frames: Count, slots: Count, currentVersions: Count, olderVersions: Count,
     assets: Count, assetVersions: Count, entities: Count, fonts: Count,
+    // RFC 0024 named snapshots (#45): they move only with history, like olderVersions; absent from older backends
+    timelineSnapshots: Count.optional(),
   }),
   stays: z.object({
     sessions: Count, workItems: Count, workMessages: Count, generationJobs: Count, mediaTasks: Count,
@@ -145,7 +148,7 @@ export const PROJECT_PACKAGE_REASONS = ['space.package_invalid', 'space.package_
 // Import validates every row of a package against these before rebuilding it; RFC 0054 "Untrusted import".
 
 /** Portable content; every other space.db table stays local and must be empty in a package. */
-export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'entities', 'entity_assets', 'memory_entries', 'memory_revisions', 'memory_anchors', 'memory_links'] as const
+export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'timeline_snapshots', 'entities', 'entity_assets', 'memory_entries', 'memory_revisions', 'memory_anchors', 'memory_links'] as const
 export type PackageContentTable = (typeof PACKAGE_CONTENT_TABLES)[number]
 
 const int = z.number().int().refine(Number.isSafeInteger)
@@ -219,6 +222,11 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
     slot_id: Id, revision: int.min(1), asset_version_id: nullable(Id), text_body: nullable(text(MAX_TEXT_UNITS)),
     script_doc: nullableJson(ScriptDoc.transform(doc => ({ ...doc, sessionId: null }))), timeline_doc: nullableJson(TimelineDoc),
     previz_doc: nullableJson(PrevizDoc), scene_doc: nullableJson(SceneDoc), operation_id: Id, actor_user_id: localNull, created_at: nat,
+  },
+  // RFC 0024 named snapshots (#45): they travel with history, and timeline_doc gets the same source checks as a revision
+  timeline_snapshots: {
+    id: Id, slot_id: Id, name: text(TIMELINE_SNAPSHOT_LIMITS.nameMax).min(1), note: nullable(text(TIMELINE_SNAPSHOT_LIMITS.noteMax)), timeline_doc: json(TimelineDoc),
+    source_revision: nat, actor_kind: TimelineSnapshotActor, created_at: nat, updated_at: nat,
   },
   entities: {
     id: Id, kind: EntityKind, name: text(200).min(1), description: text(64 * 1024), refs: json(z.array(EntityRef)), pending_source_node_id: nullable(Id),

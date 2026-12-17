@@ -1,4 +1,4 @@
-import { readMediaTask } from '@vis/hosting'
+import { readMediaTask, taskExportRange } from '@vis/hosting'
 export { readMediaTask } from '@vis/hosting'
 import { refreshReviews } from './reviews'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
@@ -7,12 +7,18 @@ import { join } from 'node:path'
 import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedia, type StagedBlob } from '@vis/assets'
 import { applyOps, readNodes, type Actor } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
-import { LOCAL_OPERATION_OUTPUT, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, type CanvasOp, type MediaTaskProgress, type MediaTaskView, type MethodParams } from '@vis/protocol'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, type TimelineExportRange } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNotNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { findInstanceTurn } from './auth'
 import { exportTimeline, type TimelineExportTools } from './timeline-export'
 
 type Task = typeof s.mediaTasks.$inferSelect
+
+/** 0024 exportOf of a finished timeline export; an In/Out excerpt (issue #35) also records its window */
+function exportOfTask(task: { nodeId: string; expectedRevision: number; params: Record<string, unknown> }): ExportOf {
+  const range = taskExportRange(task.params)
+  return { timelineNodeId: task.nodeId, timelineRevision: task.expectedRevision, ...(range ? { range } : {}) }
+}
 
 const cancelled = () => VisError.of('unavailable', 'media.cancelled', {}, 'Local media processing was cancelled because its turn is no longer active')
 
@@ -109,6 +115,12 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     if (task.operation !== 'video.exportMov') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'This action requires a MOV export task')
     return task
   }
+  /** The author can stop a delivery file or a timeline render; other local operations are short and run to completion. */
+  function cancellableTask(taskId: string) {
+    const task = readMediaTask(db, taskId)
+    if (task.operation !== 'video.exportMov' && task.operation !== 'timeline.export') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Only MOV and timeline exports can be cancelled')
+    return task
+  }
   function removeExport(taskId: string) {
     const path = exportPath(taskId)
     if (path) rmSync(path, { force: true })
@@ -160,6 +172,14 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     if (slot.content.type !== 'asset') throw VisError.of('invalid_params', 'media.asset_required', {}, 'The source slot must contain a media asset')
     const asset = assets.getVersion(tx, slot.content.assetVersionId)!
     return { node, slot, asset }
+  }
+
+  function pinnedVersion(tx: SpaceTx, slotId: string, assetVersionId: string) {
+    const held = tx.select({ revision: s.slotRevisions.revision }).from(s.slotRevisions)
+      .where(and(eq(s.slotRevisions.slotId, slotId), eq(s.slotRevisions.assetVersionId, assetVersionId))).get()
+    const asset = held ? assets.getVersion(tx, assetVersionId) : undefined
+    if (!asset) throw VisError.of('not_found', 'media.source_not_found', { assetVersionId }, 'The asset version was never held by this slot')
+    return asset
   }
 
   function authorize(tx: SpaceTx, sessionId: string | null) {
@@ -273,7 +293,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
           }))
         const actor: Actor = task.sessionId ? { kind: 'agent', sessionId: task.sessionId } : { kind: 'user' }
         const applied = applyOps(tx, actor, { requestId: operationId, description: task.operation, ops }, now(),
-          task.operation === 'timeline.export' ? { exportOf: { timelineNodeId: task.nodeId, timelineRevision: task.expectedRevision } } : undefined)
+          task.operation === 'timeline.export' ? { exportOf: exportOfTask(task) } : undefined)
         refreshReviews(tx, now())
         tx.update(s.mediaTasks).set({
           status: 'succeeded', progress: 1, assetVersionIds,
@@ -322,10 +342,23 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     }
   }
 
+  /**
+   * The audio or video file a read-only analysis may open. Pack C: a timeline clip pins an earlier version; only
+   * versions this slot has held may be read.
+   */
+  function soundSource(p: { nodeId: string; slotId: string; assetVersionId?: string | undefined }) {
+    if (stopped) throw VisError.of('unavailable', 'media.interrupted', {}, 'Local media processing is stopping')
+    const { asset: current } = source(db, p.nodeId, p.slotId)
+    const asset = p.assetVersionId === undefined || p.assetVersionId === current.id ? current : pinnedVersion(db, p.slotId, p.assetVersionId)
+    if (asset.kind !== 'audio' && asset.kind !== 'video') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Audio analysis requires an audio or video source')
+    return { path: assets.blobPath(asset.blobHash), kind: asset.kind, ...(asset.durationMs !== null && asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}) }
+  }
+
   return {
     get,
     cancel(taskId: string) {
-      exportTask(taskId)
+      cancellableTask(taskId)
+      // Idempotent: a finished task is returned as it is, so a cancel racing completion never undoes its output.
       this.cancelTask(taskId)
       return readMediaTask(db, taskId)
     },
@@ -374,10 +407,18 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'media.process', params: { ...params, sessionId } }, tx => {
         const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
         let sourceAssetVersionId: string | null = null
+        let params = p.params
         if (p.operation === 'timeline.export') {
           if (slot.content.type !== 'timeline') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Timeline export requires a timeline document slot')
           if (slot.revision !== p.expectedRevision) throw VisError.of('revision_conflict', 'media.revision_conflict', {}, 'The source slot changed; read it before retrying')
             if (![...slot.content.doc.tracks, ...(slot.content.doc.textTracks ?? [])].some(track => track.clips.length)) throw VisError.of('invalid_params', 'timeline.empty', {}, 'The timeline has no clips to export')
+          // Issue #35 F1: a window outside this revision fails here, before any ffmpeg work is queued
+          const range = (p.params as { range?: TimelineExportRange }).range
+          if (range && !exportRangeFits(range, timelineDurationMs(slot.content.doc))) {
+            throw VisError.of('invalid_params', 'timeline.range_outside', { startMs: range.startMs, endMs: range.endMs }, 'The export range must lie within the timeline duration')
+          }
+          // An explicit [0, duration] is the whole revision: stored without range, so its exportOf is not an excerpt
+          if (range && !partialExportRange(range, timelineDurationMs(slot.content.doc))) params = {}
         } else {
           const { asset } = source(tx, p.nodeId, p.slotId)
           if (asset.kind !== operationKind(p.operation)) throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'The source media kind does not match the operation')
@@ -388,7 +429,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         tx.insert(s.mediaTasks).values({
           id: taskId, requestId: p.requestId, status: 'queued', operation: p.operation, nodeId: p.nodeId, slotId: p.slotId,
           expectedRevision: p.expectedRevision, sourceLayoutRevision: node.layoutRevision, sourceAssetVersionId,
-          sessionId, params: p.params, createdAt: now(), updatedAt: now(),
+          sessionId, params, createdAt: now(), updatedAt: now(),
         }).run()
         emit(tx, taskId)
         if (turn) turns.set(taskId, turn)
@@ -400,13 +441,14 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       }
       return get({ taskId, ...(p.waitMs ? { waitMs: p.waitMs } : {}) })
     },
+    soundSource,
     async analyze(p: MethodParams<'media.analyze'>) {
-      if (stopped) throw VisError.of('unavailable', 'media.interrupted', {}, 'Local media processing is stopping')
-      const { asset } = source(db, p.nodeId, p.slotId)
-      if (asset.kind !== 'audio') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Silence analysis requires an audio source')
-      return media.analyzeSilence(assets.blobPath(asset.blobHash), {
+      const { path } = soundSource(p)
+      return media.analyzeSilence(path, {
         ...(p.params?.minSilenceMs !== undefined ? { minSilenceMs: p.params.minSilenceMs } : {}),
         ...(p.params?.thresholdDb !== undefined ? { thresholdDb: p.params.thresholdDb } : {}),
+        // A pinned clip reads the soundtrack timeline export plays; unpinned audio keeps the original analysis
+        ...(p.assetVersionId !== undefined ? { firstStream: true } : {}),
       }, { signal: AbortSignal.timeout(deps.timeoutMs ?? MEDIA_TASK_TIMEOUT_MS) })
     },
     async stop() {

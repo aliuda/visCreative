@@ -8,7 +8,7 @@ import { EventType, NOTIFICATIONS } from './events'
 import { ErrorData } from './rpc'
 import { MediaTaskView, numberReferences } from './operations'
 import { JobView } from './generation'
-import { hosting, HostingErrorReason, HostingConfigSchema, ModelDocLink, ModelNotice, ParamCopy, ProviderConfigSchema, providers, ProviderTypeDescriptor, ReferenceInputs } from './providers'
+import { AudioGenerationParams, BakuFrameParams, BakuSequenceParams, hosting, HostingErrorReason, HostingConfigSchema, ModelDocLink, ModelNotice, ParamCopy, ProviderConfigSchema, providers, ProviderTypeDescriptor, ReferenceInputs } from './providers'
 import { ShotLink, ShotRole } from './script'
 import { isMediaKind } from './common'
 import { scene, SceneChange, SceneProposal, SceneObjectContent, SceneViewContent } from './scene'
@@ -30,6 +30,15 @@ describe('protocol', () => {
       expect(result.success).toBe(false)
       if (!result.success) expect(result.error.message).toContain(test.message)
     }
+  })
+
+  it('keeps audio hints optional and older configurations audio-free', () => {
+    const provider = { id: 'service', type: 'minimax', label: 'MiniMax', baseUrl: 'https://api.minimax.io', imageModels: [], videoModels: [] }
+    expect(ProviderConfigSchema.parse({ providers: [provider], defaults: {} }).providers[0]?.audioModels).toEqual([])
+    expect(AudioGenerationParams.parse({})).toEqual({})
+    const hints = { lyrics: 'One line', instrumental: false, duration: 2.5, format: 'wav' }
+    expect(AudioGenerationParams.parse(hints)).toEqual(hints)
+    expect(AudioGenerationParams.safeParse({ duration: 0 }).success).toBe(false)
   })
 
   it('accepts model doc links only as public HTTPS pages of a known kind (RFC 0045)', () => {
@@ -739,6 +748,9 @@ describe('protocol', () => {
     const task = { taskId: 'task', status: 'running', operation: 'video.trim', nodeId: 'node', slotId: 'slot', createdAt: 1 }
     expect(MediaTaskView.parse(task)).not.toHaveProperty('sessionId')
     expect(MediaTaskView.parse({ ...task, sessionId: 'owner' }).sessionId).toBe('owner')
+    // A timeline export's submitted options travel with its view; anything outside the export params is refused
+    expect(MediaTaskView.parse({ ...task, operation: 'timeline.export', exportOptions: { audioOnly: true } }).exportOptions).toEqual({ audioOnly: true })
+    expect(MediaTaskView.safeParse({ ...task, operation: 'timeline.export', exportOptions: { quality: 'ultra' } }).success).toBe(false)
   })
 
   it('0016: node creation may omit position for the server to choose; categories are free text, purpose and format have constrained values', () => {
@@ -900,4 +912,44 @@ it('defines content-only scene proposals, server-filled change identities and UI
   expect(SceneProposal.safeParse(proposal).success).toBe(true)
   expect(NOTIFICATIONS['events.event'].safeParse({ seq: 1, type: 'scene.proposalChanged', entityType: 'sceneProposal', entityId: 'proposal', payload: { proposalId: 'proposal', slotId: 'slot' } }).success).toBe(true)
   expect(ErrorData.parse({ code: 'forbidden', reason: 'scene.object_protected', hint: 'Use scene.propose' }).hint).toBe('Use scene.propose')
+})
+
+it('keeps timeline.export {} valid and adds only optional audioOnly and quality (I1)', async () => {
+  const { LOCAL_OPERATION_PARAMS, timelineExportOptions } = await import('./index')
+  const request = (params: Record<string, unknown>) => ({ requestId: 'export', operation: 'timeline.export', nodeId: 'n', slotId: 's', expectedRevision: 3, params })
+  // Existing callers, tests and agents send {}: it parses unchanged and reads as the original video export
+  expect(METHODS['media.process'].params.parse(request({}))).toEqual(request({}))
+  expect(timelineExportOptions({})).toEqual({ audioOnly: false, quality: 'standard' })
+  for (const params of [{ audioOnly: true }, { quality: 'draft' }, { quality: 'high' }, { audioOnly: false, quality: 'standard' }]) {
+    expect(METHODS['media.process'].params.parse(request(params))).toEqual(request(params))
+  }
+  // An In/Out range (issue #35) composes with both options
+  const ranged = { range: { startMs: 0, endMs: 1000 }, audioOnly: true, quality: 'high' }
+  expect(METHODS['media.process'].params.parse(request(ranged))).toEqual(request(ranged))
+  for (const params of [{ quality: 'ultra' }, { audioOnly: 'yes' }, { audio: true }, { format: 'm4a' }]) {
+    expect(LOCAL_OPERATION_PARAMS['timeline.export'].safeParse(params).success).toBe(false)
+    expect(METHODS['media.process'].params.safeParse(request(params)).success).toBe(false)
+  }
+  // Stored tasks from before these options, or with a grant's origin, export with the defaults and never throw
+  for (const stored of [null, undefined, {}, { origin: 'mcp' }, { audioOnly: 'true', quality: 'ultra' }]) {
+    expect(timelineExportOptions(stored)).toEqual({ audioOnly: false, quality: 'standard' })
+  }
+  expect(timelineExportOptions({ origin: 'mcp', audioOnly: true, quality: 'high' })).toEqual({ audioOnly: true, quality: 'high' })
+  // Cancellation stays a UI action, now for timeline exports too
+  expect(METHODS['media.cancel'].callers).toEqual(['ui'])
+  expect(METHODS['media.cancel'].description).toContain('timeline export')
+  expect(METHODS['media.process'].description).toContain('timeline.export {range?: {startMs, endMs}, audioOnly?, quality?}')
+})
+
+it('accepts only matching Baku model defaults, bounded quality controls and an explicit Metal opt-in', () => {
+  const image = { provider: 'baku', model: 'frame' }
+  const video = { provider: 'baku', model: 'sequence' }
+  expect(ProviderConfigSchema.safeParse({ providers: [], defaults: { image, video } }).success).toBe(true)
+  expect(ProviderConfigSchema.safeParse({ providers: [], defaults: { image: video } }).success).toBe(false)
+  expect(BakuFrameParams.parse({})).toMatchObject({ device: 'cpu', transparent: false, samples: 32 })
+  expect(BakuSequenceParams.parse({})).toMatchObject({ device: 'cpu', frames: 24, fps: 24, samples: 12 })
+  expect(BakuSequenceParams.parse({ device: 'metal' }).device).toBe('metal')
+  for (const bad of [{ device: 'auto' }, { width: 127 }, { samples: 257 }, { frames: 0 }, { fps: 61 }, { script: '../bad.js' }]) {
+    expect(BakuSequenceParams.safeParse(bad).success).toBe(false)
+  }
 })

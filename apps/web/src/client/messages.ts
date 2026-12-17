@@ -182,6 +182,8 @@ export const shellMessages = defineMessages({
 
 export const actionMessages = defineMessages({
   editTimeline: '编辑剪辑',
+  addLibraryAudio: '把素材库音频放到画布上',
+  discardLibraryAudio: '移除未用上的素材库音频',
   renameTimeline: '重命名剪辑',
   processMedia: '处理媒体',
   script: '脚本',
@@ -243,6 +245,8 @@ export const actionMessages = defineMessages({
 }, {
   processMedia: 'Process media',
   editTimeline: 'Edit timeline',
+  addLibraryAudio: 'Place library audio on the canvas',
+  discardLibraryAudio: 'Remove unused library audio',
   renameTimeline: 'Rename timeline',
   script: 'Script',
   timeline: 'Timeline',
@@ -1038,6 +1042,7 @@ export const packageMessages = defineMessages({
   moves: '会带走', stays: '留在本机',
   movesNodes: (nodes: string, frames: string) => `${nodes} 个节点、${frames} 个画框`,
   movesVersions: (current: string, older: string) => `${current} 个当前版本，另有 ${older} 个历史版本`,
+  movesSnapshots: (count: string) => `${count} 个剪辑命名快照`,
   movesAssets: (assets: string, versions: string, size: string) => `${assets} 个素材（${versions} 个版本，约 ${size}）`,
   movesEntities: (count: string) => `${count} 个设定`,
   staysList: (sessions: string, work: string, jobs: string, proposals: string) => `${sessions} 个 Agent 会话及工作目录、${work} 个工作项和消息、${jobs} 个生成任务、${proposals} 个待处理提议`,
@@ -1076,6 +1081,7 @@ export const packageMessages = defineMessages({
   moves: 'Moves with the package', stays: 'Stays on this computer',
   movesNodes: (nodes: string, frames: string) => `${nodes} ${nodes === '1' ? 'node' : 'nodes'} and ${frames} ${frames === '1' ? 'frame' : 'frames'}`,
   movesVersions: (current: string, older: string) => `${current} current ${current === '1' ? 'version' : 'versions'} and ${older} older ${older === '1' ? 'version' : 'versions'}`,
+  movesSnapshots: (count: string) => `${count} named timeline ${count === '1' ? 'snapshot' : 'snapshots'}`,
   movesAssets: (assets: string, versions: string, size: string) => `${assets} ${assets === '1' ? 'asset' : 'assets'} (${versions} ${versions === '1' ? 'version' : 'versions'}, about ${size})`,
   movesEntities: (count: string) => `${count} ${count === '1' ? 'setting' : 'settings'}`,
   staysList: (sessions: string, work: string, jobs: string, proposals: string) => `${sessions} Agent ${sessions === '1' ? 'session' : 'sessions'} with their work folders, ${work} work ${work === '1' ? 'item' : 'items'} and messages, ${jobs} generation ${jobs === '1' ? 'job' : 'jobs'}, ${proposals} pending ${proposals === '1' ? 'proposal' : 'proposals'}`,

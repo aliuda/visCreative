@@ -614,6 +614,7 @@ describe('applyOps history contract', () => {
       'script.patch': [{ op: 'script.patch', slotId: slotId('script'), ops: [{ kind: 'doc.set', rev: 0, fields: {} }] }, idMap.script!],
       'script.replace': [{ op: 'script.replace', slotId: slotId('script'), expectedRevision: 2, doc: { shots: [], assets: [] } }, idMap.script!],
       'timeline.set': [{ op: 'timeline.set', slotId: slotId('timeline'), expectedRevision: 1, doc: doc<TimelineDoc>('timeline') }, idMap.timeline!],
+      'timeline.patch': [{ op: 'timeline.patch', slotId: slotId('timeline'), expectedRevision: 2, ops: [{ kind: 'output.set', loudnessTargetLufs: -14 }] }, idMap.timeline!],
       'previz.set': [{ op: 'previz.set', slotId: slotId('previz'), expectedRevision: 1, doc: doc<PrevizDoc>('previz') }, idMap.previz!],
       'scene.set': [{ op: 'scene.set', slotId: slotId('scene'), expectedRevision: 1, doc: doc<SceneDoc>('scene') }, idMap.scene!],
     }

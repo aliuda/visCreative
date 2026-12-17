@@ -8,7 +8,7 @@ class Media extends EventTarget {
   style = { visibility: '', opacity: '', mixBlendMode: '', transform: '', clipPath: '' }
   videoWidth = 1920
   videoHeight = 1080
-  parentElement = { style: {}, parentElement: { append() {} } }
+  parentElement = { style: {}, parentElement: { style: {}, append() {} } }
   playbackRate = 1
   preservesPitch = false
   readyState = 4

@@ -294,7 +294,7 @@ it('invalid script and timeline operations point to their guides through MCP', a
   const fake = await studiod(() => ({ result: {} }))
   const server = createMcpServer(fake.env)
   cleanup.push(() => server.close())
-  for (const [op, topic] of [['script.replace', 'script'], ['script.patch', 'script'], ['timeline.set', 'timeline']]) {
+  for (const [op, topic] of [['script.replace', 'script'], ['script.patch', 'script'], ['timeline.set', 'timeline'], ['timeline.patch', 'timeline']]) {
     const result = await server.handle(call('canvas_apply', { ops: [{ op, slotId: 'slot' }] })) as any
     expect(result.result.isError).toBe(true)
     expect(textOf(result).error).toMatchObject({ code: 'invalid_params', message: expect.stringContaining(`See guide "${topic}".`) })
@@ -304,6 +304,26 @@ it('invalid script and timeline operations point to their guides through MCP', a
   ] })))
   expect(unrelated.error.message).not.toContain('See guide')
   expect(fake.requests).toEqual([])
+})
+
+it('exposes timeline_validate and forwards timeline.patch errors with their op index (0024f)', async () => {
+  const fake = await studiod(r => r.method === 'capabilities.list' ? { result: { capabilities: listCapabilities('agent') } } : r.method === 'canvas.apply'
+    ? { error: { code: -32000, message: 'Op 1 (clip.trim): bad range', data: { code: 'invalid_params', reason: 'timeline.source_range', params: { opIndex: 1, opKind: 'clip.trim', clipId: 'c' } } } }
+    : { result: { valid: true, writable: true, revision: 3, issues: [], summary: { durationMs: 1000, clipCount: 1, trackCount: 2, textCount: 0 } } })
+  const server = createMcpServer(fake.env)
+  cleanup.push(() => server.close())
+  const { result } = await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) as any
+  const tool = result.tools.find((t: { name: string }) => t.name === 'timeline_validate')
+  expect(tool.inputSchema).toMatchObject({ type: 'object', properties: { slotId: {}, doc: {}, ops: {}, expectedRevision: {} } })
+  expect(tool.inputSchema.properties).not.toHaveProperty('requestId')
+  const ops = [{ kind: 'clip.trim', clipId: 'c', outMs: 900 }]
+  expect(textOf(await server.handle(call('timeline_validate', { slotId: 'slot', expectedRevision: 3, ops })))).toMatchObject({ valid: true, revision: 3 })
+  expect(fake.requests.at(-1)).toMatchObject({ method: 'timeline.validate', params: { slotId: 'slot', expectedRevision: 3, ops } })
+  const missing = await server.handle(call('timeline_validate', { ops })) as any
+  expect(missing.result.isError).toBe(true)
+  expect(textOf(missing).error.message).toContain('ops need the timeline slotId')
+  const failed = textOf(await server.handle(call('canvas_apply', { ops: [{ op: 'timeline.patch', slotId: 'slot', expectedRevision: 3, ops: [{ kind: 'output.set', output: null }, ...ops] }] })))
+  expect(failed.error).toMatchObject({ code: 'invalid_params', reason: 'timeline.source_range', params: { opIndex: 1, opKind: 'clip.trim', clipId: 'c' } })
 })
 
 it('the node.create example in validation errors is valid against the contract', () => {

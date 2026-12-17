@@ -191,9 +191,21 @@ it('local validation failures and unknown arguments do not open a connection', a
   expect(fake.requests).toEqual([])
 })
 
+it('passes timeline validate flags through as a read and submits the same ops through canvas apply', async () => {
+  const fake = await server(() => ({ result: { ok: true } }))
+  const ops = [{ kind: 'clip.trim', clipId: 'c', outMs: 900 }]
+  const params = { slotId: 'cut', expectedRevision: 3, ops }
+  expect((await invoke(['timeline', 'validate', '--slot-id', 'cut', '--expected-revision', '3', '--ops', JSON.stringify(ops)], fake.env)).code).toBe(0)
+  expect(fake.requests.at(-1)?.method).toBe('timeline.validate')
+  expect(fake.requests.at(-1)?.params).toEqual(params)
+  const patch = { op: 'timeline.patch', ...params }
+  expect((await invoke(['canvas', 'apply', '--ops', JSON.stringify([patch])], fake.env)).code).toBe(0)
+  expect(fake.requests.at(-1)).toMatchObject({ method: 'canvas.apply', params: { requestId: expect.any(String), ops: [patch] } })
+})
+
 it('invalid script and timeline operations point to their guides before connecting', async () => {
   const fake = await server(() => ({ result: {} }))
-  for (const [op, topic] of [['script.replace', 'script'], ['script.patch', 'script'], ['timeline.set', 'timeline']]) {
+  for (const [op, topic] of [['script.replace', 'script'], ['script.patch', 'script'], ['timeline.set', 'timeline'], ['timeline.patch', 'timeline']]) {
     const result = await invoke(['canvas', 'apply', '--ops', JSON.stringify([{ op, slotId: 'slot' }])], fake.env)
     expect(result).toMatchObject({ code: 2, value: { error: { code: 'invalid_params' } } })
     expect(result.value.error.message.endsWith(`See guide "${topic}".`)).toBe(true)

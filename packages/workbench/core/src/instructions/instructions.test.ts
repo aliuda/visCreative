@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { GuideTopic } from '@vis/protocol'
+import { BakuScene, generation, GuideTopic } from '@vis/protocol'
 import { agentInstructions, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
 import type { DispatchInput } from '../runtime-port'
 
@@ -60,6 +61,19 @@ it('teaches scene authoring, free local checks and proposals for protected conte
     'Never suggest paid providers', 'call scene.propose', 'a proposal is waiting in the scene editor', 'Do not retry the write',
     'panel.blockout and sceneRef stay user-only',
   ]) expect(body).toContain(fact)
+})
+
+it('keeps the built-in Baku guide and importable skill examples valid', () => {
+  const body = getGuide('baku-3d').guide!.body
+  const skill = readFileSync(new URL('../../../../../skills/baku-3d/SKILL.md', import.meta.url), 'utf8')
+  expect(skill).toMatch(/^---\nname: baku-3d\ndescription: .+\n---/)
+  for (const text of [body, skill]) {
+    for (const fact of ['generation.submit', 'film_transparent', 'CPU', 'metal', '32–48', '12–24', 'VP9 Alpha']) expect(text).toContain(fact)
+  }
+  BakuScene.parse(JSON.parse(body.split('\n').find(line => line.startsWith('{'))!))
+  const examples = [...skill.matchAll(/```json\n([^\x60]+)```/g)].map(match => JSON.parse(match[1]!))
+  BakuScene.parse(examples[0])
+  generation.submit.params.parse(examples[1])
 })
 
 it('teaches deterministic anime.js and plain JavaScript without installing author libraries', () => {

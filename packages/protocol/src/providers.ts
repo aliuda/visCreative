@@ -12,6 +12,15 @@ export const ParamCopy = z.object({
 })
 export type ParamCopy = z.infer<typeof ParamCopy>
 
+/** Common audio hints. Each model exposes only the fields it supports. The prompt stays on generation.submit. */
+export const AudioGenerationParams = z.strictObject({
+  lyrics: z.string().optional(),
+  instrumental: z.boolean().optional(),
+  duration: z.number().positive().optional().describe('Requested duration in seconds'),
+  format: z.string().min(1).optional(),
+})
+export type AudioGenerationParams = z.infer<typeof AudioGenerationParams>
+
 export const RENDER_MAX_DURATION_MS = 120_000
 export const RenderVideoParams = z.object({
   width: z.int().min(64).max(3840).default(1920),
@@ -21,9 +30,49 @@ export const RenderVideoParams = z.object({
   transparent: z.boolean().default(false),
 })
 
+const bakuSize = z.int().min(64).multipleOf(2)
+const bakuCommon = {
+  width: bakuSize.max(3840).default(1280).meta({ 'x-vis-label': { zh: '宽度', en: 'Width' } }),
+  height: bakuSize.max(2160).default(720).meta({ 'x-vis-label': { zh: '高度', en: 'Height' } }),
+  transparent: z.boolean().default(false).meta({ 'x-vis-label': { zh: '透明背景', en: 'Transparent background' } }),
+  device: z.enum(['cpu', 'metal']).default('cpu').meta({
+    'x-vis-label': { zh: '渲染设备', en: 'Render device' },
+    'x-vis-description': { zh: 'Metal 首次编译可能耗时数分钟或崩溃，建议使用 CPU。', en: 'Metal can take minutes to compile or crash on first use. CPU is recommended.' },
+    'x-vis-options': { cpu: { zh: 'CPU', en: 'CPU' }, metal: { zh: 'Metal（实验性）', en: 'Metal (experimental)' } },
+  }),
+}
+const samples = (value: number) => z.int().min(1).max(256).default(value).meta({ 'x-vis-label': { zh: '采样数', en: 'Samples' } })
+export const BakuFrameParams = z.strictObject({ ...bakuCommon, samples: samples(32) })
+export const BakuSequenceParams = z.strictObject({
+  ...bakuCommon, samples: samples(12),
+  frames: z.int().min(1).max(240).default(24).meta({ 'x-vis-label': { zh: '帧数', en: 'Frames' } }),
+  fps: z.int().min(1).max(60).default(24).meta({ 'x-vis-label': { zh: '帧率', en: 'Frame rate' } }),
+})
+
+// Only bounded numeric data and primitive names reach the owned script. No file, expression or module inputs.
+const triple = (scalar: z.ZodNumber) => z.tuple([scalar, scalar, scalar])
+const position = triple(z.number().min(-100).max(100))
+const unit = z.number().min(0).max(1)
+const color = triple(unit)
+export const BakuScene = z.strictObject({
+  camera: position.default([0, -8, 3]),
+  background: color.default([0.1, 0.1, 0.1]),
+  lights: z.array(z.strictObject({
+    position, color: color.default([1, 1, 1]), power: z.number().positive().max(100000), size: z.number().positive().max(100),
+  })).min(1).max(8),
+  objects: z.array(z.strictObject({
+    shape: z.enum(['cube', 'sphere', 'torus']),
+    position: position.default([0, 0, 0]),
+    scale: triple(z.number().positive().max(100)).default([1, 1, 1]),
+    rotation: position.default([0, 0, 0]),
+    spin: position.default([0, 0, 0]),
+    color, metallic: unit.default(0), roughness: unit.default(0.4),
+  })).min(1).max(64),
+})
+
 const ModelConfig = z.strictObject({ id: z.string().min(1), label: z.string().min(1) })
 const DefaultModel = z.strictObject({ provider: Id, model: z.string().min(1) })
-export const isBuiltinProviderType = (type: string) => type === 'mock' || type === 'render'
+export const isBuiltinProviderType = (type: string) => type === 'mock' || type === 'render' || type === 'baku'
 const ProviderDefaults = z.strictObject({ image: DefaultModel.optional(), video: DefaultModel.optional(), audio: DefaultModel.optional() })
 export const ProviderBaseUrl = z.url().refine(value => {
   try {
@@ -63,10 +112,10 @@ export type GenerationLimits = z.infer<typeof GenerationLimits>
  */
 export const isSceneInputModel = (provider: string | undefined, model: string | undefined) => provider === 'render' && model === 'scene'
 
-/** Built-in models; mock and render are free of charge. */
+/** Built-in models are free of charge. */
 export const BUILTIN_MODELS: Record<MediaKind, readonly { provider: string; model: string }[]> = {
-  image: [{ provider: 'mock', model: 'mock-image-1' }, { provider: 'render', model: 'scene' }],
-  video: [{ provider: 'mock', model: 'mock-video-1' }, { provider: 'render', model: 'html' }, { provider: 'render', model: 'scene' }],
+  image: [{ provider: 'mock', model: 'mock-image-1' }, { provider: 'render', model: 'scene' }, { provider: 'baku', model: 'frame' }],
+  video: [{ provider: 'mock', model: 'mock-video-1' }, { provider: 'render', model: 'html' }, { provider: 'render', model: 'scene' }, { provider: 'baku', model: 'sequence' }],
   audio: [{ provider: 'mock', model: 'mock-music-1' }, { provider: 'mock', model: 'mock-sfx-1' }],
 }
 

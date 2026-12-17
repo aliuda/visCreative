@@ -91,8 +91,13 @@ export function createProviderManager(opts: {
     return adapter
   }
 
-  function adapters(snapshot = config) { return [...opts.builtins, ...snapshot.providers.flatMap(entry => { const adapter = unavailableReason(entry) ? undefined : configured(entry); return adapter ? [adapter] : [] })] }
+  function adapters(snapshot = config) {
+    // A pre-existing configured service may already own the ID of a new optional tool.
+    const builtins = opts.builtins.filter(adapter => !snapshot.providers.some(entry => entry.id === adapter.id))
+    return [...builtins, ...snapshot.providers.flatMap(entry => { const adapter = unavailableReason(entry) ? undefined : configured(entry); return adapter ? [adapter] : [] })]
+  }
   function defaults(snapshot = config): ProviderDefaults {
+    // Preserve an explicitly selected local default so a missing tool fails with installation guidance.
     const available = adapters(snapshot)
     const result: ProviderDefaults = {}
     for (const kind of MediaKind.options) {
@@ -117,7 +122,7 @@ export function createProviderManager(opts: {
 
   async function list({ includeNotices = false }: { includeNotices?: boolean | undefined } = {}): Promise<MethodResult<'providers.list'>> {
     const snapshot = config
-    const available = adapters(snapshot)
+    const available = adapters(snapshot).filter(adapter => adapter.installed?.() !== false)
     const services: MethodResult<'providers.list'>['providers'] = []
     for (const adapter of available) {
       const entry = snapshot.providers.find(p => p.id === adapter.id)
@@ -126,11 +131,11 @@ export function createProviderManager(opts: {
         : adapter.kinds.flatMap(kind => adapter.models.filter(id => BUILTIN_MODELS[kind].some(model => model.provider === adapter.id && model.model === id)).map(id => ({ id, label: id === 'mock-music-1' ? 'Mock 音乐' : id === 'mock-sfx-1' ? 'Mock 音效' : id, kind })))
       services.push({
         id: adapter.id,
-        type: entry?.type ?? (adapter.id === 'render' ? 'render' : 'mock'),
-        label: entry?.label ?? (adapter.id === 'render' ? '本机代码渲染' : 'Mock'),
+        type: entry?.type ?? (adapter.id === 'baku' || adapter.id === 'render' ? adapter.id : 'mock'),
+        label: entry?.label ?? (adapter.id === 'render' ? '本机代码渲染' : adapter.id === 'baku' ? 'Baku' : 'Mock'),
         ...(entry ? { baseUrl: entry.baseUrl, ...(entry.region !== undefined ? { region: entry.region } : {}), ...(entry.settings !== undefined ? { settings: entry.settings } : {}), ...(entry.endpoints !== undefined ? { endpoints: entry.endpoints } : {}) } : {}),
         needsKey: entry ? types.get(entry.type)!.needsKey : false,
-        ...(adapter.testConnection && diagnosticFamily(entry?.type) ? { canTestConnection: true } : {}),
+        ...(adapter.testConnection && (adapter.type === 'baku' || diagnosticFamily(entry?.type)) ? { canTestConnection: true } : {}),
         available: true,
         hasKey: entry ? await opts.secrets.has(entry.id) : false,
         models: models.map(m => {
@@ -186,6 +191,24 @@ export function createProviderManager(opts: {
   return {
     adapters, defaults, resolve, list, limits: () => config.limits,
     has: (providerId: string) => config.providers.some(entry => entry.id === providerId),
+    /**
+     * #44 Part B: the first usable OpenAI service with a stored key, for speech transcription. The key is read only when
+     * a request is sent, and requests follow that service's proxy route like its image jobs.
+     */
+    async openaiAudio(): Promise<{ providerId: string; baseUrl: string; getKey(): Promise<string | undefined>; fetch?: typeof fetch } | undefined> {
+      for (const entry of config.providers) {
+        if (entry.type !== 'openai' || !entry.baseUrl || unavailableReason(entry)) continue
+        let hasKey = false
+        try { hasKey = await opts.secrets.has(entry.id) } catch { continue }
+        if (!hasKey) continue
+        return {
+          providerId: entry.id, baseUrl: entry.baseUrl, getKey: () => opts.secrets.get(entry.id),
+          ...(opts.outbound ? { fetch: opts.outbound.fetchFor({ kind: 'provider', providerId: entry.id }) } : {}),
+        }
+      }
+      return undefined
+    },
+
     mapSubmitError(providerId: string, error: unknown) {
       const family = diagnosticFamily(config.providers.find(entry => entry.id === providerId)?.type ?? opts.builtins.find(adapter => adapter.id === providerId)?.type)
       if (!family) return error
@@ -199,6 +222,11 @@ export function createProviderManager(opts: {
     },
     async test(providerId: string): Promise<MethodResult<'providers.test'>> {
       const entry = config.providers.find(entry => entry.id === providerId)
+      const local = !entry && opts.builtins.find(adapter => adapter.id === providerId && adapter.type === 'baku')
+      if (local && local.testConnection) {
+        try { await local.testConnection(); return { ok: true } }
+        catch { throw VisError.of('unavailable', 'generation.baku_unavailable', {}, 'Install Baku 0.6.1 externally and set VIS_BAKU_PATH or add ba to PATH') }
+      }
       if (!entry) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
       const family = diagnosticFamily(entry.type)
       const unsupported = () => VisError.of('invalid_params', 'provider.test_unsupported', {}, 'This generation service has no connection check')

@@ -33,7 +33,18 @@ export const TIMELINE_LIMITS = {
   textMaxLines: 3,
   textMinSizePct: 2,
   textMaxSizePct: 20,
+  // Pack C: auto-ducking depth on audio tracks and the export's integrated loudness target
+  duckingMinDb: 3,
+  duckingMaxDb: 24,
+  loudnessMinLufs: -30,
+  loudnessMaxLufs: -5,
+  // Markers (issues #27/#28): cue points and imported beats on the timeline's own clock
+  markers: 500,
+  markerLabelChars: 80,
 } as const
+
+/** Depth used when a track turns ducking on without choosing one */
+export const DEFAULT_DUCKING_DB = 12
 
 const Ms = z.int().nonnegative()
 const Volume = z.number().min(0).max(TIMELINE_LIMITS.maxVolume)
@@ -119,13 +130,59 @@ export const OverlayPlacement = z.strictObject({
 })
 export type OverlayPlacement = z.infer<typeof OverlayPlacement>
 
+// Static corrections use zero as neutral. Never materialize defaults in saved documents.
+const Adjustment = Decimals(-1, 1, 3)
+export const ClipColor = z.strictObject({
+  exposure: Adjustment.optional(),
+  contrast: Adjustment.optional(),
+  saturation: Adjustment.optional(),
+  warmth: Adjustment.optional(),
+})
+export type ClipColor = z.infer<typeof ClipColor>
+
+/** Shared sRGB channel slope and offset followed by saturation around Rec. 709 luma. */
+export function colorCorrection({ exposure = 0, contrast = 0, warmth = 0, saturation = 0 }: ClipColor = {}) {
+  if (!exposure && !contrast && !warmth && !saturation) return undefined
+  const gain = 2 ** exposure * (1 + contrast)
+  return {
+    gains: [gain * (1 + warmth * 0.25), gain, gain * (1 - warmth * 0.25)],
+    offset: -contrast / 2,
+    matrix: [0, 1, 2].flatMap(row => [0.2126, 0.7152, 0.0722].map((weight, col) =>
+      (row === col ? 1 + saturation : 0) - weight * saturation)),
+  }
+}
+
+const MainTransform = z.strictObject({
+  scale: Decimals(0.1, 2, 3).optional(),
+  // Displacement from centre in output widths and heights.
+  x: Adjustment.optional(),
+  y: Adjustment.optional(),
+})
+
 /** 0024d: the cut into this clip from the previous one; the two clips overlap by durationMs. */
 export const TimelineTransition = z.strictObject({
   // crossfade blends the two shots; dip fades the first to black and the second in from black
-  kind: z.enum(['crossfade', 'dip']),
+  kind: z.enum(['crossfade', 'dip', 'slideleft', 'slideright', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'fadewhite']),
   durationMs: z.int().min(TIMELINE_LIMITS.transitionMinMs).max(TIMELINE_LIMITS.transitionMaxMs),
 })
 export type TimelineTransition = z.infer<typeof TimelineTransition>
+
+/** Picture weights for preview and render comparisons. The legacy dip preview reaches black halfway. */
+export function transitionOpacity(kind: TimelineTransition['kind'], progress: number) {
+  const p = Math.max(0, Math.min(1, progress))
+  if (kind === 'crossfade') return { outgoing: 1 - p, incoming: p }
+  if (kind === 'dip') return { outgoing: Math.max(0, 1 - p * 2), incoming: Math.max(0, p * 2 - 1) }
+  if (kind === 'fadewhite') {
+    // xfade's clock counts down. The outgoing ramp ends at 20%, the incoming ramp spans 80%.
+    const remaining = 1 - p
+    const smoothstep = (edge: number) => {
+      const x = Math.max(0, (remaining - edge) / (1 - edge))
+      return x * x * (3 - 2 * x)
+    }
+    return { outgoing: remaining * smoothstep(0.8), incoming: p * (1 - smoothstep(0.2)) }
+  }
+  return { outgoing: 1, incoming: 1 }
+}
 
 export const TimelineClip = z.strictObject({
   id: Id,
@@ -147,11 +204,25 @@ export const TimelineClip = z.strictObject({
   // 0024e: required on overlay tracks, rejected elsewhere. On overlay clips the fades above also fade the picture.
   overlay: OverlayPlacement.optional(),
   crop: Crop.optional(),
+  color: ClipColor.optional(),
+  transform: MainTransform.optional(),
+  opacity: Decimals(0, 1, 3).optional(),
 }).superRefine((c, ctx) => {
   if (c.outMs <= c.inMs) ctx.addIssue({ code: 'custom', path: ['outMs'], message: 'outMs must be greater than inMs' })
   else if (c.fadeInMs + c.fadeOutMs > clipDurationMs(c)) ctx.addIssue({ code: 'custom', path: ['fadeOutMs'], message: 'fades must fit inside the clip' })
 })
 export type TimelineClip = z.infer<typeof TimelineClip>
+
+/**
+ * Pack C: lower this audio track (music, ambience) while any un-ducked sound plays: main and overlay
+ * video sound and audio tracks without ducking. Omitted or disabled mixes exactly as before.
+ */
+export const TrackDucking = z.strictObject({
+  enabled: z.boolean(),
+  // Gain reduction while the foreground is active; omitted means DEFAULT_DUCKING_DB
+  amountDb: z.number().min(TIMELINE_LIMITS.duckingMinDb).max(TIMELINE_LIMITS.duckingMaxDb).optional(),
+})
+export type TrackDucking = z.infer<typeof TrackDucking>
 
 export const TimelineTrack = z.strictObject({
   id: Id,
@@ -163,6 +234,8 @@ export const TimelineTrack = z.strictObject({
   volume: Volume,
   // 0024e: overlay tracks only; hides the picture, sound is still controlled by muted
   hidden: z.boolean().optional(),
+  // Pack C: audio tracks only
+  ducking: TrackDucking.optional(),
   clips: z.array(TimelineClip).max(TIMELINE_LIMITS.clipsPerTrack),
 })
 export type TimelineTrack = z.infer<typeof TimelineTrack>
@@ -321,17 +394,18 @@ export function overlayRect(placement: OverlayPlacement, sourceAspect: number, o
 }
 
 /** Crop coordinates use rotated source pixels; rect is the fitted picture in output pixels. */
-export function clipTransformAt(clip: Pick<TimelineClip, 'crop' | 'overlay'>, sourceMs: number,
+export function clipTransformAt(clip: Pick<TimelineClip, 'crop' | 'overlay' | 'transform' | 'opacity'>, sourceMs: number,
   output: Pick<TimelineOutput, 'width' | 'height'>, sourceSize: { width: number; height: number }) {
   const value = evaluateAnimated(clip.crop ?? FULL_CROP, sourceMs)
   const crop = { x: value.x * sourceSize.width, y: value.y * sourceSize.height,
     width: value.width * sourceSize.width, height: value.height * sourceSize.height }
-  const scale = Math.min(output.width / crop.width, output.height / crop.height)
+  const scale = Math.min(output.width / crop.width, output.height / crop.height) * (clip.transform?.scale ?? 1)
   const width = crop.width * scale
   const height = crop.height * scale
   return { crop, rect: clip.overlay ? overlayRect(clip.overlay, crop.width / crop.height, output, sourceMs)
-    : { x: (output.width - width) / 2, y: (output.height - height) / 2, width, height },
-  opacity: clip.overlay ? evaluateAnimated(clip.overlay.opacity, sourceMs) : 1 }
+    : { x: (output.width - width) / 2 + output.width * (clip.transform?.x ?? 0),
+      y: (output.height - height) / 2 + output.height * (clip.transform?.y ?? 0), width, height },
+  opacity: clip.overlay ? evaluateAnimated(clip.overlay.opacity, sourceMs) : clip.opacity ?? 1 }
 }
 
 export function textClipEndMs(clip: Pick<TextClip, 'startMs' | 'durationMs'>): number {
@@ -359,6 +433,21 @@ export function timelineDurationMs(doc: {
   return Math.max(0, ...doc.tracks.flatMap(t => t.clips.map(clipEndMs)), ...(doc.textTracks ?? []).flatMap(t => t.clips.map(textClipEndMs)))
 }
 
+/**
+ * Markers (issues #27/#28): navigation and snapping aids on the timeline clock. A cue is placed by the author; beat
+ * markers come from beat detection of an audio clip and are replaced as a group. Export and preview ignore them.
+ */
+export const TimelineMarker = z.strictObject({
+  id: Id,
+  timeMs: z.int().min(0).max(TIMELINE_LIMITS.maxDurationMs),
+  kind: z.enum(['cue', 'beat']),
+  label: z.string().max(TIMELINE_LIMITS.markerLabelChars)
+    .refine(text => !/[\u0000-\u001f\u007f]/.test(text), { message: 'marker labels are one line without control characters' }).optional(),
+  color: Color.optional(),
+})
+export type TimelineMarker = z.infer<typeof TimelineMarker>
+export type TimelineMarkerKind = TimelineMarker['kind']
+
 // Structural rules only. Rules that need asset metadata (source belongs to the project, kind matches
 // the track, outMs within the asset duration, image display range, font assets) are checked where assets are known.
 export const TimelineDoc = z.strictObject({
@@ -370,6 +459,12 @@ export const TimelineDoc = z.strictObject({
   tracks: z.array(TimelineTrack),
   // 0024d: kept apart from tracks because every media clip has a source and text clips do not
   textTracks: z.array(TextTrack).max(TIMELINE_LIMITS.textTracks).optional(),
+  // Pack C: integrated loudness (LUFS) of the exported mix; omitted leaves the mix level untouched.
+  // Kept beside output rather than inside it: output's presence pins the frame size, while loudness
+  // applies equally to "match the first clip" and audio-only exports.
+  loudnessTargetLufs: z.number().min(TIMELINE_LIMITS.loudnessMinLufs).max(TIMELINE_LIMITS.loudnessMaxLufs).optional(),
+  // Issues #27/#28: optional, so documents without markers serialize, validate and export exactly as before
+  markers: z.array(TimelineMarker).max(TIMELINE_LIMITS.markers).optional(),
 }).superRefine((doc, ctx) => {
   const count = (kind: TimelineTrackKind) => doc.tracks.filter(t => t.kind === kind).length
   if (count('video') > TIMELINE_LIMITS.videoTracks) ctx.addIssue({ code: 'custom', path: ['tracks'], message: `at most ${TIMELINE_LIMITS.videoTracks} video track(s)` })
@@ -389,6 +484,7 @@ export const TimelineDoc = z.strictObject({
     unique(track.id, ['tracks', ti, 'id'])
     const overlay = isOverlayTrack(track)
     if (track.hidden !== undefined && !overlay) ctx.addIssue({ code: 'custom', path: ['tracks', ti, 'hidden'], message: 'only overlay tracks can be hidden' })
+    if (track.ducking !== undefined && !isAudioTrack(track)) ctx.addIssue({ code: 'custom', path: ['tracks', ti, 'ducking'], message: 'only audio tracks can duck' })
     if (overlay && track.clips.length > TIMELINE_LIMITS.overlayClipsPerTrack) {
       ctx.addIssue({ code: 'custom', path: ['tracks', ti, 'clips'], message: `at most ${TIMELINE_LIMITS.overlayClipsPerTrack} clips per overlay track` })
     }
@@ -398,6 +494,10 @@ export const TimelineDoc = z.strictObject({
       if (overlay && !clip.overlay) ctx.addIssue({ code: 'custom', path: [...path, 'overlay'], message: 'overlay clips need an overlay placement' })
       if (!overlay && clip.overlay) ctx.addIssue({ code: 'custom', path: [...path, 'overlay'], message: 'only overlay clips have an overlay placement' })
       if (track.kind === 'audio' && clip.crop) ctx.addIssue({ code: 'custom', path: [...path, 'crop'], message: 'audio clips cannot have a crop' })
+      if (track.kind === 'audio' && clip.color) ctx.addIssue({ code: 'custom', path: [...path, 'color'], message: 'audio clips cannot have color adjustments' })
+      if (!isMainVideoTrack(track)) for (const field of ['transform', 'opacity'] as const) {
+        if (clip[field] !== undefined) ctx.addIssue({ code: 'custom', path: [...path, field], message: `only main video clips can have ${field}` })
+      }
       const previous = ci === 0 ? undefined : track.clips[ci - 1]!
       const prevEnd = previous ? clipEndMs(previous) : 0
       if (track.kind === 'video') {
@@ -428,10 +528,25 @@ export const TimelineDoc = z.strictObject({
       }
     })
   })
+  // Marker IDs are unique among markers; they never meet clip or track IDs in any lookup
+  const markerIds = new Set<string>()
+  doc.markers?.forEach((marker, index) => {
+    if (markerIds.has(marker.id)) ctx.addIssue({ code: 'custom', path: ['markers', index, 'id'], message: 'duplicate marker id' })
+    markerIds.add(marker.id)
+  })
   if (timelineDurationMs(doc) > TIMELINE_LIMITS.maxDurationMs) ctx.addIssue({ code: 'custom', path: ['tracks'], message: 'timeline is too long' })
 })
 export type TimelineDoc = z.infer<typeof TimelineDoc>
 
-// 0024: links an exported video / audio node to the timeline revision it was rendered from
-export const ExportOf = z.strictObject({ timelineNodeId: Id, timelineRevision: Revision })
+/**
+ * Issue #35: an In/Out window of timeline.export on the timeline's own clock, integer ms with startMs < endMs. Absent
+ * renders the whole timeline [0, duration]; the server also requires startMs < duration and endMs <= duration.
+ */
+export const TimelineExportRange = z.strictObject({ startMs: z.int().nonnegative(), endMs: z.int().positive() })
+  .refine(p => p.endMs > p.startMs, { message: 'endMs must be greater than startMs' })
+export type TimelineExportRange = z.infer<typeof TimelineExportRange>
+
+// 0024: links an exported video / audio node to the timeline revision it was rendered from.
+// range (issue #35) marks a partial excerpt; absent means the whole revision, the canonical export of it.
+export const ExportOf = z.strictObject({ timelineNodeId: Id, timelineRevision: Revision, range: TimelineExportRange.optional() })
 export type ExportOf = z.infer<typeof ExportOf>

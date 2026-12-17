@@ -246,6 +246,26 @@ export const slotRevisions = sqliteTable(
   ],
 )
 
+// 0024 named snapshots (#45): named copies of a timeline document, kept apart from slot_revisions so naming, renaming
+// or deleting one never touches revision history or undo. Restoring writes a normal timeline.set revision.
+// Slots are soft-deleted, so the cascade only fires when a slot row really goes (package stripping deletes those itself).
+export const timelineSnapshots = sqliteTable(
+  'timeline_snapshots',
+  {
+    id: text('id').primaryKey(),
+    slotId: text('slot_id').notNull().references(() => slots.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    note: text('note'),
+    timelineDoc: text('timeline_doc', { mode: 'json' }).$type<TimelineDoc>().notNull(),
+    // Current revision of the slot when the snapshot was taken; the document may be an unsaved draft on top of it
+    sourceRevision: integer('source_revision').notNull(),
+    actorKind: text('actor_kind', { enum: ['user', 'agent'] }).notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  t => [index('timeline_snapshots_slot_created').on(t.slotId, t.createdAt)],
+)
+
 // -- Assets ---------------------------------------------------------
 
 export const blobs = sqliteTable('blobs', {

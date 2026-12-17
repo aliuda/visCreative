@@ -1,5 +1,9 @@
 # Generation lessons
 
+## A failed download after synchronous submission can repeat a charge
+
+A synchronous API can return a link to the completed output. Throwing a transient provider error during that download clears the submission intent in [stageSyncOutput](../../packages/generation/src/providers/sync.ts), allowing another paid POST. Once the API confirms completion, record a failed output if retrieval or validation fails. Keep an interrupted submission unknown. Test by submitting the same key again after a restart and counting the POSTs, as in [MiniMax music](../../packages/generation/src/providers/minimax/music.test.ts).
+
 ## An encoder cache lookup must use the runner that performed the trial
 
 A trim, mock or render can select x264 successfully and still report `media.encoder_missing` in its cache test. Each encoder runner owns its cache. Omitting the injected runner from the lookup starts another probe through the test's file-writing child-process mock, which returns an empty encoder list. Repeat the lookup with the original runner and assert that only the list and the first trial ran. See [the encoder tests](../../packages/generation/src/providers/lgpl-encoding.test.ts).
@@ -115,3 +119,49 @@ A trim, mock or render can select x264 successfully and still report `media.enco
 - **Cause:** killing ffmpeg can reject the encoding promise through stdin's error event before the child closes. Awaiting that rejected promise therefore does not wait for the output handle to be released; Chrome's abort close was also started without awaiting it before cleanup.
 - **Instead:** track encoder `close` independently of encoding errors and share an awaited Chrome close promise. Remove partial output only after both close, with bounded Windows EBUSY/EPERM retries; catch a permanent cleanup failure so the cancelled job cannot strand subsequent jobs. Regress stdin error and process exit before close, delayed Chrome closure, and a cleanup failure, while retaining the real stuck-seek queue test.
 - **Found in:** [render cancellation regression](../../packages/generation/src/providers/render/render-cancellation.test.ts), [RFC 0022 render teardown](../rfc/0022-windows.md#7-render-provider), 2026-11-13.
+
+## A sidechain compressor alone gives no fixed ducking depth
+
+- **Symptom:** auto-ducking lowered music by a different amount for every shot, and by almost nothing under quiet dialogue.
+- **Cause:** `sidechaincompress` reduces gain by (key level − threshold) × (1 − 1/ratio), so its depth follows the speaker's loudness rather than the author's chosen amount. It has no range parameter.
+- **Instead:** gate the key at the noise floor, raise it and cap it (`agate`, `volume=30dB`, `asoftclip=type=hard`) so quiet and loud speech drive the compressor alike; an uncapped boost keeps loud keys above threshold long after speech stops. Then compress a copy hard (ratio 20, threshold −60 dBFS) and blend it with the dry signal at `1 − g` and `g`, where g = 10^(−depth/20). Under speech the copy is nearly silent and the mix sits at g; with a silent key the copy equals the dry signal and the blend is unity. Pad the music bus to the export length so the compressor never runs out of input, and skip the sidechain entirely when nothing can key it. Measure the music band with band-pass filters on a real render.
+- **Found in:** [RFC 0024 Pack C](../rfc/0024-timeline-editing.md#pack-c-audio-polish-2026-12-15), `timeline-audio-polish.ts` and `timeline-audio-polish.test.ts`, 2026-12-15.
+
+## loudnorm changes the sample rate
+
+- **Symptom:** a loudness-normalized export carries 192 kHz audio into the AAC encoder and padding filters.
+- **Cause:** single-pass `loudnorm` upsamples to 192 kHz internally for true-peak detection and outputs at that rate.
+- **Instead:** follow `loudnorm` with `aresample=48000` before `apad`/`atrim` and the encoder. It also measures 100 ms blocks over a 3 s window: shorter input produces NaN (the AAC encoder then refuses it) and a partial final block is dropped. Pad the input with `apad=whole_dur` to at least 3 s and a whole block, then `atrim` back to the exact length. Check integrated loudness with `ebur128` on the real output, and test a 2 s silent AAC clip and a length that is not a whole block.
+- **Found in:** [RFC 0024 Pack C](../rfc/0024-timeline-editing.md#pack-c-audio-polish-2026-12-15), `timeline-audio-polish.test.ts`, 2026-12-15.
+
+## Analysis of a timeline clip must read its pinned version
+
+- **Symptom:** silence removal could cut a clip at pauses found in a newer version of its source node.
+- **Cause:** `media.analyze` resolved the node's current main slot, while timeline clips pin an earlier `assetVersionId`.
+- **Instead:** pass the clip's `assetVersionId`; the service accepts it only when that slot has held the version (a `slot_revisions` row) and refuses others with `not_found`.
+- **Found in:** [RFC 0024 Pack C](../rfc/0024-timeline-editing.md#pack-c-audio-polish-2026-12-15), `media-tasks.ts` and `gateway.test.ts`, 2026-12-15.
+
+## Per-clip frame rounding drifts the picture across many cuts
+
+- **Symptom:** after removing 50 pauses, the picture ran 14.7 frames (about half a second) behind its sound by the end of the clip.
+- **Cause:** each main-track clip was trimmed to its own duration after `fps`, which keeps every frame that starts before the end and so rounds every clip up; concatenation added the excess per cut, while audio used exact `adelay` positions.
+- **Instead:** count each clip's frames from absolute timeline boundaries (`round(end·fps) − round(start·fps)`, `trim=end_frame`) and put `xfade` offsets and durations on the same frame grid. The error then telescopes to at most half a frame however many cuts there are. Two more conditions: pad each clip with `tpad=stop_mode=clone:stop=-1` before `trim=end_frame` (a fixed pad runs out when a low-rate source's last frame comes early), and give concat output fresh timestamps with `setpts=round(N/(fps*TB))` (concat treats a one-frame input as zero-length; unrounded microsecond timestamps at 24 fps put overlays one frame off). Test with alternating solid-colour clips whose lengths are not frame multiples and compare every colour change with its ideal frame.
+- **Found in:** [RFC 0024 Pack C review corrections](../rfc/0024-timeline-editing.md#review-corrections-2026-12-15), `timeline-render.ts` and `timeline-audio-polish.test.ts`, 2026-12-15.
+
+## Closing the Baku client leaves a separate daemon group
+
+- **Symptom:** cancellation ends the CLI but a Blender daemon stays alive and a subsequent cleanup can start another daemon.
+- **Cause:** Baku 0.6.1 starts its own session leader. A normal CLI invocation can auto-start a daemon when none answers.
+- **Instead:** use a short private runtime root, identify the session group by its socket, pass `--no-start` after the ping and attempt shutdown with its own deadline even after abort. Reap surviving groups before removing the root. For WebM checks use the alpha tag and libvpx decoding since native VP9 probing can report yuv420p.
+- **Found in:** [Baku session tests](../../packages/generation/src/providers/baku/baku.test.ts), [RFC 0028](../rfc/0028-agent-and-provider-registries.md#optional-local-baku-phase-1).
+
+## A steady tone reads as rhythm to an energy-flux onset detector
+
+- **Symptom:** beat detection on a plain 440 Hz tone answered 120 BPM with a full beat grid at 0.94 confidence.
+- **Cause:** a 10 ms hop at 8 kHz holds 4.4 cycles of 440 Hz, so per-frame energy ripples by a fraction of a decibel in a fixed pattern. Normalizing the onset envelope by its standard deviation blew that ripple up into perfectly periodic "onsets".
+- **Instead:** subtract an absolute margin (1 dB) from the log-energy flux before rectifying and normalizing, so only real attacks survive, and keep a steady-tone case beside the silence and short-clip cases in the tests.
+- **Found in:** [RFC 0024 markers, beats and library audio](../rfc/0024-timeline-editing.md#markers-beats-and-library-audio-issues-2729-2026-12-15), `assets/src/beats.ts` and `beats.test.ts`, 2026-12-15.
+
+## White fades use asymmetric picture weights
+
+A symmetric preview left a red cast halfway through a red-to-blue white fade. FFmpeg counts progress down and uses different smoothstep thresholds for each shot. The outgoing picture reaches zero at 20% elapsed. At halfway the mix is about 34.2% incoming and 65.8% white. Check both colors at several times, decoding on a consistent scale because FFmpeg uses luma 255 for white even on limited-range video. See [RFC 0024, picture adjustments](../rfc/0024-timeline-editing.md#picture-adjustments-and-transitions-issue-46) and [the export tests](../../packages/assets/src/timeline-render.test.ts).

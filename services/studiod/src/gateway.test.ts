@@ -1084,6 +1084,8 @@ it('enforces Agent batch approval, active turns, session ownership and UI execut
 
 describe('Local media gateway', () => {
   let finish: (() => void)[]
+  const analyzedPaths: string[] = []
+  const analyzedFirst: boolean[] = []
 
   async function setupMedia(timeoutMs?: number) {
     await studiod.stop('user_quit')
@@ -1096,7 +1098,7 @@ describe('Local media gateway', () => {
       media: {
         async probe() { return { kind: 'image', mime: 'image/png', width: 20, height: 20 } },
         async extractFrames() { return [] },
-        async analyzeSilence() { return { durationMs: 2000, pointsMs: [1000] } },
+        async analyzeSilence(path, params) { analyzedPaths.push(path); analyzedFirst.push(params?.firstStream === true); return { durationMs: 2000, pointsMs: [1000] } },
         async process(_path, _operation, _params, opts) {
           const path = join(dir, `output-${finish.length}.png`)
           writeFileSync(path, `processed-${finish.length}`)
@@ -1285,6 +1287,29 @@ describe('Local media gateway', () => {
       .toEqual({ durationMs: 2000, pointsMs: [1000] })
     expect(currentSeq(host.db)).toBe(seq)
     expect(host.db.select().from(s.mediaTasks).all()).toEqual([])
+    c.close()
+  })
+
+  it('analyzes a video soundtrack and a version the slot held earlier, never a foreign version (Pack C)', async () => {
+    const { c, host } = await setupMedia()
+    const register = async (bytes: string) => host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from(bytes)), kind: 'video', mime: 'video/mp4', origin: 'import', durationMs: 2000, width: 20, height: 20 })
+    const pinned = await register('video v1')
+    const current = await register('video v2')
+    const foreign = await register('other video')
+    const created = host.canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'video', kind: 'video', content: { assetVersionId: pinned.assetVersionId } }] })
+    const node = host.canvas.get({ nodeIds: [created.idMap.video!] }).nodes[0]!
+    const slotId = node.slots[0]!.slotId
+    host.canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'slot.setAsset', slotId, assetVersionId: current.assetVersionId, expectedRevision: 1 }] })
+    analyzedPaths.length = 0
+    analyzedFirst.length = 0
+    const blob = (id: string) => host.assets.blobPath(host.assets.getVersion(host.db, id)!.blobHash)
+    const call = (assetVersionId?: string) => c.call('media.analyze', { operation: 'audio.silence', nodeId: node.nodeId, slotId, ...(assetVersionId ? { assetVersionId } : {}) })
+    expect(await call()).toEqual({ durationMs: 2000, pointsMs: [1000] })
+    expect(await call(pinned.assetVersionId)).toEqual({ durationMs: 2000, pointsMs: [1000] })
+    await expect(call(foreign.assetVersionId)).rejects.toMatchObject({ code: 'not_found' })
+    expect(analyzedPaths).toEqual([blob(current.assetVersionId), blob(pinned.assetVersionId)])
+    // Unpinned calls keep the original analysis; a pinned clip reads the soundtrack export plays
+    expect(analyzedFirst).toEqual([false, true])
     c.close()
   })
 })
@@ -1999,6 +2024,7 @@ describe('Agent', () => {
     { op: 'script.patch', ops: [{ kind: 'doc.set', rev: 0, fields: {} }], topic: 'script' },
     { op: 'script.replace', expectedRevision: 1, doc: { shots: [], assets: [] }, topic: 'script' },
     { op: 'timeline.set', expectedRevision: 1, doc: { version: 1, tracks: [] }, topic: 'timeline' },
+    { op: 'timeline.patch', expectedRevision: 1, ops: [{ kind: 'output.set', output: null }], topic: 'timeline' },
   ])('canvas.apply schema errors for $op include a guide hint and preserve error metadata', async ({ topic, ...op }) => {
     const c = await ui()
     try {
@@ -2037,6 +2063,51 @@ describe('Agent', () => {
         data: { code: 'invalid_params', reason: 'runtime.invalid_params', params: { detail } },
       })
     } finally { c.close() }
+  })
+
+  it('timeline.validate dry-runs patches for Agents and the UI without writing, and timeline.patch writes one revision (0024f)', async () => {
+    const { ui: c, turn } = await startTurn()
+    const a = await agent(turn.token)
+    try {
+      const host = studiod.spaces.get(spaceId)!
+      const register = async (bytes: string) => host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from(bytes)), kind: 'video', mime: 'video/mp4', origin: 'import', durationMs: 2000, width: 20, height: 20 })
+      const first = await register('timeline shot one')
+      const second = await register('timeline shot two')
+      const { idMap } = await c.call('canvas.apply', { requestId: rid(), ops: [
+        { op: 'node.create', tempId: 'one', kind: 'video', content: { assetVersionId: first.assetVersionId } },
+        { op: 'node.create', tempId: 'two', kind: 'video', content: { assetVersionId: second.assetVersionId } },
+        { op: 'node.create', tempId: 'cut', kind: 'timeline', content: { timelineFrom: ['one'] } },
+      ] })
+      const slot = () => host.canvas.get({ nodeIds: [idMap.cut] }).nodes[0]!.slots[0]!
+      const ops = [{ kind: 'clip.insert', id: 'two', source: { nodeId: idMap.two } }, { kind: 'transition.set', clipId: 'two', transition: { kind: 'crossfade', durationMs: 500 } }]
+      const seq = currentSeq(host.db)
+      const dry = await a.call('timeline.validate', { slotId: slot().slotId, expectedRevision: 1, ops })
+      expect(dry).toEqual({ valid: true, writable: true, revision: 1, issues: [], summary: { durationMs: 3500, clipCount: 2, trackCount: 2, textCount: 0 } })
+      expect(await c.call('timeline.validate', { slotId: slot().slotId, ops })).toEqual(dry)
+      await expect(a.call('timeline.validate', { spaceId: 'other', slotId: slot().slotId, ops })).rejects.toMatchObject({ code: 'forbidden' })
+      expect(await a.call('timeline.validate', { slotId: slot().slotId, ops: [{ kind: 'clip.trim', clipId: 'c', inMs: -1 }] }))
+        .toMatchObject({ valid: false, writable: false, issues: [{ code: 'timeline.invalid_patch', opIndex: 0, path: ['ops', 0, 'inMs'] }] })
+      expect(currentSeq(host.db)).toBe(seq)
+      // A blob that disappeared from disk is an export blocker found without ffmpeg
+      rmSync(host.assets.blobPath(host.assets.getVersion(host.db, second.assetVersionId)!.blobHash))
+      expect(await a.call('timeline.validate', { slotId: slot().slotId, ops })).toMatchObject({
+        valid: false, writable: true, issues: [{ severity: 'error', stage: 'export', code: 'timeline.source_missing', clipId: 'two' }],
+      })
+      expect(await a.call('timeline.validate', { doc: { version: 1, tracks: [{ id: 'v', kind: 'video', muted: false, volume: 9, clips: [] }] } })).toMatchObject({
+        valid: false, writable: false, issues: [{ code: 'timeline.invalid_doc', path: ['tracks', 0, 'volume'], trackId: 'v' }],
+      })
+      const result = await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.patch', slotId: slot().slotId, expectedRevision: 1, ops }] })
+      expect(result.slotRevisions[slot().slotId]).toBe(2)
+      expect(slot().writer).toEqual({ actor: 'agent', sessionId: turn.sessionId })
+      await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.patch', slotId: slot().slotId, expectedRevision: 1, ops: [{ kind: 'output.set', output: null }] }] }))
+        .rejects.toMatchObject({ code: 'revision_conflict', rpc: { data: { conflicts: [{ slotId: slot().slotId, expectedRevision: 1, currentRevision: 2 }] } } })
+      await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.patch', slotId: slot().slotId, expectedRevision: 2, ops: [{ kind: 'output.set', output: null }, { kind: 'clip.delete', clipId: 'nope' }] }] }))
+        .rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'timeline.patch_clip_missing', params: { opIndex: 1, opKind: 'clip.delete', clipId: 'nope' } } } })
+      expect(slot().revision).toBe(2)
+    } finally {
+      a.close()
+      c.close()
+    }
   })
 
   it('forwards runtime approvals to the UI, denies Agent self-approval and preserves pending counts in reconnect snapshots', async () => {
@@ -3923,4 +3994,112 @@ it('keeps MOV export, cancellation and file download UI-only without registering
   await c.call('space.delete', { requestId: rid(), spaceId })
   expect(existsSync(retainedFile.path)).toBe(false)
   c.close()
+})
+
+describe('Timeline snapshots at the gateway (RFC 0024 #45)', () => {
+  const caption = (text: string, durationMs = 1000) => ({ version: 1 as const, tracks: [], textTracks: [{ id: 'captions', hidden: false, clips: [{ id: `c-${text}`, startMs: 0, durationMs, text, style: { preset: 'subtitle' as const }, fadeInMs: 0, fadeOutMs: 0 }] }] })
+
+  async function setup() {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const host = studiod.spaces.get(spaceId)!
+    const created = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', kind: 'timeline', tempId: 'tl' }] })
+    const nodeId = created.idMap.tl as string
+    const main = () => host.canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!
+    await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId: main().slotId, expectedRevision: main().revision, doc: caption('Version A') }] })
+    const { sessionId } = await c.call('session.create', { requestId: rid() })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Offer another cut', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    const turn = dispatched.find(turn => turn.sessionId === sessionId)!
+    const a = await agent(turn.token)
+    return { c, a, host, main, sessionId, turn }
+  }
+
+  it('offers all five methods to the UI and Agents', () => {
+    const methods = ['timeline.snapshotCreate', 'timeline.snapshotList', 'timeline.snapshotGet', 'timeline.snapshotRename', 'timeline.snapshotDelete'] as const
+    for (const method of methods) expect(METHODS[method].callers).toEqual(['ui', 'agent'])
+  })
+
+  it('restores through timeline.set: a conflicting expectedRevision is refused and the restore undoes in one step (CE2)', async () => {
+    const { c, a, host, main } = await setup()
+    try {
+      const slotId = main().slotId
+      const saved = await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Version A' })
+      expect(saved).toMatchObject({ name: 'Version A', sourceRevision: 2, textCount: 1, actorKind: 'user' })
+      const revisions = host.db.select().from(s.slotRevisions).where(eq(s.slotRevisions.slotId, slotId)).all().length
+      // The author moves on, then an Agent writes concurrently while the editor still holds revision 3
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 2, doc: caption('Version B') }] })
+      await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: caption('Agent cut') }] })
+      const snapshot = await c.call('timeline.snapshotGet', { snapshotId: saved.snapshotId })
+      expect(snapshot).toMatchObject({ restorable: true, issues: [] })
+      await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: snapshot.doc }] }))
+        .rejects.toMatchObject({ code: 'revision_conflict' })
+      expect(main().content).toMatchObject({ doc: caption('Agent cut') })
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 4, doc: snapshot.doc }] })
+      expect(main()).toMatchObject({ revision: 5, content: { doc: caption('Version A') } })
+      // Snapshot calls themselves never wrote a revision; the restore wrote exactly one
+      expect(host.db.select().from(s.slotRevisions).where(eq(s.slotRevisions.slotId, slotId)).all().length).toBe(revisions + 3)
+      await c.call('canvas.undo', { requestId: rid() })
+      expect(main().content).toMatchObject({ doc: caption('Agent cut') })
+    } finally { a.close(); c.close() }
+  })
+
+  it('blocks a restore whose media or font file is gone from disk while its rows remain, and leaves the timeline as it was', async () => {
+    const { c, a, host, main } = await setup()
+    try {
+      const slotId = main().slotId
+      const picture = host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from('snapshot picture')), kind: 'image', mime: 'image/png', origin: 'import', width: 64, height: 36 })
+      const font = host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from('snapshot font')), kind: 'font', mime: 'font/ttf', origin: 'import', fontFamily: 'Gone Sans' })
+      const { idMap } = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', kind: 'image', tempId: 'img', content: { assetVersionId: picture.assetVersionId } }] })
+      const clip = { id: 'still', source: { nodeId: idMap.img as string, assetVersionId: picture.assetVersionId }, startMs: 0, inMs: 0, outMs: 1000, volume: 1, fadeInMs: 0, fadeOutMs: 0 }
+      const withMedia = { version: 1 as const, tracks: [{ id: 'v', kind: 'video' as const, muted: false, volume: 1, clips: [clip] }] }
+      const withFont = { ...caption('Titled'), textTracks: [{ ...caption('Titled').textTracks[0]!, clips: [{ ...caption('Titled').textTracks[0]!.clips[0]!, style: { preset: 'subtitle' as const, font: { assetVersionId: font.assetVersionId } } }] }] }
+      const media = await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Media', doc: withMedia })
+      const titled = await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Font', doc: withFont })
+      expect(await c.call('timeline.snapshotGet', { snapshotId: media.snapshotId })).toMatchObject({ restorable: true, issues: [] })
+      expect(await c.call('timeline.snapshotGet', { snapshotId: titled.snapshotId })).toMatchObject({ restorable: true, issues: [] })
+      const before = main()
+      // Only the files go; their asset rows stay, as after a disk cleanup outside the app
+      rmSync(host.assets.blobPath(host.assets.getVersion(host.db, picture.assetVersionId)!.blobHash))
+      expect(await c.call('timeline.snapshotGet', { snapshotId: media.snapshotId })).toMatchObject({
+        restorable: false, issues: [{ kind: 'source_missing', clipId: 'still', nodeId: idMap.img, assetVersionId: picture.assetVersionId }],
+      })
+      expect(await c.call('timeline.snapshotGet', { snapshotId: titled.snapshotId })).toMatchObject({ restorable: true, issues: [] })
+      rmSync(host.assets.blobPath(host.assets.getVersion(host.db, font.assetVersionId)!.blobHash))
+      expect(await c.call('timeline.snapshotGet', { snapshotId: titled.snapshotId })).toMatchObject({
+        restorable: false, issues: [{ kind: 'font_missing', clipId: 'c-Titled', assetVersionId: font.assetVersionId }],
+      })
+      expect(main()).toEqual(before)
+    } finally { a.close(); c.close() }
+  })
+
+  it('lets an Agent save during its turn, keeps the author’s snapshots out of its reach, and refuses after the turn', async () => {
+    const { c, a, host, main, sessionId, turn } = await setup()
+    try {
+      const slotId = main().slotId
+      const authors = await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Author pick', note: 'keep the ending' })
+      const option = await a.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Agent option', doc: caption('Shorter', 600) })
+      expect(option).toMatchObject({ actorKind: 'agent', durationMs: 600 })
+      expect((await a.call('timeline.snapshotList', { slotId })).snapshots.map((item: { name: string }) => item.name)).toEqual(['Agent option', 'Author pick'])
+      await expect(a.call('timeline.snapshotDelete', { snapshotId: authors.snapshotId })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason: 'timeline.snapshot_author_owned' } } })
+      await expect(a.call('timeline.snapshotRename', { snapshotId: authors.snapshotId, name: 'Mine now' })).rejects.toMatchObject({ code: 'forbidden' })
+      expect(await a.call('timeline.snapshotRename', { snapshotId: option.snapshotId, name: 'Agent option 2' })).toMatchObject({ name: 'Agent option 2' })
+      host.sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId: turn.turnId, status: 'completed' })
+      await expect(a.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Late' })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason: 'runtime.turn_inactive' } } })
+      await expect(a.call('timeline.snapshotList', { slotId })).rejects.toMatchObject({ code: 'forbidden' })
+      expect((await c.call('timeline.snapshotList', { slotId })).snapshots).toHaveLength(2)
+    } finally { a.close(); c.close() }
+  })
+
+  it('refuses invalid names and drafts with stable reasons', async () => {
+    const { c, a, main } = await setup()
+    try {
+      const slotId = main().slotId
+      await expect(c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: '   ' })).rejects.toMatchObject({ code: 'invalid_params' })
+      await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Take' })
+      await expect(c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: ' take ' })).rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'timeline.snapshot_name_taken' } } })
+      const missing = { version: 1, tracks: [{ id: 'v', kind: 'video', muted: false, volume: 1, clips: [{ id: 'x', source: { nodeId: 'node_none', assetVersionId: 'assetVersion_none' }, startMs: 0, inMs: 0, outMs: 1000, volume: 1, fadeInMs: 0, fadeOutMs: 0 }] }] }
+      await expect(c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Missing', doc: missing })).rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'timeline.source_node_missing' } } })
+    } finally { a.close(); c.close() }
+  })
 })

@@ -1,7 +1,7 @@
 import { ulid, VisError } from '@vis/domain'
 import {
   applyMemoryEdits, MEMORY_LIMITS, MEMORY_REASONS, parseMemoryEntry,
-  type MemoryEntryContent, type MemoryEntryEdits, type MemoryEntryView, type MemoryForgotten, type MemoryProposalView, type MemoryQuoteSource, type MemoryStatus,
+  type MemoryEntryEdits, type MemoryEntryView, type MemoryForgotten, type MemoryProposalView, type MemoryQuoteSource, type MemoryStatus,
   type MethodParams, type MethodResult,
 } from '@vis/protocol'
 import { and, appendEvent, desc, eq, inArray, isNull, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
@@ -151,7 +151,7 @@ export function proposeMemory(tx: SpaceTx, ctx: ProposeContext, params: MethodPa
   const lane = run ? 'run' : 'online'
   const results: MethodResult<'memory.propose'>['proposals'] = []
   for (const input of params.proposals) {
-    const entry: MemoryEntryContent | undefined = input.entry ? parseMemoryEntry(input.entry) : undefined
+    const { entry } = input
     assertNoSecret([input.reason, ...(entry ? entryTexts(entry) : [])])
     if (entry?.authorQuote !== undefined) verifyQuote(tx, entry.authorQuote, input.authorQuoteSource)
     if (input.targetEntryId) {

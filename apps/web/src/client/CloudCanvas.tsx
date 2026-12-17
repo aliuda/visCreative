@@ -285,9 +285,17 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
     const host = timelineEditorHost({ conn, node: timelineNode, nodes: timelineNodes, actions, locale, close: closeTimeline, focus, upload: () => timelinePicker.current?.click() })
     // Fonts come only through the local host's import route; media goes through the media bin while uploads are allowed.
     delete host.uploadFont
+    // Silence analysis runs on the local studiod only; the editor explains its absence (Pack C)
+    delete host.analyzeSilence
+    // Transcription needs the local studiod's OpenAI service or whisper CLI (#44 Part B)
+    delete host.transcribe
+    delete host.transcribeEngines
     if (!uploadsAllowed) delete host.upload
     // Export is offered only while the role may write and the host's export runner is ready (§6.6).
     if (!caps.timelineExport) delete host.export
+    // The collaboration host's export runner ignores options and has no cancel; the editor then offers neither.
+    delete host.exportOptions
+    delete host.cancelExport
     return host
   }, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, focus, uploadsAllowed, caps.timelineExport, view.ready, view.state.mediaTasks])
   const previzNode = previzRequest && editable ? view.state.nodes.get(previzRequest.nodeId) : undefined

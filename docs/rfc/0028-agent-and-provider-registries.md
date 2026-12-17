@@ -346,7 +346,8 @@ All three are built-in types with `verified: false` and, at this wave, `allowCus
 - Hosts: `api.minimax.cn` (settled by the current China OpenAPI) and `api.minimax.io`.
 - Video: v2 only, `MiniMax-H3`, `-Highspeed`, `-Lite`, `-Max`, and since 2026-12-01 the international-only `-Max-Turbo`, `-MG` and `-NC`; text, first and last frames, up to nine image references.
 - Images: synchronous `image-01`, base64 output, through `stageSyncOutput`. The docs publish no latency bound, so the five-minute timeout is a conservative choice.
-- Output refs hold the task id, not a URL. The adapter refreshes the URL after 55 minutes, or once after 401/403/404/410; a still-missing output is `unknown`.
+- Video output refs hold the task ID. The adapter refreshes the URL after 55 minutes, or once after 401/403/404/410. A still-missing output is `unknown`.
+- Music uses the [synchronous music API](https://platform.minimax.io/docs/api-reference/music-generation.md) through the existing region, key and routed fetch. See [audio generation](#audio-generation-2026-12-15) below.
 
 **Gemini** (`providers/gemini`).
 - One `global` region. The key travels only in `x-goog-api-key`, and file URIs must match the API origin and a fixed path before the key is sent.
@@ -354,6 +355,18 @@ All three are built-in types with `verified: false` and, at this wave, `allowCus
 - Video: `gemini-omni-1.1-flash` (and `gemini-omni-1.2-flash` since 2026-12-01) through Interactions with `background: true`. GET returns inline base64 even when URI delivery was requested, so polled bytes are validated and staged too. Files expire after 48 hours; expiry never licenses a retry.
 - Cancel is confirmed only by a later read showing `cancelled`.
 - Safety follows timing: a block on the create request is `rejected`; one seen after acceptance is `failed` with the same reason and no billing claim. Whether a background create can return a block is undocumented, so that branch is defensive.
+
+## Audio generation (2026-12-15)
+
+An audio provider declares `audio` on its type and exposes the configured `audioModels` on each adapter. The first configured ID is the adapter default. A service with no audio models keeps its existing capabilities. The application default stays with Mock unless the author selects another model. Paid jobs use the existing `dailyAudio` ledger.
+
+Keep the prompt in `generation.submit.prompt`. Specialize the protocol's `AudioGenerationParams` in `paramsSchemaFor` and publish only supported hints. Use `lyrics` for words, `instrumental` for vocal-free output, `format` for encoding and `duration` for requested seconds where supported. Check references through `validateInputs`. Return validated audio bytes, MIME and measured `durationMs` from `download`. The runner registers the version and calls `deliverOutput` in one transaction.
+
+MiniMax offers `music-3.0` and `music-2.6` presets plus compatible custom IDs. The [vendor reference](https://platform.minimax.io/docs/api-reference/music-generation.md) limits paid access to existing paying users from August 20, 2026. Music has fixture coverage only. The earlier live acceptance covers images and video.
+
+- POST `/v1/music_generation` with a prompt of up to 2,000 characters. Supply up to 3,500 characters of lyrics, choose instrumental mode, or leave both unset to request `lyrics_optimizer`. Media references and fixed duration are unsupported. Request non-streaming hex and `audio_setting.format` of MP3 (default) or WAV.
+- Require `base_resp.status_code` 0 and `data.status` 2. Cap decoded audio at 64 MiB and the JSON body at twice that plus 64 KiB. If `data.audio` contains a URL, accept only HTTPS subdomains of `minimax.io` or `minimax.cn` on the default port, without credentials or redirects. A gateway using other download hosts must return hex. Check the container and probe the audio before staging it.
+- Use the same durable `stageSyncOutput` intent as image generation. An ambiguous POST remains unknown. A confirmed call with unusable output records a terminal failure, including when the download fails. Neither case authorizes another paid call. Cancellation stops local operations and cannot confirm a refund.
 
 ## Implementation notes (step d, 2026-11-04)
 
@@ -491,3 +504,22 @@ Deprecation notices, from the vendors' own pages:
 - The reference does not say what the service does with `prompt_extend: false` while thinking is on. The adapter sends the documented `enable_thinking: false` instead of finding out on a paid call.
 - No Qwen-Image 3.0 prompt guide was found, so only its API reference is linked (RFC 0045).
 - Batch 2 covers Seedream 5.5 RGBA and layers, Seedance 2.5 Flash, Kling 4.0 Flash and Image 4.0, MiniMax H3 Image and `wan2.7-videoedit`.
+
+## Optional local Baku (Phase 1)
+
+Issue #47 adds a free built-in adapter alongside `render`. The provider ID is `baku`, the image model ID is `frame` and the video model ID is `sequence`. It never enters the configurable vendor registry and needs no API key. An existing configured service with this ID retains priority. No existing default changes. The built-in guide is available through `vis guide baku-3d`. The [importable skill](../../skills/baku-3d/SKILL.md) is optional and never written into author projects automatically.
+
+### Scope and invariants
+
+1. **External installation.** No Baku or libbaku sources or binaries, package dependencies, installers, downloads or native linking. The author supplies a trusted executable. Discovery checks an absolute `VIS_BAKU_PATH` override, otherwise `ba` on absolute PATH entries. A broken override fails closed. Catalog reads check executability only. Without the tool no row is shown and studiod still accepts explicit probes and submissions to explain installation in English or Chinese. `providers.test` and jobs verify `ba --version` (0.6.1) and `session.ping` (protocol 5). This version requires POSIX process groups and is tested on macOS. Windows stays disabled.
+2. **Isolation and resource limits.** One queue per studiod serializes probes and jobs across projects. A job has a 30-minute execution deadline. Each session gets a short private directory under /tmp for Unix socket length, separate HOME, TMPDIR, BAKU_RUNTIME_DIR and BAKU_CACHE_DIR, and a random BAKU_SESSION. The CLI receives only these settings, PATH and BAKU_GPU. CPU uses BAKU_GPU=0 and device CPU. Explicit Metal uses the macOS GPU backend. A cold start crashed and another took 271 seconds in the initial trial. Every session attempts `session.shutdown --no-start` under a separate deadline. Terminate the CLI and surviving daemon groups with TERM, then KILL after a grace period. Match the separate daemon by its private socket. Remove the session directory before releasing the queue. Abrupt host failure cannot run this cleanup.
+3. **Standard delivery.** Submit a strict [BakuScene](../../packages/protocol/src/providers.ts) JSON document as the prompt or one pinned canvas text slot with a descriptive prompt. The provider generates its own script for `script.run`. No arbitrary code, .blend inputs, host paths or modules. The typed document describes numeric transforms, material properties, studio lights, a camera and procedural primitives. `render.frame` renders each frame with explicit Cycles settings, enabling per-frame progress and cancellation between frames. The adapter reports fractional progress. The existing job view shows running, finalizing and terminal states. Sequences use the existing FFmpeg executable and H.264 encoder selection or libvpx-vp9 with alpha. The final PNG, WebM or MP4 and metadata are staged by hashed attempt key until the runner registers the AssetVersion and calls `deliverOutput`. No GLB output in this phase because generation kinds exclude model assets.
+
+### Verification and removal
+
+- With a missing, broken, old or protocol-incompatible CLI, expect `generation.baku_unavailable`. The adapter never retries a render on GPU.
+- Cancel or time out a stubborn CLI with a child, and simulate a detached daemon that refuses shutdown. Verify the PIDs and session root disappear before the next job starts.
+- Reject traversal, external assets and raw scripts before execution. Verify duplicate submissions reuse their attempt and a failed render releases the queue.
+- For a real smoke test, point VIS_BAKU_PATH at an external install and run the skill example in a disposable project. Check the PNG for RGBA, the WebM for VP9 and alpha_mode=1, then decode using `ffmpeg -c:v libvpx-vp9 -i clip.webm -vf alphaextract -f null -`. Native VP9 probing can report yuv420p on a transparent file.
+
+Remove the override and the executable from the daemon's PATH to hide the local adapter. Already delivered blobs, canvas nodes and timeline tracks remain ordinary project data. No SQLite or TimelineDoc changes are required.

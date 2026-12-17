@@ -10,4 +10,7 @@ export { defaultNodeSize, placeNewNode, type Rect, type Size } from './placement
 export { createFrameNode, frameMemberIds, frameIdAt } from './frames'
 export { markScriptEntitiesChanged, migrateScriptEntities } from './script-entities'
 export { validateScene } from './scene'
+export { validateTimeline } from './timeline'
 export { runBoundedRead, readProjectStats, type BoundedReadTool } from './read-bounded'
+export { validateTimelineRequest, type TimelineFileProbe } from './timeline'
+export { patchTimelineDoc, type PatchContext, type PatchSource } from './timeline-patch'

@@ -2,6 +2,6 @@ export * from './project-package'
 import { inspectProject } from '@vis/storage'
 export { inspectProject }
 export type BlobRef = ReturnType<typeof inspectProject>['blobs'][number]
-export { exportTimeline as renderProjectTimeline, type TimelineExportTools as TimelineTools } from './render'
+export { exportTimeline as renderProjectTimeline, taskExportRange, type TimelineExportTools as TimelineTools } from './render'
 export * from './timeline'
 export { readMediaTask } from './task-view'

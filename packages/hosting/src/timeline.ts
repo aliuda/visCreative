@@ -1,15 +1,16 @@
 import { applyOps, insertOperation, readNodes, type Actor } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
 import type { AssetStore, MediaRunOptions, RegisterVersionInput, ToolSpawner } from '@vis/assets'
-import { AssetIdFormat, AssetVersionIdFormat, CloudReason, ExportRegistration, MCP_GRANT_ID_RE, mcpExportParams, NodeIdFormat } from '@vis/protocol'
+import { AssetIdFormat, AssetVersionIdFormat, CloudReason, ExportRegistration, exportRangeFits, MCP_GRANT_ID_RE, mcpExportParams, NodeIdFormat, partialExportRange, TimelineExportRange, timelineDurationMs } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
-import { exportTimeline, type TimelineExportTools } from './render'
+import { exportTimeline, taskExportRange, type TimelineExportTools } from './render'
 import { readMediaTask } from './task-view'
 
 type Store = { db: SpaceDb; assets: AssetStore }
 /** C019 C3b: who asked for an export. A person's task keeps `params: {}`; a grant's stores `{ origin: 'mcp' }`. */
 export type TimelineExportOrigin = 'human' | 'mcp'
-type Revision = { requestId: string; nodeId: string; slotId: string; revision: number; origin?: 'mcp' }
+/** range (issue #35) is a person's In/Out export window; a grant's export always renders the whole timeline */
+type Revision = { requestId: string; nodeId: string; slotId: string; revision: number; origin?: 'mcp'; range?: TimelineExportRange }
 /**
  * The idempotency method of a grant's export. A key from canvas_edit ('canvas.apply') or a person's export
  * ('timeline.export') never replays as an MCP export, or the other way round: a reused key is `request.id_conflict`.
@@ -47,12 +48,19 @@ export function enqueueTimelineExport({ db }: Store, input: Revision) {
     if (![...slot.content.doc.tracks, ...(slot.content.doc.textTracks ?? [])].some(track => track.clips.length)) {
       throw VisError.of('invalid_params', 'timeline.empty', {}, 'Timeline has no clips')
     }
+    const requested = origin === 'mcp' ? undefined : input.range
+    const durationMs = timelineDurationMs(slot.content.doc)
+    if (requested && (!TimelineExportRange.safeParse(requested).success || !exportRangeFits(requested, durationMs))) {
+      throw VisError.of('invalid_params', 'timeline.range_outside', {}, 'The export range must lie within the timeline duration')
+    }
+    // An explicit [0, duration] is the whole revision: stored without range, so its exportOf is not an excerpt
+    const range = partialExportRange(requested, durationMs)
     const now = Date.now()
     const taskId = 'media_' + ulid(now)
     tx.insert(s.mediaTasks).values({
       id: taskId, requestId: input.requestId, operation: 'timeline.export', status: 'queued',
       expectedRevision: input.revision, sourceLayoutRevision: node.layoutRevision, nodeId: input.nodeId,
-      slotId: input.slotId, params: origin === 'mcp' ? { origin: 'mcp' } : {}, createdAt: now, updatedAt: now,
+      slotId: input.slotId, params: origin === 'mcp' ? { origin: 'mcp' } : range ? { range } : {}, createdAt: now, updatedAt: now,
     }).run()
     emit(tx, taskId, now)
     return { taskId }
@@ -122,7 +130,9 @@ export function finishTimelineExport({ db, assets }: Store, taskId: string, inpu
     if (delegate) insertOperation(tx, { id: operationId, actor: { kind: 'agent', delegate: { userId: delegate.userId, grantId: delegate.grantId } }, description: 'timeline.export' }, now)
     const { assetVersionId } = assets.registerVersion(tx, { ...registration, origin: 'derived', ...(delegate ? { operationId } : {}) })
     const timeline = tx.select().from(s.nodes).where(eq(s.nodes.id, row.nodeId)).get()
-    const exportOf = { timelineNodeId: row.nodeId, timelineRevision: row.expectedRevision }
+    // Issue #35: an excerpt records its window, so it never stands in for the whole revision's export
+    const range = timelineExportOrigin(row.params) === 'mcp' ? undefined : taskExportRange(row.params)
+    const exportOf = { timelineNodeId: row.nodeId, timelineRevision: row.expectedRevision, ...(range ? { range } : {}) }
     const applied = applyOps(tx, input.actor ?? { kind: 'user' }, {
       requestId: operationId, description: 'timeline.export', ops: [{ op: 'node.create', tempId: 'output', kind: input.kind,
         inputNodeIds: timeline?.deletedAt === null ? [row.nodeId] : [], content: { assetVersionId },

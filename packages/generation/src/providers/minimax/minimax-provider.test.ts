@@ -17,8 +17,8 @@ providerContract('MiniMax v2 video', async scenario => {
   const output = { ref: 'video:task-1', outputIndex: 0 }
   return { ...h, output }
 })
-providerContract('MiniMax synchronous image', async scenario => {
-  const h = await fakeMiniMax(['wrong-mime', 'oversized'].includes(scenario) ? 'normal' : scenario, 'image')
+for (const kind of ['image', 'audio'] as const) providerContract(`MiniMax synchronous ${kind}`, async scenario => {
+  const h = await fakeMiniMax(['wrong-mime', 'oversized'].includes(scenario) ? 'normal' : scenario, kind)
   let output = { ref: 'unused', outputIndex: 0 }
   if (scenario === 'wrong-mime' || scenario === 'oversized') {
     const { externalTaskId } = await h.adapter.submit(h.request, { idempotencyKey: 'unsafe' })
@@ -43,7 +43,7 @@ describe('MiniMax adapter', () => {
   it('registers official regional hosts, models and the verified descriptor', () => {
     const registry = createProviderTypeRegistry()
     expect(registry.get('minimax')).toBe(minimaxProviderType)
-    expect(registry.descriptors.find(type => type.type === 'minimax')).toMatchObject({ label: { zh: 'MiniMax 海螺', en: 'MiniMax Hailuo' }, verified: true, needsKey: true, kinds: ['video', 'image'], allowCustomBaseUrl: true })
+    expect(registry.descriptors.find(type => type.type === 'minimax')).toMatchObject({ label: { zh: 'MiniMax 海螺', en: 'MiniMax Hailuo' }, verified: true, needsKey: true, kinds: ['video', 'image', 'audio'], allowCustomBaseUrl: true })
     expect(minimaxProviderType.availability?.en).not.toContain('not been verified')
     expect(minimaxProviderType.regions.map(region => region.baseUrl)).toEqual(['https://api.minimax.cn', 'https://api.minimax.io'])
     expect(minimaxProviderType.knownModels.map(({ id, label, kind }) => ({ id, label, kind }))).toEqual(MINIMAX_MODELS.map(({ id, label, kind }) => ({ id, label, kind })))

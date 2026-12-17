@@ -76,8 +76,9 @@ it('upgrades level-38 project memory to unpinned entries with null series column
   const upgraded = openSpaceDb(file)
   try {
     const db = upgraded.$client
-    expect(latestSpaceMigration()).toBe(39)
-    expect(db.prepare('SELECT count(*) - 1 AS level FROM __drizzle_migrations').get()).toEqual({ level: 39 })
+    // Later migrations (0040 timeline snapshots, #45) apply on top; the upgrade reaches the latest level either way
+    expect(latestSpaceMigration()).toBeGreaterThanOrEqual(39)
+    expect(db.prepare('SELECT count(*) - 1 AS level FROM __drizzle_migrations').get()).toEqual({ level: latestSpaceMigration() })
     expect(db.prepare('SELECT revision, series_memory_id, series_revision, series_base_revision FROM memory_entries').get())
       .toEqual({ revision: 3, series_memory_id: null, series_revision: null, series_base_revision: null })
     expect(db.pragma('user_version', { simple: true })).toBe(0)

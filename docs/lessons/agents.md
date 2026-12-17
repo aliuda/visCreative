@@ -1,5 +1,9 @@
 # Agent lessons
 
+## A piped tools listing can end halfway through a schema
+
+After adding timeline patch schemas, a one-shot `tools/list` request to `vis mcp` sometimes returned truncated JSON. The server had finished handling the request, but `process.exit` discarded pending stdout bytes after stdin closed. Wait for the final stdout write callback in [the CLI entry point](../../apps/cli/src/bin.ts) and test with a pipe that closes immediately after sending a request.
+
 ## Upload request IDs must pass admission before the bridge reads a file
 
 The bridge copied a file to a snapshot before upload admission rejected a dotted `requestId`. The generic request ID schema checked length, and upload admission also required ASCII letters, digits, underscores or hyphens. Use one upload-specific schema for the tool's argument validation and the broker's upload start request. Assert that invalid input never reaches the source-file opener. [RFC 0005 hosted MCP upload request IDs](../rfc/0005-agent-adapters-and-mcp.md#hosted-mcp-upload-request-ids)

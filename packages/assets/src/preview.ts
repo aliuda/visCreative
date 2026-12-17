@@ -6,9 +6,13 @@ import type { AssetKind } from '@vis/protocol'
 import { captureTool, previewAccess, probeAccess, type ToolSpawner } from './tool-spawner'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { abortError, mediaError, runMedia, tool } from './media'
+import { createBeatAccumulator, validBeats, type AudioBeats } from './beats'
 
+// Shared by the waveform and beat detection, which assumes the same rate (BEATS_SAMPLE_RATE in beats.ts)
 const SAMPLE_RATE = 8000
 export const PREVIEW_RENDERER_VERSION = 2
+// Beats have their own version so tuning the detector never invalidates cached waveforms, filmstrips or posters
+const BEATS_VERSION = 1
 type PreviewOptions = { ffmpegPath?: string; ffprobePath?: string; signal?: AbortSignal; spawn?: ToolSpawner }
 export type AudioPeaks = { durationMs: number; binsPerSecond: number; peaks: number[] }
 export type Filmstrip = { durationMs: number; frameWidth: number; frameHeight: number; intervalMs: number; frames: number }
@@ -45,44 +49,64 @@ function positive(value: number, max: number, integer = false) {
   }
 }
 
+/** Duration of the first audio stream; refuses with media.no_audio when the source has none. */
+async function audioStream(path: string, opts: PreviewOptions): Promise<number> {
+  const info = await probe(path, opts)
+  const audio = info.streams?.find(stream => stream.codec_type === 'audio')
+  if (!audio) throw mediaError('invalid_params', 'media.no_audio', 'The source contains no audio stream')
+  return duration(audio, info.format)
+}
+
+/** Decode the first audio stream to 8 kHz mono s16le and hand each sample to onSample; resolves after ffmpeg closes. */
+function decodeSamples(path: string, opts: PreviewOptions, onSample: (value: number) => void): Promise<void> {
+  let pending: number | undefined
+  const signal = opts.signal ?? new AbortController().signal
+  return pcm(opts.ffmpegPath ?? 'ffmpeg', ['-v', 'error', '-nostdin', '-i', path, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'], signal, chunk => {
+    let offset = 0
+    if (pending !== undefined && chunk.length) {
+      onSample((pending | (chunk[0]! << 8)) << 16 >> 16)
+      pending = undefined
+      offset = 1
+    }
+    for (; offset + 1 < chunk.length; offset += 2) onSample(chunk.readInt16LE(offset))
+    if (offset < chunk.length) pending = chunk[offset]
+  }, path, opts.spawn)
+}
+
 export async function audioPeaks(path: string, opts: PreviewOptions & { binsPerSecond?: number; maxBins?: number } = {}): Promise<AudioPeaks> {
   const requested = opts.binsPerSecond ?? 50
   const maxBins = opts.maxBins ?? 90000
   positive(requested, SAMPLE_RATE)
   positive(maxBins, 90000, true)
-  const info = await probe(path, opts)
-  const audio = info.streams?.find(stream => stream.codec_type === 'audio')
-  if (!audio) throw mediaError('invalid_params', 'media.no_audio', 'The source contains no audio stream')
-  const durationMs = duration(audio, info.format)
+  const durationMs = await audioStream(path, opts)
   let samplesPerBin = Math.max(Math.ceil(SAMPLE_RATE / requested), Math.ceil(durationMs * SAMPLE_RATE / 1000 / maxBins))
   const peaks: number[] = []
   let samples = 0
-  let pending: number | undefined
-  const signal = opts.signal ?? new AbortController().signal
-  await pcm(opts.ffmpegPath ?? 'ffmpeg', ['-v', 'error', '-nostdin', '-i', path, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'], signal, chunk => {
-    const sample = (value: number) => {
-      let bin = Math.floor(samples / samplesPerBin)
-      // Incorrect container durations must not allow unbounded peak storage.
-      if (bin >= maxBins) {
-        for (let i = 0; i < Math.ceil(peaks.length / 2); i++) peaks[i] = Math.max(peaks[i * 2]!, peaks[i * 2 + 1] ?? 0)
-        peaks.length = Math.ceil(peaks.length / 2)
-        samplesPerBin *= 2
-        bin = Math.floor(samples / samplesPerBin)
-      }
-      peaks[bin] = Math.max(peaks[bin] ?? 0, Math.abs(value))
-      samples++
+  await decodeSamples(path, opts, value => {
+    let bin = Math.floor(samples / samplesPerBin)
+    // Incorrect container durations must not allow unbounded peak storage.
+    if (bin >= maxBins) {
+      for (let i = 0; i < Math.ceil(peaks.length / 2); i++) peaks[i] = Math.max(peaks[i * 2]!, peaks[i * 2 + 1] ?? 0)
+      peaks.length = Math.ceil(peaks.length / 2)
+      samplesPerBin *= 2
+      bin = Math.floor(samples / samplesPerBin)
     }
-    let offset = 0
-    if (pending !== undefined && chunk.length) {
-      sample((pending | (chunk[0]! << 8)) << 16 >> 16)
-      pending = undefined
-      offset = 1
-    }
-    for (; offset + 1 < chunk.length; offset += 2) sample(chunk.readInt16LE(offset))
-    if (offset < chunk.length) pending = chunk[offset]
-  }, path, opts.spawn)
+    peaks[bin] = Math.max(peaks[bin] ?? 0, Math.abs(value))
+    samples++
+  })
   if (!samples) throw mediaError('invalid_params', 'media.no_audio', 'The source contains no decoded audio')
   return { durationMs: Math.round(samples / SAMPLE_RATE * 1000), binsPerSecond: SAMPLE_RATE / samplesPerBin, peaks: peaks.map(value => Math.round(value / 32768 * 1000) / 1000) }
+}
+
+/**
+ * Beats of the first audio stream, from the same 8 kHz decode as the waveform. A source without an audio stream
+ * refuses with media.no_audio like peaks; silent, very short or arrhythmic audio answers with no beats.
+ */
+export async function audioBeats(path: string, opts: PreviewOptions = {}): Promise<AudioBeats> {
+  await audioStream(path, opts)
+  const accumulator = createBeatAccumulator()
+  await decodeSamples(path, opts, value => accumulator.push(value / 32768))
+  return accumulator.result()
 }
 
 /** Consume PCM incrementally and wait for close before callers remove temporary files. */
@@ -236,6 +260,22 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
         } catch {}
         return limit(async () => {
           const result = await audioPeaks(path, options)
+          await mkdir(opts.dir, { recursive: true })
+          await atomic(file, JSON.stringify({ ...result, sha256: hash(JSON.stringify(result)) }))
+          return result
+        })
+      })
+    },
+    beats(assetVersionId: string, path: string): Promise<AudioBeats> {
+      const key = keyFor(assetVersionId, `beats${BEATS_VERSION}`)
+      return single(key, async () => {
+        const file = join(opts.dir, `${key}.json`)
+        try {
+          const { sha256, ...cached } = JSON.parse(await readFile(file, 'utf8')) as AudioBeats & { sha256: string }
+          if (validBeats(cached) && sha256 === hash(JSON.stringify(cached))) return cached
+        } catch {}
+        return limit(async () => {
+          const result = await audioBeats(path, options)
           await mkdir(opts.dir, { recursive: true })
           await atomic(file, JSON.stringify({ ...result, sha256: hash(JSON.stringify(result)) }))
           return result

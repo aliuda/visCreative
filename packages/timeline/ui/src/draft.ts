@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { TimelineDoc } from '@vis/protocol'
-import type { TimelineDraft, TimelineEditorHost } from './types'
+import type { ReplaceResult, TimelineDraft, TimelineEditorHost } from './types'
 import { sameDocument as equal } from './model/edit'
 import { linkCaptions } from './model/linkage'
 import { retryableError } from './model/errors'
@@ -15,6 +15,9 @@ function committed(host: TimelineEditorHost) {
   const slot = host.node.slots.find(slot => slot.slotKey === 'main')
   return { doc: slot?.content.type === 'timeline' ? slot.content.doc : { version: 1 as const, tracks: [] }, revision: slot?.revision ?? 0 }
 }
+
+/** Decides whether an edit may apply, given the document before and after caption linkage; undo and redo are history, not edits */
+export type EditGuard = (before: TimelineDoc, after: TimelineDoc) => 'locked' | undefined
 
 /** Kept independent of React so save races can be exercised with controlled promises and timers. */
 export function createTimelineDraft(initialHost: TimelineEditorHost) {
@@ -36,13 +39,17 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
   let pendingImmediate = false
   let captionLinkage = readLinkage(host.node.nodeId)
   let active = true
+  // Refuses edits after caption linkage, so a linked caption can never move on a locked text track either.
+  let guard: EditGuard | undefined
   const own = new Map<number, TimelineDoc>()
   const listeners = new Set<() => void>()
   let snapshot: TimelineDraft
 
+  // A rendered snapshot goes stale as soon as anything edits; async work reads the newest one through this
+  const newest = () => snapshot
   const cancelTimer = () => { clearTimeout(timer); timer = undefined }
   const publish = () => {
-    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, loadTheirs, keepMine, flush, captionLinkage, setCaptionLinkage }
+    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, replace, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, undoDepth: undo.length, loadTheirs, keepMine, flush, captionLinkage, setCaptionLinkage, latest: newest }
     if (active) listeners.forEach(listener => listener())
   }
   const schedule = (delay: number) => {
@@ -116,20 +123,45 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
     }
   }
 
-  function edit(next: TimelineDoc, opts?: { immediate?: boolean }): 'captions' | undefined {
+  function edit(next: TimelineDoc, opts?: { immediate?: boolean; captionsLinked?: boolean }): 'captions' | 'locked' | undefined {
     if (conflict) return
-    const linked = captionLinkage ? linkCaptions(doc, next) : { ok: true as const, doc: next }
+    const linked = captionLinkage && !opts?.captionsLinked ? linkCaptions(doc, next) : { ok: true as const, doc: next }
     if (!linked.ok) return linked.reason
     const parsed = TimelineDoc.safeParse(linked.doc)
     if (!parsed.success || equal(doc, parsed.data)) return
+    const refused = guard?.(doc, parsed.data)
+    if (refused) return refused
+    apply(parsed.data, !!opts?.immediate)
+  }
+
+  function apply(next: TimelineDoc, immediate: boolean) {
     undo.push(doc)
     redo = []
-    doc = parsed.data
+    doc = next
     edited = true
     if (saveState !== 'unsaved') saveState = 'saving'
     publish()
-    if (opts?.immediate) { cancelTimer(); pendingImmediate = true; void commit() }
+    if (immediate) { cancelTimer(); pendingImmediate = true; void commit() }
     else schedule(500)
+  }
+
+  /**
+   * Replaces the whole document (a snapshot restore) only if it is still `base`, the document the author chose to
+   * replace. Checked here, against the live document rather than a rendered copy, so a remote revision adopted or a
+   * local edit made while the caller awaited something refuses the replace instead of being overwritten. An
+   * acknowledged save of the same document only moves the base revision, which is safe. Caption linkage is not
+   * reapplied (a saved document already holds it); locked tracks still refuse.
+   */
+  function replace(next: TimelineDoc, base: TimelineDoc): ReplaceResult {
+    const result = (status: ReplaceResult['status']) => ({ status, undoDepth: undo.length })
+    if (conflict) return result('conflict')
+    if (!equal(doc, base)) return result('changed')
+    const parsed = TimelineDoc.safeParse(next)
+    if (!parsed.success) return result('invalid')
+    if (equal(doc, parsed.data)) return result('same')
+    if (guard?.(doc, parsed.data)) return result('locked')
+    apply(parsed.data, true)
+    return result('replaced')
   }
 
   function setCaptionLinkage(on: boolean) {
@@ -220,15 +252,18 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     updateHost,
+    setGuard(next: EditGuard | undefined) { guard = next },
     activate() { active = true; if (!conflict && !equal(doc, saved)) schedule(500) },
     dispose() { active = false; cancelTimer() },
   }
 }
 
-export function useTimelineDraft(host: TimelineEditorHost): TimelineDraft {
+export function useTimelineDraft(host: TimelineEditorHost, guard?: EditGuard): TimelineDraft {
   const ref = useRef<ReturnType<typeof createTimelineDraft> | null>(null)
   if (!ref.current) ref.current = createTimelineDraft(host)
   const controller = ref.current
+  // A plain assignment: edits made from event handlers always see the guard of the latest render.
+  controller.setGuard(guard)
   useEffect(() => { controller.updateHost(host) }, [controller, host])
   useEffect(() => { controller.activate(); return () => controller.dispose() }, [controller])
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)

@@ -1,9 +1,9 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { FALLBACK_OUTPUT, clipTransformAt, overlayOpacityAt, sourceTimeAt, timelineDurationMs, type TimelineClip, type TimelineDoc, type TimelineTrack, type TransformEase } from '@vis/protocol'
+import { FALLBACK_OUTPUT, TimelineTransition, transitionOpacity, clipTransformAt, overlayOpacityAt, sourceTimeAt, timelineDurationMs, type TimelineClip, type TimelineDoc, type TimelineTrack, type TransformEase } from '@vis/protocol'
 import { mimeOf } from './media'
 import { planTimelineRender, probeTimelineSource, renderTimeline, type ProbedStreams, type RenderedTimeline, type TimelineSource } from './timeline-render'
 import type { VideoEncoder } from './video-encoder'
@@ -38,6 +38,16 @@ function snapshot(d: TimelineDoc, sources?: Map<string, Source>) {
 }
 
 describe('Timeline render planning', () => {
+  it('keeps neutral picture settings byte-identical for copy and encode', () => {
+    const neutral = { color: { exposure: 0, contrast: 0, saturation: 0, warmth: 0 }, transform: { scale: 1, x: 0, y: 0 }, opacity: 1 }
+    for (const volume of [1, 0.8]) {
+      expect(plan(doc(track([clip('one', { volume, ...neutral })])))).toStrictEqual(plan(doc(track([clip('one', { volume })]))))
+    }
+    for (const patch of [{ color: { warmth: -0.1 } }, { transform: { x: 0.2 } }, { opacity: 0 }]) {
+      expect(plan(doc(track([clip('one', patch)]))).mode).toBe('encode')
+    }
+  })
+
   it('encodes a copy-eligible timeline without a concat input list when requested', () => {
     const timeline = doc(track([clip()]))
     expect(plan(timeline).mode).toBe('copy')
@@ -392,9 +402,9 @@ describe('0050 transform render graphs', () => {
   it('keeps the untransformed filter graph byte-identical', () => {
     expect(plan(encodeDoc()).files[0]!.content).toBe([
       '[0:v:0]null[i0v0]', '[0:a:0]anull[i0a0]',
-      '[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=0.050,trim=duration=2.000,settb=AVTB[v0]',
+      '[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0]',
       '[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.8,adelay=0:all=1[a0]',
-      '[v0]concat=n=1:v=1:a=0,tpad=stop_mode=clone:stop_duration=2.000,trim=duration=2.000[video]',
+      '[v0]concat=n=1:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=2.000,trim=duration=2.000[video]',
       'anullsrc=r=48000:cl=stereo,atrim=duration=2.000[silence]',
       '[silence][a0]amix=inputs=2:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=2.000[audio]',
     ].join(';\n') + '\n')
@@ -533,6 +543,61 @@ describe.skipIf(!available)('Timeline ffmpeg exports', () => {
   })
 
   const frameAt = (path: string, ms: number) => ffmpeg(['-ss', String(ms / 1000), '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'])
+  it('matches preview weights across a red-to-blue fade through white', async () => {
+    const inputs = new Map<string, TimelineSource>()
+    for (const [id, color] of [['red', '0xC83C28'], ['blue', '0x2850C8']] as const) {
+      const path = join(dir, `${id}.png`)
+      ffmpeg(['-f', 'lavfi', '-i', `color=c=${color}:size=64x64`, '-frames:v', '1', path])
+      inputs.set(id, { kind: 'image', path })
+    }
+    const result = await renderTimeline(doc(track([
+      clip('red'), clip('blue', { startMs: 1000, transitionIn: { kind: 'fadewhite', durationMs: 1000 } }),
+    ])), inputs, { encoder })
+    results.push(result)
+    // xfade uses Y=255 for white even on limited-range footage. Decode the endpoints and blend on
+    // the same full-range scale so RGB clipping cannot hide a difference between the two curves.
+    const pixels = ffmpeg(['-i', result.path, '-vf', 'scale=1:1:in_range=full:out_range=full', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'])
+    const pixel = (frame: number) => [...pixels.subarray(3 * frame, 3 * frame + 3)]
+    const red = pixel(0)
+    const blue = pixel(70)
+    expect(red[0]!).toBeGreaterThan(170)
+    expect(blue[2]!).toBeGreaterThan(170)
+    for (const frame of [3, 6, 8, 15, 23]) {
+      const { outgoing, incoming } = transitionOpacity('fadewhite', frame / 30)
+      const expected = red.map((r, i) => r * outgoing + blue[i]! * incoming + 255 * (1 - outgoing - incoming))
+      const actual = pixel(30 + frame)
+      expected.forEach((value, i) => expect(Math.abs(actual[i]! - value), `frame ${frame}, channel ${i}`).toBeLessThan(7))
+    }
+  }, 20_000)
+
+  it('grades before fit, slides and fades through white across a partial export with audio polish', async () => {
+    const timeline = doc(track([
+      clip('grey', { outMs: 1000 }),
+      clip('grey', { id: 'adjusted', startMs: 600, speed: 2, crop: cropKeys(),
+        color: { exposure: 0.7, contrast: 0.1, saturation: 0.7, warmth: 0.5 },
+        transform: { scale: 0.5, x: 0.25, y: -0.25 }, opacity: 0.8,
+        transitionIn: { kind: 'slideleft', durationMs: 400 } }),
+      clip('one', { startMs: 1200, outMs: 1000, transitionIn: { kind: 'fadewhite', durationMs: 400 } }),
+    ]), track([clip('music')], { id: 'music', kind: 'audio', ducking: { enabled: true } }))
+    timeline.loudnessTargetLufs = -16
+    const result = await render(timeline, { range: { startMs: 200, endMs: 1900 } })
+    expect(Number(probe(result.path).format.duration)).toBeCloseTo(1.7, 1)
+    const sample = (ms: number, x: number, y: number) => {
+      const frame = frameAt(result.path, ms)
+      expect(frame.length).toBe(320 * 240 * 3)
+      const i = 3 * (y * 320 + x)
+      return [...frame.subarray(i, i + 3)]
+    }
+    const [base] = sample(100, 240, 60)
+    const [red, green, blue] = sample(900, 240, 60)
+    expect(green!).toBeGreaterThan(base! + 20)
+    expect(red! - blue!).toBeGreaterThan(50)
+    expect(red!).toBeLessThan(215)
+    expect(Math.max(...sample(900, 80, 60), ...sample(900, 240, 180))).toBeLessThan(10)
+    // Only white and the incoming picture contribute at the midpoint.
+    expect(Math.min(...sample(1200, 80, 60))).toBeGreaterThan(165)
+  }, 20_000)
+
   it('uses the injected launcher for every tool in an encode-only export', async () => {
     const calls: string[] = []
     const result = await render(doc(track([clip()])), {
@@ -555,6 +620,29 @@ describe.skipIf(!available)('Timeline ffmpeg exports', () => {
     expect(result.mode).toBe('encode')
     expect(calls).toEqual(['ffmpeg', 'ffprobe', 'ffmpeg', 'ffprobe'])
     expect(probe(result.path).streams.map(s => s.codec_name)).toEqual(['h264', 'aac'])
+  })
+  // timeline.export { audioOnly, quality }: real files, so a silent mix or a changed encoder cannot hang or fail ffmpeg
+  it('exports only the mixed sound as AAC in M4A when audio only, even with pictures and captions', async () => {
+    const document = doc(track([clip()]), track([clip('music', { id: 'clip-music', outMs: 3000 })], { id: 'music', kind: 'audio' }))
+    const result = await render(document, { audioOnly: true })
+    expect(result).toMatchObject({ kind: 'audio', mime: 'audio/mp4', mode: 'encode' })
+    expect(result.path.endsWith('.m4a')).toBe(true)
+    expect(probe(result.path).streams.map(stream => stream.codec_type)).toEqual(['audio'])
+    expect(Number(probe(result.path).format.duration)).toBeCloseTo(3, 1)
+  })
+  it('exports a timeline without any sound as a silent audio track instead of failing or waiting', async () => {
+    const result = await render(doc(track([clip('image', { outMs: 1500 })])), { audioOnly: true })
+    const probed = probe(result.path)
+    expect(probed.streams.map(stream => [stream.codec_type, stream.channels])).toEqual([['audio', 2]])
+    expect(Number(probed.format.duration)).toBeCloseTo(1.5, 1)
+    // volumedetect reports on stderr; digital silence reads about -91 dB
+    const report = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-i', result.path, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true }).stderr
+    expect(Number(report.match(/max_volume: (-?[\d.]+) dB/)![1])).toBeLessThan(-80)
+  })
+  it('encodes a copy-eligible timeline at draft quality instead of copying it', async () => {
+    const result = await render(doc(track([clip()])), { encoder: { name: 'libx264', hardware: false, args: ['-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p'] }, quality: 'draft' })
+    expect(result.mode).toBe('encode')
+    expect(probe(result.path).streams.map(stream => stream.codec_name)).toEqual(['h264', 'aac'])
   })
   const expectPixel = (frame: Buffer, x: number, y: number, expected: number[]) => {
     expect(frame.length).toBe(320 * 240 * 3)
@@ -642,6 +730,15 @@ describe.skipIf(!available)('Timeline ffmpeg exports', () => {
     expect(rms(0.1, 0.3)).toBeLessThan(0.0001)
     expect(rms(1.7, 1.9)).toBeLessThan(0.0001)
   }, 20_000)
+  it('desaturates an overlay without losing alpha above a zoomed and dimmed still', async () => {
+    const main = clip('image', { transform: { scale: 2, x: -0.75 }, opacity: 0.5 })
+    const logo = overlayClip({ id: 'logo', source: { nodeId: 'logo-node', assetVersionId: 'logo' }, color: { saturation: -1 } })
+    const result = await render(doc(track([main]), overlayTrack([logo])))
+    const frame = frameAt(result.path, 500)
+    expectPixel(frame, 160, 120, [54, 54, 54])
+    expectPixel(frame, 84, 84, [127, 0, 0])
+    expectPixel(frame, 280, 120, [0, 0, 0])
+  }, 20_000)
   it.each([1, 0.5])('preserves image alpha, placement and time bounds at opacity %s', async opacity => {
     const c = overlayClip({ source: { nodeId: 'logo-node', assetVersionId: 'logo' }, startMs: 500, outMs: 1000, overlay: { x: 0.5, y: 0.5, width: 0.5, opacity } })
     const result = await render(doc(track([clip('grey')]), overlayTrack([c])))
@@ -710,7 +807,7 @@ describe.skipIf(!available)('Timeline ffmpeg exports', () => {
     expect(progress.at(-1)).toBe(1)
     expect(progress).toEqual([...progress].sort((a, b) => a - b))
   }, 20_000)
-  it.each(['crossfade', 'dip'] as const)('exports three clips and two %s transitions to the document duration', async kind => {
+  it.each(TimelineTransition.shape.kind.options)('exports three clips and two %s transitions to the document duration', async kind => {
     const d = doc(track([
       clip('one'), clip('two', { startMs: 1500, transitionIn: { kind, durationMs: 500 } }),
       clip('one', { id: 'again', startMs: 3000, transitionIn: { kind, durationMs: 500 } }),

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createFfmpegMedia } from '@vis/assets'
-import { builtinProviderTypes, createMockProvider, operationSpecOf, type ProviderType } from '@vis/generation'
+import { builtinProviderTypes, createBakuProvider, createMockProvider, operationSpecOf, type ProviderType } from '@vis/generation'
 import { ProviderConfigSchema, ProviderTypeDescriptor, providers } from '@vis/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createProviderManager } from './providers'
@@ -234,4 +234,47 @@ it('lists official doc links for known models and falls back to the type pages p
   expect(models.find(model => model.id === 'clip')).not.toHaveProperty('docs')
   for (const model of catalog.providers.find(provider => provider.id === 'mock')!.models) expect(model).not.toHaveProperty('docs')
   expect(catalog.providerTypes[0]!.knownModels[0]!.docs).toEqual([guide, reference])
+})
+
+it('keeps an absent Baku out of settings and exposes only its two free models when installed', async () => {
+  const { opts, config: optsConfig } = setup()
+  const baku = createBakuProvider({ workDir: opts.dataDir })
+  try {
+    vi.stubEnv('VIS_BAKU_PATH', join(opts.dataDir, 'absent'))
+    const manager = createProviderManager({ ...opts, builtins: [...opts.builtins, baku] })
+    expect((await manager.list()).providers.map(p => p.id)).toEqual(['mock', 'custom'])
+    await expect(manager.test('baku')).rejects.toMatchObject({ code: 'unavailable', details: { reason: 'generation.baku_unavailable' } })
+    const selected = { provider: 'baku', model: 'frame' }
+    const missing = await manager.update({ ...optsConfig, defaults: { image: selected } })
+    expect(missing.unavailableDefaults).toContain('image')
+    expect(manager.defaults().image).toEqual(selected)
+    await manager.update(optsConfig)
+    baku.installed = () => true
+    const catalog = providers.list.result.parse(await manager.list())
+    expect(catalog.providers[1]).toMatchObject({
+      id: 'baku', type: 'baku', needsKey: false, canTestConnection: true,
+      models: [{ id: 'frame', kind: 'image' }, { id: 'sequence', kind: 'video' }],
+    })
+    expect(catalog.providers[1]!.models[0]!.paramsSchema.properties).toMatchObject({
+      device: { default: 'cpu', 'x-vis-description': { en: expect.stringContaining('Metal'), zh: expect.stringContaining('Metal') } },
+    })
+    expect(catalog.defaults.image?.provider).toBe('custom')
+  } finally { vi.unstubAllEnvs() }
+})
+
+it('preserves an existing configured service that already uses the Baku ID', async () => {
+  const { opts, config } = setup()
+  const local = createBakuProvider({ workDir: opts.dataDir })
+  local.installed = () => true
+  const model = createMockProvider().defaultModels.image!
+  const saved = {
+    ...config,
+    providers: [{ ...config.providers[0]!, id: 'baku', imageModels: [{ id: model, label: 'Image' }] }],
+    defaults: { image: { provider: 'baku', model } },
+  }
+  writeFileSync(join(opts.dataDir, 'providers.json'), JSON.stringify(saved))
+  const manager = createProviderManager({ ...opts, builtins: [...opts.builtins, local] })
+  expect((await manager.list()).providers.filter(provider => provider.id === 'baku')).toMatchObject([{ type: 'example', label: 'Custom' }])
+  expect(manager.defaults().image).toEqual(saved.defaults.image)
+  expect(manager.resolve('baku', undefined)?.configuration?.id).toBe('baku')
 })

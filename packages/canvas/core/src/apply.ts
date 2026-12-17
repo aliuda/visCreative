@@ -14,7 +14,7 @@ import { scriptEntityAliases } from './script-entities'
 import { EMPTY_SCRIPT } from '@vis/protocol'
 import { validatePreviz } from './previz'
 import { validateScene } from './scene'
-import { emptyTimeline, timelineFromNodes, validateTimeline } from './timeline'
+import { applyTimelinePatch, emptyTimeline, timelineFromNodes, validateTimeline } from './timeline'
 import { writeLayoutBatch } from './layouts'
 
 /** userId is set only by multi-user hosts (collaboration contract); local single-author projects omit it. */
@@ -43,7 +43,13 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
   const operationId = params.requestId
   const delegated = internal?.delegatedExport
   if (delegated) checkDelegatedExport(tx, params, delegated, internal.exportOf)
-  else insertOperation(tx, { id: operationId, actor, description: params.description }, now)
+  // A standalone patch can fail without even an INSERT that would be rolled back.
+  let started = !!delegated
+  const startOperation = () => {
+    if (started) return
+    insertOperation(tx, { id: operationId, actor, description: params.description }, now)
+    started = true
+  }
 
   const placements: NonNullable<ApplyResult['placements']> = {}
   const idMap: Record<string, string> = Object.create(null)
@@ -66,6 +72,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
 
   for (let index = 0; index < params.ops.length; index++) {
     const op = params.ops[index]!
+    if (op.op !== 'timeline.patch') startOperation()
     switch (op.op) {
       case 'frame.create': {
         if (idMap[op.tempId]) throw VisError.of('invalid_params', 'canvas.duplicate_temp_id', { tempId: op.tempId }, `Duplicate tempId ${op.tempId}`)
@@ -265,7 +272,8 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { scene: doc }, operationId, now)
         break
       }
-      case 'timeline.set': {
+      case 'timeline.set':
+      case 'timeline.patch': {
         const slotId = resolveSlot(op.slotId)
         const slot = tx.select().from(s.slots).where(and(eq(s.slots.id, slotId), isNull(s.slots.deletedAt))).get()
         if (!slot) throw VisError.of('not_found', 'canvas.slot_not_found', { slotId }, 'The timeline slot does not exist or has been deleted')
@@ -274,12 +282,19 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
           conflicts.push({ slotId, expectedRevision: op.expectedRevision, currentRevision: slot.currentRevision })
           break
         }
-        const inputIds = validateTimeline(tx, op.doc, slot.nodeId)
-        inverse.push(previousSlot(tx, slotId), { kind: 'inputs', nodeId: slot.nodeId, inputs: previousInputs(tx, slot.nodeId) })
-        writeNodeInputs(tx, slot.nodeId, inputIds)
+        const previous = previousSlot(tx, slotId)
+        // 0024f: a patch is applied and validated in memory first, so a failing op or result writes nothing
+        const { doc, inputs: inputIds } = op.op === 'timeline.set'
+          ? { doc: op.doc, inputs: validateTimeline(tx, op.doc, slot.nodeId) }
+          : applyTimelinePatch(tx, 'timeline' in previous.content ? previous.content.timeline : undefined,
+            op.ops.map(edit => edit.kind === 'clip.insert' ? { ...edit, source: { ...edit.source, nodeId: resolveNode(edit.source.nodeId) } } : edit),
+            { timelineNodeId: slot.nodeId, linkCaptions: op.linkCaptions })
         const node = liveNode(slot.nodeId)
+        inverse.push(previous, { kind: 'inputs', nodeId: slot.nodeId, inputs: previousInputs(tx, slot.nodeId) })
+        startOperation()
+        writeNodeInputs(tx, slot.nodeId, inputIds)
         tx.update(s.nodes).set({ layoutRevision: node.layoutRevision + 1 }).where(eq(s.nodes.id, node.id)).run()
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { timeline: op.doc }, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { timeline: doc }, operationId, now)
         appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: node.id, payload: readNodes(tx, [node.id])[0], operationId }, now)
         break
       }
@@ -311,7 +326,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         if (!slot) throw VisError.of('not_found', 'canvas.slot_not_found', { slotId: op.slotId }, `Slot ${op.slotId} does not exist or has been deleted`)
         if (slot.contentType === 'previz') throw VisError.of('invalid_params', 'previz.edit_required', {}, 'Previz slots must be edited with previz.set')
         if (slot.contentType === 'scene') throw VisError.of('invalid_params', 'scene.edit_required', {}, 'Scene slots must be edited with scene.set')
-        if (slot.contentType === 'timeline') throw VisError.of('invalid_params', 'timeline.edit_required', {}, 'Timeline slots must be edited with timeline.set')
+        if (slot.contentType === 'timeline') throw VisError.of('invalid_params', 'timeline.edit_required', {}, 'Timeline slots must be edited with timeline.set or timeline.patch')
         if (op.op === 'slot.clear' && slot.contentType === 'script') throw VisError.of('invalid_params', 'canvas.script_clear_unsupported', {}, 'Script slots must be edited with script.patch or script.replace')
         if (slot.currentRevision !== op.expectedRevision) {
           conflicts.push({ slotId, expectedRevision: op.expectedRevision, currentRevision: slot.currentRevision })

@@ -6,6 +6,7 @@ import type { GenerationOperation, MediaKind } from '@vis/protocol'
 import { z } from 'zod'
 import { boundedBody } from '../download'
 import { containsKey, isObject as object, outputUrl as validatedOutputUrl, redact, providerEndpoint, providerPaths } from '../http'
+import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
 import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
 import { providerTransportError } from '../transport'
@@ -159,10 +160,6 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
     } else if (inputs.length > capabilities.references || (params.imageMode === 'reference' && inputs.length === 0)) {
       throw new ProviderError('rejected', 'Kling reference image count is not supported by this model', 'generation.kling_input_invalid')
     }
-  }
-  function prepareRequest(req: ProviderRequest): ProviderRequest {
-    const texts = req.inputs.flatMap(input => input.type === 'text' && input.text.trim() && input.text !== req.prompt ? [input.text] : [])
-    return { ...req, prompt: [req.prompt, ...texts].filter(Boolean).join('\n\n'), inputs: req.inputs.filter(input => input.type === 'asset') }
   }
   async function bodyFor(original: ProviderRequest, externalId: string, signal?: AbortSignal) {
     const req = prepareRequest(original)

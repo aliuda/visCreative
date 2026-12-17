@@ -4,6 +4,6 @@ import type { SpaceTx } from '@vis/storage'
 import { builtinFontPath } from './fonts'
 
 export type TimelineExportTools = Omit<TimelineTools, 'builtinFontPath'>
-export function exportTimeline(db: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number }, options: MediaRunOptions, tools: TimelineExportTools = {}) {
+export function exportTimeline(db: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number; params?: Record<string, unknown> | null }, options: MediaRunOptions, tools: TimelineExportTools = {}) {
   return renderProjectTimeline(db, assets, task, options, { builtinFontPath, ...tools })
 }

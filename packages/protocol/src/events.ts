@@ -53,6 +53,8 @@ export const EVENT_TYPES = [
   'memory.stateChanged',
   // 0057 Phase 2: an Organize memory run started, received proposals, was accepted or reverted; payload { runId }
   'memory.runChanged',
+  // 0024 named snapshots (#45): a timeline snapshot was saved, renamed or deleted; payload { slotId, snapshotId, deleted? }
+  'timeline.snapshotChanged',
 ] as const
 export const EventType = z.enum(EVENT_TYPES)
 export type EventType = z.infer<typeof EventType>

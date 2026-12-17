@@ -22,6 +22,28 @@ describe('0024 timeline document', () => {
     expect(ok({ version: 1, tracks: [] })).toBe(true)
   })
 
+  it('round trips legacy pictures and bounds optional adjustments by track', () => {
+    expect(JSON.stringify(TimelineDoc.parse(valid))).toBe(JSON.stringify(valid))
+    const candidate = (fields: object, kind: 'video' | 'audio' | 'overlay' = 'video') => ({
+      version: 1, tracks: [track('v', kind, [clip('a', 0, 0, 1000, fields)])],
+    })
+    const color = { exposure: -1, contrast: 1, saturation: 0, warmth: 0.125 }
+    const overlay = { x: 0, y: 1, width: 1, opacity: 1 }
+    expect(ok(candidate({ color, transform: { scale: 2, x: 1, y: -1 }, opacity: 0 }))).toBe(true)
+    expect(ok(candidate({ color, overlay }, 'overlay'))).toBe(true)
+    for (const fields of [{ color: { exposure: 1.01 } }, { color: { saturation: -2 } }, { color: { unknown: 0 } },
+      { transform: { x: -1.01 } }, { transform: { scale: 0 } }, { transform: { scale: 2.01 } }, { opacity: 1.1 }, { opacity: -0.1 }]) {
+      expect(ok(candidate(fields))).toBe(false)
+    }
+    for (const fields of [{ transform: {} }, { opacity: 0 }]) {
+      expect(ok(candidate(fields, 'audio'))).toBe(false)
+      expect(ok(candidate({ ...fields, overlay }, 'overlay'))).toBe(false)
+    }
+    expect(ok(candidate({ color }, 'audio'))).toBe(false)
+    expect(ok({ version: 1, tracks: [track('v', 'video', [clip('a', 0, 0, 2000),
+      clip('b', 1500, 0, 2000, { transitionIn: { kind: 'unknown', durationMs: 500 } })])] })).toBe(false)
+  })
+
   it('enforces track limits and order', () => {
     expect(ok({ version: 1, tracks: [track('v1', 'video', []), track('v2', 'video', [])] })).toBe(false)
     const audio = Array.from({ length: TIMELINE_LIMITS.audioTracks + 1 }, (_, i) => track(`a${i}`, 'audio', []))
@@ -311,5 +333,86 @@ describe('0050 clip transforms', () => {
     expect(clipTransformAt({ crop, overlay }, 500, output, size)).toEqual({ crop: { x: 80, y: 60, width: 160, height: 120 }, rect: { x: 400, y: 180, width: 480, height: 360 }, opacity: 0.5 })
     const c = { ...clip('c', 500, 1000, 2000), overlay: { ...overlay, opacity: { keys: [key(1000, 0), key(2000, 1)] } } }
     expect(overlayOpacityAt(c, 1000)).toBe(0.5)
+  })
+})
+
+describe('Pack C audio polish contract', () => {
+  const base = (): TimelineDoc => ({ version: 1, tracks: [
+    { id: 'v', kind: 'video', muted: false, volume: 1, clips: [] },
+    { id: 'm', kind: 'audio', muted: false, volume: 1, clips: [] },
+  ] })
+  it('keeps documents without the new fields valid and unchanged (I1)', () => {
+    const parsed = TimelineDoc.parse(base())
+    expect(parsed).toEqual(base())
+    expect('loudnessTargetLufs' in parsed).toBe(false)
+    expect(parsed.tracks.some(track => 'ducking' in track)).toBe(false)
+  })
+  it('accepts ducking on audio tracks only, within 3–24 dB, and loudness within -30 to -5 LUFS', () => {
+    const doc = base()
+    doc.tracks[1]!.ducking = { enabled: true }
+    expect(TimelineDoc.safeParse({ ...doc, loudnessTargetLufs: -14 }).success).toBe(true)
+    expect(TimelineDoc.safeParse({ ...doc, loudnessTargetLufs: -30 }).success).toBe(true)
+    expect(TimelineDoc.safeParse({ ...doc, loudnessTargetLufs: -4.9 }).success).toBe(false)
+    doc.tracks[1]!.ducking = { enabled: true, amountDb: 2 }
+    expect(TimelineDoc.safeParse(doc).success).toBe(false)
+    const video = base()
+    video.tracks[0]!.ducking = { enabled: false }
+    expect(TimelineDoc.safeParse(video).error?.issues[0]).toMatchObject({ path: ['tracks', 0, 'ducking'], message: 'only audio tracks can duck' })
+  })
+  it('adds silence intervals and a pinned version to media.analyze without changing existing calls', async () => {
+    const { media } = await import('./operations')
+    const old = { durationMs: 2000, pointsMs: [1000] }
+    expect(media.analyze.result.parse(old)).toEqual(old)
+    expect(media.analyze.result.parse({ ...old, intervals: [{ startMs: 500, endMs: 1500 }] }).intervals).toEqual([{ startMs: 500, endMs: 1500 }])
+    expect(media.analyze.params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's' }).success).toBe(true)
+    expect(media.analyze.params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's', assetVersionId: 'a' }).success).toBe(true)
+  })
+})
+
+describe('Timeline markers (issues #27/#28)', () => {
+  const doc = { version: 1, tracks: [track('v', 'video', [clip('a', 0, 0, 3000)])] }
+  const marker = (id: string, timeMs: number, extra: object = {}) => ({ id, timeMs, kind: 'cue', ...extra })
+
+  it('leaves documents without markers byte-identical', () => {
+    const parsed = TimelineDoc.parse(doc)
+    expect('markers' in parsed).toBe(false)
+    expect(JSON.stringify(parsed)).toBe(JSON.stringify(doc))
+  })
+
+  it('accepts bounded cue and beat markers with optional label and color', () => {
+    const markers = [marker('m1', 0), marker('m2', 1500, { kind: 'beat' }), marker('m3', 2000, { label: 'Chorus', color: '#FFAA00' })]
+    expect(TimelineDoc.parse({ ...doc, markers }).markers).toEqual(markers)
+    expect(ok({ ...doc, markers: [] })).toBe(true)
+    // Markers may sit past the last clip: a cue can mark where the next shot will go
+    expect(ok({ ...doc, markers: [marker('m', TIMELINE_LIMITS.maxDurationMs)] })).toBe(true)
+  })
+
+  it('rejects negative, fractional or too late times, unknown kinds, long or multi-line labels and bad colors', () => {
+    expect(ok({ ...doc, markers: [marker('m', -1)] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 1.5)] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', TIMELINE_LIMITS.maxDurationMs + 1)] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 0, { kind: 'chapter' })] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 0, { label: 'x'.repeat(TIMELINE_LIMITS.markerLabelChars + 1) })] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 0, { label: 'two\nlines' })] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 0, { color: 'red' })] })).toBe(false)
+    expect(ok({ ...doc, markers: [marker('m', 0, { extra: true })] })).toBe(false)
+  })
+
+  it('caps the count and refuses duplicate marker IDs', () => {
+    const many = Array.from({ length: TIMELINE_LIMITS.markers }, (_, i) => marker(`m${i}`, i * 10))
+    expect(ok({ ...doc, markers: many })).toBe(true)
+    expect(ok({ ...doc, markers: [...many, marker('extra', 1)] })).toBe(false)
+    expect(TimelineDoc.safeParse({ ...doc, markers: [marker('m', 0), marker('m', 10)] }).error?.issues[0]).toMatchObject({ path: ['markers', 1, 'id'], message: 'duplicate marker id' })
+  })
+
+  it('adds a beats preview without changing the other preview kinds', async () => {
+    const { media, MEDIA_BEATS_MAX } = await import('./operations')
+    expect(media.preview.params.safeParse({ assetVersionId: 'a', kind: 'beats' }).success).toBe(true)
+    expect(media.preview.result.parse({ kind: 'beats', durationMs: 4000, beatsMs: [] })).toEqual({ kind: 'beats', durationMs: 4000, beatsMs: [] })
+    expect(media.preview.result.safeParse({ kind: 'beats', durationMs: 4000, bpm: 120, beatsMs: [250, 750], confidence: 0.9 }).success).toBe(true)
+    expect(media.preview.result.safeParse({ kind: 'beats', durationMs: 4000, beatsMs: [-1] }).success).toBe(false)
+    expect(media.preview.result.safeParse({ kind: 'beats', durationMs: 4000, beatsMs: Array(MEDIA_BEATS_MAX + 1).fill(1) }).success).toBe(false)
+    const peaks = { kind: 'peaks', durationMs: 1000, binsPerSecond: 50, peaks: [0.5] }
+    expect(media.preview.result.parse(peaks)).toEqual(peaks)
   })
 })

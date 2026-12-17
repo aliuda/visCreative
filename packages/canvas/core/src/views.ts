@@ -3,6 +3,17 @@ import { projectScriptsEntities } from '@vis/library-core'
 import type { MethodParams, MethodResult, NodeView, SlotContent, SlotView } from '@vis/protocol'
 import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, spaceSchema as s, type SpaceTx } from '@vis/storage'
 
+const contentColumns = {
+  textBody: s.slotRevisions.textBody,
+  scriptDoc: s.slotRevisions.scriptDoc,
+  timelineDoc: s.slotRevisions.timelineDoc,
+  previzDoc: s.slotRevisions.previzDoc,
+  sceneDoc: s.slotRevisions.sceneDoc,
+  assetVersionId: s.slotRevisions.assetVersionId,
+  mime: s.assetVersions.mime,
+  hasAlpha: s.assetVersions.hasAlpha,
+}
+
 /** Read current content of undeleted nodes and their slots */
 export function readNodes(tx: SpaceTx, nodeIds?: string[]): NodeView[] {
   const nodeRows = tx
@@ -18,14 +29,7 @@ export function readNodes(tx: SpaceTx, nodeIds?: string[]): NodeView[] {
     .select({
       slot: s.slots,
       jobId: s.deliveryBindings.jobId,
-      textBody: s.slotRevisions.textBody,
-      scriptDoc: s.slotRevisions.scriptDoc,
-      timelineDoc: s.slotRevisions.timelineDoc,
-      previzDoc: s.slotRevisions.previzDoc,
-      sceneDoc: s.slotRevisions.sceneDoc,
-      assetVersionId: s.slotRevisions.assetVersionId,
-      mime: s.assetVersions.mime,
-      hasAlpha: s.assetVersions.hasAlpha,
+      ...contentColumns,
       actor: s.operations.actorKind,
       sessionId: s.operations.actorSessionId,
       userId: s.slotRevisions.actorUserId,
@@ -74,14 +78,7 @@ export function readSlotHistory(tx: SpaceTx, params: MethodParams<'slot.history'
   if (!slot) throw VisError.of('not_found', 'canvas.slot_not_found', { slotId: params.slotId }, `Slot ${params.slotId} does not exist or has been deleted`)
   const rows = tx.select({
     revision: s.slotRevisions.revision,
-    textBody: s.slotRevisions.textBody,
-    scriptDoc: s.slotRevisions.scriptDoc,
-    timelineDoc: s.slotRevisions.timelineDoc,
-      previzDoc: s.slotRevisions.previzDoc,
-      sceneDoc: s.slotRevisions.sceneDoc,
-    assetVersionId: s.slotRevisions.assetVersionId,
-    mime: s.assetVersions.mime,
-      hasAlpha: s.assetVersions.hasAlpha,
+    ...contentColumns,
     createdAt: s.slotRevisions.createdAt,
     actor: s.operations.actorKind,
     userId: s.slotRevisions.actorUserId,
@@ -124,14 +121,7 @@ export function readSnapshotNodes(tx: SpaceTx, snapshotId: string, nodeIds?: str
       nodeId: s.snapshotItems.nodeId,
       slot: s.slots,
       revision: s.snapshotItems.slotRevision,
-      textBody: s.slotRevisions.textBody,
-      scriptDoc: s.slotRevisions.scriptDoc,
-      timelineDoc: s.slotRevisions.timelineDoc,
-      previzDoc: s.slotRevisions.previzDoc,
-      sceneDoc: s.slotRevisions.sceneDoc,
-      assetVersionId: s.slotRevisions.assetVersionId,
-      mime: s.assetVersions.mime,
-      hasAlpha: s.assetVersions.hasAlpha,
+      ...contentColumns,
       actor: s.operations.actorKind,
       sessionId: s.operations.actorSessionId,
       userId: s.slotRevisions.actorUserId,

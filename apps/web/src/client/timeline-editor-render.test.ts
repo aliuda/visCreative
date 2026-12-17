@@ -22,10 +22,11 @@ describe.skipIf(!existsSync(chromePath()))('timeline editor host invalidation', 
         import { LocaleProvider } from '@vis/ui-kit'
         import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
         const root = createRoot(document.getElementById('root'))
-        const actions = { onApply() {}, onMediaProcess() {}, onDownload() {} }
+        window.processed = []
+        const actions = { onApply() {}, onMediaProcess(request) { window.processed.push(request) }, onDownload() {} }
         const close = () => {}
         let input
-        const conn = { token: 'test', rpc: { call: async () => ({ kind: 'video', version: 1, durationMs: 1000 }) }, getView: () => ({ ready: true, space: { spaceId: 'project' }, state: {
+        const conn = { token: 'test', rpc: { call: async method => method === 'timeline.snapshotList' ? { snapshots: [], limit: 50 } : { kind: 'video', version: 1, durationMs: 1000 } }, getView: () => ({ ready: true, space: { spaceId: 'project' }, state: {
           nodes: new Map(input.nodes.map(node => [node.nodeId, node])),
           mediaTasks: new Map(input.task ? [['task', input.task]] : []), sessions: new Map(),
         } }) }
@@ -97,6 +98,22 @@ describe.skipIf(!existsSync(chromePath()))('timeline editor host invalidation', 
   const change = (kind: string, patch: Record<string, unknown> = {}) => page.evaluate(({ kind, patch }) => {
     (window as unknown as { change(kind: string, patch: Record<string, unknown>): void }).change(kind, patch)
   }, { kind, patch })
+
+  it('issue #35: Retry after reopening during a failed range export repeats that range, not a full export', async () => {
+    // A freshly mounted editor stands for one reopened while the export ran: it holds no local export state
+    const range = { startMs: 200, endMs: 800 }
+    await change('task', { status: 'running', range })
+    await change('task', { status: 'failed', error: { code: 'media.timeout', message: 'Timed out' }, range })
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect.poll(() => page.evaluate('window.processed')).toEqual([{ operation: 'timeline.export', nodeId: 'timeline', slotId: 'timeline', expectedRevision: 1, params: { range } }])
+    // A failed full export still retries the whole timeline
+    await page.evaluate('window.reset()')
+    await change('task', { taskId: 'full', status: 'running' })
+    await change('task', { taskId: 'full', status: 'failed', error: { code: 'media.timeout', message: 'Timed out' } })
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect.poll(() => page.evaluate('window.processed.length')).toBe(2)
+    expect(await page.evaluate('window.processed[1].params')).toEqual({})
+  })
 
   it('does not render any heavy panel for unrelated nodes or shell renders', async () => {
     const before = await counts()

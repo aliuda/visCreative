@@ -64,7 +64,7 @@ export const capabilities = {
 } as const
 
 // Agent guides (RFC 0026): specialist instructions an agent reads on demand instead of carrying them every turn.
-export const GuideTopic = z.enum(['script', 'timeline', 'code-render', 'media', 'generation', 'canvas', 'library', 'previz', 'writing', 'scene', 'memory'])
+export const GuideTopic = z.enum(['script', 'timeline', 'code-render', 'media', 'generation', 'canvas', 'library', 'previz', 'writing', 'scene', 'memory', 'baku-3d'])
 export type GuideTopic = z.infer<typeof GuideTopic>
 export const GuideSummary = z.object({ topic: GuideTopic, title: z.string(), when: z.string() })
 export type GuideSummary = z.infer<typeof GuideSummary>

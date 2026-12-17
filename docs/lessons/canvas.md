@@ -1,5 +1,12 @@
 # Canvas core lessons
 
+## Agents only see an error's reason and params
+
+- **Symptom:** diagnostics placed only in other `VisError` details fields (such as the failing patch op) reach the UI but never an Agent using `vis` or `vis mcp`.
+- **Cause:** the gateway forwards all details, but the CLI and the MCP `toolError` keep only `code`, `message`, `conflicts`, `reason`, `params` and `hint`.
+- **Instead:** put structured diagnostics an Agent must act on (`opIndex`, `opKind`, `clipId`, `path`) in `params` (strings and numbers), not in other detail fields.
+- **Found in:** [RFC 0024 amendment 0024f](../rfc/0024-timeline-editing.md#amendment-0024f-atomic-timeline-patches-and-a-render-free-dry-run-2026-12-15), `packages/canvas/core/src/timeline-patch.ts`, `apps/cli/src/mcp-core.ts`.
+
 ## Per-user undo must guard every field a presence step takes away
 
 - **Symptom:** with host users, Alice undoes creating a node after Bob moved, retitled or rewired it, or placed a node in her frame; the undo succeeds and Bob's work disappears with the node.

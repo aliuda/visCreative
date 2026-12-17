@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { METHODS } from './methods'
 import { NodeView } from './canvas'
 import { EVENT_TYPES } from './events'
-import { LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, modelOperations, operationKind, promptRef, promptRefs } from './operations'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, modelOperations, operationKind, promptRef, promptRefs } from './operations'
 
 const base = { requestId: 'r', nodeId: 'n', slotId: 's', expectedRevision: 1 }
 const process = (operation: string, params: unknown) => METHODS['media.process'].params.safeParse({ ...base, operation, params }).success
@@ -59,6 +59,27 @@ describe('0021 operation catalog', () => {
     expect(METHODS['media.process'].callers).toEqual(['ui', 'agent'])
   })
 
+  it('media.transcribe is UI-only, takes a source range and returns word-timed segments (#44 Part B)', () => {
+    const params = METHODS['media.transcribe'].params
+    expect(params.safeParse({ nodeId: 'n', slotId: 's' }).success).toBe(true)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', assetVersionId: 'v', engine: 'local', range: { startMs: 0, endMs: 1000 }, language: 'zh' }).success).toBe(true)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', engine: 'whisper' }).success).toBe(false)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', range: { startMs: 1000, endMs: 1000 } }).success).toBe(false)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', language: 'Chinese' }).success).toBe(false)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', apiKey: 'x' }).success).toBe(false)
+    const result = METHODS['media.transcribe'].result
+    expect(result.safeParse({ engine: 'openai', language: 'en', durationMs: 1000, segments: [{ startMs: 0, endMs: 900, text: 'hi', words: [{ startMs: 0, endMs: 400, word: 'hi' }] }] }).success).toBe(true)
+    expect(result.safeParse({ engine: 'local', durationMs: 1000, segments: [{ startMs: 0, endMs: 900, text: 'hi', words: [{ startMs: 0, endMs: 400, word: '' }] }] }).success).toBe(false)
+    // #44 review P1-5: no empty spans, and words never overlap
+    expect(result.safeParse({ engine: 'local', durationMs: 1000, segments: [{ startMs: 0, endMs: 900, text: 'hi', words: [{ startMs: 400, endMs: 400, word: 'hi' }] }] }).success).toBe(false)
+    expect(result.safeParse({ engine: 'local', durationMs: 1000, segments: [{ startMs: 500, endMs: 500, text: 'hi' }] }).success).toBe(false)
+    expect(result.safeParse({ engine: 'local', durationMs: 1000, segments: [{ startMs: 0, endMs: 900, text: 'a b', words: [{ startMs: 0, endMs: 500, word: 'a' }, { startMs: 400, endMs: 800, word: 'b' }] }] }).success).toBe(false)
+    expect(METHODS['media.transcribe'].callers).toEqual(['ui'])
+    expect(METHODS['media.transcribeEngines'].callers).toEqual(['ui'])
+    expect(METHODS['media.transcribeEngines'].result.safeParse({ openai: true, local: false }).success).toBe(true)
+    expect(METHODS['media.transcribeEngines'].result.safeParse({ openai: true, local: false, path: '/usr/bin/whisper-cli' }).success).toBe(false)
+  })
+
   it('media.preview is UI-only and returns peaks, a filmstrip, a poster or a thumbnail', () => {
     expect(METHODS['media.preview'].callers).toEqual(['ui'])
     expect(METHODS['media.preview'].params.safeParse({ assetVersionId: 'a', kind: 'peaks' }).success).toBe(true)
@@ -95,5 +116,33 @@ describe('0021 operation catalog', () => {
     const prompt = `狗蛋=${promptRef('node_7')}，二狗=${promptRef('node_8')}，又见${promptRef('node_7')}`
     expect(promptRefs(prompt)).toEqual(['node_7', 'node_8'])
     expect(promptRefs('{{ref:}} {{ref:a b}}')).toEqual([])
+  })
+})
+
+describe('issue #35 timeline.export range', () => {
+  const schema = LOCAL_OPERATION_PARAMS['timeline.export']
+  it('I1: keeps {} valid and adds only an optional strict range', () => {
+    expect(schema.safeParse({}).success).toBe(true)
+    expect(process('timeline.export', {})).toBe(true)
+    expect(schema.safeParse({ range: { startMs: 0, endMs: 1 } }).success).toBe(true)
+    expect(process('timeline.export', { range: { startMs: 1500, endMs: 4000 } })).toBe(true)
+    expect(schema.safeParse({ range: { startMs: 0, endMs: 1000, extra: 1 } }).success).toBe(false)
+    expect(schema.safeParse({ range: { startMs: 0, endMs: 1000 }, audioOnly: 1 }).success).toBe(false)
+  })
+  it('F1: rejects inverted, empty, negative, fractional and missing bounds', () => {
+    for (const range of [
+      { startMs: 2000, endMs: 1000 }, { startMs: 1000, endMs: 1000 }, { startMs: -1, endMs: 1000 }, { startMs: 0, endMs: 0 },
+      { startMs: 0.5, endMs: 1000 }, { startMs: 0, endMs: 999.5 }, { startMs: 0 }, { endMs: 10 }, null, 'all',
+    ]) {
+      expect(schema.safeParse({ range }).success).toBe(false)
+      expect(process('timeline.export', { range })).toBe(false)
+    }
+  })
+  it('F1: a range fits only when it starts before the end and ends no later than the duration', () => {
+    expect(exportRangeFits({ startMs: 0, endMs: 3000 }, 3000)).toBe(true)
+    expect(exportRangeFits({ startMs: 2999, endMs: 3000 }, 3000)).toBe(true)
+    expect(exportRangeFits({ startMs: 1000, endMs: 3001 }, 3000)).toBe(false)
+    expect(exportRangeFits({ startMs: 3000, endMs: 4000 }, 3000)).toBe(false)
+    expect(exportRangeFits({ startMs: 0, endMs: 1 }, 0)).toBe(false)
   })
 })

@@ -18,6 +18,8 @@ if (process.argv[2] === 'mcp') {
   // stdout is reserved for MCP messages
   process.stdin.setEncoding('utf8')
   await serveMcp(process.env, process.stdin, line => process.stdout.write(line))
+  // A piped tools/list can exceed the stdout buffer before stdin closes.
+  await new Promise<void>(resolve => process.stdout.write('', () => resolve()))
   process.exit(0)
 }
 

@@ -4,7 +4,7 @@ import type { MediaTools } from '@vis/assets'
 import { appendNotice, getGuide } from '@vis/workbench-core'
 import { VisError } from '@vis/domain'
 import { readActiveJobViews } from '@vis/generation'
-import { readNodes } from '@vis/canvas-core'
+import { readNodes, validateTimelineRequest } from '@vis/canvas-core'
 import { assertRunBudgetLeft, chargeRunRead, recordHistorySearch, requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import {
@@ -23,10 +23,11 @@ import { statSync } from 'node:fs'
 import type { ProviderManager } from './providers'
 import type { HostingManager } from './hosting'
 import type { OutboundHttp } from './outbound-http'
+import { createTranscriber, type Transcriber } from './transcribe'
 import type { SpaceHost, SpaceRegistry } from './space-host'
 import { readActiveMediaTasks } from './media-tasks'
 import { databaseVersion } from './database-version'
-import { listFonts } from './fonts'
+import { builtinFontPath, listFonts } from './fonts'
 import { previewWritingFile } from './writing'
 import { splitWriting } from './writing-split'
 import { assertAgentPrevizWrites } from './previz-permissions'
@@ -34,6 +35,7 @@ import { assertAgentSceneWrites, stampUserSceneWrites } from './scene-permission
 import { extractBlockout } from './previz-blockout'
 import { exportProjectPackage } from './project-package'
 import { scanProjectForExport } from './project-package-privacy'
+import type { SnapshotActor } from './timeline-snapshots'
 import type { CloudAccount } from './cloud-account'
 
 // JSON-RPC 2.0 reserved error codes
@@ -63,6 +65,8 @@ export type GatewayDeps = {
   onShutdown(reason: ShutdownReason): void
   /** Local media tools for import and frame extraction */
   media: MediaTools
+  /** #44 Part B speech transcription; defaults to the configured OpenAI service and the author's local whisper CLI */
+  transcriber?: Transcriber
   /** Fallback event polling interval; events are also pushed immediately after each request. */
   eventPollMs?: number
   now?: () => number
@@ -104,6 +108,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const now = deps.now ?? Date.now
   const conns = new Set<ConnState>()
   const directoryPicker = createDirectoryPicker()
+  const transcriber = deps.transcriber ?? createTranscriber({ openai: async () => deps.providers?.openaiAudio(), ffmpegPath: deps.media.paths?.ffmpegPath })
   const workCards = new Map<string, { cursor: number; cards: Map<string, { serialized: string; revision: number }> }>()
   const doingEmittedAt = new Map<string, number>()
   let closed = false
@@ -151,6 +156,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
   /** The token session's agent kind, for per-agent memory telemetry. */
   function sessionAgentKind(ctx: Ctx): string {
     return ctx.host.db.select({ kind: s.sessions.agentKind }).from(s.sessions).where(eq(s.sessions.id, ctx.conn.agent!.sessionId)).get()?.kind ?? 'unknown'
+  }
+
+  function snapshotActor(ctx: Ctx): SnapshotActor {
+    if (ctx.caller !== 'agent') return { kind: 'user' }
+    agentTurn(ctx)
+    const sessionId = ctx.conn.agent!.sessionId
+    // The same bar as an Agent's timeline.set through canvas.apply: a live turn and an unarchived session, rechecked in the write
+    return { kind: 'agent', authorize: tx => { requireAgentSession(tx, sessionId) } }
   }
 
   function workActor(ctx: Ctx) {
@@ -420,6 +433,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (ctx.caller === 'ui') return ctx.host.canvas.get(p)
       return ctx.host.canvas.get(p, { inputSnapshotId: agentTurn(ctx).inputSnapshotId })
     },
+    // RFC 0024 named snapshots (#45): Agents need a live turn; rename and delete reach only Agent-saved snapshots
+    'timeline.snapshotList': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return ctx.host.timelineSnapshots.list(p)
+    },
+    'timeline.snapshotGet': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return ctx.host.timelineSnapshots.get(p)
+    },
+    'timeline.snapshotCreate': (p, ctx) => ctx.host.timelineSnapshots.create(p, snapshotActor(ctx)),
+    'timeline.snapshotRename': (p, ctx) => ctx.host.timelineSnapshots.rename(p, snapshotActor(ctx)),
+    'timeline.snapshotDelete': (p, ctx) => ctx.host.timelineSnapshots.delete(p, snapshotActor(ctx)),
     'slot.history': (p, ctx) => {
       if (ctx.caller === 'agent') {
         agentTurn(ctx)
@@ -481,6 +506,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return assetView(ctx.host, ctx.host.db, p.assetVersionId)
     },
     'asset.resolvePaths': (p, { host }) => resolveAssetPaths(host, p),
+    // 0024f: read-only dry run; the probes only stat local files, never hydrate blobs or start ffmpeg
+    'timeline.validate': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false
+      return ctx.host.db.transaction(tx => validateTimelineRequest(tx, p, {
+        // blobPath refuses a malformed hash, which can only mean the file is not there
+        blobExists: hash => { try { return isFile(ctx.host.assets.blobPath(hash)) } catch { return false } },
+        builtinFontExists: id => isFile(builtinFontPath(id)),
+      }))
+    },
     'font.list': (_p, ctx) => {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return listFonts(ctx.host.db)
@@ -540,6 +575,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.mediaTasks.analyze(p)
     },
+    // UI only: the OpenAI engine is billed to the author's key. A closed connection stops the run.
+    'media.transcribe': (p, { host, conn }) => transcriber.transcribe(host.mediaTasks.soundSource(p), p, conn.lifetime.signal),
+    'media.transcribeEngines': () => transcriber.engines(),
     'media.preview': (p, { host }) => host.mediaPreviews.get(p),
     'guide.get': (p, ctx) => {
       agentTurn(ctx)
@@ -852,7 +890,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (!(spec.callers as readonly Caller[]).includes(caller)) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method, caller }, `${method} cannot be called by ${caller}`)
     if (conn.shutdownOnly && method !== 'runtime.shutdown') throw VisError.of('unavailable', 'runtime.protocol_incompatible', {}, 'Incompatible protocol version; only shutting down the current studiod is allowed')
     if (caller === 'agent') {
-      if (['work.', 'canvas.', 'media.', 'entity.', 'memory.', 'history.', 'habit.'].some(prefix => method.startsWith(prefix)) && params && typeof params === 'object' && 'spaceId' in params) {
+      if (['work.', 'canvas.', 'media.', 'timeline.', 'entity.', 'memory.', 'history.', 'habit.'].some(prefix => method.startsWith(prefix)) && params && typeof params === 'object' && 'spaceId' in params) {
         throw VisError.of('forbidden', 'runtime.agent_project_forbidden', {}, 'Agents cannot specify other projects')
       }
       if (method === 'work.list' && params && typeof params === 'object' && 'scope' in params && params.scope === 'all') {
@@ -872,7 +910,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const op = ops[issue.path[1]]
         if (!op || typeof op !== 'object' || !('op' in op)) continue
         if (op.op === 'script.replace' || op.op === 'script.patch') topics.add('script')
-        if (op.op === 'timeline.set') topics.add('timeline')
+        if (op.op === 'timeline.set' || op.op === 'timeline.patch') topics.add('timeline')
       }
       const message = topics.size ? `${detail}. ${[...topics].map(topic => `See guide "${topic}".`).join(' ')}` : detail
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)

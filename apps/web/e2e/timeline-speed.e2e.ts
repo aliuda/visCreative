@@ -99,6 +99,7 @@ describe.skipIf(!ready)('Timeline speed and transitions', () => {
     page = await browser.newPage({ locale: 'en-US', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
     page.setDefaultTimeout(5000)
     page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     await page.goto(host.url, { waitUntil: 'domcontentloaded', timeout: 15_000 })
     await page.getByRole('button', { name: 'Timeline', exact: true }).waitFor()
   })
@@ -179,6 +180,73 @@ describe.skipIf(!ready)('Timeline speed and transitions', () => {
     await expect.poll(() => editor.count()).toBe(0)
     expect(errors).toEqual([])
   }, 60_000)
+
+  it('previews a grade during drag, commits once, transforms the shot and guards locked edits', async () => {
+    const media = await apply([1, 2].map(i => ({
+      op: 'node.create', tempId: `shot${i}`, kind: 'video', title: `Grade shot ${i}`,
+      x: 40, y: 750 + i * 180, content: { assetVersionId: videoAsset },
+    })))
+    const created = await apply([{ op: 'node.create', tempId: 'cut', kind: 'timeline', title: 'Grade cut', x: 700, y: 950,
+      content: { timelineFrom: [media.idMap.shot1!, media.idMap.shot2!] } }])
+    const clips = async () => document((await nodes()).find(node => node.nodeId === created.idMap.cut)!).tracks[0]!.clips
+    await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
+    await page.getByRole('region', { name: /^Timeline Grade cut,/ }).getByText('2 clips · 00:04', { exact: true }).click()
+    await page.getByRole('button', { name: 'Open timeline', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: 'Grade cut', exact: true })
+    const lane = editor.getByRole('group', { name: 'Video', exact: true })
+    await lane.getByRole('button', { name: /^Grade shot 1,/ }).click()
+    await editor.getByText('Color', { exact: true }).click()
+    const slider = (name: string) => editor.getByRole('slider', { name, exact: true })
+    const exposure = slider('Exposure')
+    await exposure.hover()
+    const box = (await exposure.boundingBox())!
+    const picture = () => editor.getByRole('group', { name: 'Preview', exact: true }).evaluate(element => {
+      const video = [...element.querySelectorAll('video')].find(video => getComputedStyle(video).visibility === 'visible')
+      return video && { filter: getComputedStyle(video).filter, opacity: video.style.opacity, width: video.parentElement!.style.width }
+    })
+    const brightness = async () => {
+      const input = await editor.getByRole('group', { name: 'Output frame', exact: true }).screenshot({ animations: 'disabled', scale: 'css' })
+      const pixels = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vf', 'scale=160:90', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { input, windowsHide: true })
+      expect(pixels.length).toBe(160 * 90)
+      return pixels.reduce((sum, value) => sum + value, 0) / pixels.length
+    }
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2, { steps: 8 })
+    await expect.poll(async () => (await picture())?.filter).toContain('vis-grade-')
+    const brighter = await brightness()
+    expect((await clips())[0]!.color).toBeUndefined()
+    await page.mouse.up()
+    await expect.poll(async () => (await clips())[0]!.color?.exposure).toBeGreaterThan(0.4)
+    await page.keyboard.press('Control+z')
+    await expect.poll(async () => (await clips())[0]!.color).toBeUndefined()
+    await expect.poll(async () => (await picture())?.filter).toBe('none')
+    expect(brighter).toBeGreaterThan(await brightness() + 2)
+    for (const name of ['Contrast', 'Saturation', 'Warmth']) await slider(name).press('ArrowRight')
+    await expect.poll(async () => (await clips())[0]!.color).toEqual({ contrast: 0.01, saturation: 0.01, warmth: 0.01 })
+    await editor.getByRole('button', { name: 'Reset color' }).click()
+    await slider('Scale').press('ArrowLeft')
+    await slider('Horizontal offset').press('ArrowRight')
+    await slider('Vertical offset').press('ArrowLeft')
+    await slider('Opacity').press('ArrowLeft')
+    await expect.poll(async () => (await clips())[0]).toMatchObject({ transform: { scale: 0.99, x: 0.01, y: -0.01 }, opacity: 0.99 })
+    await expect.poll(picture).toMatchObject({ filter: 'none', width: '99%', opacity: '0.99' })
+    const cut = lane.getByRole('button', { name: 'Transition: clips 1 → 2', exact: true })
+    await cut.click()
+    await editor.getByRole('button', { name: 'Slide left', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect.poll(async () => (await clips())[1]!.transitionIn?.kind).toBe('slideleft')
+    const position = editor.getByRole('textbox', { name: 'Playback position', exact: true })
+    await position.fill('1.75')
+    await position.press('Enter')
+    await expect.poll(() => editor.getByRole('group', { name: 'Output frame', exact: true }).evaluate(element =>
+      [...element.querySelectorAll('video')].map(video => video.parentElement!.parentElement!.style.transform).sort()
+    )).toEqual(['translateX(-50%)', 'translateX(50%)'])
+    await lane.getByRole('button', { name: 'Lock track', exact: true }).click()
+    for (const control of [cut, exposure, slider('Scale'), slider('Opacity')]) expect(await control.isDisabled()).toBe(true)
+    await editor.getByRole('button', { name: 'Close editor', exact: true }).click()
+    await expect.poll(() => editor.count()).toBe(0)
+    expect(errors).toEqual([])
+  })
 
   it('rejects image speed through UI and Agent timeline.set and leaves the committed document unchanged', async () => {
     const created = await apply([{ op: 'node.create', tempId: 'image', kind: 'image', title: 'Speed image', x: 0, y: 0, content: { assetVersionId: imageAsset } }])

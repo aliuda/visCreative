@@ -6,6 +6,8 @@ import { timelineEditorMessages } from './messages'
 import { appendMedia, mediaNodes, nodeAsset, MEDIA_DRAG_TYPE, type MediaFilter } from './model/media'
 import { useMediaResources } from './model/resources'
 import { timecode } from './model/geometry'
+import { markerMessages } from './marker-messages'
+import { LibraryAudioList, hasLibrary } from './LibraryAudio'
 import './timeline-area.css'
 
 function MediaThumbnail({ node, host }: { node: NodeView; host: EditorPartProps['host'] }) {
@@ -21,13 +23,17 @@ function MediaThumbnail({ node, host }: { node: NodeView; host: EditorPartProps[
   </div>
 }
 
-export function MediaBin({ host, draft, clock }: EditorPartProps) {
+export function MediaBin({ host, draft, clock, tracks, select }: EditorPartProps) {
   const m = useMessages(timelineEditorMessages)
+  const mm = useMessages(markerMessages)
   const f = useFormat()
   const [filter, setFilter] = useState<MediaFilter>('all')
   const [search, setSearch] = useState('')
   const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1280)
   const [notice, setNotice] = useState('')
+  // Issue #29: inside the Audio filter, canvas audio or the project library; hosts without the seam show no toggle
+  const [audioSource, setAudioSource] = useState<'canvas' | 'library'>('canvas')
+  const library = hasLibrary(host) && filter === 'audio' && audioSource === 'library'
   const allMedia = mediaNodes(host.nodes, 'all', '')
   const nodes = mediaNodes(host.nodes, filter, search)
   const cache = useMediaResources(host, allMedia.map(node => nodeAsset(node)!.assetVersionId))
@@ -44,8 +50,12 @@ export function MediaBin({ host, draft, clock }: EditorPartProps) {
     </button>{!collapsed && <span>{m.mediaBin}</span>}</div>
     {!collapsed && <>
       <div className="vis-tl-media-filters" role="group" aria-label={m.mediaBin}>{(['video', 'image', 'audio', 'all'] as const).map(kind => <button key={kind} aria-pressed={filter === kind} onClick={() => setFilter(kind)}>{kind === 'audio' ? m.audioKind : m[kind]}</button>)}</div>
+      {hasLibrary(host) && filter === 'audio' && <div className="vis-tl-media-filters vis-tl-audio-source" role="group" aria-label={mm.audioSource}>
+        {(['canvas', 'library'] as const).map(source => <button key={source} type="button" aria-pressed={audioSource === source} onClick={() => setAudioSource(source)}>{source === 'canvas' ? mm.canvasAudio : mm.libraryAudio}</button>)}
+      </div>}
       <input className="vis-tl-media-search" type="search" aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
       {notice && <p className="vis-tl-notice" role="status">{notice}</p>}
+      {library ? <LibraryAudioList host={host} draft={draft} clock={clock} {...(tracks ? { tracks } : {})} select={select} search={search} notify={setNotice} /> : <>
       <div className="vis-tl-media-grid">
         {nodes.map(node => {
           const asset = nodeAsset(node)!
@@ -74,6 +84,7 @@ export function MediaBin({ host, draft, clock }: EditorPartProps) {
         })}
       </div>
       {!nodes.length && <div className="vis-tl-empty-media"><p>{allMedia.length ? m.noMatches : m.emptyMedia}</p>{!allMedia.length && host.upload && <button onClick={() => host.upload?.()}>{m.upload}</button>}</div>}
+      </>}
     </>}
   </aside>
 }

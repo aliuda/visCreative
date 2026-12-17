@@ -1,32 +1,37 @@
-import { TimelineDoc, TIMELINE_LIMITS, clipDurationMs, clipEndMs, imageMaxMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, type Animated, type CropRect, type OverlayPlacement, type TimelineClip, type TimelineTrack, type TimelineTransition } from '@vis/protocol'
+import { TimelineDoc, TIMELINE_LIMITS, clipDurationMs, clipEndMs, imageMaxMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, type Animated, type CropRect, type OverlayPlacement, type TimelineClip, type TimelineTrack, TimelineTransition } from '@vis/protocol'
 
-export type EditReason = 'overlap' | 'limit' | 'missing' | 'invalid' | 'kind' | 'duration' | 'captions'
+export type EditReason = 'overlap' | 'limit' | 'missing' | 'invalid' | 'kind' | 'duration' | 'captions' | 'locked'
 export type EditResult = { ok: true; doc: TimelineDoc; value?: number; boundHit?: boolean } | { ok: false; reason: EditReason }
 export type SourceBounds = { kind: 'video' | 'audio' | 'image'; durationMs?: number | undefined }
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const copy = (doc: TimelineDoc): TimelineDoc => structuredClone(doc)
 export const DEFAULT_OVERLAY: OverlayPlacement = { x: 0.5, y: 0.5, width: 0.25, opacity: 1 }
 
-function sameClip(a: TimelineClip, b: TimelineClip) {
+export function sameClip(a: TimelineClip, b: TimelineClip) {
   return a.id === b.id && a.source.nodeId === b.source.nodeId && a.source.assetVersionId === b.source.assetVersionId &&
     a.startMs === b.startMs && a.inMs === b.inMs && a.outMs === b.outMs && a.volume === b.volume && a.fadeInMs === b.fadeInMs && a.fadeOutMs === b.fadeOutMs &&
     (a.speed ?? 1) === (b.speed ?? 1) && a.transitionIn?.kind === b.transitionIn?.kind && a.transitionIn?.durationMs === b.transitionIn?.durationMs &&
-    sameValue(a.overlay, b.overlay) && sameValue(a.crop, b.crop)
+    sameValue(a.overlay, b.overlay) && sameValue(a.crop, b.crop) && sameValue(a.color, b.color) &&
+    sameValue(a.transform, b.transform) && a.opacity === b.opacity
 }
 
 export function sameDocument(a: TimelineDoc, b: TimelineDoc): boolean {
   return a.output?.width === b.output?.width && a.output?.height === b.output?.height && a.output?.fps === b.output?.fps &&
+    a.loudnessTargetLufs === b.loudnessTargetLufs &&
     a.tracks.length === b.tracks.length && a.tracks.every((track, index) => {
       const other = b.tracks[index]!
       return track.id === other.id && track.kind === other.kind && track.name === other.name && track.muted === other.muted && track.volume === other.volume && track.hidden === other.hidden &&
+        sameValue(track.ducking, other.ducking) &&
         track.clips.length === other.clips.length && track.clips.every((clip, i) => sameClip(clip, other.clips[i]!))
     }) &&
     // Text clips are small and nested (style, font), so compare them whole. Key order differs between
     // server copies and local edits, and the draft recognises its own commits by this comparison.
-    sameValue(a.textTracks ?? [], b.textTracks ?? [])
+    sameValue(a.textTracks ?? [], b.textTracks ?? []) &&
+    // Issues #27/#28: absent and empty markers are the same document
+    sameValue(a.markers ?? [], b.markers ?? [])
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false
   const keys = Object.keys(a).filter(key => (a as Record<string, unknown>)[key] !== undefined)
@@ -56,7 +61,8 @@ function find(doc: TimelineDoc, id: string) {
 
 export function locateClip(doc: TimelineDoc, id: string) { return find(doc, id) }
 
-function ripple(track: TimelineTrack) {
+/** Main-track clips butt end to end from zero; transitions shrink to fit their new neighbours. */
+export function ripple(track: TimelineTrack) {
   delete track.clips[0]?.transitionIn
   for (let index = 1; index < track.clips.length; index++) {
     const clip = track.clips[index]!
@@ -351,7 +357,9 @@ export function reorderOverlayTrack(doc: TimelineDoc, id: string, overlayIndex: 
   return finish(next)
 }
 
-export function updateClip(doc: TimelineDoc, id: string, patch: { volume?: number; fadeInMs?: number; fadeOutMs?: number; overlay?: OverlayPlacement; crop?: Animated<CropRect> | null }): EditResult {
+export type PicturePatch = { [K in 'color' | 'transform' | 'opacity']?: TimelineClip[K] | null }
+
+export function updateClip(doc: TimelineDoc, id: string, patch: PicturePatch & { volume?: number; fadeInMs?: number; fadeOutMs?: number; overlay?: OverlayPlacement; crop?: Animated<CropRect> | null }): EditResult {
   const next = copy(doc)
   const entry = find(next, id)
   if (!entry) return { ok: false, reason: 'missing' }
@@ -360,6 +368,12 @@ export function updateClip(doc: TimelineDoc, id: string, patch: { volume?: numbe
     if (!isOverlayTrack(entry.track)) return { ok: false, reason: 'kind' }
     clip.overlay = structuredClone(patch.overlay)
   }
+  if (patch.color === null) delete clip.color
+  else if (patch.color !== undefined) clip.color = { ...patch.color }
+  if (patch.transform === null) delete clip.transform
+  else if (patch.transform !== undefined) clip.transform = { ...patch.transform }
+  if (patch.opacity === null) delete clip.opacity
+  else if (patch.opacity !== undefined) clip.opacity = patch.opacity
   if (patch.crop !== undefined) {
     if (isAudioTrack(entry.track)) return { ok: false, reason: 'kind' }
     if (patch.crop === null) delete clip.crop
@@ -414,7 +428,7 @@ export function setSpeed(doc: TimelineDoc, id: string, speed: number, bounds?: S
 }
 
 export function setTransition(doc: TimelineDoc, id: string, transition: TimelineTransition | null): EditResult {
-  if (transition && (!['crossfade', 'dip'].includes(transition.kind) || !Number.isFinite(transition.durationMs))) return { ok: false, reason: 'invalid' }
+  if (transition && (!TimelineTransition.shape.kind.safeParse(transition.kind).success || !Number.isFinite(transition.durationMs))) return { ok: false, reason: 'invalid' }
   const next = copy(doc)
   const entry = find(next, id)
   if (!entry) return { ok: false, reason: 'missing' }

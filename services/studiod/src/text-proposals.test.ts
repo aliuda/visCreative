@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCanvasService } from '@vis/canvas-core'
+import { VisError } from '@vis/domain'
 import { currentSeq, eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { createTextProposalService, refreshTextProposals } from './text-proposals'
 
@@ -84,6 +85,36 @@ it('retains unique anchors after unrelated movement and permanently stales chang
   canvas.undo({ requestId: rid() })
   expect(slot().content).toEqual({ type: 'text', body: '序言\n' + original })
   expect(service.list({ status: 'open' }).proposals[0]!.edits[0]!.status).toBe('stale')
+})
+
+it.each([{ op: 'node.delete' }, { op: 'node.setMeta', format: 'code' }] as const)('stales pending edits once when $op makes the manuscript unavailable', op => {
+  const proposal = propose(), seq = currentSeq(db)
+  canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ ...op, nodeId: proposal.nodeId }] })
+  expect(db.select().from(s.textProposals).where(eq(s.textProposals.id, proposal.proposalId)).get())
+    .toMatchObject({ edits: [{ status: 'stale' }, { status: 'stale' }] })
+  expect(readEventsAfter(db, seq).filter(event => event.type === 'text.proposalChanged'))
+    .toMatchObject([{ payload: { proposalId: proposal.proposalId, slotId } }])
+})
+
+it.each([
+  new Error('Injected manuscript read failure'),
+  VisError.of('invalid_params', 'writing.anchor_not_unique', {}, 'Unrelated validation failure'),
+])('rolls back the mutation without staling edits on a failed read ($message)', error => {
+  const proposal = propose(), seq = currentSeq(db)
+  const prepare = db.$client.prepare.bind(db.$client)
+  const failure = vi.spyOn(db.$client, 'prepare').mockImplementation(sql => {
+    if (sql.startsWith('select ') && sql.includes('slot_revisions')) throw error
+    return prepare(sql)
+  })
+  try {
+    expect(() => db.transaction(tx => {
+      tx.update(s.nodes).set({ title: 'Must roll back' }).where(eq(s.nodes.id, proposal.nodeId)).run()
+      refreshTextProposals(tx, 1)
+    })).toThrow(error)
+  } finally { failure.mockRestore() }
+  expect(service.list({ status: 'all' }).proposals).toEqual([proposal])
+  expect(canvas.get({}).nodes[0]!.title).not.toBe('Must roll back')
+  expect(currentSeq(db)).toBe(seq)
 })
 
 it('rolls back every edit state, event and revision on conflicts or a mismatched draft', () => {

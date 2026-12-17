@@ -38,10 +38,23 @@ describe('Timeline exports', () => {
     expect(latestTimelineExport('timeline', [old, recent])?.nodeId).toBe('recent')
     expect(latestTimelineExport('timeline', [old])?.nodeId).toBe('old')
     expect(latestTimelineExport('timeline', [{ ...tie, slots: [] }, { ...old, exportOf: { timelineNodeId: 'other', timelineRevision: 10 } }])).toBeUndefined()
+    // Issue #35: an In/Out excerpt is never the latest export of the whole timeline, however new
+    const excerpt = { ...exported('excerpt', 5, 50), exportOf: { timelineNodeId: 'timeline', timelineRevision: 5, range: { startMs: 0, endMs: 1000 } } }
+    expect(latestTimelineExport('timeline', [old, recent, excerpt])?.nodeId).toBe('recent')
+    expect(latestTimelineExport('timeline', [excerpt])).toBeUndefined()
     expect(timelineOutOfDate(4, recent)).toBe(true)
     expect(timelineOutOfDate(3, recent)).toBe(false)
     expect(timelineOutOfDate(2, recent)).toBe(false)
     expect(timelineOutOfDate(9, undefined)).toBe(false)
+  })
+  it('keeps the video of a revision as its export when an audio-only M4A of the same revision sits above it', () => {
+    const video = exported('mp4', 4, 1)
+    const audio: NodeView = { ...exported('m4a', 4, 9), kind: 'audio' }
+    expect(latestTimelineExport('timeline', [video, audio])?.nodeId).toBe('mp4')
+    expect(latestTimelineExport('timeline', [audio, video])?.nodeId).toBe('mp4')
+    // A newer revision still wins, and an audio-only timeline's M4A is its export.
+    expect(latestTimelineExport('timeline', [video, { ...audio, exportOf: { timelineNodeId: 'timeline', timelineRevision: 5 } }])?.nodeId).toBe('m4a')
+    expect(latestTimelineExport('timeline', [audio])?.nodeId).toBe('m4a')
   })
   it('pins the main slot revision in the local export request', () => {
     expect(timelineExportRequest('timeline', { slotId: 'main', revision: 7 })).toEqual({

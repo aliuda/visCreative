@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { assetVersionView, MAX_FONT_BYTES, MAX_MODEL_BYTES, readFontFamily, validateGlb, mimeOf, type MediaTools } from '@vis/assets'
 import { VisError } from '@vis/domain'
@@ -22,28 +22,25 @@ export function listModels(host: SpaceHost): MethodResult<'model.list'> {
 }
 
 /** Probe and persist first (slow, outside the transaction), then register in an idempotent transaction; content-addressed blobs are not duplicated on retry. */
-export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodParams<'asset.import'>, method = 'asset.import'): Promise<MethodResult<'asset.import'>> {
+export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodParams<'asset.import'>, method = 'asset.import', importer: SourceImporter = 'author'): Promise<MethodResult<'asset.import'>> {
   if (!isAbsolute(p.path)) throw VisError.of('invalid_params', 'asset.absolute_path_required', {}, 'path must be absolute')
-  let isFile = false
-  try {
-    isFile = statSync(p.path).isFile()
-  } catch {
-    // Does not exist.
-  }
-  if (!isFile) throw VisError.of('not_found', 'asset.file_not_found', { path: p.path }, `File ${p.path} does not exist`)
+  const stat = readSource(p.path, () => statSync(p.path), importer)
+  if (!stat.isFile()) throw fileNotFound(p.path)
+  // Probing and staging read the file later; check readability now so a permission failure is not reported as a broken medium.
+  closeSync(readSource(p.path, () => openSync(p.path, 'r'), importer))
   const ext = extname(p.path).toLowerCase()
   const isFont = ext === '.ttf' || ext === '.otf'
   const isModel = ext === '.glb'
   if (ext === '.gltf') throw VisError.of('invalid_params', 'asset.model_invalid', {}, 'Use one binary .glb model instead of .gltf')
-  if (isFont && statSync(p.path).size > MAX_FONT_BYTES) throw VisError.of('invalid_params', 'asset.font_too_large', {}, 'Font files must be at most 50 MB')
+  if (isFont && stat.size > MAX_FONT_BYTES) throw VisError.of('invalid_params', 'asset.font_too_large', {}, 'Font files must be at most 50 MB')
   let modelBytes: Uint8Array | undefined
   if (isModel) {
-    if (statSync(p.path).size > MAX_MODEL_BYTES) throw VisError.of('invalid_params', 'asset.model_too_large', {}, 'Model files must be at most 32 MiB')
-    modelBytes = readFileSync(p.path)
+    if (stat.size > MAX_MODEL_BYTES) throw VisError.of('invalid_params', 'asset.model_too_large', {}, 'Model files must be at most 32 MiB')
+    modelBytes = readSource(p.path, () => readFileSync(p.path), importer)
     validateGlb(modelBytes)
   }
   const info: Pick<AssetVersionView, 'kind' | 'mime' | 'fontFamily' | 'width' | 'height' | 'durationMs' | 'fps' | 'hasAlpha'> = isFont
-    ? { kind: 'font' as const, mime: ext === '.otf' ? 'font/otf' : 'font/ttf', fontFamily: readFontFamily(readFileSync(p.path)) }
+    ? { kind: 'font' as const, mime: ext === '.otf' ? 'font/otf' : 'font/ttf', fontFamily: readFontFamily(readSource(p.path, () => readFileSync(p.path), importer)) }
     : isModel ? { kind: 'model' as const, mime: 'model/gltf-binary' }
     : await media.probe(p.path)
   // Stage the validated snapshot so a changing source file cannot introduce external model references.
@@ -65,23 +62,45 @@ export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodP
   })
 }
 
+type SourceImporter = 'author' | 'agent'
+
+const fileNotFound = (path: string) => VisError.of('not_found', 'asset.file_not_found', { path }, `File ${path} does not exist`)
+
+/**
+ * Run one filesystem access to an import source and classify its failure. macOS privacy protection (TCC) and file
+ * modes surface as EACCES/EPERM; reporting them as a missing file sends the user looking for the wrong problem.
+ * Anything else (ELOOP, EMFILE, EIO) is not about the file being absent and is rethrown unchanged.
+ */
+function readSource<T>(path: string, access: () => T, importer: SourceImporter): T {
+  try {
+    return access()
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw fileNotFound(path)
+    if (code === 'EACCES' || code === 'EPERM') {
+      const hint = importer === 'agent' ? '. Agents can import only files in the working directory or the project assets directory; ask the author to import other local files from the canvas' : ''
+      throw VisError.of('forbidden', 'asset.file_unreadable', { path, importer }, `Permission denied reading ${path}${hint}`)
+    }
+    throw error
+  }
+}
+
 export async function importAgentFile(host: SpaceHost, media: MediaTools, sessionId: string, p: MethodParams<'asset.importFile'>): Promise<MethodResult<'asset.importFile'>> {
   if (!isAbsolute(p.path)) throw VisError.of('invalid_params', 'asset.absolute_path_required', {}, 'path must be absolute')
-  let path: string
-  try { path = realpathSync(p.path) } catch { throw VisError.of('not_found', 'asset.file_not_found', { path: p.path }, `File ${p.path} does not exist`) }
+  const path = readSource(p.path, () => realpathSync(p.path), 'agent')
   const allowed = [host.workDir(sessionId), join(host.rootPath, 'assets')].some(root => {
     const rel = relative(realpathSync(root), path)
     return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
   })
   if (!allowed) throw VisError.of('forbidden', 'asset.import_outside_root', {}, 'Only files within the current working directory or project assets directory can be imported')
-  const stat = statSync(path)
+  const stat = readSource(p.path, () => statSync(path), 'agent')
   if (!stat.isFile()) throw VisError.of('invalid_params', 'asset.file_required', {}, 'path must be a file')
   if (/\.[ot]tf$/i.test(path) && stat.size > MAX_FONT_BYTES) throw VisError.of('invalid_params', 'asset.font_too_large', {}, 'Font files must be at most 50 MB')
   if (/\.glb$/i.test(path) && stat.size > MAX_MODEL_BYTES) throw VisError.of('invalid_params', 'asset.model_too_large', {}, 'Model files must be at most 32 MiB')
   if (/\.gltf$/i.test(path)) throw VisError.of('invalid_params', 'asset.model_invalid', {}, 'Use one binary .glb model instead of .gltf')
   if (stat.size > 2 * 1024 ** 3) throw VisError.of('invalid_params', 'asset.file_size_limit', {}, 'File exceeds the 2 GiB limit')
   if (!mimeOf(path) && !/\.(?:[ot]tf|glb)$/i.test(path)) throw VisError.of('invalid_params', 'asset.media_required', {}, 'Only image, video, audio, font and GLB model files are supported')
-  return importAsset(host, media, { ...p, path }, 'asset.importFile')
+  return importAsset(host, media, { ...p, path }, 'asset.importFile', 'agent')
 }
 
 export async function extractFrames(host: SpaceHost, media: MediaTools, p: MethodParams<'asset.extractFrames'>): Promise<MethodResult<'asset.extractFrames'>> {

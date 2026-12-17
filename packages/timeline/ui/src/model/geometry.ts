@@ -18,8 +18,9 @@ export function snapTime(time: number, candidates: readonly number[], pixelsPerS
   return { time: Math.max(0, Math.round(closest ?? time)), guide: closest }
 }
 
+/** Clip and text edges, the playhead, the timeline end and every marker (issue #27), within 8 px when Snap is on */
 export function snapCandidates(doc: TimelineDoc, playhead: number, exclude: readonly string[] = []): number[] {
-  return [0, playhead, timelineDurationMs(doc), ...doc.tracks.flatMap(track => track.clips.filter(clip => !exclude.includes(clip.id)).flatMap(clip => [clip.startMs, clipEndMs(clip)])),
+  return [0, playhead, timelineDurationMs(doc), ...(doc.markers ?? []).map(marker => marker.timeMs), ...doc.tracks.flatMap(track => track.clips.filter(clip => !exclude.includes(clip.id)).flatMap(clip => [clip.startMs, clipEndMs(clip)])),
     ...(doc.textTracks ?? []).flatMap(track => track.clips.filter(clip => !exclude.includes(clip.id)).flatMap(clip => [clip.startMs, textClipEndMs(clip)]))]
 }
 

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { clipDurationMs, sourceTimeAt, isMainVideoTrack, isOverlayTrack, type TimelineClip, type TimelineOutput, type TimelineTrackKind } from '@vis/protocol'
 import { useFormat, useMessages } from '@vis/ui-kit'
+import type { PicturePreview } from './Preview'
 import type { EditorPartProps } from './types'
 import { TextInspector } from './text/TextInspector'
 import { timelineEditorMessages } from './messages'
@@ -10,16 +11,25 @@ import { parseTimecode, timecode } from './model/geometry'
 import { useMediaResources } from './model/resources'
 import { effectiveFps, outputFrame, outputFrameRates, outputWithFps, presetFps } from './model/output'
 import { TransformInspector } from './TransformInspector'
+import { ClipBeatTools } from './Beats'
+import { ClipAudioTools, ExportOnlyNote, LoudnessControl, TrackDuckingControl, mediaKind } from './AvPolish'
+import { ClipTranscript } from './Transcript'
+import { usePlayheadState } from './player'
+import { clipSpan, playheadMismatch } from './model/playhead'
+import { fieldCommit, inspectorKey, type FieldDraft } from './model/field'
+import { focusEditor } from './model/shortcuts'
 import './timeline-area.css'
 
-function CommitField({ label, value, disabled, commit, type = 'text', min, max, step, unit }: {
-  label: string; value: string; disabled?: boolean; commit(value: string): void; type?: string; min?: number; max?: number; step?: number; unit?: string
+function CommitField({ label, value, disabled, commit, owner, type = 'text', min, max, step, unit }: {
+  label: string; value: string; disabled?: boolean; commit(value: string): void; owner?: string; type?: string; min?: number; max?: number; step?: number; unit?: string
 }) {
-  const [text, setText] = useState(value)
-  useEffect(() => { setText(value) }, [value])
+  const [draft, setDraft] = useState<FieldDraft>({ owner, text: value })
+  useEffect(() => { setDraft({ owner, text: value }) }, [owner, value])
+  // Until the effect catches up, a draft typed for another clip shows this clip's value instead
+  const text = draft.owner === owner ? draft.text : value
   return <label className="vis-tl-field"><span>{label}{unit ? ` (${unit})` : ''}</span><input aria-label={label} value={text} type={type} min={min} max={max} step={step ?? (type === 'number' ? 'any' : undefined)} disabled={disabled}
-    onChange={event => setText(event.target.value)} onBlur={() => { if (!disabled && text !== value) commit(text) }}
-    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setText(value); event.stopPropagation() } }} /></label>
+    onChange={event => setDraft({ owner, text: event.target.value })} onBlur={() => { const next = fieldCommit(draft, { owner, value, disabled }); if (next !== null) commit(next) }}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft({ owner, text: value }); event.stopPropagation() } }} /></label>
 }
 
 export function VolumeControl({ label, value, disabled, commit }: { label: string; value: number; disabled?: boolean; commit(value: number): void }) {
@@ -65,10 +75,113 @@ export function OutputSettings({ host, draft, onDone }: EditorPartProps & { onDo
       const next = outputWithFps(output, firstInfo, Number(event.target.value))
       if (next) draft.edit({ ...draft.doc, output: next }, { immediate: true })
     }}>{matching && <option value="match" disabled>{m.matchFirst}</option>}{frameRates.map(rate => <option key={rate} value={rate}>{f.number(rate)}</option>)}</select></label>
+    <LoudnessControl draft={draft} {...(onDone ? { onDone } : {})} />
   </fieldset>
 }
 
-export function Inspector(props: EditorPartProps) {
+/**
+ * "Watch A while editing B": when the selection is away from the playhead, say so and offer both ways back together:
+ * select what is under the playhead, or bring the playhead to the selection. Nothing changes until the author picks one.
+ */
+function PlayheadBanner({ draft, clock, selection, select, holdFollow }: EditorPartProps) {
+  const m = useMessages(timelineEditorMessages)
+  const state = usePlayheadState(clock, draft.doc, selection)
+  if (state.mismatch === 'none') return null
+  const target = selection.map(id => clipSpan(draft.doc, id)).find(span => !!span)
+  return <div className="vis-tl-playhead-banner" role="status">
+    <span>{m.awayFromPlayhead}</span>
+    <div>
+      {/* Targets are read again on click: the playhead may have moved on since this rendered */}
+      {state.clipId && <button type="button" onClick={event => {
+        const refocus = focusEditor(event.currentTarget)
+        const clipId = playheadMismatch(draft.doc, selection, clock.now()).clipId
+        if (clipId) select([clipId])
+        refocus()
+      }}>{m.selectUnderPlayhead}</button>}
+      {target && <button type="button" onClick={event => {
+        const refocus = focusEditor(event.currentTarget)
+        const span = selection.map(id => clipSpan(draft.doc, id)).find(found => !!found)
+        if (span) { holdFollow?.(); clock.pause(); clock.seek(span.startMs) }
+        refocus()
+      }}>{m.jumpToSelected}</button>}
+    </div>
+  </div>
+}
+
+function PictureSlider({ label, value, min = -1, max = 1, clip, preview, commit, change }: {
+  label: string; value: number; min?: number; max?: number; clip: TimelineClip
+  preview: PicturePreview | undefined; commit(next: TimelineClip): void; change(value: number): TimelineClip
+}) {
+  const m = useMessages(timelineEditorMessages)
+  const f = useFormat()
+  const [local, setLocal] = useState(value)
+  const pending = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    setLocal(value)
+    return () => {
+      if (pending.current !== undefined) preview?.()
+      pending.current = undefined
+    }
+  }, [clip, value, preview])
+  const finish = (accept: boolean) => {
+    const next = pending.current
+    if (next === undefined) return
+    pending.current = undefined
+    preview?.()
+    if (accept && next !== value) commit(change(next))
+    else setLocal(value)
+  }
+  const display = m.percent(f.number(Math.round(local * 1000) / 10))
+  return <label className="vis-tl-adjustment"><span>{label}</span><output>{display}</output>
+    <input aria-label={label} aria-valuetext={display} type="range" min={min} max={max} step={0.01} value={local}
+      onChange={event => {
+        const next = event.currentTarget.valueAsNumber
+        pending.current = next
+        setLocal(next)
+        preview?.({ before: clip, after: change(next) })
+      }} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onKeyUp={() => finish(true)} onBlur={() => finish(true)} />
+  </label>
+}
+
+function PictureControls({ clip, disabled, preview, commit, ...parts }: EditorPartProps & {
+  sourceAspect: number | undefined; output: { width: number; height: number }
+  clip: TimelineClip; disabled: boolean; preview: PicturePreview | undefined; commit(next: TimelineClip): void
+}) {
+  const m = useMessages(timelineEditorMessages)
+  const shared = { clip, preview, commit }
+  return <>
+    <details className="vis-tl-color">
+      <summary>{m.color}</summary>
+      <fieldset disabled={disabled}>
+        {(['exposure', 'contrast', 'saturation', 'warmth'] as const).map(key =>
+          <PictureSlider key={key} {...shared} label={m[key]} value={clip.color?.[key] ?? 0} change={value => {
+            const color = { ...clip.color, [key]: value }
+            if (!value) delete color[key]
+            return { ...clip, color: Object.keys(color).length ? color : undefined }
+          }} />)}
+        <button type="button" disabled={!clip.color} onClick={() => commit({ ...clip, color: undefined })}>{m.resetColor}</button>
+      </fieldset>
+    </details>
+    <TransformInspector {...parts} clip={clip}>
+      {!clip.overlay && <>
+        {(['scale', 'x', 'y'] as const).map(key => {
+          const scale = key === 'scale'
+          const neutral = scale ? 1 : 0
+          return <PictureSlider key={key} {...shared} label={scale ? m.scale : key === 'x' ? m.offsetX : m.offsetY}
+            min={scale ? 0.1 : -1} max={scale ? 2 : 1} value={clip.transform?.[key] ?? neutral} change={value => {
+              const transform = { ...clip.transform, [key]: value }
+              if (value === neutral) delete transform[key]
+              return { ...clip, transform: Object.keys(transform).length ? transform : undefined }
+            }} />
+        })}
+        <PictureSlider {...shared} label={m.opacity} min={0} value={clip.opacity ?? 1}
+          change={value => ({ ...clip, opacity: value === 1 ? undefined : value })} />
+      </>}
+    </TransformInspector>
+  </>
+}
+
+export function Inspector(props: EditorPartProps & { previewPicture?: PicturePreview }) {
   const { host, draft, selection, select } = props
   const m = useMessages(timelineEditorMessages)
   const f = useFormat()
@@ -88,6 +201,8 @@ export function Inspector(props: EditorPartProps) {
     else setError(m[result.reason])
   }
   const disabled = !!draft.conflict
+  // A locked track keeps its clips inspectable; their fields turn read-only and say why.
+  const locked = !!entry && !!props.tracks?.locked.has(entry.track.id)
   const fps = effectiveFps(draft.doc.output, first ? resources.resolvedInfo(first.source.assetVersionId) : undefined)
   const tc = (ms: number) => timecode(ms, fps, f.number)
   const timeInput = (value: string, callback: (ms: number) => void) => {
@@ -102,8 +217,10 @@ export function Inspector(props: EditorPartProps) {
   const rawAspect = sourceInfo?.width && sourceInfo.height ? sourceInfo.width / sourceInfo.height : 1
   const trackName = (kind: TimelineTrackKind, index: number, name?: string) => name ?? (kind === 'video' ? m.video : kind === 'overlay' ? m.overlay(f.number(index + 1)) : [m.music, m.soundEffects, m.voice][index] ?? m.audio(f.number(index + 1)))
   const textClip = !entry && selection.length === 1 && draft.doc.textTracks?.some(track => track.clips.some(clip => clip.id === selection[0]))
-  if (textClip) return <TextInspector {...props} clipId={selection[0]!} />
+  const banner = selection.length ? <PlayheadBanner {...props} /> : null
+  if (textClip) return <TextInspector {...props} clipId={selection[0]!} banner={banner} />
   return <aside className={`vis-tl-inspector${entry ? ' has-selection' : ''}`} aria-label={entry ? m.clip : m.output}>
+    {banner}
     {error && <p role="status" className="vis-tl-notice">{error}</p>}
     {entry ? <>
       <h3>{m.clip}</h3>
@@ -112,22 +229,32 @@ export function Inspector(props: EditorPartProps) {
       </button></div>
       {resources.resolvedInfo(entry.clip.source.assetVersionId)?.version !== undefined && <small className="vis-tl-pinned">{m.pinnedVersion(`v${f.number(resources.resolvedInfo(entry.clip.source.assetVersionId)!.version!)}`)}</small>}
       {!source && <p className="vis-tl-notice">{m.sourceDeleted}</p>}
-      {newer && <div className="vis-tl-notice">{m.newVersion}<button disabled={disabled || !resources.info.has(asset.assetVersionId)} onClick={() => apply(useNewVersion(draft.doc, entry.clip.id, asset.assetVersionId, { kind: source!.kind as 'video' | 'image' | 'audio', durationMs: resources.resolvedInfo(asset.assetVersionId)?.durationMs }))}>{m.useNewVersion}</button></div>}
-      {(entry.track.kind === 'video' || overlay) && <TransformInspector key={entry.clip.id} {...props} clip={entry.clip} sourceAspect={sourceInfo?.width && sourceInfo.height ? rawAspect : undefined} output={output} />}
-      <fieldset disabled={disabled}>
-        <CommitField label={m.in} value={tc(entry.clip.inMs)} disabled={sourceKind === 'image'} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'in', ms, { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
-        <CommitField label={m.out} value={tc(entry.clip.outMs)} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'out', ms, { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
-        <CommitField label={m.length} value={tc(clipDurationMs(entry.clip))} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'out', Math.round(sourceTimeAt(entry.clip, entry.clip.startMs + ms)), { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
+      {locked && <p className="vis-tl-locked-note" role="note">{m.lockedTrackHint}</p>}
+      {newer && <div className="vis-tl-notice">{m.newVersion}<button disabled={disabled || locked || !resources.info.has(asset.assetVersionId)} onClick={() => apply(useNewVersion(draft.doc, entry.clip.id, asset.assetVersionId, { kind: source!.kind as 'video' | 'image' | 'audio', durationMs: resources.resolvedInfo(asset.assetVersionId)?.durationMs }))}>{m.useNewVersion}</button></div>}
+      {(entry.track.kind === 'video' || overlay) && <PictureControls {...props} key={inspectorKey(entry.clip.id, 'transform')} clip={entry.clip}
+        sourceAspect={sourceInfo?.width && sourceInfo.height ? rawAspect : undefined} output={output}
+        disabled={disabled || locked} preview={props.previewPicture} commit={next => apply(updateClip(draft.doc, next.id,
+          { color: next.color ?? null, transform: next.transform ?? null, opacity: next.opacity ?? null }))} />}
+      {/* Keyed by clip: every field and slider drops its draft when the selection moves to another clip */}
+      <fieldset key={inspectorKey(entry.clip.id, 'fields')} disabled={disabled || locked}>
+        <CommitField owner={entry.clip.id} label={m.in} value={tc(entry.clip.inMs)} disabled={sourceKind === 'image'} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'in', ms, { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
+        <CommitField owner={entry.clip.id} label={m.out} value={tc(entry.clip.outMs)} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'out', ms, { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
+        <CommitField owner={entry.clip.id} label={m.length} value={tc(clipDurationMs(entry.clip))} commit={value => timeInput(value, ms => apply(trimClip(draft.doc, entry.clip.id, 'out', Math.round(sourceTimeAt(entry.clip, entry.clip.startMs + ms)), { kind: sourceKind === 'image' ? 'image' : trackSourceKind(entry.track.kind), durationMs: resources.resolvedInfo(entry.clip.source.assetVersionId)?.durationMs })))} />
         {(sourceKind === 'video' || sourceKind === 'audio') && <div className="vis-tl-speed">
-          <CommitField label={m.speed} type="number" min={0.25} max={4} step={0.01} value={String(entry.clip.speed ?? 1)} commit={value => apply(setSpeed(draft.doc, entry.clip.id, Number(value), { kind: sourceKind }))} />
+          <CommitField owner={entry.clip.id} label={m.speed} type="number" min={0.25} max={4} step={0.01} value={String(entry.clip.speed ?? 1)} commit={value => apply(setSpeed(draft.doc, entry.clip.id, Number(value), { kind: sourceKind }))} />
           <div className="vis-tl-speed-presets">{[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <button key={speed} aria-pressed={(entry.clip.speed ?? 1) === speed} onClick={() => apply(setSpeed(draft.doc, entry.clip.id, speed, { kind: sourceKind }))}>{m.speedValue(f.number(speed))}</button>)}</div>
         </div>}
         {(!overlay || sourceKind === 'video') && <VolumeControl label={isMainVideoTrack(entry.track) ? m.clipAudio : m.clipVolume} value={entry.clip.volume} commit={volume => apply(updateClip(draft.doc, entry.clip.id, { volume }))} />}
         {overlay && <small className="vis-tl-dim">{m.pictureSoundFades}</small>}
-        <CommitField label={`${m.fadeIn} (${m.seconds})`} type="number" min={0} max={10} value={String(entry.clip.fadeInMs / 1000)} commit={value => apply(updateClip(draft.doc, entry.clip.id, { fadeInMs: Number(value) * 1000 }))} />
-        <CommitField label={`${m.fadeOut} (${m.seconds})`} type="number" min={0} max={10} value={String(entry.clip.fadeOutMs / 1000)} commit={value => apply(updateClip(draft.doc, entry.clip.id, { fadeOutMs: Number(value) * 1000 }))} />
+        <CommitField owner={entry.clip.id} label={`${m.fadeIn} (${m.seconds})`} type="number" min={0} max={10} value={String(entry.clip.fadeInMs / 1000)} commit={value => apply(updateClip(draft.doc, entry.clip.id, { fadeInMs: Number(value) * 1000 }))} />
+        <CommitField owner={entry.clip.id} label={`${m.fadeOut} (${m.seconds})`} type="number" min={0} max={10} value={String(entry.clip.fadeOutMs / 1000)} commit={value => apply(updateClip(draft.doc, entry.clip.id, { fadeOutMs: Number(value) * 1000 }))} />
+        <ClipAudioTools host={host} draft={draft} clipId={entry.clip.id} sourceKind={mediaKind(sourceKind)} notify={setError} clearNotice={text => setError(current => current === text ? '' : current)} locked={props.tracks?.locked} />
+        <ClipTranscript host={host} draft={draft} clipId={entry.clip.id} sourceKind={mediaKind(sourceKind)} clock={props.clock} holdFollow={props.holdFollow} notify={setError} clearNotice={text => setError(current => current === text ? '' : current)} locked={props.tracks?.locked} formatTime={tc} />
         <button className="vis-tl-danger" onClick={() => { apply(deleteClips(draft.doc, selection)); select([]) }}>{m.deleteClip}</button>
       </fieldset>
+      {/* Issue #28: outside the fieldset on purpose. Detecting is read-only and Apply edits markers only, so both stay
+          available on a locked track without touching its clips. */}
+      <ClipBeatTools key={inspectorKey(entry.clip.id, 'beats')} host={host} draft={draft} clipId={entry.clip.id} sourceKind={mediaKind(sourceKind)} notify={setError} clearNotice={text => setError(current => current === text ? '' : current)} />
     </> : <>
       <OutputSettings {...props} />
       <h3>{m.tracks}</h3>
@@ -136,7 +263,9 @@ export function Inspector(props: EditorPartProps) {
         {isOverlayTrack(track) ? <button aria-label={track.hidden ? m.showTrack : m.hideTrack} aria-pressed={!!track.hidden} disabled={disabled} onClick={() => apply(updateTrack(draft.doc, track.id, { hidden: !track.hidden }))}>{track.hidden ? m.showTrack : m.hideTrack}</button> : null}
         <button aria-label={track.muted ? m.unmute : m.mute} aria-pressed={track.muted} disabled={disabled} onClick={() => apply(updateTrack(draft.doc, track.id, { muted: !track.muted }))}>{track.muted ? m.unmute : m.mute}</button>
         <VolumeControl label={m.trackVolume} value={track.volume} disabled={disabled} commit={volume => apply(updateTrack(draft.doc, track.id, { volume }))} />
+        <TrackDuckingControl draft={draft} track={track} notify={setError} />
       </div>)}
+      <ExportOnlyNote doc={draft.doc} />
       <h3>{m.latestExport}</h3>
       {exported && exportAsset ? <button className="vis-tl-export-card" onClick={() => host.showOnCanvas(exported.nodeId)}>
         {exported.kind === 'video' && <video src={host.assetUrl(exportAsset.assetVersionId)} preload="metadata" muted />}

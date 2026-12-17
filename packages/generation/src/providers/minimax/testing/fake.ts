@@ -4,13 +4,14 @@ import { join } from 'node:path'
 import { createFfmpegMedia } from '@vis/assets'
 import type { ContractScenario } from '../../contract'
 import type { ProviderRequest } from '../../types'
+import { createWav } from '../../mock/wav'
 import { createMiniMaxProvider, MINIMAX_REGIONS } from '../index'
 import { MINIMAX_MODELS } from '../models'
 import { createIsolatedHttpServer } from '../../../../../../scripts/testing/isolated-http'
 
 export const SECRET = 'minimax-fixture-key/never-real'
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64')
-export async function fakeMiniMax(scenario: ContractScenario = 'normal', kind: 'image' | 'video' = 'video') {
+export async function fakeMiniMax(scenario: ContractScenario = 'normal', kind: 'image' | 'video' | 'audio' = 'video') {
   const dir = await mkdtemp(join(tmpdir(), 'vis-minimax-'))
   const mp4 = await readFile(new URL('../../mock/fixtures/sample.mp4', import.meta.url))
   const requests: { path: string; method: string | undefined; body: Record<string, unknown>; authenticated: boolean; origin?: string }[] = []
@@ -50,7 +51,12 @@ export async function fakeMiniMax(scenario: ContractScenario = 'normal', kind: '
       const code = scenario === 'moderation' ? 1026 : scenario === 'secret-error' ? 2013 : controls.code
       if (code || controls.httpStatus !== 200) {
         const message = scenario === 'secret-error' ? `Authorization: Bearer ${SECRET}; key=${encodeURIComponent(SECRET)}` : controls.errorMessage
-        send(req.url === '/v1/image_generation' ? { base_resp: { status_code: code, status_msg: message } } : { type: 'error', error: { type: 'bad_request_error', message: `${message} (${code})` } }, controls.httpStatus === 200 && req.url === '/v2/video_generation' ? 400 : controls.httpStatus)
+        send(req.url?.startsWith('/v1/') ? { base_resp: { status_code: code, status_msg: message } } : { type: 'error', error: { type: 'bad_request_error', message: `${message} (${code})` } }, controls.httpStatus === 200 && req.url === '/v2/video_generation' ? 400 : controls.httpStatus)
+        return
+      }
+      if (req.url === '/v1/music_generation') {
+        const wav = createWav('test', 0.08, false)
+        send({ base_resp: { status_code: 0, status_msg: 'success' }, data: { status: 2, audio: wav.toString('hex') }, extra_info: { music_duration: 80, music_sample_rate: 22050, music_size: wav.length } })
         return
       }
       if (req.url === '/v1/image_generation') {
@@ -76,16 +82,20 @@ export async function fakeMiniMax(scenario: ContractScenario = 'normal', kind: '
       hosts.push(url.origin)
       return fetch(`${origin}${url.pathname}${url.search}`, init)
     }
+    if (url.origin === 'https://file.cdn.minimax.io') return fetch(`${origin}${url.pathname}${url.search}`, init)
     if (url.origin === new URL(origin).origin) return fetch(input, init)
     throw new Error('Fake MiniMax transport refuses external requests')
   }
   const options = {
     id: 'minimax-fixture', label: 'MiniMax fixture', baseUrl: MINIMAX_REGIONS[0].baseUrl, dataDir: dir,
-    imageModels: [{ id: 'image-01', label: 'Image' }], videoModels: MINIMAX_MODELS.filter(model => model.kind === 'video').map(({ id, label }) => ({ id, label })), audioModels: [],
+    imageModels: [{ id: 'image-01', label: 'Image' }], videoModels: MINIMAX_MODELS.filter(model => model.kind === 'video').map(({ id, label }) => ({ id, label })),
+    audioModels: kind === 'audio' ? [{ id: 'music-3.0', label: 'Music' }, { id: 'custom-music', label: 'Custom' }] : [],
     getKey: async () => SECRET, fetch: fetcher, timeoutMs: 2000, maxOutputBytes: 4096,
-    media: { ...createFfmpegMedia(), probe: async (path: string) => ({ kind: path.endsWith('.mp4') ? 'video' as const : 'image' as const, mime: path.endsWith('.mp4') ? 'video/mp4' : 'image/png', width: 512, height: 512 }) },
+    media: { ...createFfmpegMedia(), probe: async (path: string) => path.endsWith('.wav')
+      ? { kind: 'audio' as const, mime: 'audio/wav', durationMs: 80 }
+      : { kind: path.endsWith('.mp4') ? 'video' as const : 'image' as const, mime: path.endsWith('.mp4') ? 'video/mp4' : 'image/png', width: 512, height: 512 } },
   }
-  const request: ProviderRequest = { operation: 'generate', kind, model: kind === 'image' ? 'image-01' : 'MiniMax-H3', prompt: 'A tree in the sun', params: {}, inputs: [] }
+  const request: ProviderRequest = { operation: 'generate', kind, model: kind === 'audio' ? 'music-3.0' : kind === 'image' ? 'image-01' : 'MiniMax-H3', prompt: 'A tree in the sun', params: kind === 'audio' ? { format: 'wav' } : {}, inputs: [] }
   return {
     dir, options, request, controls, requests, hosts, secret: SECRET, recoversLost: false,
     adapter: createMiniMaxProvider(options), creates: () => count, outputCalls: () => outputCalls, outputAuthenticated: () => outputAuthenticated,
