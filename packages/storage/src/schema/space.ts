@@ -1,5 +1,6 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
+import type { Transcript } from '@vis/protocol'
 import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, LocalOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
@@ -459,6 +460,24 @@ export const mediaTasks = sqliteTable('media_tasks', {
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, t => [index('media_tasks_status_created').on(t.status, t.createdAt)])
+
+// Derived source-time evidence stays local to this machine (RFC 0058).
+export const mediaTranscripts = sqliteTable('media_transcripts', {
+  id: text('id').primaryKey(),
+  assetVersionId: text('asset_version_id').notNull().references(() => assetVersions.id, { onDelete: 'cascade' }),
+  startMs: integer('start_ms').notNull(),
+  endMs: integer('end_ms').notNull(),
+  engine: text('engine', { enum: ['local', 'openai'] }).notNull(),
+  languageHint: text('language_hint').notNull(),
+  language: text('language'),
+  truncated: integer('truncated', { mode: 'boolean' }).notNull(),
+  transcript: text('transcript', { mode: 'json' }).$type<Transcript>().notNull(),
+  schemaVersion: integer('schema_version').notNull(),
+  createdAt: integer('created_at').notNull(),
+}, t => [
+  uniqueIndex('media_transcripts_source').on(t.assetVersionId, t.engine, t.languageHint, t.startMs, t.endMs),
+  index('media_transcripts_range').on(t.assetVersionId, t.startMs, t.endMs),
+])
 
 // Actual inputs used for this generation: snapshot inputs use snapshot revisions; other inputs are pinned at submission (0003).
 export const jobInputs = sqliteTable(

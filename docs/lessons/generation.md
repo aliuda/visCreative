@@ -1,5 +1,17 @@
 # Generation lessons
 
+## Composite frame numbers can collapse or overshoot
+
+The composite uses a microsecond time base. Assigning consecutive timestamps there can round several JPEG names to zero. Restore the frame-rate time base before assigning indices. A short final segment can also end before its nominal frame. Cache the last emitted index only when the render proves that shortfall, and verify the JPEG on every hit. See [picture inspection](../../services/studiod/src/inspect-picture.ts) and [RFC 0058](../rfc/0058-timeline-editor-roadmap.md#render-reuse-and-export-authority).
+
+## A mix meter needs its own sink
+
+Sending the meter and PCM branches to the same raw muxer fails because it accepts one stream. End the meter branch in a null sink, read its metadata from stderr and count stereo sample frames on stdout for progress. A text progress reader would corrupt the float samples. See [the mix runner](../../packages/assets/src/timeline-inspect-mix.ts).
+
+## Truncated inspection metadata can prevent its own repair
+
+The rejection handler passed as the second argument to `then` catches a failed read but misses a parse error thrown by the first callback. Catch after parsing so both failures take the existing cache-miss and replacement path. See [the regression test](../../services/studiod/src/inspect-cache.test.ts).
+
 ## A failed download after synchronous submission can repeat a charge
 
 A synchronous API can return a link to the completed output. Throwing a transient provider error during that download clears the submission intent in [stageSyncOutput](../../packages/generation/src/providers/sync.ts), allowing another paid POST. Once the API confirms completion, record a failed output if retrieval or validation fails. Keep an interrupted submission unknown. Test by submitting the same key again after a restart and counting the POSTs, as in [MiniMax music](../../packages/generation/src/providers/minimax/music.test.ts).
@@ -165,3 +177,17 @@ A trim, mock or render can select x264 successfully and still report `media.enco
 ## White fades use asymmetric picture weights
 
 A symmetric preview left a red cast halfway through a red-to-blue white fade. FFmpeg counts progress down and uses different smoothstep thresholds for each shot. The outgoing picture reaches zero at 20% elapsed. At halfway the mix is about 34.2% incoming and 65.8% white. Check both colors at several times, decoding on a consistent scale because FFmpeg uses luma 255 for white even on limited-range video. See [RFC 0024, picture adjustments](../rfc/0024-timeline-editing.md#picture-adjustments-and-transitions-issue-46) and [the export tests](../../packages/assets/src/timeline-render.test.ts).
+
+## All-intra proxies need encoder-specific GOP flags and the demux time base
+
+- **Symptom:** an all-intra NVENC trial with the export profile plus `-g 1` failed, and a passthrough encode moved frame starts by up to 8.33 ms, so proxy frames no longer mapped one to one onto source frames.
+- **Cause:** NVENC expresses intra-only as `-g 0`, not `-g 1`. `-fps_mode passthrough` keeps every frame but still rescales timestamps into the encoder's default time base unless it is told to keep the demuxer's.
+- **Instead:** use `intraArgs()` (`-g 0 -bf 0` for NVENC, `-g 1 -bf 0` otherwise) and always pair passthrough with `-enc_time_base:v demux`; then check the output, not the command: every packet a keyframe, the frame count of the range, and each mapped frame start within 0.5 ms (`checkScrubProxy`).
+- **Found in:** [RFC 0024 scrub proxies](../rfc/0024-timeline-editing.md#amendment-scrub-proxies-edit-perf-phase-2-2026-12-19), `packages/assets/src/scrub-proxy.ts` and `encoders.ts`, 2026-12-19.
+
+## Compare keyframe gaps in whole microseconds
+
+- **Symptom:** a source with keys exactly 1.10 s apart classified as slow, past a cut that is meant to include 1.10 s.
+- **Cause:** ffprobe prints `pts_time` in seconds with microsecond precision; parsed as doubles, `4.4 - 3.3` is `1.1000000000000005`.
+- **Instead:** round each timestamp to whole microseconds before subtracting, and compare against the threshold in the same units (`classifyScrub`).
+- **Found in:** [RFC 0024 scrub proxies](../rfc/0024-timeline-editing.md#amendment-scrub-proxies-edit-perf-phase-2-2026-12-19), `packages/assets/src/scrub-proxy.ts` and `scrub-proxy.test.ts`, 2026-12-19.

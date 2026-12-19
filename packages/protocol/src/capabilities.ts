@@ -3,6 +3,14 @@ import { METHODS, isMethodName, type Caller, type MethodName, type MethodResult,
 import type { CapabilitySummary } from './runtime'
 import { CanvasOp, canvas } from './canvas'
 import { timeline, TimelinePatchOps } from './timeline-patch'
+import { AnalyzeToolParams } from './operations'
+import { timelineInspect } from './timeline-inspect'
+
+// Avoid shipping a second full TimelineDoc in every tools/list.
+const inspectToolParams = z.strictObject({
+  ...timelineInspect.params.shape,
+  doc: z.looseObject({}).describe('A candidate TimelineDoc, same shape as timeline_validate doc').optional(),
+})
 
 const agentCanvasOps = CanvasOp.options.filter(op => op.shape.op.value !== 'node.setPrompt')
 const agentCanvasApply = canvas.apply.params.extend({
@@ -42,6 +50,8 @@ export function describeCapability(method: string, caller: Caller): MethodResult
     summary: spec.summary,
     description: spec.description ?? spec.summary,
     params: z.toJSONSchema(method === 'canvas.apply' && caller === 'agent' ? agentCanvasApply
+      : method === 'media.analyze' ? AnalyzeToolParams
+      : method === 'timeline.inspect' ? inspectToolParams
       : method === 'timeline.validate' ? timelineValidate : spec.params, { io: 'input', unrepresentable: 'any' }),
     result: z.toJSONSchema(spec.result, { io: 'output', unrepresentable: 'any' }),
   }

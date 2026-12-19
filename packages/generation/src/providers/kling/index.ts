@@ -84,9 +84,11 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
     if (!creating && response.status === 404 && result.code === 1203) return null
     if (!response.ok || result.code !== 0) {
       if (response.status >= 500) throw new ProviderError(creating ? 'timeout' : 'transient', 'Kling service result cannot be confirmed')
+      // 1103 denies the resource (an API or model) to an authenticated key, for example a preview model not open on this region.
       const reason = result.code === 1301 ? 'generation.moderation_rejected'
+        : result.code === 1103 ? 'generation.kling_model_access_denied'
         : [1101, 1102].includes(result.code) ? 'generation.provider_balance'
-          : [1000, 1001, 1002, 1003, 1004, 1103].includes(result.code) || response.status === 401 ? 'generation.provider_auth_failed' : undefined
+          : [1000, 1001, 1002, 1003, 1004].includes(result.code) || response.status === 401 ? 'generation.provider_auth_failed' : undefined
       if (creating && [1302, 1303].includes(result.code)) throw new CreateRejection('transient', 'Kling request exceeded the rate or concurrency limit')
       if (reason) throw new (creating ? CreateRejection : ProviderError)('rejected', `Kling request rejected (${result.code})`, reason)
       if (creating && ([1100, 1200, 1201, 1202, 1203, 1300, 1304].includes(result.code) || (response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status)))) {

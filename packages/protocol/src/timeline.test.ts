@@ -363,7 +363,7 @@ describe('Pack C audio polish contract', () => {
     const { media } = await import('./operations')
     const old = { durationMs: 2000, pointsMs: [1000] }
     expect(media.analyze.result.parse(old)).toEqual(old)
-    expect(media.analyze.result.parse({ ...old, intervals: [{ startMs: 500, endMs: 1500 }] }).intervals).toEqual([{ startMs: 500, endMs: 1500 }])
+    expect(media.analyze.result.parse({ ...old, intervals: [{ startMs: 500, endMs: 1500 }] })).toEqual({ ...old, intervals: [{ startMs: 500, endMs: 1500 }] })
     expect(media.analyze.params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's' }).success).toBe(true)
     expect(media.analyze.params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's', assetVersionId: 'a' }).success).toBe(true)
   })

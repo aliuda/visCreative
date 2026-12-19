@@ -18,6 +18,7 @@ import './script-node.css'
 import { ScriptBatchDialog } from './ScriptBatchDialog'
 import { ScriptBatchSummary } from './ScriptBatchProgress'
 import { batchShotIds } from './script-batch'
+import { useNodeRef } from './node-state'
 
 export function downloadScript(doc: ScriptDoc, kind: 'csv' | 'md', headers: readonly string[], missing: string) {
   const body = kind === 'csv' ? scriptCsv(doc, headers, missing) : scriptMarkdown(doc, headers, missing)
@@ -49,7 +50,14 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
   const format = useFormat()
   const { locale } = useLocale()
   const [expanded, setExpanded] = useState(false)
-  useEffect(() => { if (deco?.scriptShot) setExpanded(true) }, [deco?.scriptShot?.seq])
+  // A shot focus request opens the editor once: the card mounts again each time it scrolls back into view, and the
+  // request stays in its decoration.
+  const openedShot = useNodeRef<number | undefined>('script-shot', () => undefined)
+  useEffect(() => {
+    if (!deco?.scriptShot || openedShot.current === deco.scriptShot.seq) return
+    openedShot.current = deco.scriptShot.seq
+    setExpanded(true)
+  }, [deco?.scriptShot?.seq])
   const [batchMedia, setBatchMedia] = useState<BatchMedia | null>(null)
   const [busy, setBusy] = useState(false)
   const [assembling, setAssembling] = useState(false)

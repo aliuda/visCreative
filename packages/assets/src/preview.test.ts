@@ -154,10 +154,96 @@ describe.skipIf(!available)('Streaming media previews', () => {
     const large = join(dir, 'large panel.png')
     ffmpeg(['-f', 'lavfi', '-i', 'color=blue:size=1280x720', '-frames:v', '1', '-y', large])
     const { cache } = newCache()
-    const thumbnail = await cache.poster('panel', large, true)
-    expect(thumbnail).toMatchObject({ width: 960, height: 540 })
-    expect(await cache.poster('panel', join(dir, 'missing.png'), true)).toEqual(thumbnail)
+    const thumbnail = await cache.thumbnail('panel', large)
+    expect(thumbnail).toEqual({ width: 960, height: 540, path: expect.stringMatching(/\.jpg$/) })
+    expect(await cache.thumbnail('panel', join(dir, 'missing.png'))).toEqual(thumbnail)
     expect(dimensions(thumbnail.path)).toEqual({ width: 960, height: 540 })
+  })
+
+  // Pixel (x, y) of a decoded image as RGBA bytes.
+  const rgba = (path: string, width: number, x: number, y: number) => {
+    const pixels = childProcess.execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 64 * 1024 * 1024 })
+    const offset = 4 * (y * width + x)
+    return [...pixels.subarray(offset, offset + 4)]
+  }
+  it('sizes the thumbnail of an EXIF orientation 6 portrait photo upright instead of squeezing it landscape', async () => {
+    // Stored 1280×960 with a red left and a blue right half; orientation 6 turns it upright to 960×1280, red on top.
+    const jpeg = join(dir, 'portrait phone photo.jpg')
+    ffmpeg(['-f', 'lavfi', '-i', 'color=red:size=1280x960', '-vf', 'drawbox=x=640:y=0:w=640:h=960:color=blue:t=fill', '-frames:v', '1', '-y', jpeg])
+    const bytes = readFileSync(jpeg)
+    // A little-endian TIFF IFD with orientation=6, embedded as a JPEG APP1 segment (as in local-media.test.ts).
+    const exif = Buffer.from('45786966000049492a0008000000010012010300010000000600000000000000', 'hex')
+    const header = Buffer.alloc(4)
+    header.writeUInt16BE(0xffe1)
+    header.writeUInt16BE(exif.length + 2, 2)
+    writeFileSync(jpeg, Buffer.concat([bytes.subarray(0, 2), header, exif, bytes.subarray(2)]))
+    expect(await probeMedia(jpeg, 'image')).toMatchObject({ width: 960, height: 1280 })
+    const { cache } = newCache()
+    const thumbnail = await cache.thumbnail('portrait', jpeg)
+    expect(thumbnail).toEqual({ width: 720, height: 960, path: expect.stringMatching(/-thumbnail-v\d+\.jpg$/) })
+    expect(dimensions(thumbnail.path)).toEqual({ width: 720, height: 960 })
+    // Upright, not squeezed: the top edge is the red band and the bottom edge the blue one, across the whole width.
+    for (const x of [8, 360, 711]) {
+      const [topRed, , topBlue] = rgba(thumbnail.path, 720, x, 8)
+      const [bottomRed, , bottomBlue] = rgba(thumbnail.path, 720, x, 951)
+      expect(topRed).toBeGreaterThan(200)
+      expect(topBlue).toBeLessThan(50)
+      expect(bottomBlue).toBeGreaterThan(200)
+      expect(bottomRed).toBeLessThan(50)
+    }
+  }, 20_000)
+
+  const encoders = available ? childProcess.execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }) : ''
+  // A transparent left half and an opaque blue right half, so both the alpha and the colour must survive scaling. The source
+  // has a duration because palettegen only writes its palette at the end of the stream.
+  const halfTransparent = (size: string) => `color=c=blue:s=${size}:d=0.1,format=rgba,geq=r='0':g='0':b='255':a='if(lt(X,W/2),0,255)'`
+
+  it.each([
+    ['rgba.png', ['-pix_fmt', 'rgba']],
+    ['gray-alpha.png', ['-pix_fmt', 'ya8']],
+    ['palette.png', ['-vf', 'split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse=alpha_threshold=128']],
+    ['lossless.webp', ['-c:v', 'libwebp', '-lossless', '1']],
+    ['lossy.webp', ['-c:v', 'libwebp', '-lossless', '0', '-quality', '90']],
+  ] as const)('keeps real alpha in the thumbnail of a transparent %s', async (name, encode) => {
+    if (name.endsWith('.webp') && !encoders.includes('libwebp')) return
+    const source = join(dir, name)
+    ffmpeg(['-f', 'lavfi', '-i', `${halfTransparent('1600x800')}`, '-frames:v', '1', ...encode, '-y', source])
+    const out = join(dir, `${name}.thumbnail`)
+    expect(await poster(source, out, { stillImage: true })).toEqual({ width: 960, height: 480, alpha: true })
+    expect(readFileSync(out).subarray(1, 4).toString('latin1')).toBe('PNG')
+    expect(rgba(out, 960, 100, 240)[3]).toBe(0)
+    // The opaque half keeps the source's colour (gray for ya8), not a flattened checkerboard; lossy WebP and palettes
+    // shift it a little.
+    const opaque = rgba(out, 960, 860, 240)
+    const original = rgba(source, 1600, 1433, 400)
+    expect(opaque[3]).toBe(255)
+    opaque.slice(0, 3).forEach((channel, index) => expect(Math.abs(channel - original[index]!)).toBeLessThan(24))
+    const { cache } = newCache()
+    const cached = await cache.thumbnail(name, source)
+    expect(cached).toEqual({ width: 960, height: 480, alpha: true, path: expect.stringMatching(/\.png$/) })
+    expect(rgba(cached.path, 960, 100, 240)[3]).toBe(0)
+    expect(await cache.thumbnail(name, join(dir, 'missing.png'))).toEqual(cached)
+  }, 20_000)
+
+  it('keeps opaque image thumbnails and alpha video posters as JPEGs, and never serves an old poster-keyed thumbnail', async () => {
+    const opaque = join(dir, 'opaque.webp')
+    if (encoders.includes('libwebp')) {
+      ffmpeg(['-f', 'lavfi', '-i', 'color=c=red:s=320x160', '-frames:v', '1', '-c:v', 'libwebp', '-y', opaque])
+      const out = join(dir, 'opaque webp thumbnail')
+      expect(await poster(opaque, out, { stillImage: true })).toEqual({ width: 320, height: 160 })
+      expect(readFileSync(out).readUInt16BE(0)).toBe(0xffd8)
+    }
+    const transparent = join(dir, 'stale.png')
+    ffmpeg(['-f', 'lavfi', '-i', halfTransparent('320x160'), '-frames:v', '1', '-pix_fmt', 'rgba', '-y', transparent])
+    const { cache, cacheDir } = newCache()
+    // Thumbnails used to live under the poster key as checkerboard JPEGs. A valid poster entry for the same id stands in
+    // for one: the thumbnail must not be read from it.
+    const stale = await cache.poster('image', video)
+    expect(readFileSync(stale.path).readUInt16BE(0)).toBe(0xffd8)
+    const thumbnail = await cache.thumbnail('image', transparent)
+    expect(thumbnail).toEqual({ width: 320, height: 160, alpha: true, path: expect.stringMatching(/-thumbnail-v\d+\.png$/) })
+    expect(rgba(thumbnail.path, 320, 10, 80)[3]).toBe(0)
+    expect(readdirSync(cacheDir).sort()).toHaveLength(4)
   })
 
   it('preserves anamorphic display dimensions before applying rotation and the poster bound', async () => {

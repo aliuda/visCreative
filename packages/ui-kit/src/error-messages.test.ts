@@ -393,3 +393,9 @@ describe('cloud MCP export reasons (C019 C3b)', () => {
     }
   })
 })
+
+it('describes out-of-range inspection times without export instructions', () => {
+  const error = { code: 'invalid_params', data: { reason: 'timeline.range_outside' } }
+  expect(describeError(error, 'en')).toBe('That time or range is outside the timeline')
+  expect(describeError(error, 'zh-CN')).toBe('时间点或范围超出了剪辑时长')
+})

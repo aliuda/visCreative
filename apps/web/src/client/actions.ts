@@ -26,6 +26,19 @@ export function pushNotice(list: readonly Notice[], notice: Notice): Notice[] {
   return [...list.filter(old => !repeats(old)), notice].slice(-MAX_NOTICES)
 }
 
+/**
+ * A text card downloads under its title when it has one, else a dated name. The date is the author's local day, since a
+ * UTC date is yesterday for part of every morning east of Greenwich. Characters Windows or macOS refuse in a file name
+ * become `_`, and a title left with nothing usable (or a reserved Windows device name, which Windows also refuses with any extension) falls back to the dated name.
+ */
+export function textDownloadName(node: Pick<NodeView, 'title' | 'format'>, now: Date, messages: { markdownFilename(date: string): string; textFilename(date: string): string }) {
+  const extension = node.format === 'code' ? '.txt' : '.md'
+  const title = (node.title ?? '').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').replace(/\s+/g, ' ').replace(/[. ]+$/, '').trim()
+  if (title && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(title)) return title + extension
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return (node.format === 'code' ? messages.textFilename : messages.markdownFilename)(date)
+}
+
 const MEDIA_WIDTH = 320
 const rid = () => `web-${crypto.randomUUID()}`
 type PreparedRender = { params: MethodParams<'generation.submit'>; revision: number }
@@ -177,7 +190,7 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
       }
     },
 
-    onMediaAnalyze: (nodeId, slotId) => call<{ durationMs: number; pointsMs: number[] }>('media.analyze', { operation: 'audio.silence', nodeId, slotId })
+    onMediaAnalyze: (nodeId, slotId) => call<Extract<MethodResult<'media.analyze'>, { pointsMs: number[] }>>('media.analyze', { operation: 'audio.silence', nodeId, slotId })
       .catch(fail(() => m().analyzeMedia)),
 
     onSubmitOperation: (nodeId, request) => jobAction(`operation:${nodeId}:${JSON.stringify(request)}`, async () => {
@@ -478,9 +491,11 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
         const link = document.createElement('a')
         let blobUrl: string | undefined
         if (node.kind === 'text') {
-          blobUrl = URL.createObjectURL(new Blob([content?.type === 'text' ? content.body : ''], { type: 'text/plain;charset=utf-8' }))
+          // Prose cards are Markdown source; code cards keep plain text.
+          const markdown = node.format !== 'code'
+          blobUrl = URL.createObjectURL(new Blob([content?.type === 'text' ? content.body : ''], { type: markdown ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' }))
           link.href = blobUrl
-          link.download = m().textFilename(new Date().toISOString().slice(0, 10))
+          link.download = textDownloadName(node, new Date(), m())
         } else if (content?.type === 'asset') {
           const href = downloadUrl(content.assetVersionId)
           if (!href) continue

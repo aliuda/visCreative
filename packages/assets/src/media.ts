@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { open, readFile, rm } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
@@ -337,11 +337,12 @@ export function abortError(signal: AbortSignal) {
 }
 
 /** Read both pipes continuously; retain a bounded diagnostic tail and wait for exit before deleting temporary files. */
-export function runMedia(executable: string, args: string[], opts: { signal: AbortSignal; cwd?: string; launch?: ToolLaunch; onTime?: (ms: number) => void; onLine?: (line: string) => void }): Promise<void> {
+export function runMedia(executable: string, args: string[], opts: { signal: AbortSignal; cwd?: string; launch?: ToolLaunch; onTime?: (ms: number) => void; onLine?: (line: string) => void; onSpawn?: (child: ChildProcess) => void }): Promise<void> {
   if (opts.signal.aborted) return Promise.reject(abortError(opts.signal))
   return new Promise((resolve, reject) => {
     const child = opts.launch ? opts.launch.spawn('ffmpeg', args, opts.launch.access)
       : spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.cwd ? { cwd: opts.cwd } : {}) })
+    opts.onSpawn?.(child)
     let stderr = ''
     let pendingOut = ''
     let pendingErr = ''

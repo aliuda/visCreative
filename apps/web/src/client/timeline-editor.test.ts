@@ -259,6 +259,20 @@ describe('Timeline editor host', () => {
     expect(cloud.ensureAudioNode).toBeUndefined()
   })
 
+  it('edit-perf Phase 2: scrub proxies come from the local route only; a hosted project has no scrub source', async () => {
+    const { conn, call } = fixture()
+    const proxy = { file: '0-8000-540-h264_nvenc-r1-ab12cd34.mp4', rangeStartMs: 0, rangeEndMs: 8000, firstMs: 0, offsetMs: 0, height: 540 }
+    call.mockImplementation(async () => ({ clips: [{ state: 'slow', proxy }, { state: 'fast' }] }) as never)
+    const local = timelineEditorHost({ conn, node, nodes: [node], actions: {} as CanvasActions, locale: 'en', close: vi.fn(), focus: vi.fn(), upload: vi.fn() })
+    const clips = [{ assetVersionId: 'v/1', fromMs: 0, toMs: 4000, height: 1080 }, { assetVersionId: 'w', fromMs: 0, toMs: 1000, height: 1080 }]
+    expect(await local.scrub!(clips)).toEqual([{ state: 'slow', proxy: { ...proxy, url: `/scrub/project/v%2F1/${proxy.file}?t=token` } }, { state: 'fast' }])
+    expect(call).toHaveBeenCalledWith('media.scrub', { clips })
+    expect(local).not.toHaveProperty('scrubUrl')
+    const hosted = { ...conn, mediaUrl: (id: string) => `https://cloud.example.com/${id}` } as unknown as SpaceConnection
+    const cloud = timelineEditorHost({ conn: hosted, node, nodes: [node], actions: {} as CanvasActions, locale: 'en', close: vi.fn(), focus: vi.fn(), upload: vi.fn() })
+    expect(cloud.scrub).toBeUndefined()
+  })
+
   it('review P1 #2/#3: concurrent library adds share one node creation across host rebuilds and remove it when unused', async () => {
     const h = libraryHarness()
     let releaseCreate!: () => void
@@ -362,4 +376,12 @@ describe('Timeline editor host', () => {
     const pinned: NodeView = { ...node, slots: [{ slotId: 'main', slotKey: 'main', contentType: 'timeline', revision: 5, content: { type: 'timeline', doc: { version: 1, tracks: [{ id: 'm', kind: 'audio', muted: false, volume: 1, clips: [{ id: 'c', source: { nodeId: 'n', assetVersionId: 'av' }, startMs: 0, inMs: 0, outMs: 1000, volume: 1, fadeInMs: 0, fadeOutMs: 0 }] }] } } }] }
     expect(unusedLibraryNode([live, pinned], created)).toBe(false)
   })
+})
+
+it('forwards an Auto transcription refresh for the pinned clip', async () => {
+  const { host, call } = fixture()
+  const source = { nodeId: node.nodeId, assetVersionId: 'audio' }
+  const options = { engine: 'auto' as const, range: { startMs: 0, endMs: 500 }, refresh: true }
+  await host.transcribe!(source, options)
+  expect(call).toHaveBeenCalledWith('media.transcribe', { ...source, slotId: 'main', ...options })
 })

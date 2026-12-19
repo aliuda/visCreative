@@ -32,6 +32,7 @@ export function translate(phase: 'started' | 'completed', codexTurnId: string, i
         ? [{ itemId: base, revision: 1, kind: 'assistant_text', payload: { text: item.text } }]
         : []
     case 'imageView': {
+      // The item has no status or result (codex-cli 0.172.0 schema: type, id, path), so the grant cannot wait for success
       if (typeof item.path !== 'string' || !item.path) return []
       const items = [call('view_image', { path: item.path }, [{ path: item.path }])]
       if (phase === 'completed') items.push(result(false, ''))

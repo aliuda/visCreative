@@ -8,8 +8,8 @@ import { pickDirectory } from './desktop-bridge'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
 import type { AgentKind, ApprovalDecision, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
-import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { pushNotice, type Notice } from './actions'
 import { NoticeStack } from './NoticeStack'
 import { useCollaborationUI } from './CollaborationUI'
@@ -45,6 +45,7 @@ import type { CloudCanvasTicket } from '@vis/protocol'
 import { DESKTOP_HOST } from './cloud-capabilities'
 import { kindLabels, refLabel } from './node-labels'
 import { createDesktopUploadClient } from './upload-client'
+import { createSelectionStore, SelectedMentions, useSelection } from './selection-store'
 
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
@@ -83,7 +84,7 @@ function mentionNode(node: NodeView, nodes: Map<string, NodeView>, selected: boo
   const label = c?.type === 'text' ? (line ? (line.length > 18 ? `${line.slice(0, 18)}…` : line) : m.emptyText) : `${category ?? ''}${kindLabels(m)[node.kind]}`
   const frame = node.frameId ? nodes.get(node.frameId)?.frame?.title : undefined
   const detail = [c?.type === 'text' ? [category, kindLabels(m)[node.kind]].filter(Boolean).join('') : '', frame ? m.inFrame(frame) : ''].filter(Boolean).join(' · ')
-  return { nodeId: node.nodeId, label, detail, selected }
+  return { nodeId: node.nodeId, label, detail, selected, title: node.title ?? undefined }
 }
 
 export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void> }) {
@@ -170,10 +171,17 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     [spaceId, conn.token],
   )
   const thumbnailUrl = useCallback((id: string) => posterUrl(id).replace('/poster?', '/thumbnail?'), [posterUrl])
+  // RFC 0051 amendment: read-only images in the session's project or working directory, by opaque handle
+  const localImageUrl = useCallback(
+    (handle: string) => `/local-images/${encodeURIComponent(spaceId ?? '')}/${encodeURIComponent(handle)}?t=${encodeURIComponent(conn.token)}`,
+    [spaceId, conn.token],
+  )
   const onAssetVersionsChanged = useCallback((listener: (assetIds: readonly string[]) => void) => conn.onEvent?.(event => {
     if (event.type === 'asset.versionAdded' || event.type === 'asset.updated') listener([event.entityId])
   }) ?? (() => {}), [conn])
   const scriptSettingsHost = useMemo(() => createScriptSettingsHost(conn, assetUrl), [conn, assetUrl])
+  // The canvas is memoized: a render function made inline would render it again with every App render
+  const renderScriptSettingPicker = useCallback((props: Omit<ComponentProps<typeof SettingPicker>, 'host'>) => <SettingPicker host={scriptSettingsHost} {...props} />, [scriptSettingsHost])
   const seriesProjectHost = useMemo(() => createSeriesProjectHost(conn), [conn])
 
   const [notices, setNotices] = useState<Notice[]>([])
@@ -338,7 +346,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   useLayoutEffect(() => { previousScriptDecorations.current = scriptDecorations }, [scriptDecorations])
   const [panelCollapsed, setPanelCollapsed] = useState(() => { try { return localStorage.getItem('vis.session.collapsed') === 'true' } catch { return false } })
   const selectSession = (sessionId: string | null) => { setOpenSessionId(sessionId); if (sessionId) setPanelCollapsed(false) }
-  const [selected, setSelected] = useState<string[]>([])
+  // Selection lives outside App's state so a click on the canvas renders only what reads it (selection-store.tsx)
+  const [selection] = useState(createSelectionStore)
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; seq: number } | { nodeIds: string[]; seq: number }>()
   const timelineUpload = useRef<HTMLInputElement>(null)
   const timelineReturnFocus = useRef<string | null>(null)
@@ -399,7 +408,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const modalEditingId = timelineNode?.nodeId ?? previzNode?.nodeId ?? sceneNode?.nodeId ?? writingNode?.nodeId ?? null
   const modalEditing = useMemo(() => modalEditingId ? { nodeId: modalEditingId } : null, [modalEditingId])
   const collaboration = useCollaborationUI({
-    conn, view, selected, editing: modalEditing,
+    conn, view, selected: useSelection(selection, view.collaboration === true), editing: modalEditing,
     nodeLabel: node => refLabel(node, currentMessages.current),
     onFocusNode: nodeId => setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })),
     onError: text => notify({ kind: 'error', text }),
@@ -466,7 +475,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const [sessionSkills, setSessionSkills] = useState<Record<string, SkillOption[]>>({})
   const selectedSkills = openSessionId ? sessionSkills[openSessionId] ?? [] : []
   const setSelectedSkills = (update: SkillOption[] | ((value: SkillOption[]) => SkillOption[])) => { if (openSessionId) setSessionSkills(current => ({ ...current, [openSessionId]: typeof update === 'function' ? update(current[openSessionId] ?? []) : update })) }
-  useEffect(() => { setOpenSessionId(null); setSelected([]); setSessionRefs({}); setSessionSkills({}); setSkills([]); setFocusRequest(undefined) }, [spaceId])
+  useEffect(() => { setOpenSessionId(null); selection.set([]); setSessionRefs({}); setSessionSkills({}); setSkills([]); setFocusRequest(undefined) }, [spaceId])
   useEffect(() => {
     if (!openSessionId) return
     conn.loadTranscript(openSessionId).catch(fail(() => currentMessages.current.readTranscript))
@@ -533,7 +542,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       setTimelineId(nodeId)
     },
     record: record => setScriptRequests(previous => [...previous.slice(-199), record]),
-    selection: ids => setSelected(previous => previous.length === ids.length && previous.every((id, index) => id === ids[index]) ? previous : ids),
+    selection: ids => selection.set(ids),
     reference: ids => {
       if (openSessionId) { setRefs(r => [...new Set([...r, ...ids])]); setPanelCollapsed(false) }
       else notify({ kind: 'info', text: m.openSession })
@@ -586,9 +595,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     changeLibrary({ open: true, tab: 'media' })
   }, [changeLibrary])
   const focusLibraryNode = useCallback((nodeId: string) => {
-    setSelected([nodeId])
+    selection.set([nodeId])
     setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 }))
-  }, [])
+  }, [selection])
   const openLibrarySession = useCallback((sessionId: string) => { setOpenSessionId(sessionId); setPanelCollapsed(false) }, [])
   // RFC 0057: the transcript line opens the Memory tab on its proposal; never a dialog
   const [memoryFocus, setMemoryFocus] = useState<MemoryFocusRequest>()
@@ -624,9 +633,24 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }, [conn, transcript?.items, spaceId, view.ready, view.state.jobs, usage?.jobs, fail])
   const refChips: RefChip[] = refs.map(nodeId => ({ nodeId }))
   // @ reference candidates: selected canvas nodes first, then canvas order; frames are organizational containers and cannot be references
-  const mentionNodes: MentionNode[] = [...view.state.nodes.values()].filter(node => node.kind !== 'frame')
-    .map(node => mentionNode(node, view.state.nodes, selected.includes(node.nodeId), m))
-    .sort((a, b) => Number(b.selected) - Number(a.selected))
+  // Selected nodes are marked and moved first by SelectedMentions, so a selection change does not rebuild this list
+  const mentionNodes: MentionNode[] = useMemo(() => [...view.state.nodes.values()].filter(node => node.kind !== 'frame')
+    .map(node => mentionNode(node, view.state.nodes, false, m)), [view.state.nodes, m])
+  // Node views carry no filenames, so the @ list asks the library: filenames of used assets by node, and a capped page of
+  // assets on no node. Without a query, derived assets (extracted frames) stay hidden as in the library panel.
+  const searchMentionAssets = useCallback(async (query: string): Promise<MentionAssets> => {
+    // asset.list accepts at most 200 characters; unspaced text after @ can be longer
+    const q = query.trim() ? { query: query.trim().slice(0, 200) } : {}
+    const [used, unused] = await Promise.all([
+      conn.rpc.call<MethodResult<'asset.list'>>('asset.list', { usage: 'used', limit: 200, ...q }),
+      conn.rpc.call<MethodResult<'asset.list'>>('asset.list', { usage: 'unused', limit: 30, ...q }),
+    ])
+    const name = (item: typeof used.items[number]) => item.displayName ?? item.latest.displayName
+    const names = new Map(used.items.flatMap(item => { const n = name(item); return n ? item.usage.nodeIds.map(nodeId => [nodeId, n] as const) : [] }))
+    const assets = unused.items.filter(item => q.query || item.origin !== 'derived')
+      .map(item => ({ asset: item.latest, name: name(item) ?? item.latest.assetVersionId }))
+    return { names, assets }
+  }, [conn])
   const resolveRef = (nodeId: string): RefPreview => {
     const node = view.state.nodes.get(nodeId)
     const preview = nodeRefPreview(node, assetUrl, m, nodes, locale)
@@ -752,7 +776,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
               <GenerationSettingsContext.Provider value={generationSettings}>
               <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
                 organizeProposals={organizeSuggestions.pending} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
-                renderScriptSettingPicker={props => <SettingPicker host={scriptSettingsHost} {...props} />}
+                renderScriptSettingPicker={renderScriptSettingPicker}
                 collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
               </GenerationSettingsContext.Provider>
               </div>
@@ -769,7 +793,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {!cloudCanvas && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })} memoryFocus={memoryFocus}
           settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
           renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null}
-        {cloudCanvas ? null : <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
+        {cloudCanvas ? null : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
           workTree={work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
@@ -806,7 +830,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           onImportFiles={attachments.add}
           onRemoveAttachment={attachments.remove}
           resolveAsset={async assetVersionId => conn.rpc.call('asset.get', { assetVersionId })}
-          resolveViewedPaths={paths => conn.rpc.call('asset.resolvePaths', { paths })}
+          resolveViewedPaths={(paths, sessionId) => conn.rpc.call<MethodResult<'asset.resolvePaths'>>('asset.resolvePaths', { paths, ...(sessionId ? { sessionId } : {}) })}
+          localImageUrl={localImageUrl}
+          importLocalImage={handle => conn.rpc.call<MethodResult<'asset.importLocal'>>('asset.importLocal', { requestId: crypto.randomUUID(), handle })}
           onAssetVersionsChanged={onAssetVersionsChanged}
           locateViewedAsset={assetVersionId => {
             const node = [...conn.getView().state.nodes.values()].find(node => node.slots.some(slot => slot.content.type === 'asset' && slot.content.assetVersionId === assetVersionId))
@@ -820,6 +846,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           resolveRef={resolveRef}
           onLocateRef={work.locateRef}
           mentionNodes={mentionNodes}
+          onSearchMentionAssets={searchMentionAssets}
           onAddRef={nodeId => setRefs(r => r.includes(nodeId) ? r : [...r, nodeId])}
           onRemoveRef={nodeId => setRefs(r => r.filter(id => id !== nodeId))}
           onRefreshSkills={onRefreshSkills}
@@ -845,7 +872,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             const content = view.state.nodes.get(nodeId)?.slots.find(slot => slot.slotKey === 'main')?.content
             return content?.type === 'script' ? content.doc.shots : []
           }}
-        />}
+        />}</SelectedMentions>}
       </main>
       {previzNode && view.ready ? <GenerationSettingsContext.Provider value={generationSettings}><PrevizEditorMount key={previzNode.nodeId} conn={conn} node={previzNode} initialPanelId={previzPanelId} nodes={nodes} close={closePreviz} openScene={(nodeId, viewId, panelId) => { setPrevizId(null); setSceneRequest({ nodeId, viewId, target: { nodeId: previzNode.nodeId, panelId } }) }} render={() => { setPrevizId(null); actions.onPrevizDraft?.(previzNode.nodeId, pm.renderDraft) }} /></GenerationSettingsContext.Provider> : null}
       {sceneNode && view.ready ? <SceneEditorMount key={sceneNode.nodeId} conn={conn} node={sceneNode} nodes={nodes} initialViewId={sceneRequest?.viewId} initialTarget={sceneRequest?.target} initialProposalId={sceneRequest?.proposalId} proposals={sceneEditorProposals} updateProposals={scenes.update} close={closeScene} /> : null}

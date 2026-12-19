@@ -582,7 +582,8 @@ export function createAcpRuntime(
         markInstanceReady(db, instanceId, child.pid)
         prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: [
           ...(profile.instructions === 'prompt' ? [{ type: 'text', text: agentInstructions({ environment: { access: run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }, work: input.workContext }) }] : []),
-          { type: 'text', text: turnPrompt(fresh ? freshConversation(input) : input) },
+          // ACP agents do not report compaction, so nothing shows when a conversation dropped the facts: send them every turn
+          { type: 'text', text: turnPrompt({ ...(fresh ? freshConversation(input) : input), contextUnchanged: false }) },
         ] })
         prompt.catch(() => {})
       } catch (error) {

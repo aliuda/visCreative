@@ -29,10 +29,13 @@ export function createMediaPreviewService(deps: { db: SpaceDb; assets: AssetStor
         return { kind: 'filmstrip', ...await cache.filmstrip(version.id, path) }
       }
       if (p.kind === 'poster' && version.kind === 'video') {
-        return { kind: 'poster', ...await cache.poster(version.id, path) }
+        const { width, height, path: file } = await cache.poster(version.id, path)
+        return { kind: 'poster', width, height, path: file }
       }
+      // A transparent image's thumbnail is a PNG; the web host serves it by its extension
       if (p.kind === 'thumbnail' && version.kind === 'image') {
-        return { kind: 'thumbnail', ...await cache.poster(version.id, path, true) }
+        const { width, height, path: file } = await cache.thumbnail(version.id, path)
+        return { kind: 'thumbnail', width, height, path: file }
       }
       throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'The source media kind does not support this preview')
     },

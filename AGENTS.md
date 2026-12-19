@@ -40,7 +40,7 @@ pnpm install
 pnpm check                               # boundary check + typecheck + all unit tests
 pnpm build                               # required before e2e
 pnpm --filter @vis/web test:e2e          # browser e2e: real studiod + fake Codex, no models or paid services
-pnpm --filter @vis/web perf              # timeline performance report (RFC 0024 §8) under /tmp/vis-perf; measures only, not part of check or e2e
+pnpm --filter @vis/web perf              # timeline (RFC 0024 §8) and canvas media (RFC 0025) reports under /tmp/vis-perf; measures only, not part of check or e2e
 pnpm --filter @vis/storage db:generate   # after schema changes; never hand-write migrations
 pnpm dev:studiod && pnpm dev:web         # run locally; data lives in ~/.vis-dev
 ```

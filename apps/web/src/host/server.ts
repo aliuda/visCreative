@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { readFile, rm, stat } from 'node:fs/promises'
+import { open, readFile, rm, stat } from 'node:fs/promises'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { CloudErrorEnvelope, WRITING_LIMITS, RequestId, type AssetVersionView, type ErrorData } from '@vis/protocol'
+import { CloudErrorEnvelope, LOCAL_IMAGE_LIMITS, WRITING_LIMITS, RequestId, sniffImageMime, type AssetVersionView, type ErrorData } from '@vis/protocol'
 import { WebSocketServer } from 'ws'
 import { HOST_ID_PREFIX, LinkError, openStudiodLink, type StudiodLink } from './studiod-link'
 import { builtinFontFile } from './fonts'
@@ -185,6 +185,21 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
       if (req.headers.origin && req.headers.origin !== origin()) return sendError(res, 403, 'forbidden', 'Origin mismatch', { reason: 'host.origin_mismatch' })
       return servePreview(req, res, decodeURIComponent(preview[1]!), decodeURIComponent(preview[2]!), preview[3] as 'filmstrip' | 'poster' | 'thumbnail')
     }
+    // edit-perf Phase 2 scrub proxies: local only (hosted projects have no route), resolved by studiod from the name
+    const scrub = url.pathname.match(/^\/scrub\/([^/]+)\/([^/]+)\/([^/]+)$/)
+    if (scrub) {
+      if (!tokenOk(url)) return sendError(res, 403, 'forbidden', 'Invalid token', { reason: 'host.invalid_token' })
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, 'invalid_params', 'Only GET is supported', { reason: 'host.method_not_allowed', params: { method: 'GET' } })
+      if (req.headers.origin && req.headers.origin !== origin()) return sendError(res, 403, 'forbidden', 'Origin mismatch', { reason: 'host.origin_mismatch' })
+      return serveScrub(req, res, scrub[1]!, scrub[2]!, scrub[3]!)
+    }
+    const localImage = url.pathname.match(/^\/local-images\/([^/]+)\/([^/]+)$/)
+    if (localImage) {
+      if (!tokenOk(url)) return sendError(res, 403, 'forbidden', 'Invalid token', { reason: 'host.invalid_token' })
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, 'invalid_params', 'Only GET is supported', { reason: 'host.method_not_allowed', params: { method: 'GET' } })
+      if (req.headers.origin && req.headers.origin !== origin()) return sendError(res, 403, 'forbidden', 'Origin mismatch', { reason: 'host.origin_mismatch' })
+      return serveLocalImage(req, res, localImage[1]!, localImage[2]!)
+    }
     // studiod's local upload ids follow protocol LocalId (zod uuid(): version 1-8 with the RFC variant, or nil/max),
     // in the canonical lowercase studiod emits; nothing else is forwarded.
     const cloudUpload = url.pathname.match(/^\/cloud-uploads\/(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/)
@@ -205,6 +220,53 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     return serveStatic(res, url.pathname)
   }
 
+  /**
+   * RFC 0051 amendment: a read-only image from a session's project root or working directory, by an opaque handle.
+   * studiod re-checks containment; the host then serves only the file it opened if that is the file studiod checked,
+   * and only bytes that sniff as a raster image. Every refusal is the same 404, and nothing logs the path.
+   */
+  async function serveLocalImage(req: IncomingMessage, res: ServerResponse, spaceId: string, handle: string) {
+    const missing = () => sendError(res, 404, 'not_found', 'Local image is not available', { reason: 'host.local_image_not_found' })
+    if (!/^[A-Za-z0-9_-]{24}$/.test(handle)) return missing()
+    // Every refusal is the same 404, a malformed escape in the space segment included
+    try { spaceId = decodeURIComponent(spaceId) } catch { return missing() }
+    let file: { path: string; dev: string; ino: string }
+    try { file = await (await service(spaceId)).call('asset.localImage', { handle }) }
+    catch (error) {
+      if (error instanceof LinkError && (error.code === 'not_found' || error.code === 'invalid_params')) return missing()
+      throw error
+    }
+    const fd = await open(file.path, 'r').catch(() => undefined)
+    if (!fd) return missing()
+    let bytes: Buffer
+    try {
+      const info = await fd.stat({ bigint: true })
+      if (!info.isFile() || String(info.dev) !== file.dev || String(info.ino) !== file.ino || info.size > BigInt(LOCAL_IMAGE_LIMITS.bytes)) return missing()
+      bytes = Buffer.alloc(Number(info.size))
+      let offset = 0
+      while (offset < bytes.length) {
+        const { bytesRead } = await fd.read(bytes, offset, bytes.length - offset, offset)
+        if (!bytesRead) break
+        offset += bytesRead
+      }
+      bytes = bytes.subarray(0, offset)
+    } catch {
+      // A stat or read error names the file; the image is simply not available
+      return missing()
+    } finally { await fd.close() }
+    const mime = sniffImageMime(bytes)
+    if (!mime) return missing()
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': bytes.length,
+      // The file can change in place; never reuse a cached copy
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'",
+    })
+    res.end(req.method === 'HEAD' ? undefined : bytes)
+  }
+
   async function servePreview(req: IncomingMessage, res: ServerResponse, spaceId: string, assetVersionId: string, kind: 'filmstrip' | 'poster' | 'thumbnail') {
     let path: string | undefined
     try {
@@ -221,7 +283,8 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     }) : undefined
     if (!path || !info?.isFile()) return sendError(res, 404, 'not_found', 'Media preview has no local file', { reason: 'host.preview_file_missing' })
     res.writeHead(200, {
-      'Content-Type': 'image/jpeg',
+      // Thumbnails of transparent images are PNGs (packages/assets/src/preview.ts); everything else is a JPEG
+      'Content-Type': extname(path).toLowerCase() === '.png' ? 'image/png' : 'image/jpeg',
       'Content-Length': info.size,
       'Cache-Control': 'private, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
@@ -229,6 +292,30 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     })
     if (req.method === 'HEAD') return res.end()
     await pipeline(createReadStream(path), res).catch(() => {})
+  }
+
+  async function serveScrub(req: IncomingMessage, res: ServerResponse, spaceId: string, assetVersionId: string, file: string) {
+    const missing = () => sendError(res, 404, 'not_found', 'Scrub proxy does not exist', { reason: 'media.scrub_not_found' })
+    let path: string
+    try { path = (await (await service(decodeURIComponent(spaceId))).call('media.scrubFile', { assetVersionId: decodeURIComponent(assetVersionId), file: decodeURIComponent(file) })).path }
+    catch (error) {
+      // A malformed or unknown name is a missing file: the player falls back to the original
+      if (error instanceof URIError || (error instanceof LinkError && (error.code === 'not_found' || error.code === 'invalid_params'))) return missing()
+      throw error
+    }
+    const info = await stat(path).catch(() => undefined)
+    if (!info?.isFile()) return missing()
+    const range = parseRange(req.headers.range, info.size)
+    if (range === 'invalid') { res.writeHead(416, { 'Content-Range': `bytes */${info.size}` }); return res.end() }
+    // Every publication has a new name, so the bytes behind one URL never change
+    res.writeHead(range ? 206 : 200, {
+      'Content-Type': 'video/mp4', 'Content-Length': range ? range.end - range.start + 1 : info.size, 'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; media-src 'self'",
+      ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
+    })
+    if (req.method === 'HEAD') return res.end()
+    await pipeline(createReadStream(path, range ?? {}), res).catch(() => {})
   }
 
   async function serveAsset(req: IncomingMessage, res: ServerResponse, spaceId: string, assetVersionId: string, download: boolean) {

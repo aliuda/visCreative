@@ -48,6 +48,7 @@ export function createPlaybackClock(doc: TimelineDoc): AudioClock {
   let seekedPastEnd = false
   let endTimer: ReturnType<typeof setTimeout> | undefined
   let solo = NO_TRACKS
+  let scrubbing = false
   const listeners = new Set<() => void>()
   const emit = () => { for (const listener of listeners) listener() }
   // position is the anchor of the current run (play, seek or wrap); the loop bounds depend on it, not on now()
@@ -114,6 +115,7 @@ export function createPlaybackClock(doc: TimelineDoc): AudioClock {
     },
     play() {
       if (running || !duration) return
+      scrubbing = false
       const ctx = context()
       position = loopStart(loop, position, duration)
       seekedPastEnd = false
@@ -138,6 +140,12 @@ export function createPlaybackClock(doc: TimelineDoc): AudioClock {
       armEnd()
       emit()
     },
+    scrub(active) {
+      if (active === scrubbing || (active && running)) return
+      scrubbing = active
+      emit()
+    },
+    scrubbing: () => scrubbing,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     update(next) {
       const previous = duration

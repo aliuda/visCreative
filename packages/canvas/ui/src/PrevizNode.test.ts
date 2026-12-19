@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { emptyPrevizPanel, type NodeView, type PrevizDoc } from '@vis/protocol'
 import { LocaleProvider } from '@vis/ui-kit'
 import type { CanvasActions } from './CanvasView'
-import { PrevizNodeContent } from './PrevizNode'
+import { PrevizNodeContent, settledRequestId } from './PrevizNode'
 
 const doc: PrevizDoc = { version: 1, rev: 1, aspectRatio: '16:9', panels: [emptyPrevizPanel('p1')] }
 const previz: NodeView = {
@@ -46,5 +46,17 @@ describe('Previz card controls follow the host callbacks (W4 §6.6)', () => {
 
   it('still hides batch generation when only one of its two callbacks is there', () => {
     expect(buttons(render({ onOpenPreviz: () => {}, onPlanScriptBatch: async () => { throw new Error('unused') } }))).not.toContain('Batch generate')
+  })
+})
+
+describe('Previz panel request ids', () => {
+  const renew = () => 'previz-panel-next'
+  it('renews the id a settled submission was sent with, for the next prompt', () => {
+    expect(settledRequestId('previz-panel-sent', 'previz-panel-sent', renew)).toBe('previz-panel-next')
+  })
+
+  it('keeps an id that an edit or a newer submission set while an older one was in flight', () => {
+    // The newer submission may still fail, and its retry must reuse its own id so the server deduplicates it.
+    expect(settledRequestId('previz-panel-newer', 'previz-panel-older', renew)).toBe('previz-panel-newer')
   })
 })

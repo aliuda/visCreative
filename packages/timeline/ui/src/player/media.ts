@@ -1,10 +1,14 @@
-import { isAudioTrack, isMainVideoTrack, type TimelineClip } from '@vis/protocol'
+import { clipEndMs, isAudioTrack, isMainVideoTrack, type TimelineClip } from '@vis/protocol'
 import type { EditorPartProps } from '../types'
 import { subscribePlaybackFrames, type AudioClock } from '../player'
 import { activeClip, nextVideoClip, upcomingClips, visualClips } from './model'
 import type { AssetInfo } from '../model/resources'
 import { mediaSize, paintTransform, writeStyle, type MediaSize } from './transform'
-import { alignMedia, playMedia, releaseMedia, type Sound } from './playback'
+import { alignMedia, createWake, createWaits, heldSeekDeadline, LOADING_DELAY_MS, playMedia, releaseMedia, type Sound } from './playback'
+import { createScrubLayer, type ScrubItem } from './scrub'
+
+/** While paused, a spare holding another shot is repurposed for the next cut only within this distance of it */
+export const SPARE_LEAD_MS = 2000
 
 export function createMediaPlayer(
   initialVideos: readonly HTMLVideoElement[],
@@ -25,11 +29,13 @@ export function createMediaPlayer(
   const assigned = new Map<HTMLVideoElement, string>()
   const assignedClips = new WeakMap<HTMLVideoElement | HTMLImageElement, TimelineClip>()
   const assignedImages = new Map<HTMLImageElement, string>()
-  let loadingTimer: ReturnType<typeof setTimeout> | undefined
   let loadingSince: number | undefined
   let lastState = ''
   let previousPosition = 0
   let disposed = false
+  const waits = createWaits()
+  const wake = createWake(() => tick())
+  const scrub = createScrubLayer(() => tick(), element => waits.landed(element), id => assetInfo(id)?.fps)
   const isImage = (clip: TimelineClip) => {
     const kind = assetInfo(clip.source.assetVersionId)?.kind
     if (kind) return kind === 'image'
@@ -37,11 +43,12 @@ export function createMediaPlayer(
     return node?.kind === 'image' || node?.slots.some(slot => slot.content.type === 'asset' && slot.content.assetVersionId === clip.source.assetVersionId && slot.content.mime.startsWith('image/'))
   }
   const listen = (element: EventTarget, events: string[]) => {
-    const changed = () => {
+    const changed = (event: Event) => {
       const media = element as HTMLVideoElement | HTMLImageElement
       const clip = assignedClips.get(media)
       const size = mediaSize(media)
       if (clip && size) onSize?.(clip.source.assetVersionId, size)
+      if (event.type === 'seeked') waits.landed(element)
       tick()
     }
     events.forEach(event => element.addEventListener(event, changed))
@@ -72,14 +79,33 @@ export function createMediaPlayer(
       if (element.getAttribute('src') !== src) {
         element.src = src
         element.load()
+        entry.target = undefined
       }
       entry.signature = undefined
     }
     assignedClips.set(element, clip)
     return element
   }
+  /** edit-perf Phase 2: at drag begin, ask for proxies of the clip under the playhead and its neighbours (it last, most urgent) */
+  const requestProxies = () => {
+    const { host, draft, clock, output } = get()
+    if (!host.scrub) return
+    const clips = draft.doc.tracks.find(isMainVideoTrack)?.clips.filter(clip => !isImage(clip)) ?? []
+    const position = clock.now()
+    let at = clips.findIndex(clip => clip.startMs <= position && clipEndMs(clip) > position)
+    if (at < 0) at = clips.findIndex(clip => clip.startMs > position)
+    if (at < 0) return
+    const shown = videos.find(video => assigned.get(video) === clips[at]!.id) ?? videos[0]!
+    const box = shown.parentElement?.getBoundingClientRect?.()
+    const height = Math.min(8640, Math.max(1, Math.round((box?.height || output.height) * (globalThis.devicePixelRatio || 1))))
+    const pick = [clips[at - 1], clips[at + 1], clips[at]].filter((clip): clip is TimelineClip => !!clip)
+    scrub.request(pick.map(clip => ({ clip, request: {
+      assetVersionId: clip.source.assetVersionId, fromMs: Math.floor(clip.inMs), toMs: Math.max(Math.floor(clip.inMs) + 1, Math.ceil(clip.outMs)), height,
+    } })), host.scrub)
+  }
   const tick = (force = false) => {
     if (disposed) return
+    const started = performance.now()
     const { draft, clock, host, output } = get()
     const position = clock.now()
     force ||= Math.abs(position - previousPosition) > 250
@@ -141,8 +167,12 @@ export function createMediaPlayer(
         activeVideos.set(element, item)
       }
     }
-    if (next && !isImage(next) && activeVideos.size < videos.length) {
-      const spare = videos.findIndex(video => !activeVideos.has(video))
+    const free = videos.filter(video => !activeVideos.has(video))
+    const spare = videos.indexOf(free.find(video => assigned.get(video) === next?.id) ?? free.find(video => !assigned.has(video)) ?? free[0]!)
+    // Paused, a spare keeps the shot it holds until the next cut is near, so scrubbing back and forth across a cut
+    // reuses both decoded sources instead of reloading one for every crossing. Playback always prepares the next cut.
+    const keepSpare = spare >= 0 && !clock.playing() && !!next && assigned.has(videos[spare]!) && assigned.get(videos[spare]!) !== next.id && next.startMs - position > SPARE_LEAD_MS
+    if (next && !isImage(next) && spare >= 0 && !keepSpare) {
       const pending = prepareVideo(next, spare)
       if (!activeVideos.has(pending)) {
         paint(pending, next, next.startMs)
@@ -150,12 +180,18 @@ export function createMediaPlayer(
         alignMedia(videoSounds.find(entry => entry.element === pending)!, next, next.startMs)
       }
     }
+    const items: ScrubItem[] = [...activeVideos].map(([element, item]) => ({ clip: item.clip, element, entry: videoSounds.find(sound => sound.element === element)! }))
+    // The proxy stands in only for a lone main-track video picture: overlaps, transitions and still images use originals
+    const covered = scrub.plan(!!clock.scrubbing?.() && !clock.playing(), clock.playing(), position, items.length === visible.length ? items : [], requestProxies)
     for (const entry of videoSounds) {
       const item = activeVideos.get(entry.element as HTMLVideoElement)
       show(entry.element as HTMLVideoElement, item)
-      if (item && videoTrack) playMedia(entry, item.clip, videoTrack, position, clock as AudioClock, force)
+      // Covered by the proxy: hidden and never sought until the release latch writes its exact target
+      if (entry.element === covered) entry.element.pause()
+      else if (item && videoTrack) playMedia(entry, item.clip, videoTrack, position, clock as AudioClock, force)
       else entry.element.pause()
     }
+    scrub.paint()
     if (next && isImage(next) && activeImages.size < images.length) {
       const image = images.find(image => !activeImages.has(image))!
       assignedImages.set(image, next.id)
@@ -187,31 +223,22 @@ export function createMediaPlayer(
         entry.element.load()
         entry.signature = undefined
         entry.alignment = undefined
+        entry.target = undefined
       }
       playMedia(entry, clip, track, position, clock as AudioClock, force)
     }
     const unavailable = [...activeVideos.keys()].some(video => !!video.error) || [...activeImages.keys()].some(image => image.complete && !image.naturalWidth) ||
       sounding.some(({ clip }) => clip.startMs <= position && !!audio.get(clip.id)?.element.error)
-    const waiting = !unavailable && ([...activeVideos.keys()].some(video => video.readyState < 2 || video.seeking) || [...activeImages.keys()].some(image => !image.complete) ||
-      sounding.some(({ clip }) => {
-        const element = audio.get(clip.id)!.element
-        return clip.startMs <= position && (element.readyState < 2 || element.seeking)
-      }))
-    if (!waiting) {
-      loadingSince = undefined
-      clearTimeout(loadingTimer)
-      loadingTimer = undefined
-    } else {
-      loadingSince ??= performance.now()
-      const remaining = 300 - (performance.now() - loadingSince)
-      if (remaining > 0 && loadingTimer === undefined) {
-        loadingTimer = setTimeout(() => { loadingTimer = undefined; tick() }, Math.ceil(remaining))
-      }
-    }
+    const pending = (element: HTMLMediaElement) => element.readyState < 2 || element.seeking
+    loadingSince = waits.update(unavailable ? [] : [
+      ...[...activeVideos.keys()].filter(video => video !== covered && pending(video)), ...scrub.waiting().filter(pending), ...[...activeImages.keys()].filter(image => !image.complete),
+      ...sounding.filter(({ clip }) => clip.startMs <= position).map(({ clip }) => audio.get(clip.id)!.element).filter(pending),
+    ])
+    wake.schedule([loadingSince === undefined ? undefined : loadingSince + LOADING_DELAY_MS, ...[...videoSounds, ...audio.values()].map(heldSeekDeadline), scrub.deadline()], started)
     const state = {
       ...(current ? { clipId: current.id } : {}),
       audioIds: sounding.filter(({ clip }) => clip.startMs <= position).map(({ clip }) => clip.id),
-      loading: loadingSince !== undefined && performance.now() - loadingSince >= 300,
+      loading: scrub.loading() || (loadingSince !== undefined && performance.now() - loadingSince >= LOADING_DELAY_MS),
       unavailable,
     }
     const key = JSON.stringify(state)
@@ -224,7 +251,8 @@ export function createMediaPlayer(
     update: () => tick(),
     dispose() {
       disposed = true
-      clearTimeout(loadingTimer)
+      wake.cancel()
+      scrub.dispose()
       unsubscribe()
       imageListeners.forEach(unlisten => unlisten())
       for (const entry of [...videoSounds, ...audio.values()]) releaseMedia(entry)

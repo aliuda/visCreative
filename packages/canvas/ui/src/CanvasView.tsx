@@ -2,7 +2,7 @@ import { MovExportDialog } from './MovExportDialog'
 import { ChevronRightIcon, CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { messages, controlMessages, organizeProposalMessages } from './messages'
 import { nodeWheel } from './wheel'
-import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, leaveFrameOps, memberMoveOps, movedFrameBounds } from './frameBounds'
+import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
 import { frameSelectionBounds, planOrganize, organizePlanDigest } from '@vis/canvas-layout'
 import { EmptyShortcuts, ShortcutDialog } from './shortcuts'
 import { CodeRender } from './CodeRender'
@@ -10,13 +10,14 @@ import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
 import { editOrganizeReview, type OrganizeReview } from './organize-proposal'
 import {
-  applyNodeChanges, Background, BackgroundVariant, getNodesBounds, getViewportForBounds, Handle, MiniMap, type NodeChange, type OnNodeDrag, type NodeMouseHandler, type NodeProps,
+  applyNodeChanges, Background, BackgroundVariant, getNodesBounds, getViewportForBounds, MiniMap, type NodeChange, type OnNodeDrag, type NodeMouseHandler, type NodeProps,
   NodeResizer, NodeToolbar, Panel, Position, type Viewport,
-  ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, useStore,
+  ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, useStore, useStoreApi,
 } from '@xyflow/react'
+import { flushSync } from 'react-dom'
 import type { BatchView, CanvasOp, FrameColor, GenerationOperation, JobView, MediaKind, MediaTaskView, MethodParams, MethodResult, NodeKind, NodeView, OrganizeMode, OrganizeColumns, OrganizeProposal, SlotView, SlotVersionView } from '@vis/protocol'
 import type { ScriptActions, ScriptAgentState } from './script-ui'
-import { createContext, Fragment, memo, type CSSProperties, type DependencyList, type DragEvent, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, memo, type CSSProperties, type DependencyList, type DragEvent, type MouseEvent, type ReactNode, type SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
@@ -28,13 +29,13 @@ import { PromptPanel } from './PromptPanel'
 import type { GenerationChoice } from './params'
 import type { OperationRequest } from './operation-panel'
 import { isOperationSource } from './generation-provenance'
-import { extensionPosition, freePosition, inputEdges, nodeSize, FRAME_COLORS, FRAME_MIN_SIZE, frameMembers, frameMoveOps } from './graph'
+import { extensionPosition, freePosition, inputEdges, nodeSize, FRAME_COLORS, FRAME_MIN_SIZE, frameMembers, frameMoveBatch, frameMoveOps, layoutIndex, type LayoutIndex } from './graph'
 import { useNodeVersions, VersionMedia } from './VersionStrip'
 import { WRITING_LIMITS, writingWordCount, LocalOperation } from '@vis/protocol'
 import { OPERATION_PANELS } from './operations-ui'
 import { NodeOperationsToolbar } from './NodeOperationsToolbar'
 import { SelectionToolbar, SnapGuides } from './SelectionToolbar'
-import { alignTargets, buildSnapCandidates, distributeTargets, matchingSnapLines, querySnap, selectionBounds, type Align, type LayoutTarget, type SnapCandidates, type SnapLines } from './selectionLayout'
+import { alignTargets, buildSnapCandidates, distributeTargets, matchingSnapLines, querySnap, sameSnapLines, selectionBounds, type Align, type LayoutTarget, type SnapCandidates, type SnapLines } from './selectionLayout'
 import { NodeTitle } from './NodeTitle'
 import { toolbarMessages } from './toolbar-messages'
 import type { ToolbarEntry } from './toolbar'
@@ -53,7 +54,7 @@ import { PromptRefInput, type PromptRefInputHandle } from './PromptRefInput'
 import { ReferenceStrip } from './ReferenceStrip'
 import { numberedReferences } from './prompt-references'
 import { moveFlowNodes, selectFlowNodes, toFlowNode, type VisNode, type VisNodeData } from './flow-nodes'
-import { shallowEqual, useShallowValue, useStableCallback } from './render-state'
+import { shallowEqual, usePublishedStore, useShallowValue, useStableCallback, useStoreSelector, type SnapshotStore } from './render-state'
 import { nodeTitleNumbers } from './node-title'
 import { MarkdownBody } from './MarkdownBody'
 import { lowTextDetail, markdownOpening, textOverview } from './text-detail'
@@ -63,6 +64,12 @@ import { historySelection, type CanvasHistorySource } from './history-state'
 import type { PreviewLoader } from './peaks'
 import { DraftConflictNotice } from './DraftConflictNotice'
 import { CollaborationLayer, type CanvasCollaboration } from './Collaboration'
+import { createFrameScheduler } from './gesture'
+import { createZoomScale, ZoomScaleContext } from './zoom-scale'
+import { createNodeStateStore, NodeStateContext, useForgetNodeState, useNodeRef, useNodeState } from './node-state'
+import { watchModalDialogs } from './modal-dialogs'
+import { OPERATION_STATE } from './OperationPromptPanel'
+import { LOCAL_OPERATION_EDITS, LOCAL_OPERATION_STATE } from './MediaOperationPanels'
 import { VersionAuthorContext } from './version-author'
 
 // Show menu shortcut hints for the current platform
@@ -247,7 +254,8 @@ type CanvasContext = {
   onDismissJobs: ((jobIds: string[]) => void) | undefined
   onDismissMediaTask: ((taskId: string) => void) | undefined
 }
-const Ctx = createContext<CanvasContext | null>(null)
+// Canvas and each node publish committed snapshots here; readers subscribe to slices (useCanvasSelector).
+const Ctx = createContext<SnapshotStore<CanvasContext> | null>(null)
 type HistorySnapshot = { nodeViews: ReadonlyMap<string, NodeView>; histories: CanvasViewProps['histories']; source?: CanvasHistorySource | undefined }
 const HistoriesCtx = createContext<HistorySnapshot | null>(null)
 const noHistorySubscription = () => () => {}
@@ -261,33 +269,78 @@ function useCanvasHistory(nodeId: string, slotId: string) {
   const snapshot = useContext(HistoriesCtx)!
   return useHistorySelection(snapshot, snapshot.nodeViews.get(nodeId), slotId)
 }
-export function useCanvasSelector<S>(select: (state: CanvasContext) => S, _dependencies: DependencyList): S {
-  return select(useContext(Ctx)!)
+/** Re-renders only when the selected slice changes (shallowly). `dependencies` lists what `select` closes over. */
+export function useCanvasSelector<S>(select: (state: CanvasContext) => S, dependencies: DependencyList): S {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller supplies the selector's dependencies
+  const selector = useCallback(select, dependencies)
+  return useStoreSelector(useContext(Ctx)!, selector)
 }
 const actionsSelector = (state: CanvasContext) => state.actions
 const useCanvasActions = () => useCanvasSelector(actionsSelector, [])
 const EMPTY_NODES: NodeView[] = []
-const zoomSelector = (state: { transform: [number, number, number] }) => state.transform[2]
-const textDetailSelector = (state: { transform: [number, number, number] }) => lowTextDetail(state.transform[2])
+export const zoomSelector = (state: { transform: [number, number, number] }) => state.transform[2]
+export const textDetailSelector = (state: { transform: [number, number, number] }) => lowTextDetail(state.transform[2])
+// Frame headers only scale below 0.35; above it every zoom maps to 1, so frames skip zoom ticks there.
+const FRAME_HEADER_SCALE_BELOW = 0.35
+export const frameHeaderZoomSelector = (state: { transform: [number, number, number] }) => state.transform[2] < FRAME_HEADER_SCALE_BELOW ? state.transform[2] : 1
+const NO_GUIDES: SnapLines = {}
+const NO_MOVES: ReadonlyMap<string, { x: number; y: number }> = new Map()
 const PAN_BUTTONS = [0, 1]
 const MODIFIER_KEYS = ['Meta', 'Control']
 const PRO_OPTIONS = { hideAttribution: true }
 const OPEN_FIT_OPTIONS = { maxZoom: 1 }
+/**
+ * Node changes worth a flow-node update. While picking a reference, clicks must not change the selection. During a
+ * pointer drag (`dragging`, which includes the rest of an abandoned one) no position React Flow reports applies: the
+ * preview writes the snapped, frame-clamped position on each frame and the stop lays out every dragged card itself.
+ * The raw positions would only cost another full node update, and React Flow reports some with `dragging: false` and
+ * no stop at all when the grabbed card is deleted mid-drag; the abandoned drag goes back to the stored layout instead.
+ */
+export function keptNodeChanges(changes: NodeChange<VisNode>[], { picking, dragging }: { picking: boolean; dragging: boolean }) {
+  return changes.filter(change => !(picking && change.type === 'select') && !(dragging && change.type === 'position'))
+}
+/** A context-menu position already in flow coordinates, or a raw pointer with the viewport transform it was seen under. */
+export type PointerAt = { at: { x: number; y: number } } | { clientX: number; clientY: number; transform: readonly [number, number, number] }
+/** The flow position React Flow's screenToFlowPosition returned at the time of the pointer move (this canvas never snaps to a grid). */
+export function pointerAt(pointer: PointerAt, pane: Element | null | undefined): { x: number; y: number } {
+  if ('at' in pointer) return pointer.at
+  if (!pane) return { x: pointer.clientX, y: pointer.clientY }
+  const rect = pane.getBoundingClientRect()
+  const [x, y, zoom] = pointer.transform
+  return { x: (pointer.clientX - rect.x - x) / zoom, y: (pointer.clientY - rect.y - y) / zoom }
+}
 const minimapNodeColor = (node: VisNode) => node.data.view.kind === 'frame' ? FRAME_COLORS[node.data.view.frame?.color ?? 'gray'] : node.data.deco?.problems.some(p => !p.muted) ? 'var(--vis-danger)'
   : node.data.deco?.running ? 'var(--vis-warn)' : `var(--vis-minimap-${node.data.view.kind})`
 
+/**
+ * The card a reference or image pick is for. `pinnedId` keeps naming it through the frame after the pick ends: a script
+ * editor closes while the author picks an image and reopens as the pick ends, and until the reopened modal pins the
+ * rendered cards itself, an off-screen script card would unmount and take the editor with it.
+ */
 export function useReferencePick() {
   const [pickingId, setTarget] = useState<string | null>(null)
+  const [heldId, setHeldId] = useState<string | null>(null)
+  const target = useRef<string | null>(null)
+  const holds = useRef(0)
   const imagePick = useRef<((nodeId: string) => void) | null>(null)
+  const aim = useCallback((id: string | null) => {
+    const ended = target.current
+    target.current = id
+    setTarget(id)
+    if (id !== null || ended === null) return
+    const hold = ++holds.current
+    setHeldId(ended)
+    requestAnimationFrame(() => { if (holds.current === hold) setHeldId(null) })
+  }, [])
   const setPickingId = useCallback((id: string | null) => {
     imagePick.current = null
-    setTarget(id)
-  }, [])
+    aim(id)
+  }, [aim])
   const pickImage = useCallback((scriptNodeId: string, onPick: (nodeId: string) => void) => {
     imagePick.current = onPick
-    setTarget(scriptNodeId)
-  }, [])
-  return { pickingId, setPickingId, imagePick, pickImage }
+    aim(scriptNodeId)
+  }, [aim])
+  return { pickingId, pinnedId: pickingId ?? heldId, setPickingId, imagePick, pickImage }
 }
 
 export function CanvasView({ histories, historySource, versionAuthor, ...props }: CanvasViewProps) {
@@ -367,8 +420,21 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [deleteIds])
   const flow = useReactFlow()
   const navigationTarget = useRef<{ viewport: Viewport; expiresAt: number } | null>(null)
-  const zoom = useStore(zoomSelector)
+  // Only crossing the text-detail threshold re-renders the canvas; the zoom value itself reaches the HUD and the text
+  // bodies' --vis-zoom directly.
+  const lowDetail = useStore(textDetailSelector)
+  const flowStore = useStoreApi<VisNode>()
   const wrapper = useRef<HTMLDivElement>(null)
+  const [zoomScale] = useState(createZoomScale)
+  // Cards outside the viewport are not rendered; what the author was typing in one waits here until it is back, and goes
+  // with the card when it is deleted.
+  const [nodeStates] = useState(createNodeStateStore)
+  useEffect(() => nodeStates.prune(new Set(allNodes.map(node => node.nodeId))), [allNodes, nodeStates])
+  useLayoutEffect(() => {
+    const apply = (zoom: number) => zoomScale.set(lowTextDetail(zoom) ? Math.max(zoom, 0.2) : undefined)
+    apply(flowStore.getState().transform[2])
+    return flowStore.subscribe(state => apply(state.transform[2]))
+  }, [flowStore, zoomScale])
   const upload = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (suspended) return
@@ -400,26 +466,49 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     await applyOperations([{ op: 'frame.update', nodeId: id, title }], m.renameFrame)
     setEditingFrameId(null)
   })
-  const growth = useRef(new Set<string>())
+  const growth = useRef(new Set<number>())
   useEffect(() => {
     if (!actions.onApply || operationBusy) return
     // Batch events arrive one operation at a time; wait for layout to settle before expanding so intermediate organization positions do not enter undo history.
     const timer = setTimeout(() => {
       const ops = growFrames(allNodes)
-      const signature = JSON.stringify([ops, allNodes.filter(node => node.frameId).map(({ nodeId, frameId, x, y, w, h }) => ({ nodeId, frameId, x, y, w, h }))])
-      if (!ops.length || growth.current.has(signature)) return
+      if (!ops.length) return
+      const signature = growthSignature(ops, allNodes)
+      if (growth.current.has(signature)) return
       // Do not immediately write the same layout after undoing automatic expansion, or the user cannot continue undoing.
+      // Every growth stays remembered: the author can undo back to the oldest one.
       growth.current.add(signature)
       void actions.onApply!(ops, m.growFrames).catch(error => { growth.current.delete(signature); setOperationError({ error }) })
     }, 150)
     return () => clearTimeout(timer)
   }, [allNodes, actions.onApply, operationBusy, m, locale])
-  const [flowNodes, setFlowNodes] = useState<VisNode[]>([])
+  const [flowNodes, setFlowNodeState] = useState<VisNode[]>([])
+  // A node drag previews straight into React Flow's store, one commit per frame that wakes only the store's
+  // subscribers; React's copy keeps the drag-start positions until the stop. Any other update meanwhile builds on
+  // the preview, so a selection or measurement mid-drag cannot pull the dragged cards back.
+  const previewNodes = useRef<VisNode[] | null>(null)
+  const setFlowNodes = useCallback((update: SetStateAction<VisNode[]>) => setFlowNodeState(previous => {
+    const base = previewNodes.current ?? previous
+    const next = typeof update === 'function' ? update(base) : update
+    if (previewNodes.current) previewNodes.current = next
+    return next
+  }), [])
   const [dragging, setDragging] = useState(false)
-  const [snapGuides, setSnapGuides] = useState<SnapLines>({})
+  const [snapGuides, setSnapGuides] = useState<SnapLines>(NO_GUIDES)
+  // Cards own modal dialogs (expanded prompt, script editor, previz and export dialogs). While one is open the canvas is
+  // inert, so every card React Flow renders stays mounted until it closes or is removed: a window resize must not
+  // unmount the card that owns the dialog. The card that started a pick stays mounted too, because a script editor waits
+  // closed while the author picks an image for it and reopens when the pick is done (useReferencePick holds it through
+  // that frame). React Flow renders any node
+  // flagged `dragging`; the selection box reads the same flag, which is harmless only because neither an inert canvas
+  // nor one in a pick (elementsSelectable is off) can start one (docs/lessons/ui.md).
+  const [frozen, setFrozen] = useState<ReadonlySet<string> | null>(null)
+  useEffect(() => watchModalDialogs(document, open => setFrozen(open ? new Set([...wrapper.current?.querySelectorAll('.react-flow__node') ?? []]
+    .map(card => card.getAttribute('data-id')).filter((id): id is string => id !== null)) : null)), [])
   const selected = flowNodes.filter(node => node.selected)
   const selectedIds = useShallowValue(selected.map(node => node.id).sort())
-  const selectionNodes = useMemo(() => nodes.filter(node => selectedIds.includes(node.nodeId)), [nodes, selectedIds])
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const selectionNodes = useMemo(() => nodes.filter(node => selectedSet.has(node.nodeId)), [nodes, selectedSet])
   const tidyPlan = useMemo(() => selectedIds.length >= 2 ? planOrganize({
     nodes: allNodes, mode: 'inPlace', nodeIds: selectedIds, columns: 'auto', removeEmptyFrames: false,
     titles: { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript },
@@ -447,11 +536,10 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     } catch (error) { setOperationError({ error }) }
     finally { setOperationBusy(false) }
   }
-  const edgeSelection = useMemo(() => new Set(selectedIds), [selectedIds])
   const previousEdges = useRef<ReturnType<typeof inputEdges>>([])
   const edges = useMemo(() => {
-    return inputEdges(nodes, edgeSelection, locale, previousEdges.current)
-  }, [nodes, edgeSelection, locale])
+    return inputEdges(nodes, selectedSet, locale, previousEdges.current)
+  }, [nodes, selectedSet, locale])
   useLayoutEffect(() => { previousEdges.current = edges }, [edges])
   // Keep missing IDs in this nonempty scope: an empty array means the whole canvas to category/script planning.
   const organizeIds = organizeReview ? organizeReview.proposal.nodeIds : selectedIds.length ? selectedIds : undefined
@@ -504,7 +592,9 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     } finally { setOperationBusy(false) }
   }
   const selectedId = selected.length === 1 ? selected[0]!.id : null
-  const { pickingId, setPickingId, imagePick, pickImage } = useReferencePick()
+  const { pickingId, pinnedId, setPickingId, imagePick, pickImage } = useReferencePick()
+  const pinned = useMemo(() => frozen || pinnedId ? new Set([...frozen ?? [], ...pinnedId ? [pinnedId] : []]) : null, [frozen, pinnedId])
+  const shownNodes = useMemo(() => pinned ? moveFlowNodes(flowNodes, NO_MOVES, pinned) : flowNodes, [flowNodes, pinned])
   const [extendingId, setExtendingId] = useState<string | null>(null)
   const [showMinimap, setShowMinimap] = useState(() => {
     try { return localStorage.getItem('vis.canvas.minimap') !== 'hidden' } catch { return true }
@@ -571,7 +661,8 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const fittedHeight = menuNode && mediaWidth && mediaHeight ? Math.max(1, Math.round(menuNode.w * mediaHeight / mediaWidth)) : null
   const menuRecheck = menuNode && decorations?.get(menuNode.nodeId)?.problems.find(problem => problem.recheckable)?.jobId
   const menuRetry = menuNode && (decorations?.get(menuNode.nodeId)?.problems[0]?.jobId ?? menuNode.slots.find(slot => slot.slotKey === 'main')?.source?.jobId)
-  const mouse = useRef<{ x: number; y: number } | null>(null)
+  // The last pointer position over the canvas, converted to flow coordinates only when a paste reads it (see pointerAt).
+  const mouse = useRef<PointerAt | null>(null)
   const uploadAt = useRef<{ x: number; y: number } | null>(null)
   const pickingBusy = useRef(false)
   const pendingCreate = useRef<{ kind: NodeView['kind']; x: number; y: number; existing: Set<string> } | null>(null)
@@ -667,8 +758,18 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     return () => window.removeEventListener('keydown', cancel, true)
   }, [pickingId, suspended])
 
+  // True between a pointer drag's start and its stop or abandonment; read by onNodesChange and the stop handler.
+  const dragActive = useRef(false)
+  // Detaches the listeners that watch a pointer drag for an end React Flow never reports.
+  const dragWatch = useRef<(() => void) | null>(null)
+  // The element whose pointerdown started the current gesture: the card or the selection box React Flow drags from.
+  const pointerSource = useRef<Element | null>(null)
+  // True from an abandoned drag until React Flow's late stop for it, if any, or the next drag: its positions are ignored.
+  const dragAbandoned = useRef(false)
+  useEffect(() => () => { dragWatch.current?.(); dragWatch.current = null }, [])
   const onNodesChange = useCallback((changes: NodeChange<VisNode>[]) => {
-    setFlowNodes(prev => applyNodeChanges(pickingId ? changes.filter(change => change.type !== 'select') : changes, prev))
+    const kept = keptNodeChanges(changes, { picking: Boolean(pickingId), dragging: dragActive.current || dragAbandoned.current })
+    if (kept.length) setFlowNodes(prev => applyNodeChanges(kept, prev))
   }, [pickingId])
 
   const commitLayout = useCallback((nodeId: string, layout: Layout) => {
@@ -692,38 +793,70 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [nodes, allNodes, m])
 
   const dragStart = useRef<NodeView[]>([])
+  // Built once per drag: every pointer move looks nodes and frame members up here instead of scanning the canvas.
+  const dragIndex = useRef<LayoutIndex>(layoutIndex([]))
   const escapeDrag = useRef(false)
   const snapCandidates = useRef<SnapCandidates | null>(null)
   const altDrag = useRef(false)
   const rawDrag = useRef<VisNode[] | null>(null)
+  const beginLayout = () => {
+    dragStart.current = allNodes.map(node => ({ ...node, ...pendingLayout.current.get(node.nodeId) }))
+    dragIndex.current = layoutIndex(dragStart.current)
+  }
   const dragLayout = (dragged: VisNode[]) => {
     const roots = dragged.map(node => ({ nodeId: node.id, ...node.position, w: node.data.view.w, h: node.data.view.h }))
     const bounds = selectionBounds(roots)
     const snap = bounds && snapCandidates.current && !altDrag.current ? querySnap(bounds, snapCandidates.current, flow.getZoom()) : { dx: 0, dy: 0, guides: {} }
-    const moves = constrainedMoves(dragStart.current, roots.map(node => ({ nodeId: node.nodeId, x: Math.round(node.x + snap.dx), y: Math.round(node.y + snap.dy) })), escapeDrag.current)
-    const finalBounds = selectionBounds(roots.map(node => ({ ...node, ...moves.find(move => move.nodeId === node.nodeId)! })))
+    const moves = constrainedMoves(dragStart.current, roots.map(node => ({ nodeId: node.nodeId, x: Math.round(node.x + snap.dx), y: Math.round(node.y + snap.dy) })), escapeDrag.current, dragIndex.current)
+    // constrainedMoves keeps the input order, so moves[index] belongs to roots[index].
+    const finalBounds = selectionBounds(roots.map((node, index) => ({ ...node, ...moves[index]! })))
     return { moves, guides: finalBounds ? matchingSnapLines(finalBounds, snap.guides) : {} }
   }
-  const dragBatch = (dragged: VisNode[]) => movedFrameBounds(dragStart.current, dragLayout(dragged).moves, escapeDrag.current)
-  const onNodeDragStop = useStableCallback((_: unknown, _node: VisNode, dragged: VisNode[]) => {
-    const { moves } = dragLayout(rawDrag.current ?? dragged)
-    const finalLayouts = movedFrameBounds(dragStart.current, moves, escapeDrag.current)
+  // dragLayout already clamped the moves to their frames, and clamping is idempotent, so the batch does not clamp again.
+  const dragBatch = (dragged: VisNode[]) => frameMoveBatch(dragStart.current, dragLayout(dragged).moves, dragIndex.current)
+  // Commits a pointer drag or a keyboard nudge, once.
+  const finishDrag = (dragged: VisNode[]) => {
+    // The stop computes the final layout from the latest pointer payload, so a preview still waiting for its frame is dropped.
+    preview.cancel()
+    dragActive.current = false
+    dragWatch.current?.()
+    dragWatch.current = null
+    const previewed = previewNodes.current !== null
+    previewNodes.current = null
+    // A card deleted mid-drag is no longer moved: one write for it would fail and take the survivors' moves with it.
+    if (dragStart.current.some(node => !nodeViews.has(node.nodeId))) {
+      dragStart.current = dragStart.current.filter(node => nodeViews.has(node.nodeId))
+      dragIndex.current = layoutIndex(dragStart.current)
+    }
+    const { moves } = dragLayout((rawDrag.current ?? dragged).filter(node => nodeViews.has(node.id)))
+    const start = dragIndex.current
+    const finalLayouts = frameMoveBatch(dragStart.current, moves, start)
     const batch = finalLayouts.filter(l => {
-      const old = dragStart.current.find(n => n.nodeId === l.nodeId)
+      const old = start.byId.get(l.nodeId)
       return old && (old.x !== l.x || old.y !== l.y)
     })
     // React Flow's stop payload can retain its raw pointer position; commit the same snapped/clamped layout as the preview.
-    setFlowNodes(previous => moveFlowNodes(previous, new Map(finalLayouts.map(layout => [layout.nodeId, layout]))))
+    // A new array even when nothing moved: React Flow's store still holds the preview and only resyncs on a new prop.
+    setFlowNodes(previous => {
+      const next = moveFlowNodes(previous, new Map(finalLayouts.map(layout => [layout.nodeId, layout])))
+      return next === previous && previewed ? [...previous] : next
+    })
     setDragging(false)
-    setSnapGuides({})
+    setSnapGuides(NO_GUIDES)
     snapCandidates.current = null
     rawDrag.current = null
     if (!batch.length) return
-    for (const l of batch) pendingLayout.current.set(l.nodeId, { ...l, layoutRevision: dragStart.current.find(n => n.nodeId === l.nodeId)!.layoutRevision })
-    void (actions.onApply ? actions.onApply(memberMoveOps(dragStart.current, moves), m.moveNodes) : actions.onMove(frameMoveOps(dragStart.current, moves))).catch(() => {
+    for (const l of batch) pendingLayout.current.set(l.nodeId, { ...l, layoutRevision: start.byId.get(l.nodeId)!.layoutRevision })
+    void (actions.onApply ? actions.onApply(memberMoveOps(dragStart.current, moves, start), m.moveNodes) : actions.onMove(frameMoveOps(dragStart.current, moves, start))).catch(() => {
       for (const l of batch) pendingLayout.current.delete(l.nodeId)
       setFlowNodes(prev => prev.map(n => toFlowNode(n.data.view, undefined, Boolean(n.selected), n.data.deco, n)))
     })
+  }
+  // React Flow reports a selection-box drag through both the node and the selection handlers, so only the node ones are
+  // wired; a stop without an active drag (already handled or abandoned) commits nothing.
+  const onNodeDragStop = useStableCallback((_: unknown, _node: VisNode, dragged: VisNode[]) => {
+    if (dragActive.current) finishDrag(dragged)
+    dragAbandoned.current = false
   })
   const requestDelete = (ids: string[]) => {
     if (nodes.some(node => node.kind === 'frame' && ids.includes(node.nodeId))) setDeleteIds(ids)
@@ -768,6 +901,9 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const frameRunning = useMemo(() => frameRunningStates(nodes, decorations), [nodes, decorations])
   const ctx: CanvasContext = useShallowValue({ suspended, nodeViews, titleNumbers, decorations, frameRunning, editingFrameId, editFrameTitle, saveFrameTitle, selectNode, selectedPanel, selectPanel, assetUrl, posterUrl, thumbnailUrl, actions, scriptSessions, currentScriptSessionId, generationOperations, nodes, allNodes, selectedId: suspended || previewId ? null : selectedId, pickingId, setPickingId, pickImage, extendingId, extend: stableExtend, onResize, onDismissJobs, onDismissMediaTask })
 
+  // Node gates subscribe to their own slice, so a selection or picking change re-renders only the nodes it touches.
+  const canvasStore = usePublishedStore(ctx)
+
   const viewportCenter = () => {
     const rect = wrapper.current!.getBoundingClientRect()
     return flow.screenToFlowPosition({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })
@@ -793,6 +929,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     const rect = wrapper.current.getBoundingClientRect()
     navigateViewport(zoomedViewport(current, rect.width, rect.height, zoom), 200)
   }
+  const resetZoom = useStableCallback(() => zoomCanvas('reset'))
   const createAtCenter = (kind: NodeKind) => {
     const center = viewportCenter()
     const size = nodeSize(kind)
@@ -863,7 +1000,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
       switch (event.key.toLowerCase()) {
         // Selected text, such as in the conversation, outranks the selected nodes.
         case 'c': if (!ids.length || window.getSelection()?.toString()) return; copy(ids); break
-        case 'v': if (!clipboard.length) return; paste(clipboard, mouse.current ?? viewportCenter()); break
+        case 'v': if (!clipboard.length) return; paste(clipboard, mouse.current ? pointerAt(mouse.current, flowStore.getState().domNode) : viewportCenter()); break
         case 'd': if (!ids.length) return; duplicate(ids); break
         case 'g':
           if (!(event.target instanceof globalThis.Node) || !wrapper.current?.contains(event.target)) return
@@ -917,7 +1054,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     setFrameColorsOpen(false)
     const p = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
     const at = { x: Math.round(p.x), y: Math.round(p.y) }
-    mouse.current = at
+    mouse.current = { at }
     setMenu({ x: Math.max(4, Math.min(event.clientX, window.innerWidth - 248)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 360)), at, ids })
   }
   const menuAction = (action: () => void) => { action(); setMenu(null) }
@@ -938,17 +1075,30 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [])
   const previewDrag = useStableCallback((dragged: VisNode[]) => {
     const { moves, guides } = dragLayout(dragged)
-    const batch = new Map(movedFrameBounds(dragStart.current, moves, escapeDrag.current).map(layout => [layout.nodeId, layout]))
-    setFlowNodes(previous => moveFlowNodes(previous, batch))
-    setSnapGuides(guides)
+    const batch = new Map(frameMoveBatch(dragStart.current, moves, dragIndex.current).map(layout => [layout.nodeId, layout]))
+    const base = previewNodes.current ?? flowNodes
+    const next = moveFlowNodes(base, batch, new Set([...dragged.map(node => node.id), ...pinned ?? []]))
+    if (next !== base) {
+      previewNodes.current = next
+      flowStore.getState().setNodes(next)
+    }
+    setSnapGuides(previous => sameSnapLines(previous, guides) ? previous : guides)
   })
+  // Pointer moves only record the latest payload; one animation frame computes the preview from it.
+  const preview = useMemo(() => createFrameScheduler(() => {
+    const dragged = rawDrag.current
+    // Commit synchronously so the moved nodes, their edges and the snap guides settle in one commit before this frame paints.
+    if (dragged) flushSync(() => previewDrag(dragged))
+  }), [previewDrag])
+  useEffect(() => () => preview.cancel(), [preview])
+  const schedulePreview = preview.schedule
   useEffect(() => {
     const modifier = (event: KeyboardEvent) => {
       if (!snapCandidates.current || event.key !== 'Alt') return
       // Read the key itself: Option keyup can report altKey=false before another pointer event arrives.
       event.preventDefault()
       altDrag.current = event.type === 'keydown'
-      if (rawDrag.current) previewDrag(rawDrag.current)
+      if (rawDrag.current) schedulePreview()
     }
     window.addEventListener('keydown', modifier)
     window.addEventListener('keyup', modifier)
@@ -956,11 +1106,50 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
       window.removeEventListener('keydown', modifier)
       window.removeEventListener('keyup', modifier)
     }
-  }, [previewDrag])
+  }, [schedulePreview])
+  // React Flow ends a drag without a stop event when the element it drags from unmounts mid-drag (the grabbed card, or
+  // every card under the selection box, was deleted). Roll back: drop the preview, put the surviving cards back at their
+  // stored positions and ignore whatever positions the rest of the gesture reports.
+  const abandonDrag = useStableCallback(() => {
+    if (!dragActive.current) return
+    preview.cancel()
+    dragActive.current = false
+    dragAbandoned.current = true
+    dragWatch.current?.()
+    dragWatch.current = null
+    previewNodes.current = null
+    setDragging(false)
+    setSnapGuides(NO_GUIDES)
+    snapCandidates.current = null
+    rawDrag.current = null
+    const stored = new Map(dragStart.current.flatMap(start => {
+      const view = nodeViews.get(start.nodeId)
+      return view ? [[view.nodeId, { x: view.x, y: view.y }] as const] : []
+    }))
+    setFlowNodes(previous => [...moveFlowNodes(previous, stored)])
+  })
   const onNodeDragStart: OnNodeDrag<VisNode> = useStableCallback((event, _node, dragged) => {
     escapeDrag.current = event.metaKey || event.ctrlKey
     altDrag.current = event.altKey
-    dragStart.current = allNodes.map(node => ({ ...node, ...pendingLayout.current.get(node.nodeId) }))
+    beginLayout()
+    preview.cancel()
+    previewNodes.current = null
+    dragActive.current = true
+    dragAbandoned.current = false
+    // d3-drag stops the window's mouseup in the capture phase, so the release is watched through pointer events, which it
+    // leaves alone. React Flow handles the matching mouseup in the same task; after it, a drag still active whose source
+    // left the document was abandoned.
+    dragWatch.current?.()
+    const source = pointerSource.current
+    const check = () => setTimeout(() => { if (dragActive.current && source && !source.isConnected) abandonDrag() })
+    window.addEventListener('pointerup', check, true)
+    window.addEventListener('pointercancel', check, true)
+    window.addEventListener('blur', check)
+    dragWatch.current = () => {
+      window.removeEventListener('pointerup', check, true)
+      window.removeEventListener('pointercancel', check, true)
+      window.removeEventListener('blur', check)
+    }
     const viewport = flow.getViewport()
     const area = wrapper.current?.getBoundingClientRect()
     snapCandidates.current = buildSnapCandidates(dragStart.current, dragged.map(node => node.id), {
@@ -972,10 +1161,11 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     setMenu(null)
   })
   const onNodeDrag: OnNodeDrag<VisNode> = useStableCallback((event, _node, dragged) => {
+    if (!dragActive.current) return
     escapeDrag.current = event.metaKey || event.ctrlKey
     altDrag.current = event.altKey
     rawDrag.current = dragged
-    previewDrag(dragged)
+    schedulePreview()
   })
   const onNodeClick: NodeMouseHandler<VisNode> = useStableCallback((event, node) => {
     if (node.data.view.kind === 'frame') return
@@ -1008,6 +1198,11 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     return false as const
   })
 
+  // screenToFlowPosition reads the pane's bounding rect, which forces layout on every pointer move during drags;
+  // keep the raw pointer and the viewport it was seen under instead.
+  const onMouseMove = useCallback((event: MouseEvent) => {
+    mouse.current = { clientX: event.clientX, clientY: event.clientY, transform: flowStore.getState().transform }
+  }, [flowStore])
   const onDragOver = useCallback((e: DragEvent) => {
     // Nested editors own their drag gestures, including move-only shot reordering.
     if (e.defaultPrevented) return
@@ -1029,8 +1224,10 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [flow])
 
   return (
-    <Ctx.Provider value={ctx}>
-      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${lowTextDetail(zoom) ? ' is-low-detail' : ''}`} style={lowTextDetail(zoom) ? { '--vis-zoom': Math.max(zoom, 0.2) } as CSSProperties : undefined} onKeyDownCapture={event => {
+    <Ctx.Provider value={canvasStore}>
+      <ZoomScaleContext.Provider value={zoomScale.track}>
+      <NodeStateContext.Provider value={nodeStates}>
+      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${lowDetail ? ' is-low-detail' : ''}`} onKeyDownCapture={event => {
         if (suspended) { event.stopPropagation(); return }
         const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
         if (!direction || isEditing(event.target) || !(event.target instanceof Element) || !event.target.matches('.react-flow__node')) return
@@ -1039,26 +1236,30 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
         const focusedId = event.target.getAttribute('data-id')
         const moving = flowNodes.filter(node => node.selected || node.id === focusedId)
         if (!moving.length) return
-        dragStart.current = allNodes.map(node => ({ ...node, ...pendingLayout.current.get(node.nodeId) }))
+        beginLayout()
         escapeDrag.current = event.metaKey || event.ctrlKey
         const step = event.shiftKey ? 20 : 5
         // Start from actual layout (including unconfirmed writes): after dragging, flowNodes may temporarily retain the pointer position without frame constraints
-        const layout = new Map(dragStart.current.map(node => [node.nodeId, node]))
+        const layout = dragIndex.current.byId
         const dragged = moving.map(node => {
           const at = layout.get(node.id) ?? node.position
           return { ...node, position: { x: at.x + direction[0]! * step, y: at.y + direction[1]! * step } }
         })
         const batch = new Map(dragBatch(dragged).map(layout => [layout.nodeId, layout]))
         setFlowNodes(previous => moveFlowNodes(previous, batch))
-        onNodeDragStop(event, dragged[0]!, dragged)
-      }} onDragOver={onDragOver} onDrop={onDrop} onWheelCapture={event => { if (!menuRef.current?.contains(event.target as globalThis.Node)) setMenu(null) }} onMouseMove={event => {
-        mouse.current = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      }}>
+        finishDrag(dragged)
+      }} onPointerDownCapture={event => {
+        pointerSource.current = event.target instanceof Element ? event.target.closest('.react-flow__node, .react-flow__nodesselection-rect') : null
+      }} onDragOver={onDragOver} onDrop={onDrop} onWheelCapture={event => { if (!menuRef.current?.contains(event.target as globalThis.Node)) setMenu(null) }} onMouseMove={onMouseMove}>
         <ReactFlow
           className="vis-canvas"
-          nodes={flowNodes}
+          nodes={shownNodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          // Only cards and edges that touch the viewport are mounted. React Flow keeps every node's measurements and
+          // handle positions, so edges to unmounted cards still draw, and the card under a drag stays mounted.
+          // Typed drafts live in node state (node-state.ts) and come back with their card.
+          onlyRenderVisibleElements
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
           onSelectionContextMenu={onSelectionContextMenu}
@@ -1068,9 +1269,6 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
           onNodeDragStart={onNodeDragStart}
           onNodeDrag={onNodeDrag}
           onNodeDragStop={onNodeDragStop}
-          onSelectionDragStart={(event, dragged) => onNodeDragStart(event.nativeEvent, dragged[0]!, dragged)}
-          onSelectionDrag={(event, dragged) => onNodeDrag(event.nativeEvent, dragged[0]!, dragged)}
-          onSelectionDragStop={(event, dragged) => onNodeDragStop(event, dragged[0]!, dragged)}
           elevateNodesOnSelect={false}
           onNodeClick={onNodeClick}
           onSelectionChange={onSelectionChange}
@@ -1136,7 +1334,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
               try { localStorage.setItem('vis.canvas.minimap', showMinimap ? 'hidden' : 'shown') } catch {}
             }}><Icon kind="map" /></button>
             <button aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}>−</button>
-            <button className="vis-zoom-value" aria-label={m.resetZoom} title={m.resetZoomHint} onClick={() => zoomCanvas('reset')}>{format.number(Math.round(zoom * 100))}%</button>
+            <ZoomValue label={m.resetZoom} title={m.resetZoomHint} onReset={resetZoom} />
             <button aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}>{m.plus}</button>
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={fitCanvas}><Icon kind="fit" /></button>
           </Panel>
@@ -1192,7 +1390,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
         <dialog ref={deleteDialog} className="vis-dialog vis-frame-delete" aria-labelledby="vis-frame-delete-title" onCancel={() => setDeleteIds(null)} onClick={event => { if (event.target === event.currentTarget) setDeleteIds(null) }}>
           <header className="vis-dialog-header"><h2 id="vis-frame-delete-title">{m.deleteFrame}</h2><IconButton label={m.close} onClick={() => setDeleteIds(null)}><CloseIcon /></IconButton></header>
           <div className="vis-dialog-body">
-            {nodes.filter(n => n.kind === 'frame' && deleteIds?.includes(n.nodeId)).map(n => <p key={n.nodeId}>{m.deleteFrameHint(n.frame?.title ?? m.frame)}</p>)}
+            {deleteIds && nodes.filter(n => n.kind === 'frame' && deleteIds.includes(n.nodeId)).map(n => <p key={n.nodeId}>{m.deleteFrameHint(n.frame?.title ?? m.frame)}</p>)}
             {deleteIds?.some(id => nodes.some(n => n.nodeId === id && n.kind !== 'frame')) ? <p>{m.deleteContents(format.number(nodes.filter(n => n.kind !== 'frame' && deleteIds.includes(n.nodeId)).length))}</p> : null}
           </div>
           <footer className="vis-dialog-footer"><button autoFocus onClick={() => setDeleteIds(null)}>{m.cancel}</button><button onClick={() => { if (deleteIds) actions.onDelete(deleteIds); setDeleteIds(null) }}>{m.deleteFrame}</button></footer>
@@ -1273,11 +1471,36 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
           event.target.value = ''
         }} />
       </div>
+      </NodeStateContext.Provider>
+      </ZoomScaleContext.Provider>
     </Ctx.Provider>
   )
 })
 
+/** The zoom percentage subscribes on its own, so zoom ticks re-render this button instead of the whole canvas. */
+export const ZoomValue = memo(function ZoomValue({ label, title, onReset }: { label: string; title: string; onReset(): void }) {
+  const format = useFormat()
+  const zoom = useStore(zoomSelector)
+  return <button className="vis-zoom-value" aria-label={label} title={title} onClick={onReset}>{format.number(Math.round(zoom * 100))}%</button>
+})
+
 const SIDES = [Position.Top, Position.Right, Position.Bottom, Position.Left]
+
+/**
+ * Relation edges attach to these hidden anchors, which never take pointer input or start connections. React Flow
+ * measures any `.source` / `.target` element carrying its handle attributes, so this markup (what <Handle> renders
+ * for an idle, non-connectable handle) keeps every edge anchor, while dropping the two store subscriptions each
+ * <Handle> holds: 16 selector runs per card on every pan, zoom and drag frame.
+ */
+const RelationHandles = memo(function RelationHandles({ nodeId }: { nodeId: string }) {
+  // rfId is fixed for the lifetime of a flow, so reading it once needs no subscription.
+  const rfId = useStoreApi().getState().rfId
+  return <>{SIDES.flatMap(side => (['source', 'target'] as const).map(type => {
+    const handleId = `${type === 'source' ? 'out' : 'in'}-${side}`
+    return <div key={handleId} data-handleid={handleId} data-nodeid={nodeId} data-handlepos={side} data-id={`${rfId}-${nodeId}-${handleId}-${type}`}
+      className={`react-flow__handle react-flow__handle-${side} nodrag nopan vis-source-handle ${type} connectablestart connectableend`} />
+  }))}</>
+})
 
 const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versionBadge, reviewing }: { id: string; data: VisNodeData; selected: boolean; children: ReactNode; versionBadge?: ReactNode; reviewing?: boolean }) {
   const m = useMessages(messages)
@@ -1309,12 +1532,7 @@ const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versio
   useEffect(() => { if (!singleSelected) setShowExtend(false) }, [singleSelected])
   return (
     <>
-      {SIDES.map(side => (
-        <Fragment key={side}>
-          <Handle id={`out-${side}`} className="vis-source-handle" type="source" position={side} isConnectable={false} />
-          <Handle id={`in-${side}`} className="vis-source-handle" type="target" position={side} isConnectable={false} />
-        </Fragment>
-      ))}
+      <RelationHandles nodeId={id} />
       <NodeResizer
         isVisible={selected}
         minWidth={MIN_SIZE}
@@ -1394,15 +1612,18 @@ function assetOf(slot: SlotView | undefined) {
 function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) {
   const actions = useCanvasActions()
   const body = slot?.content.type === 'text' ? slot.content.body : ''
-  // Capture the revision when editing starts; blur and the generate button share the same submission
-  const [draft, setDraft] = useState<{ text: string; baseRevision: number } | null>(null)
-  const committing = useRef<Promise<boolean> | null>(null)
+  // Capture the revision when editing starts; blur and the generate button share the same submission. The draft, a save in
+  // flight and its outcome live above the card (node-state.ts): a card that leaves the viewport mid-save finds the result,
+  // a conflict included, when it is back. Keyed by the slot's role, not its id, because a first prompt save creates the slot.
+  const draftName = `draft:${slot?.slotKey ?? 'prompt'}`
+  const [draft, setDraft, restored] = useNodeState<{ text: string; baseRevision: number } | null>(draftName, null)
+  const committing = useNodeRef<Promise<boolean> | null>(`${draftName}:committing`, () => null)
   // A saved draft stays on screen until the slot event with the new revision arrives; the RPC can answer first,
   // and clearing the draft then would briefly show the old body
-  const saved = useRef<{ text: string; baseRevision: number } | null>(null)
-  const [saving, setSaving] = useState(false)
+  const saved = useNodeRef<{ text: string; baseRevision: number } | null>(`${draftName}:saved`, () => null)
+  const [saving, setSaving] = useNodeState(`${draftName}:saving`, false)
   const revision = slot?.revision
-  const latest = useRef({ revision, body })
+  const latest = useNodeRef(`${draftName}:latest`, () => ({ revision, body }))
   // Only the asynchronous commit result reads this; discarded renders must not replace it.
   useLayoutEffect(() => { latest.current = { revision, body } }, [revision, body])
   useEffect(() => {
@@ -1414,7 +1635,7 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
   }, [revision, body])
 
   // RFC 0053: a rejected save keeps the draft on screen until the author overwrites with it or discards it.
-  const [conflicted, setConflicted] = useState(false)
+  const [conflicted, setConflicted] = useNodeState(`${draftName}:conflict`, false)
   const conflict = conflicted && draft !== null
   useEffect(() => { if (!draft) setConflicted(false) }, [draft])
 
@@ -1470,7 +1691,7 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
   // Escape and other casual exits must not drop a draft that is waiting on the author's conflict choice.
   const reset = () => { if (!conflict) setDraft(null) }
 
-  return { body, draft, setDraft, commit, saving, reset, conflict: conflict ? { latest: body, writer: actions.describeWriter?.(slot?.writer) } : null, keepMine, discard }
+  return { body, draft, setDraft, commit, saving, reset, restored, conflict: conflict ? { latest: body, writer: actions.describeWriter?.(slot?.writer) } : null, keepMine, discard }
 }
 
 function TextDraftConflict({ draft }: { draft: ReturnType<typeof useTextDraft> }) {
@@ -1483,6 +1704,7 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
   const text = useTextDraft(slot)
   const { body, draft, setDraft, commit, saving } = text
   const actions = useCanvasActions()
+  const trackZoom = useContext(ZoomScaleContext)
   const code = data.view.format === 'code'
   const f = useFormat()
   const long = !code && body.length >= WRITING_LIMITS.longText
@@ -1501,13 +1723,15 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
             <textarea
               aria-label={m.textContent}
               className={`vis-node-text-edit nodrag nowheel nopan${code ? ' vis-code-text' : ''}`}
-              autoFocus
+              autoFocus={!text.restored}
               readOnly={saving}
               value={draft.text}
               onChange={e => setDraft({ ...draft, text: e.target.value })}
               onBlur={() => void commit()}
               onKeyDown={e => {
                 e.stopPropagation()
+                // Escape and Enter confirm or cancel an IME candidate; they must not discard or commit the card.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Escape') text.reset()
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
@@ -1518,6 +1742,7 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
           )
           : (
             <div
+              ref={trackZoom}
               className={`vis-node-text-body${code ? ' vis-code-text' : ' vis-node-markdown'}`}
               onWheelCapture={event => nodeWheel(event, selected)}
               onDoubleClick={e => {
@@ -1543,7 +1768,7 @@ const TextDisplay = memo(function TextDisplay({ body, title }: { body: string; t
     : <MarkdownBody body={body} />
 })
 
-function PromptEditor({ view, slot, source, operation }: { view: NodeView; slot: SlotView | undefined; source: SlotVersionView['source']; operation?: { operation: GenerationOperation; onClose(): void } | undefined }) {
+function PromptEditor({ view, slot, source, operation }: { view: NodeView; slot: SlotView | undefined; source: SlotVersionView['source']; operation?: { operation: GenerationOperation; onClose(settled?: GenerationOperation): void } | undefined }) {
   const { actions, nodes, assetUrl, posterUrl, visible, picking, setPickingId } = useCanvasSelector(state => ({
     actions: state.actions, nodes: state.selectedId === view.nodeId ? state.allNodes : EMPTY_NODES, assetUrl: state.assetUrl, posterUrl: state.posterUrl,
     visible: state.selectedId === view.nodeId, picking: state.pickingId === view.nodeId, setPickingId: state.setPickingId,
@@ -1578,13 +1803,13 @@ const PrevizNode = memo(function PrevizNode({ id, data, selected }: NodeProps<Vi
 const TimelineNode = memo(function TimelineNode({ id, data, selected }: NodeProps<VisNode>) {
   const slot = data.view.slots.find(slot => slot.slotKey === 'main')
   const history = useCanvasHistory(id, slot?.slotId ?? '')
-  const { allNodes, nodes, actions, assetUrl, posterUrl, singleSelected } = useCanvasSelector(state => ({
+  const { allNodes, nodes, actions, assetUrl, posterUrl, thumbnailUrl, singleSelected } = useCanvasSelector(state => ({
     allNodes: state.allNodes, nodes: state.nodes, actions: state.actions,
-    assetUrl: state.assetUrl, posterUrl: state.posterUrl, singleSelected: state.selectedId === id,
+    assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl, singleSelected: state.selectedId === id,
   }), [id])
   const task = data.deco?.mediaTask
   return <NodeFrame id={id} data={data} selected={selected}>
-    {slot?.content.type === 'timeline' ? <TimelineNodeContent view={data.view} slot={slot} doc={slot.content.doc} nodes={allNodes} layoutNodes={nodes} actions={actions} assetUrl={assetUrl} posterUrl={posterUrl} selected={singleSelected} playerSelected={selected} processing={task?.status === 'queued' || task?.status === 'running'} history={history} /> : <Icon kind="timeline" />}
+    {slot?.content.type === 'timeline' ? <TimelineNodeContent view={data.view} slot={slot} doc={slot.content.doc} nodes={allNodes} layoutNodes={nodes} actions={actions} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} selected={singleSelected} playerSelected={selected} processing={task?.status === 'queued' || task?.status === 'running'} history={history} /> : <Icon kind="timeline" />}
   </NodeFrame>
 })
 
@@ -1667,28 +1892,45 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
 const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisNode>) {
   const { locale } = useLocale()
   const versions = useCanvasHistory(id, data.view.slots.find(slot => slot.slotKey === 'main')!.slotId)
-  const { assetUrl, posterUrl, actions, singleSelected, nodes, selectNode, generationOperations, suspended } = useCanvasSelector(state => ({
-    assetUrl: state.assetUrl, posterUrl: state.posterUrl, suspended: state.suspended,
+  const { assetUrl, posterUrl, thumbnailUrl, actions, singleSelected, nodes, selectNode, generationOperations, suspended } = useCanvasSelector(state => ({
+    assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl, suspended: state.suspended,
     actions: state.actions, singleSelected: state.selectedId === id, nodes: state.selectedId === id ? state.nodes : EMPTY_NODES, selectNode: state.selectNode,
     generationOperations: state.selectedId === id ? state.generationOperations : undefined,
   }), [id])
-  const history = useNodeVersions({ view: data.view, history: versions, actions, selected: singleSelected, nodes, selectNode, assetUrl, posterUrl, running: Boolean(data.deco?.running) })
+  const history = useNodeVersions({ view: data.view, history: versions, actions, selected: singleSelected, nodes, selectNode, assetUrl, posterUrl, thumbnailUrl, running: Boolean(data.deco?.running) })
   const asset = history.content.type === 'asset' ? history.content : null
   const main = data.view.slots.find(s => s.slotKey === 'main')
   const prompt = data.view.slots.find(s => s.slotKey === 'prompt')
   // Provenance identifies whether an unseeded node needs legacy Restore or can start a fresh generate draft.
   const versionSource = versions?.find(version => version.source?.jobId === history.source?.jobId && version.content.type === 'asset' && asset?.assetVersionId === version.content.assetVersionId)?.source
   const [exporting, setExporting] = useState(false)
-  const [active, setActive] = useState<(ToolbarEntry & { operation: LocalOperation }) | null>(null)
-  const [operation, setOperation] = useState<GenerationOperation | null>(null)
-  const closeOperation = useCallback(() => setOperation(null), [])
+  const forgetState = useForgetNodeState()
+  // An open local operation panel (trim, split, ...) and its settings outlive the card leaving the viewport. A panel
+  // belongs to the selection and the media revision it was opened on; closing it forgets its settings.
+  const [opened, setOpened, , readOpened] = useNodeState<(ToolbarEntry & { operation: LocalOperation; revision: number | undefined }) | null>(LOCAL_OPERATION_STATE, null)
+  const [, , , readEdits] = useNodeState(LOCAL_OPERATION_EDITS, 0)
+  const active = opened && singleSelected && opened.revision === main?.revision ? opened : null
+  const closeLocal = useCallback(() => {
+    setOpened(null)
+    forgetState(LOCAL_OPERATION_STATE)
+  }, [setOpened, forgetState])
+  // An open generation operation, with the prompt and model chosen in it, outlives the card leaving the viewport too;
+  // closing the panel forgets all of it. A submission that settles names its operation, and closes the panel only while
+  // that operation is still the open one.
+  const [operation, setOperation, , readOperation] = useNodeState<GenerationOperation | null>(OPERATION_STATE, null)
+  const closeOperation = useCallback((settled?: GenerationOperation) => {
+    if (settled !== undefined && readOperation() !== settled) return
+    setOperation(null)
+    forgetState(OPERATION_STATE)
+  }, [setOperation, forgetState, readOperation])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const task = data.deco?.mediaTask
   const processing = task?.status === 'queued' || task?.status === 'running'
   const kind = data.view.kind === 'audio' ? 'audio' : data.view.kind === 'video' ? 'video' : 'image'
   const Panel = active ? OPERATION_PANELS[active.operation] : undefined
-  useEffect(() => { setActive(null); setError(null) }, [singleSelected, main?.revision])
+  useEffect(() => { if (opened && !active) closeLocal() }, [opened, active, closeLocal])
+  useEffect(() => { setError(null) }, [singleSelected, main?.revision])
   useEffect(() => { if (!singleSelected) closeOperation() }, [singleSelected, closeOperation])
   useEffect(() => {
     if (!active || busy || suspended) return
@@ -1696,27 +1938,31 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopImmediatePropagation()
-      setActive(null)
+      closeLocal()
     }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
-  }, [active, busy, suspended])
+  }, [active, busy, suspended, closeLocal])
   const submit = async (operation: LocalOperation, params: Record<string, unknown>) => {
     if (!main || !actions.onMediaProcess) return
+    const session = readOpened()
+    const edits = readEdits()
     setBusy(true)
     setError(null)
     try {
       const result = await actions.onMediaProcess({ operation, nodeId: id, slotId: main.slotId, expectedRevision: main.revision, params })
       if (result.status === 'failed') throw result.error
-      if (result.status === 'succeeded') setActive(null)
+      // A panel the author closed, replaced or edited while this ran (the card may have left the viewport and come back)
+      // is not this result's to close.
+      if (result.status === 'succeeded' && readOpened() === session && readEdits() === edits) closeLocal()
     } finally { setBusy(false) }
   }
   const run = (entry: ToolbarEntry) => {
     setError(null)
     const local = LocalOperation.safeParse(entry.operation)
-    if (!local.success) { setActive(null); setOperation(entry.operation as GenerationOperation); return }
+    if (!local.success) { closeLocal(); setOperation(entry.operation as GenerationOperation); return }
     closeOperation()
-    if (OPERATION_PANELS[local.data]) { setActive({ ...entry, operation: local.data }); return }
+    if (OPERATION_PANELS[local.data]) { closeLocal(); setOpened({ ...entry, operation: local.data, revision: main?.revision }); return }
     setBusy(true)
     void submit(local.data, {}).catch(setError).finally(() => setBusy(false))
   }
@@ -1733,9 +1979,9 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
       <NodeFrame id={id} data={data} selected={selected} versionBadge={history.badge} reviewing={history.reviewing}>
         <div ref={history.ref} className="vis-version-body" onDoubleClick={event => { if (asset) { event.stopPropagation(); openPreview(id) } }}>
           {Panel && active && asset && main ? <Panel key={`${active.operation}:${active.variant ?? ''}:${asset.assetVersionId}`} view={data.view} slot={main} assetVersionId={asset.assetVersionId} src={assetUrl(asset.assetVersionId)} onPreview={actions.onPreview}
-            {...(active.variant ? { variant: active.variant } : {})} onSubmit={params => submit(active.operation, params)} onCancel={() => setActive(null)}
+            {...(active.variant ? { variant: active.variant } : {})} onSubmit={params => submit(active.operation, params)} onCancel={closeLocal}
             {...(actions.onMediaAnalyze ? { onAnalyze: () => actions.onMediaAnalyze!(id, main.slotId) } : {})} />
-            : asset && data.view.kind === 'audio' ? <AudioPlayer key={asset.assetVersionId} assetId={asset.assetVersionId} src={assetUrl(asset.assetVersionId)} selected={singleSelected} onPreview={actions.onPreview} /> : asset ? <VersionMedia hasAlpha={asset.hasAlpha} assetId={asset.assetVersionId} kind={data.view.kind === 'video' ? 'video' : 'image'} selected={selected} assetUrl={assetUrl} posterUrl={posterUrl} previewing={history.previewing} source={history.source} /> : <Empty kind={data.view.kind === 'audio' ? 'audio' : data.view.kind === 'video' ? 'video' : 'image'} />}
+            : asset && data.view.kind === 'audio' ? <AudioPlayer key={asset.assetVersionId} assetId={asset.assetVersionId} src={assetUrl(asset.assetVersionId)} selected={singleSelected} onPreview={actions.onPreview} /> : asset ? <VersionMedia hasAlpha={asset.hasAlpha} assetId={asset.assetVersionId} kind={data.view.kind === 'video' ? 'video' : 'image'} selected={selected} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} w={data.view.w} h={data.view.h} previewing={history.previewing} source={history.source} /> : <Empty kind={data.view.kind === 'audio' ? 'audio' : data.view.kind === 'video' ? 'video' : 'image'} />}
           {!active ? history.bar : null}
           {error ? <div className="vis-node-media-failure" role="alert">{describeError(error, locale)}</div> : null}
         </div>
@@ -1749,27 +1995,36 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
 
 function FrameTitleEditor({ title, onSave, onCancel }: { title: string; onSave(title: string): Promise<void>; onCancel(): void }) {
   const m = useMessages(messages)
-  const [draft, setDraft] = useState(title)
+  // A typed title outlives the frame leaving the viewport; closing the editor forgets it.
+  const [draft, setDraft, restored] = useNodeState('frame-title', title)
+  const forget = useForgetNodeState()
   const [busy, setBusy] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
-  useLayoutEffect(() => { input.current?.focus(); input.current?.select() }, [])
+  useLayoutEffect(() => { if (restored) return; input.current?.focus(); input.current?.select() }, [])
+  const cancel = () => {
+    finished.current = true
+    forget('frame-title')
+    onCancel()
+  }
   const save = async () => {
     if (finished.current) return
     const value = draft.trim()
-    if (!value || value === title) { finished.current = true; onCancel(); return }
+    if (!value || value === title) { cancel(); return }
     if (value.length > 60) return
     finished.current = true
     setBusy(true)
-    try { await onSave(value) }
-    catch { finished.current = false; setBusy(false) }
+    try {
+      await onSave(value)
+      forget('frame-title')
+    } catch { finished.current = false; setBusy(false) }
   }
   return <input ref={input} className="vis-frame-title-input nodrag nopan" aria-label={m.frameTitle} value={draft} maxLength={60} disabled={busy}
     onChange={event => setDraft(event.target.value)} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onBlur={() => void save()} onKeyDown={event => {
       event.stopPropagation()
       if (event.nativeEvent.isComposing) return
-      if (event.key === 'Escape') { event.preventDefault(); finished.current = true; onCancel() }
+      if (event.key === 'Escape') { event.preventDefault(); cancel() }
       if (event.key === 'Enter') { event.preventDefault(); void save() }
       if (event.key === 'Escape' || event.key === 'Enter') event.currentTarget.closest<HTMLElement>('.vis-canvas-wrap')?.focus()
     }} />
@@ -1781,12 +2036,12 @@ const FrameNode = memo(function FrameNode({ id, data, selected }: NodeProps<VisN
     running: state.frameRunning.get(id) ?? false, onResize: state.onResize,
     editing: state.editingFrameId === id, editFrameTitle: state.editFrameTitle, saveFrameTitle: state.saveFrameTitle, canRename: Boolean(state.actions.onApply),
   }), [id])
-  const zoom = useStore(zoomSelector)
+  const zoom = useStore(frameHeaderZoomSelector)
   return <div className={`vis-frame${selected ? ' is-selected' : ''}${running ? ' is-generating' : ''}`} style={{ '--frame-color': FRAME_COLORS[data.view.frame?.color ?? 'gray'] } as CSSProperties}>
     <NodeResizer isVisible={selected} minWidth={FRAME_MIN_SIZE.w} minHeight={FRAME_MIN_SIZE.h} color="var(--vis-accent)"
       onResizeEnd={(_, p) => onResize(id, { x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })} />
     {/* Grow the enlarged title upward, out of the frame: member cards render above frames and would hide its lower part. */}
-    <div className="vis-frame-header" style={zoom < 0.35 ? { transform: `scale(${1 / zoom})`, transformOrigin: 'bottom left', width: 'max-content', maxWidth: data.view.w * zoom, background: 'var(--vis-panel)' } : undefined}>
+    <div className="vis-frame-header" style={zoom < FRAME_HEADER_SCALE_BELOW ? { transform: `scale(${1 / zoom})`, transformOrigin: 'bottom left', width: 'max-content', maxWidth: data.view.w * zoom, background: 'var(--vis-panel)' } : undefined}>
       {editing ? <FrameTitleEditor title={data.view.frame?.title ?? m.frame} onSave={title => saveFrameTitle(id, title)} onCancel={() => editFrameTitle(null)} />
         : <strong onDoubleClick={event => { if (!canRename) return; event.stopPropagation(); editFrameTitle(id) }}>{data.view.frame?.title ?? m.frame}</strong>}
     </div>
@@ -1852,37 +2107,47 @@ const CanvasNode = memo(function CanvasNode(props: NodeProps<VisNode> & { snapsh
   const scoped = useShallowValue({
     ...state, nodeViews: EMPTY_NODE_VIEWS, titleNumbers, decorations, frameRunning,
   })
+  const scopedStore = usePublishedStore<CanvasContext>(scoped)
   const Content = NODE_CONTENTS[kind]
-  return <Ctx.Provider value={scoped}>
+  return <Ctx.Provider value={scopedStore}>
     <HistoriesCtx.Provider value={historySnapshot}>
     <Content {...props} data={data} />
     </HistoriesCtx.Provider>
   </Ctx.Provider>
-}, (previous, next) => {
-  // React Flow reconciles data later; the immutable snapshot already supplies the current view and decoration.
-  const { snapshot: previousSnapshot, data: _previousData, ...previousProps } = previous
-  const { snapshot: nextSnapshot, data: _nextData, ...nextProps } = next
+}, sameCanvasNode)
+
+/**
+ * React Flow reconciles data later; the immutable snapshot already supplies the current view and decoration.
+ * No card reads its absolute position from props, so a moving card keeps its rendered content on every drag frame:
+ * React Flow's wrapper moves it with a transform.
+ */
+export function sameCanvasNode(previous: NodeProps<VisNode> & { snapshot: unknown }, next: NodeProps<VisNode> & { snapshot: unknown }) {
+  const { snapshot: previousSnapshot, data: _previousData, positionAbsoluteX: _previousX, positionAbsoluteY: _previousY, ...previousProps } = previous
+  const { snapshot: nextSnapshot, data: _nextData, positionAbsoluteX: _nextX, positionAbsoluteY: _nextY, ...nextProps } = next
   return shallowEqual(previousSnapshot, nextSnapshot) && shallowEqual(previousProps, nextProps)
-})
+}
 
 const CanvasNodeSelection = memo(function CanvasNodeSelection(props: NodeProps<VisNode>) {
-  // Context wakes this small gate; only a changed node slice reaches the memoized renderer and allocates Maps.
-  const state = useContext(Ctx)!
-  const view = state.nodeViews.get(props.id)
+  // Each gate subscribes to its own slice of the canvas store: a canvas change that leaves this node's slice equal
+  // does not render this gate at all, and only a changed slice reaches the memoized renderer and allocates Maps.
+  const store = useContext(Ctx)!
+  const { id } = props
+  const view = useStoreSelector(store, useCallback((state: CanvasContext) => state.nodeViews.get(id), [id]), Object.is)
   const slotId = view && view.kind !== 'text' && view.kind !== 'frame' && view.kind !== 'script'
     ? view.slots.find(slot => slot.slotKey === 'main')?.slotId ?? '' : ''
   const history = useHistorySelection(useContext(HistoriesCtx)!, view, slotId)
-  const snapshot = useShallowValue(selectCanvasNode(state, history, props.id))
+  const snapshot = useStoreSelector(store, useCallback((state: CanvasContext) => selectCanvasNode(state, history, id), [history, id]))
   return useMemo(() => snapshot ? <CanvasNode {...props} snapshot={snapshot} /> : null, [props, snapshot])
 })
 const NODE_TYPES = { frame: CanvasNodeSelection, text: CanvasNodeSelection, script: CanvasNodeSelection, timeline: CanvasNodeSelection, previz: CanvasNodeSelection, scene: CanvasNodeSelection, image: CanvasNodeSelection, video: CanvasNodeSelection, audio: CanvasNodeSelection }
 
 function NodePreview({ view, origin, onSelect, onClose, running }: { running: boolean; view: NodeView; origin: DOMRect | undefined; onSelect(id: string): void; onClose(): void }) {
-  const { nodes, actions, selectNode, assetUrl, posterUrl } = useCanvasSelector(state => ({
-    nodes: state.nodes, actions: state.actions, selectNode: state.selectNode, assetUrl: state.assetUrl, posterUrl: state.posterUrl,
+  const { nodes, actions, selectNode, assetUrl, posterUrl, thumbnailUrl } = useCanvasSelector(state => ({
+    nodes: state.nodes, actions: state.actions, selectNode: state.selectNode, assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl,
   }), [])
   const versions = useCanvasHistory(view.nodeId, view.slots.find(slot => slot.slotKey === 'main')!.slotId)
-  const history = useNodeVersions({ view, history: versions, actions, selected: true, nodes, selectNode, assetUrl, posterUrl, running, preview: true })
+  // The version strip under the full preview shows thumbnails; the Lightbox itself always shows the original.
+  const history = useNodeVersions({ view, history: versions, actions, selected: true, nodes, selectNode, assetUrl, posterUrl, thumbnailUrl, running, preview: true })
   const displayed = nodes.map(node => node.nodeId === view.nodeId ? { ...node, slots: node.slots.map(slot => slot.slotKey === 'main' ? { ...slot, content: history.content, source: history.source } : slot) } : node)
   return <Lightbox nodes={displayed} nodeId={view.nodeId} assetUrl={assetUrl} origin={origin} onSelect={onSelect} onClose={onClose} onPreview={actions.onPreview} downloadUrl={actions.downloadUrl} onDownload={node => actions.onDownload([node])} footer={history.toolbar ? <>{history.toolbar}{history.bar}</> : null} />
 }

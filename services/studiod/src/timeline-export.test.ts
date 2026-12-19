@@ -150,6 +150,24 @@ it('issue #35: an explicit [0, duration] range is a full export, not an excerpt'
   expect(f.canvas.get({ nodeIds: done.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
 })
 
+it('keeps audio-only and quality options for an explicit full range', async () => {
+  const f = await fixture()
+  const options = { audioOnly: true, quality: 'high' } as const
+  const request = { ...f.params, params: { ...options, range: { startMs: 0, endMs: 1000 } } }
+  const task = await f.service.process(user, request)
+  expect(f.db.select().from(s.mediaTasks).get()!.params).toStrictEqual(options)
+  await expect.poll(() => f.pending.length).toBe(1)
+  expect(f.detectEncoder).not.toHaveBeenCalled()
+  const rendered = vi.mocked(f.render).mock.calls[0]![2]
+  expect(rendered).toMatchObject(options)
+  expect(rendered).not.toHaveProperty('range')
+  f.pending[0]!.complete()
+  const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  expect(f.canvas.get({ nodeIds: done.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
+  expect((await f.service.process(user, request)).taskId).toBe(task.taskId)
+  expect(f.render).toHaveBeenCalledTimes(1)
+})
+
 it('issue #35 F1: rejects a range outside the submitted revision before enqueueing', async () => {
   const f = await fixture()
   for (const range of [{ startMs: 500, endMs: 1500 }, { startMs: 1000, endMs: 1200 }]) {

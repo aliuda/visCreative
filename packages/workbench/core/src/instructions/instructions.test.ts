@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { BakuScene, generation, GuideTopic } from '@vis/protocol'
 import { agentInstructions, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
 import type { DispatchInput } from '../runtime-port'
+import { freshConversation } from './memory'
 
 const input: DispatchInput = {
   sessionId: 'session', turnId: 'turn', text: '  User text\nwith original spacing.  ', inputSnapshotId: 'snapshot',
@@ -139,6 +140,24 @@ describe('workspace and turn facts', () => {
 
   it('preserves user text byte-for-byte before any generated facts', () => {
     expect(turnPrompt(input)).toBe(`${input.text}\n\n<session>\nTitle: "Session"\nSource: default\n</session>`)
+  })
+
+  it('omits only the session, work item and project facts when the conversation already holds them, and a fresh conversation restores them', () => {
+    const full: DispatchInput = {
+      ...input, workContext: { workItemId: 'work', parentId: null, hasChildren: true }, skills: ['storyboard'],
+      refs: [{ nodeId: 'node', slotId: 'slot', revision: 2 }],
+      projectContext: { rootPath: '/project', assetsPath: '/project/assets', skillsPath: '/project/skills', workDir: '/project/workspaces/work', skills: [{ name: 'storyboard', description: 'Plan shots', path: '/project/skills/storyboard/SKILL.md' }] },
+      memory: { slice: '<memory-slice>\nslice\n</memory-slice>', full: '<project-memory digest="d">\nfull\n</project-memory>' },
+    }
+    const unchanged = turnPrompt({ ...full, contextUnchanged: true })
+    for (const block of ['<session>', '<work-item>', '<project>']) {
+      expect(turnPrompt(full)).toContain(block)
+      expect(unchanged).not.toContain(block)
+    }
+    expect(unchanged).toBe(`${input.text}\n\n<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n- {"name":"storyboard","description":"Plan shots","path":"/project/skills/storyboard/SKILL.md"}\n</selected-skills>\n\n<references>\nThe user referenced these canvas contents, with versions fixed for this turn; read with canvas_get and snapshot: "turn":\n- Node node / slot slot: revision 2\n</references>\n\n<memory-slice>\nslice\n</memory-slice>`)
+    const fresh = freshConversation({ ...full, contextUnchanged: true })
+    expect(fresh.contextUnchanged).toBeUndefined()
+    expect(turnPrompt(fresh)).toBe(`${full.memory!.full}\n\n${turnPrompt(full)}`)
   })
 
   it('retains explicitly selected unknown skills when project context is absent', () => {

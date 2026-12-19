@@ -56,6 +56,14 @@ async function select(n = 1) {
   await tile(n).click()
   await popover().waitFor()
 }
+async function pan(dx: number) {
+  const box = (await page.locator('.react-flow').boundingBox())!
+  const start = { x: dx > 0 ? box.x + 60 : box.x + box.width - 60, y: box.y + box.height / 2 }
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(start.x + dx, start.y, { steps: 12 })
+  await page.mouse.up({ button: 'middle' })
+}
 async function finishJobs(before: number, kind: 'image' | 'video') {
   await expect.poll(async () => (await nodes()).filter(node => node.kind === kind).length, { timeout: 10_000 }).toBe(before + 1)
   await expect.poll(() => popover().getByRole('button', { name: /Generate/ }).isEnabled(), { timeout: 10_000 }).toBe(true)
@@ -378,6 +386,27 @@ describe.skipIf(!ready)('Previz canvas panels', () => {
     picker = generation.getByRole('dialog', { name: 'Choose model and parameters', exact: true })
     await picker.getByRole('button', { name: /HTML/i }).click()
     expect(await generation.getByText('Paid', { exact: true }).count()).toBe(0)
+    expect(keyFixtureCalls).toBe(0)
+  })
+
+  it('keeps a panel prompt and its model choice while the board is out of view', async () => {
+    await select()
+    const generation = popover().getByRole('region', { name: 'Generation', exact: true })
+    const prompt = generation.getByRole('textbox', { name: 'Prompt', exact: true })
+    await generation.getByRole('button', { name: 'Model and parameters', exact: true }).click()
+    await generation.getByRole('dialog', { name: 'Choose model and parameters', exact: true }).getByRole('button', { name: /Fixture image/ }).click()
+    await expect.poll(() => generation.getByText('Paid', { exact: true }).count()).toBe(1)
+    await generation.getByRole('button', { name: 'Model and parameters', exact: true }).click()
+    await prompt.fill('Keep this direction while I look elsewhere')
+
+    // Panning far enough unmounts the board card and its panel controls.
+    await pan(1400)
+    await expect.poll(() => card().count()).toBe(0)
+    await pan(-1400)
+    await card().waitFor()
+    if (!await popover().count()) await select()
+    await expect.poll(() => prompt.innerText()).toBe('Keep this direction while I look elsewhere')
+    expect(await generation.getByText('Paid', { exact: true }).count()).toBe(1)
     expect(keyFixtureCalls).toBe(0)
   })
 

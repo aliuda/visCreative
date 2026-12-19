@@ -980,6 +980,119 @@ describe('Work items integrated with real session queues', () => {
     expect(db.select().from(s.sessions).where(eq(s.sessions.id, actor.sessionId)).get()).toMatchObject({ archivedAt: expect.any(Number), queuePaused: true })
   })
 
+  /** A root turn stays running while its parent-reviewed child reports done and finishes its own turn. */
+  async function reportWhileParentBusy(title: string) {
+    const root = activate(create(title).workItemId)
+    await sessions.idle()
+    const rootTurn = dispatchTurn.mock.calls[0]![0]
+    const parentActor = actorFor(root.workItemId)
+    const item = (await dispatch({ requestId: `dispatch-${title}`, parentId: root.workItemId, title: `${title} child`, brief: '子任务说明', agentKind: 'codex', activate: true, reviewBy: 'parent' }, parentActor)).item
+    await sessions.idle()
+    const childActor = actorFor(item.workItemId)
+    const childTurn = dispatchTurn.mock.calls.find(([input]) => input.sessionId === childActor.sessionId)![0]
+    const report = work.report({ requestId: `done-${title}`, kind: 'done', body: `${title} result` }, childActor)
+    await complete(childTurn)
+    const parentTurns = () => dispatchTurn.mock.calls.map(([input]) => input).filter(input => input.sessionId === parentActor.sessionId)
+    const stored = () => db.select().from(s.workMessages).where(eq(s.workMessages.id, report.messageId)).get()!
+    return { item, rootTurn, parentActor, report, parentTurns, stored }
+  }
+
+  it.each(['approve', 'reject'] as const)('a parent %s of a pending done report mid-turn keeps the report from waking the parent again, including after recovery', async decision => {
+    const { item, rootTurn, parentActor, report, parentTurns, stored } = await reportWhileParentBusy(`Reviewed ${decision}`)
+    expect(work.get({ workItemId: item.workItemId }, parentActor).messages.find(message => message.messageId === report.messageId)?.body).toBe(`Reviewed ${decision} result`)
+    const current = work.get({ workItemId: item.workItemId }).item
+    expect(current.reviewReportId).toBe(report.messageId)
+    work.review({ requestId: `review-${decision}`, workItemId: item.workItemId, expectedRevision: current.revision, decision, ...(decision === 'reject' ? { feedback: '再改一版' } : {}) }, parentActor)
+    await sessions.idle()
+    expect(stored()).toMatchObject({ deliveryId: null, deliveredAt: null, ackedAt: expect.any(Number) })
+    expect(parentTurns()).toHaveLength(1)
+    await complete(rootTurn)
+    expect(parentTurns()).toHaveLength(1)
+    sessions.recover()
+    sessions.notifyWorkActivated(parentActor.sessionId)
+    await sessions.idle()
+    expect(parentTurns()).toHaveLength(1)
+    expect(stored()).toMatchObject({ deliveryId: null, deliveredAt: null })
+  })
+
+  it('a review without expectedRevision leaves the pending report to its one automatic delivery', async () => {
+    const { item, rootTurn, parentActor, parentTurns, stored } = await reportWhileParentBusy('Unversioned')
+    work.review({ requestId: 'review-unversioned', workItemId: item.workItemId, decision: 'approve' }, parentActor)
+    await sessions.idle()
+    expect(stored()).toMatchObject({ deliveryId: null, ackedAt: null })
+    await complete(rootTurn)
+    expect(parentTurns()).toHaveLength(2)
+    expect(parentTurns()[1]!.text).toContain('Unversioned result')
+    await complete(parentTurns()[1]!)
+    expect(stored().ackedAt).not.toBeNull()
+  })
+
+  it('a report that replaced the one under review is never marked handled by a review of the old one', async () => {
+    const { item, rootTurn, parentActor, report: first, parentTurns } = await reportWhileParentBusy('Replaced')
+    await complete(rootTurn)
+    // The parent is now handling report A and reads the item at that revision
+    const handling = parentTurns()[1]!
+    expect(handling.text).toContain('Replaced result')
+    const seen = work.get({ workItemId: item.workItemId }, parentActor).item
+    expect(seen.reviewReportId).toBe(first.messageId)
+    // Meanwhile the author rejects A and the child submits B
+    work.review({ requestId: 'author-rejects-a', workItemId: item.workItemId, decision: 'reject', feedback: '换个思路' })
+    await sessions.idle()
+    const childActor = actorFor(item.workItemId)
+    const feedbackTurn = dispatchTurn.mock.calls.map(([input]) => input).filter(input => input.sessionId === childActor.sessionId).at(-1)!
+    expect(feedbackTurn.text).toContain('换个思路')
+    const second = work.report({ requestId: 'done-replacement', kind: 'done', body: 'Replacement result' }, childActor)
+    await complete(feedbackTurn)
+    const replacement = () => db.select().from(s.workMessages).where(eq(s.workMessages.id, second.messageId)).get()!
+    // A review bound to what the parent saw is refused; an unbound one goes through but leaves B pending
+    expect(() => work.review({ requestId: 'stale-review-a', workItemId: item.workItemId, expectedRevision: seen.revision, decision: 'approve' }, parentActor)).toThrowError(expect.objectContaining({ code: 'revision_conflict' }))
+    work.review({ requestId: 'unbound-review-a', workItemId: item.workItemId, decision: 'approve' }, parentActor)
+    await sessions.idle()
+    expect(replacement()).toMatchObject({ deliveryId: null, ackedAt: null })
+    await complete(handling)
+    expect(parentTurns()).toHaveLength(3)
+    expect(parentTurns()[2]!.text).toContain('Replacement result')
+    await complete(parentTurns()[2]!)
+    sessions.recover()
+    await sessions.idle()
+    expect(replacement()).toMatchObject({ deliveryId: expect.any(String), deliveredAt: expect.any(Number), ackedAt: expect.any(Number) })
+    expect(parentTurns()).toHaveLength(3)
+  })
+
+  it('without a review the pending done report reaches the parent exactly once after its turn ends', async () => {
+    const { rootTurn, parentActor, report, parentTurns, stored } = await reportWhileParentBusy('Unreviewed')
+    expect(parentTurns()).toHaveLength(1)
+    expect(stored()).toMatchObject({ deliveryId: null, ackedAt: null })
+    await complete(rootTurn)
+    expect(parentTurns()).toHaveLength(2)
+    const delivery = parentTurns()[1]!
+    expect(delivery.text).toContain('Unreviewed result')
+    expect(stored()).toMatchObject({ deliveryId: expect.any(String), deliveredAt: expect.any(Number), ackedAt: null, redelivered: false })
+    await complete(delivery)
+    sessions.notifyWorkActivated(parentActor.sessionId)
+    await sessions.idle()
+    expect(parentTurns()).toHaveLength(2)
+    expect(stored().ackedAt).not.toBeNull()
+    expect(db.select().from(s.events).all().filter(event => event.type === 'work.messageAcked' && (event.payload as { messageIds: string[] }).messageIds.includes(report.messageId))).toHaveLength(1)
+  })
+
+  it('a review after the report was claimed leaves that batch to its normal delivery and single acknowledgement', async () => {
+    const { item, rootTurn, parentActor, report, parentTurns, stored } = await reportWhileParentBusy('Claimed first')
+    await complete(rootTurn)
+    const delivery = parentTurns()[1]!
+    const deliveryId = stored().deliveryId
+    expect(deliveryId).not.toBeNull()
+    work.review({ requestId: 'review-after-claim', workItemId: item.workItemId, decision: 'approve' }, parentActor)
+    await sessions.idle()
+    expect(stored()).toMatchObject({ deliveryId, ackedAt: null })
+    await complete(delivery)
+    sessions.notifyWorkActivated(parentActor.sessionId)
+    await sessions.idle()
+    expect(parentTurns()).toHaveLength(2)
+    expect(stored()).toMatchObject({ deliveryId, ackedAt: expect.any(Number) })
+    expect(db.select().from(s.events).all().filter(event => event.type === 'work.messageAcked' && (event.payload as { messageIds: string[] }).messageIds.includes(report.messageId))).toMatchObject([{ entityId: deliveryId }])
+  })
+
   it('parent recall interrupts the coordinator and child workers without redelivery after terminal events', async () => {
     const parent = activate(create().workItemId), item = await child(parent.workItemId), actor = actorFor(item.workItemId)
     await sessions.idle()

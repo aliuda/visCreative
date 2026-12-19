@@ -71,10 +71,32 @@ export function miniTimelineTracks(doc: TimelineDoc) {
     clips: track.clips.map(clip => ({
       id: clip.id,
       nodeId: clip.source.nodeId,
+      startMs: clip.startMs,
+      endMs: clip.startMs + clipDurationMs(clip),
       left: duration ? clip.startMs / duration * 100 : 0,
       width: duration ? clipDurationMs(clip) / duration * 100 : 0,
     })),
   }))
+}
+
+export type TimelineCardModel = { durationMs: number; clipCount: number; tracks: ReturnType<typeof miniTimelineTracks> }
+const cardModels = new WeakMap<TimelineDoc, TimelineCardModel>()
+/**
+ * What a timeline card draws from its document, computed once per document. Documents are immutable snapshots (an
+ * edit or a new revision is a new object), so the result is shared by every render and by a card culling remounts.
+ */
+export function timelineCardModel(doc: TimelineDoc): TimelineCardModel {
+  let model = cardModels.get(doc)
+  if (!model) cardModels.set(doc, model = { durationMs: timelineDurationMs(doc), clipCount: timelineClipCount(doc), tracks: miniTimelineTracks(doc) })
+  return model
+}
+
+const nodeIndexes = new WeakMap<readonly NodeView[], ReadonlyMap<string, NodeView>>()
+/** Nodes by id for one canvas snapshot, shared by every card that reads the same array. */
+export function nodeIndex(nodes: readonly NodeView[]): ReadonlyMap<string, NodeView> {
+  let index = nodeIndexes.get(nodes)
+  if (!index) nodeIndexes.set(nodes, index = new Map(nodes.map(node => [node.nodeId, node])))
+  return index
 }
 
 export function timelineExportRequest(nodeId: string, slot: Pick<SlotView, 'slotId' | 'revision'>) {

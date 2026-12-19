@@ -258,6 +258,11 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
     if (el) requestAnimationFrame(() => { el.scrollLeft = timeToPx(time, z) - x + HEADER_WIDTH })
   }
   const pointerTime = (clientX: number) => pxToTime(clientX - (scroller.current?.getBoundingClientRect().left ?? 0) + (scroller.current?.scrollLeft ?? 0) - HEADER_WIDTH, zoom)
+  // A drag (the first move under capture) is a scrub while paused; the pointerdown's own seek is a click, which never is
+  const scrubTo = (clientX: number) => {
+    if (!clock.playing()) clock.scrub?.(true)
+    clock.seek(clamp(pointerTime(clientX), 0, duration))
+  }
   const setDrag = (next: Drag | null) => { dragRef.current = next; renderDrag(next) }
   function dropMedia(event: ReactDragEvent, track?: TimelineTrack) {
     event.preventDefault(); setDropState(null); setOverlayDragging(false)
@@ -627,14 +632,15 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
           if (event.button !== 0 || event.clientX - event.currentTarget.getBoundingClientRect().left < HEADER_WIDTH) return
           clock.seek(clamp(pointerTime(event.clientX), 0, duration))
           event.currentTarget.setPointerCapture(event.pointerId)
-        }} onPointerMove={event => { if (event.buttons === 1 && event.currentTarget.hasPointerCapture(event.pointerId)) clock.seek(clamp(pointerTime(event.clientX), 0, duration)) }}>
+        }} onPointerMove={event => { if (event.buttons === 1 && event.currentTarget.hasPointerCapture(event.pointerId)) scrubTo(event.clientX) }}
+          onLostPointerCapture={() => clock.scrub?.(false)}>
           <div className="vis-tl-ruler-header" />
           {reviewRange ? <RangeMarks range={reviewRange} zoom={zoom} /> : null}
           <MarkerPins doc={draft.doc} zoom={zoom} fromMs={windowMs.fromMs} toMs={windowMs.toMs} fps={fps} open={markerEdit?.id ?? null}
             onOpen={(marker, rect) => { clock.seek(marker.timeMs); setMarkerEdit({ id: marker.id, x: Math.max(8, Math.min(rect.left - 8, window.innerWidth - 268)), y: rect.bottom + 6 }) }} />
           {ticks.map(t => <span key={t} className="vis-tl-tick" style={{ left: HEADER_WIDTH + timeToPx(t, zoom) }}>{timecode(t, fps, f.number)}</span>)}
           <button ref={head} className="vis-tl-playhead-head" aria-label={m.playhead} onPointerDown={event => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId) }}
-            onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) clock.seek(clamp(pointerTime(event.clientX), 0, duration)) }} />
+            onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) scrubTo(event.clientX) }} onLostPointerCapture={() => clock.scrub?.(false)} />
         </div>
         <TextLanes host={host} draft={draft} clock={clock} selection={selection} select={select} {...(tracks ? { tracks } : {})} zoom={zoom} contentWidth={contentWidth} viewport={windowMs} fps={fps} setNotice={setNotice} snap={snap} />
         {showNewOverlay && <div className="vis-tl-track is-new-overlay">

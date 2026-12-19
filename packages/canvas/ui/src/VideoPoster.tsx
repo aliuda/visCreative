@@ -13,6 +13,6 @@ export function VideoPoster({ src, posterSrc, className, style, onLoad, onError,
 }) {
   const [failed, setFailed] = useState<string | null>(null)
   return posterSrc && failed !== posterSrc
-    ? <img src={posterSrc} className={className} style={style} alt="" draggable={false} onLoad={onLoad} onError={() => setFailed(posterSrc)} />
+    ? <img src={posterSrc} className={className} style={style} alt="" draggable={false} decoding="async" onLoad={onLoad} onError={() => setFailed(posterSrc)} />
     : <video src={`${src}#t=0.001`} className={className} style={style} preload="metadata" muted playsInline onLoadedData={onLoad} onError={onError} onLoadedMetadata={onLoadedMetadata} />
 }

@@ -306,6 +306,24 @@ it('invalid script and timeline operations point to their guides through MCP', a
   expect(fake.requests).toEqual([])
 })
 
+it('keeps evidence tools compact while validating full candidates locally', async () => {
+  const server = createMcpServer({})
+  cleanup.push(() => server.close())
+  const { result } = await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) as any
+  for (const [name, limit, baseline] of [['media_analyze', 2400, 960], ['timeline_inspect', 3000, 0]] as const) {
+    const tool = result.tools.find((t: { name: string }) => t.name === name)
+    expect(tool.inputSchema.type).toBe('object')
+    const size = JSON.stringify(tool).length
+    console.log(name, size, 'characters, delta', size - baseline)
+    expect(size).toBeLessThanOrEqual(limit)
+    if (name === 'timeline_inspect') expect(tool.inputSchema.properties.doc).toMatchObject({ type: 'object', description: expect.stringContaining('timeline_validate') })
+    else expect(tool.inputSchema.properties.operation.enum).toContain('speech.transcript')
+  }
+  const invalid = await server.handle(call('timeline_inspect', { mode: 'audio', doc: {} })) as any
+  expect(invalid.result.isError).toBe(true)
+  expect(invalid.result.content[0].text).toContain('tracks')
+})
+
 it('exposes timeline_validate and forwards timeline.patch errors with their op index (0024f)', async () => {
   const fake = await studiod(r => r.method === 'capabilities.list' ? { result: { capabilities: listCapabilities('agent') } } : r.method === 'canvas.apply'
     ? { error: { code: -32000, message: 'Op 1 (clip.trim): bad range', data: { code: 'invalid_params', reason: 'timeline.source_range', params: { opIndex: 1, opKind: 'clip.trim', clipId: 'c' } } } }

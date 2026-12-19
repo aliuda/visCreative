@@ -40,6 +40,11 @@ export type DispatchInput = {
    * the complete current block for an adapter that opens a new native conversation (see freshConversation).
    */
   memory?: { block?: string; slice?: string; full?: string }
+  /**
+   * The session, work item and project facts equal the ones this native conversation (resumeId) last accepted, so the
+   * prompt omits those blocks. An adapter that opens a new native conversation clears it through freshConversation.
+   */
+  contextUnchanged?: boolean
 }
 
 /**

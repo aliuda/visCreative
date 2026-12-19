@@ -32,19 +32,27 @@ const profiles: Record<string, VideoEncoder> = {
   libopenh264: { name: 'libopenh264', hardware: false, args: ['-b:v', '8M', '-maxrate', '12M', '-pix_fmt', 'yuv420p'] },
 }
 
+/**
+ * Scrub proxies (edit-perf Phase 2) are all-intra. NVENC refuses a GOP of 1 with its default B-frames and treats 0 as
+ * intra-only; the rest take a GOP of 1. The trial runs these same arguments, so an encoder that refuses them is skipped.
+ */
+export function intraArgs(name: string): string[] {
+  return name === 'h264_nvenc' ? ['-g', '0', '-bf', '0'] : ['-g', '1', '-bf', '0']
+}
+
 const runnerCaches = new WeakMap<EncoderRunner, Map<string, Promise<VideoEncoder>>>()
 
 /** Cache the trial as well as its result so simultaneous exports never probe twice. */
-export function detectVideoEncoder(opts: { ffmpegPath?: string; platform?: NodeJS.Platform; exec?: EncoderRunner; priority?: readonly string[]; output?: { width: number; height: number; fps: number } } = {}): Promise<VideoEncoder> {
+export function detectVideoEncoder(opts: { ffmpegPath?: string; platform?: NodeJS.Platform; exec?: EncoderRunner; priority?: readonly string[]; output?: { width: number; height: number; fps: number }; intra?: boolean } = {}): Promise<VideoEncoder> {
   const ffmpeg = opts.ffmpegPath ?? 'ffmpeg'
   const runner = opts.exec ?? execute
   const detections = runnerCaches.get(runner) ?? new Map<string, Promise<VideoEncoder>>()
   runnerCaches.set(runner, detections)
   const output = opts.output ?? { width: 256, height: 256, fps: 30 }
-  const key = JSON.stringify([ffmpeg, opts.priority ?? null, output.width, output.height, output.fps])
+  const key = JSON.stringify([ffmpeg, opts.priority ?? null, output.width, output.height, output.fps, !!opts.intra])
   const existing = detections.get(key)
   if (existing) return existing
-  const detection = detect(ffmpeg, opts.platform ?? process.platform, runner, opts.priority, output).catch(error => {
+  const detection = detect(ffmpeg, opts.platform ?? process.platform, runner, opts.priority, output, !!opts.intra).catch(error => {
     if (detections.get(key) === detection) detections.delete(key)
     throw error
   })
@@ -52,14 +60,15 @@ export function detectVideoEncoder(opts: { ffmpegPath?: string; platform?: NodeJ
   return detection
 }
 
-async function detect(ffmpeg: string, platform: NodeJS.Platform, exec: EncoderRunner, priority: readonly string[] | undefined, output: { width: number; height: number; fps: number }): Promise<VideoEncoder> {
+async function detect(ffmpeg: string, platform: NodeJS.Platform, exec: EncoderRunner, priority: readonly string[] | undefined, output: { width: number; height: number; fps: number }, intra: boolean): Promise<VideoEncoder> {
   let detail = ''
   try {
     const { stdout } = await exec(ffmpeg, ['-hide_banner', '-encoders'], { timeoutMs: 5000 })
     const listed = new Set([...stdout.matchAll(/^\s*V\S{5}\s+(\S+)/gm)].map(match => match[1]))
     for (const name of priority ?? [...(hardware[platform] ?? []), 'libx264', 'libopenh264']) {
-      const encoder = profiles[name]
-      if (!listed.has(name) || !encoder) continue
+      const profile = profiles[name]
+      if (!listed.has(name) || !profile) continue
+      const encoder = intra ? { ...profile, args: [...profile.args, ...intraArgs(name)] } : profile
       try {
         await exec(ffmpeg, [
           '-hide_banner', '-v', 'error', '-nostdin', ...(encoder.inputArgs ?? []),

@@ -7,7 +7,9 @@ For assembled clips, captions and transitions, use the timeline guide and timeli
 
 To inspect video, use asset_frames to sample frames evenly, then pass each frame's path to an image-viewing tool. Use those images to assess shots, composition, color and rhythm; video inspection is limited to those frames.
 
-Audio is not audible to you. Use asset_get for durationMs and mime, and slot_history for the originating prompt, model and parameters. Base observations on those metadata and prompts; asset_frames applies to visual media, not audio.
+You cannot hear audio. Use asset_get for durationMs and mime, and slot_history for the originating prompt. For source timing, call media_analyze with operation 'audio.beats' or 'speech.transcript', the source nodeId and slotId, and the clip's pinned assetVersionId. Pass params.range { startMs: inMs, endMs: outMs }. On pending, wait retryAfterMs and repeat with positive waitMs. Pass nextCursor as params.cursor for the next page.
+
+Times are source milliseconds. Keep beats within [inMs, outMs) and intersect overlapping speech segments with the clip before mapping to sequence time: round(startMs + (sourceMs - inMs) / (speed ?? 1)). Use word timings only when supplied. Check coverage and truncated. A transcript cache miss requires a local engine and a range of at most ten minutes. For the assembled mix use timeline_inspect, mode 'audio'.
 
 An asset's path is a local filesystem path. If the model supports images, pass path to read_image or the available image-viewing tool, rather than url (a file:// address). Without image support, skip visual inspection instead of repeatedly attempting it.
 

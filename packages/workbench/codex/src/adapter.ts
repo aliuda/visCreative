@@ -55,6 +55,8 @@ type Run = {
   interrupted: boolean
   ended: boolean
   planRevision: number
+  /** Compactions seen this turn as the v2 contextCompaction item and as the legacy thread/compacted notification */
+  compactions: { item: number; legacy: number }
   fileChanges: Map<string, unknown>
   /** Notifications received before acceptance, processed in order after acceptance */
   backlog: { method: string; params: any }[]
@@ -96,6 +98,12 @@ export function createCodexRuntime(
     return { sandbox, child }
   }
 
+  /** A server sending both forms for one compaction must still produce a single notice, so each form reports only past the other's count. */
+  function compacted(run: Run, form: 'item' | 'legacy') {
+    run.compactions[form]++
+    if (run.compactions[form] > run.compactions[form === 'item' ? 'legacy' : 'item']) report({ type: 'context_compacted', sessionId: run.sessionId })
+  }
+
   function handleNotification(run: Run, method: string, params: any) {
     if (method === 'item/started' && params?.item?.type === 'fileChange') run.fileChanges.set(params.item.id, params.item.changes)
     if (!run.accepted) {
@@ -110,6 +118,8 @@ export function createCodexRuntime(
         for (const item of translate(phase, String(params?.turnId ?? run.codexTurnId), params?.item)) {
           report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, ...item })
         }
+        // app-server v2 announces compaction only as this item; v1 sends thread/compacted instead
+        if (phase === 'completed' && params?.item?.type === 'contextCompaction') compacted(run, 'item')
         break
       }
       case 'turn/plan/updated':
@@ -131,7 +141,7 @@ export function createCodexRuntime(
         }
         break
       case 'thread/compacted':
-        report({ type: 'context_compacted', sessionId: run.sessionId })
+        compacted(run, 'legacy')
         break
       case 'error':
         if (!params?.willRetry) console.error(`[codex] ${run.sessionId} turn ${run.turnId} failed`, params?.error)
@@ -371,6 +381,7 @@ export function createCodexRuntime(
         interrupted: false,
         ended: false,
         planRevision: 0,
+        compactions: { item: 0, legacy: 0 },
         fileChanges: new Map(),
         backlog: [],
         done: new Promise<void>(r => { resolveDone = r }),

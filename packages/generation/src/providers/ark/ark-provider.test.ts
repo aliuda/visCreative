@@ -599,7 +599,8 @@ describe('Ark custom paths', () => {
 
 
 describe('Ark video references', () => {
-  const models = ['doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615', 'doubao-seedance-2-5-260628']
+  const models = ['doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615', 'doubao-seedance-2-5-260628', 'doubao-seedance-2-6-261215']
+  const longForm = (model: string) => /2-[56]-/.test(model)
   const video = { type: 'asset' as const, kind: 'video' as const, mime: 'video/mp4', path: '/pinned.mp4', durationMs: 3000, width: 1280, height: 720, fps: 30, bytes: 1000 }
   const signed = 'https://bucket.example.invalid/clip.mp4?X-Tos-Credential=private-access-id%2Fscope&X-Tos-Signature=private-signature'
   function hosting(): HostedInputs {
@@ -632,7 +633,7 @@ describe('Ark video references', () => {
         requestId: 'mixed-labels', kind: 'video', prompt, inputs: ['video-b', 'image', 'video-a'].map(slotId => ({ slotId })),
       })
       await service.pump()
-      const prefix = model.includes('2-5') ? '@' : ''
+      const prefix = longForm(model) ? '@' : ''
       const expected = `Use ${prefix}视频2 with ${prefix}图片1, then ${prefix}视频1 and ${prefix}视频2`
       expect(h.requests).toHaveLength(1)
       expect(h.requests[0]!.body.content).toEqual([
@@ -649,10 +650,19 @@ describe('Ark video references', () => {
   it('uses documented audio labels too and leaves unknown Ark models on the legacy format', async () => {
     const { provider } = await setup()
     for (const model of models) {
-      expect(provider.referenceLabelFor?.('video', model, { kind: 'audio', number: 2 })).toBe(`${model.includes('2-5') ? '@' : ''}音频2`)
+      expect(provider.referenceLabelFor?.('video', model, { kind: 'audio', number: 2 })).toBe(`${longForm(model) ? '@' : ''}音频2`)
     }
     expect(provider.referenceLabelFor?.('video', 'custom-endpoint', { kind: 'video', number: 1 })).toBeUndefined()
     expect(provider.referenceLabelFor?.('image', 'doubao-seedream-5-0-pro', { kind: 'image', number: 1 })).toBeUndefined()
+    // Only one date suffix is stripped: a near-miss ID stays generic everywhere, the undated family name does not.
+    for (const nearMiss of ['doubao-seedance-2-6-261215-261215', 'doubao-seedance-2-5-260628-260628']) {
+      expect(provider.referenceLabelFor?.('video', nearMiss, { kind: 'video', number: 1 })).toBeUndefined()
+      expect(provider.referenceLimitsFor?.('video', nearMiss)).toEqual({ image: 9 })
+      expect(arkParamsSchema('video', nearMiss)).toBe(arkVideoParamsSchema)
+      expect(() => provider.validateInputs?.('video', nearMiss, [{ kind: 'image', mime: 'image/png' }], { ratio: '16:9' }, 'generate')).not.toThrow()
+    }
+    expect(provider.referenceLabelFor?.('video', 'doubao-seedance-2-6', { kind: 'image', number: 1 })).toBe('@图片1')
+    expect(provider.referenceLimitsFor?.('video', 'doubao-seedance-2-6')).toMatchObject({ image: 30, total: 50 })
   })
 
   it.each([undefined, false])('requires configured hosting before any file read or key lookup (%s)', async configured => {
@@ -671,7 +681,7 @@ describe('Ark video references', () => {
     const h = await setup()
     const hosted = hosting()
     const provider = createArkProvider({ ...h.options, hosted, videoModels: [{ id: model, label: model }] })
-    const latest = model.includes('2-5')
+    const latest = longForm(model)
     const max = latest ? 10 : 3
     const maxMs = latest ? 30000 : 15000
     const image = { kind: 'image' as const, mime: 'image/png' }
@@ -842,9 +852,8 @@ describe('Ark video references', () => {
     expect(referenceImageLimit(provider, 'image', 'configured-image')).toBe(Infinity)
   })
 
-  it.each(['audio', 'image'] as const)('forces the 2.5 reference task type for %s references without video hosting', async kind => {
+  it.each([3, 4].flatMap(index => (['audio', 'image'] as const).map(kind => [models[index]!, kind] as const)))('%s forces the reference task type for %s references without video hosting', async (model, kind) => {
     const h = await setup((_req, res) => json(res, { id: 'reference-task' }))
-    const model = models[3]!
     const provider = createArkProvider({ ...h.options, videoModels: [{ id: model, label: model }] })
     const path = join(h.dir, kind === 'audio' ? 'reference.wav' : 'reference.png')
     await writeFile(path, 'local input')
@@ -1042,5 +1051,70 @@ describe('Ark video references', () => {
     expect(json.properties).not.toHaveProperty('cameraFixed')
     expect(json.properties).toHaveProperty('returnLastFrame')
     expect(json.properties).toHaveProperty('executionExpiresAfter')
+  })
+
+  it('registers Seedance 2.6 with its own docs, no notice and the 2.5 durations at 720p/1080p/4k', () => {
+    const pick = arkProviderType.knownModels.find(model => model.id === 'doubao-seedance-2-6-261215')!
+    expect(pick.kind).toBe('video')
+    expect(pick.notice).toBeUndefined()
+    expect(pick.docs?.map(doc => doc.url)).toEqual(['https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6?lang=zh', 'https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh'])
+    const schema = arkParamsSchema('video', models[4]!)
+    expect(schema).toBe(arkParamsSchema('video', 'doubao-seedance-2-6'))
+    expect(schema.parse({})).toMatchObject({ generateAudio: true, resolution: '720p', imageMode: 'auto', watermark: false, n: 1 })
+    for (const duration of [-1, 4, 30]) for (const resolution of ['720p', '1080p', '4k']) expect(schema.safeParse({ duration, resolution }).success).toBe(true)
+    for (const duration of [0, 3, 31, 4.5]) expect(schema.safeParse({ duration }).success).toBe(false)
+    expect(schema.safeParse({ resolution: '480p' }).success).toBe(false)
+    for (const ratio of ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']) expect(schema.safeParse({ ratio }).success).toBe(true)
+    expect(schema.safeParse({ ratio: '2:3' }).success).toBe(false)
+    const json = schema.toJSONSchema({ io: 'input' })
+    expect(json.properties).not.toHaveProperty('seed')
+    expect(json.properties).not.toHaveProperty('cameraFixed')
+  })
+
+  it('sends Seedance 2.6 text jobs to the v3 task route with the dated model and never forwards seed or fixed camera', async () => {
+    const h = await setup((_req, res) => json(res, { id: 'seedance-26' }))
+    const model = models[4]!
+    const provider = createArkProvider({ ...h.options, videoModels: [{ id: model, label: model }] })
+    await provider.submit({ ...videoRequest, model, params: { duration: 30, resolution: '4k', ratio: '21:9', seed: 10, cameraFixed: true } }, { idempotencyKey: 'seedance-26-text' })
+    expect(h.requests[0]).toMatchObject({ method: 'POST', path: '/api/v3/contents/generations/tasks', body: { model, duration: 30, resolution: '4k', ratio: '21:9', generate_audio: true, watermark: false, content: [{ type: 'text', text: '蓝色天空' }] } })
+    for (const field of ['seed', 'camera_fixed', 'omni_reference_task_type']) expect(h.requests[0]!.body).not.toHaveProperty(field)
+    await provider.submit({ ...videoRequest, model, params: { duration: -1 } }, { idempotencyKey: 'seedance-26-auto' })
+    expect(h.requests[1]!.body).toMatchObject({ duration: -1, resolution: '720p' })
+    for (const params of [{ duration: 3 }, { duration: 31 }, { resolution: '480p' }]) {
+      await errorOf(provider.submit({ ...videoRequest, model, params }, { idempotencyKey: `seedance-26-${JSON.stringify(params)}` }), 'rejected')
+    }
+    expect(h.requests).toHaveLength(2)
+  })
+
+  it.each([models[3]!, models[4]!])('%s frames use the adaptive ratio and refuse any other ratio before a key lookup or POST', async model => {
+    const h = await setup((_req, res) => json(res, { id: 'frames-task' }))
+    const provider = createArkProvider({ ...h.options, videoModels: [{ id: model, label: model }] })
+    const path = join(h.dir, 'frame.png')
+    await writeFile(path, 'image')
+    const image = { type: 'asset' as const, kind: 'image' as const, mime: 'image/png', path }
+    await provider.submit({ ...videoRequest, model, frames: { first: image, last: image } }, { idempotencyKey: 'frames-first-last' })
+    await provider.submit({ ...videoRequest, model, params: { ratio: 'adaptive' }, inputs: [image] }, { idempotencyKey: 'frames-auto' })
+    for (const request of h.requests) {
+      expect(request.body.ratio).toBe('adaptive')
+      expect(request.body).not.toHaveProperty('omni_reference_task_type')
+    }
+    expect((h.requests[0]!.body.content as { role?: string }[]).slice(1).map(item => item.role)).toEqual(['first_frame', 'last_frame'])
+    h.getKey.mockClear()
+    const error = await errorOf(provider.submit({ ...videoRequest, model, params: { ratio: '16:9' }, frames: { first: image } }, { idempotencyKey: 'frames-16-9' }), 'rejected')
+    expect(error.reason).toBe('generation.frames_ratio_adaptive')
+    expect(h.getKey).not.toHaveBeenCalled()
+    expect(h.requests).toHaveLength(2)
+    // The same check runs at submission time, before the job is queued.
+    const png = { kind: 'image' as const, mime: 'image/png' }
+    for (const [inputs, params] of [[[png], { ratio: '16:9' }], [[{ ...png, frameRole: 'first' as const }], { ratio: '1:1' }], [[png, png], { ratio: '9:16', imageMode: 'first_last' }]] as const) {
+      expect(() => provider.validateInputs?.('video', model, [...inputs], params, 'generate')).toThrow(expect.objectContaining({ reason: 'generation.frames_ratio_adaptive' }))
+    }
+    for (const [inputs, params] of [[[png], { ratio: '16:9', imageMode: 'reference' }], [[png, png], { ratio: '16:9' }], [[png], { ratio: 'adaptive' }], [[], { ratio: '16:9' }]] as const) {
+      expect(() => provider.validateInputs?.('video', model, [...inputs], params, 'generate')).not.toThrow()
+    }
+    expect(() => provider.validateInputs?.('video', 'doubao-seedance-2-0-260128', [png], { ratio: '16:9' }, 'generate')).not.toThrow()
+    // Reference images keep any ratio the author picked.
+    await provider.submit({ ...videoRequest, model, params: { ratio: '16:9', imageMode: 'reference' }, inputs: [image] }, { idempotencyKey: 'reference-16-9' })
+    expect(h.requests[2]!.body).toMatchObject({ ratio: '16:9', omni_reference_task_type: 'reference' })
   })
 })

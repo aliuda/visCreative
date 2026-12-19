@@ -1,5 +1,5 @@
 import type { PlacementGestures } from './overlay/gesture'
-import type { AssetKind, FontRef, FontView, MediaBeats, MediaPreview, MediaTaskView, NodeView, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
+import type { AssetKind, FontRef, FontView, MediaBeats, MediaPreview, MediaTaskView, NodeView, ScrubProxy, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
 import type { TrackModes } from './model/tracks'
 
 /**
@@ -23,6 +23,12 @@ export type TimelineEditorHost = {
   /** Host route serving a cached filmstrip JPEG; call preview(id, 'filmstrip') first so it exists */
   filmstripUrl(assetVersionId: string): string
   preview(assetVersionId: string, kind: 'peaks' | 'filmstrip'): Promise<MediaPreview>
+  /**
+   * edit-perf Phase 2: media.scrub when a pointer drag of the playhead begins, for the clips it may cross (later clips
+   * are more urgent). A slow clip's answer carries a ready proxy with a playable URL, or none yet. Absent on hosted
+   * projects, which always scrub originals.
+   */
+  scrub?(clips: readonly ScrubRequest[]): Promise<ScrubAnswer[]>
   assetInfo(assetVersionId: string): Promise<{ durationMs?: number; width?: number; height?: number; version?: number; kind?: AssetKind; fps?: number }>
   /** canvas.apply timeline.set; 'conflict' on revision_conflict, rejects on any other error */
   commit(doc: TimelineDoc, expectedRevision: number): Promise<'ok' | 'conflict'>
@@ -81,13 +87,17 @@ export type TimelineEditorHost = {
    * hosts that cannot transcribe, such as a collaboration host; the editor then shows no Transcript panel. Rejects with
    * the backend's reason (media.asr_unavailable and friends) for the editor to explain.
    */
-  transcribe?(source: { nodeId: string; assetVersionId: string }, options: { engine: TranscribeChoice; range: { startMs: number; endMs: number } }): Promise<Transcript>
+  transcribe?(source: { nodeId: string; assetVersionId: string }, options: { engine: TranscribeChoice; refresh?: boolean; range: { startMs: number; endMs: number } }): Promise<Transcript>
   /** Engines that can run now; absent means unknown, and the editor offers Auto only */
   transcribeEngines?(): Promise<{ openai: boolean; local: boolean }>
   onClose(): void
 }
 
 export type TranscribeChoice = 'auto' | 'openai' | 'local'
+
+/** height is the device-pixel height of the picture the preview shows */
+export type ScrubRequest = { assetVersionId: string; fromMs: number; toMs: number; height: number }
+export type ScrubAnswer = { state: 'fast' | 'slow' | 'excluded'; proxy?: ScrubProxy & { url: string } }
 
 /** Issue #29: the canvas node a library add pins its clip to */
 export type LibraryAudioSource = { nodeId: string; assetVersionId: string; release?(placed: boolean): void }
@@ -140,6 +150,12 @@ export type PlaybackClock = {
   subscribe(listener: () => void): () => void
   /** Issue #35: monitoring rate the clock advances at; absent means 1x. Never stored in the document. */
   rate?(): number
+  /**
+   * edit-perf Phase 2: a pointer drag of the ruler or playhead while paused. The preview may show a scrub proxy only
+   * between scrub(true) and scrub(false); play also ends it. Notifies on change. Absent: no proxies.
+   */
+  scrub?(active: boolean): void
+  scrubbing?(): boolean
 }
 
 export type SaveState = 'saved' | 'saving' | 'unsaved' | 'conflict'

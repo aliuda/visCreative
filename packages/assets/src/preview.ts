@@ -11,26 +11,34 @@ import { createBeatAccumulator, validBeats, type AudioBeats } from './beats'
 // Shared by the waveform and beat detection, which assumes the same rate (BEATS_SAMPLE_RATE in beats.ts)
 const SAMPLE_RATE = 8000
 export const PREVIEW_RENDERER_VERSION = 2
+// Image thumbnails have their own version: earlier builds sized EXIF-rotated photos from the stored frame (a portrait
+// phone photo came out landscape), and bumping only this version keeps cached waveforms, filmstrips and posters.
+const THUMBNAIL_VERSION = 3
 // Beats have their own version so tuning the detector never invalidates cached waveforms, filmstrips or posters
 const BEATS_VERSION = 1
 type PreviewOptions = { ffmpegPath?: string; ffprobePath?: string; signal?: AbortSignal; spawn?: ToolSpawner }
 export type AudioPeaks = { durationMs: number; binsPerSecond: number; peaks: number[] }
 export type Filmstrip = { durationMs: number; frameWidth: number; frameHeight: number; intervalMs: number; frames: number }
 export type CachedFilmstrip = Filmstrip & { path: string }
-export type Poster = { width: number; height: number }
+/** `alpha` marks a still-image thumbnail kept transparent as a PNG; every other poster is an opaque JPEG. */
+export type Poster = { width: number; height: number; alpha?: true }
 export type CachedPoster = Poster & { path: string }
 type Stream = AlphaStream & { index: number; codec_type?: string; width?: number; height?: number; sample_aspect_ratio?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] }
 
-async function probe(path: string, opts: PreviewOptions) {
+type ProbeInfo = { streams?: Stream[]; frames?: { side_data_list?: { rotation?: number }[] }[]; format?: { duration?: string; format_name?: string } }
+
+/** `firstFrame` also decodes the first frame (bounded by -read_intervals), where still images carry EXIF rotation. */
+async function probe(path: string, opts: PreviewOptions, firstFrame = false) {
   if (opts.signal?.aborted) throw abortError(opts.signal)
   const ffmpeg = opts.ffmpegPath ?? 'ffmpeg'
   const probeName = /\.exe$/i.test(ffmpeg) ? 'ffprobe.exe' : 'ffprobe'
   const ffprobe = opts.ffprobePath ?? (basename(ffmpeg) === ffmpeg ? probeName : resolve(dirname(ffmpeg), probeName))
   try {
     const { stdout } = await captureTool('ffprobe', ffprobe, [
-      '-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,pix_fmt,width,height,sample_aspect_ratio,duration:stream_tags=alpha_mode:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name', '-of', 'json', path,
+      '-v', 'error', ...(firstFrame ? ['-read_intervals', '%+#1'] : []),
+      '-show_entries', `stream=index,codec_type,codec_name,pix_fmt,width,height,sample_aspect_ratio,duration:stream_tags=alpha_mode:stream_disposition=attached_pic:stream_side_data=rotation${firstFrame ? ':frame_side_data=rotation' : ''}:format=duration,format_name`, '-of', 'json', path,
     ], probeAccess(path, !!opts.spawn), opts.spawn, opts.signal)
-    return JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string; format_name?: string } }
+    return JSON.parse(stdout) as ProbeInfo
   } catch (error) {
     if (opts.signal?.aborted) throw abortError(opts.signal)
     throw mediaError('unavailable', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'media.tool_missing' : 'media.process_failed', `Cannot probe local media: ${tool(error, ffprobe)}`)
@@ -160,12 +168,15 @@ export async function filmstrip(path: string, outFile: string, opts: PreviewOpti
 }
 
 export async function poster(path: string, outFile: string, opts: PreviewOptions & { stillImage?: boolean } = {}): Promise<Poster> {
-  const info = await probe(path, opts)
+  const info = await probe(path, opts, opts.stillImage)
   const video = info.streams?.find(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1)
   if (!video?.width || !video.height || (!opts.stillImage && ['image2', 'png_pipe', 'jpeg_pipe', 'webp_pipe', 'gif', 'apng'].includes(info.format?.format_name ?? ''))) {
     throw mediaError('invalid_params', 'media.kind_mismatch', 'Posters require a video source')
   }
-  const rotation = video.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? 0
+  // ffmpeg autorotates before the filters run. A JPEG's EXIF orientation is reported on its first frame, not the stream
+  // (the import probe in media.ts reads both); sized from the stream alone, an upright portrait would come out landscape.
+  const sides = [...video.side_data_list ?? [], ...opts.stillImage ? info.frames?.flatMap(frame => frame.side_data_list ?? []) ?? [] : []]
+  const rotation = sides.find(data => data.rotation !== undefined)?.rotation ?? 0
   const swapped = Math.abs(rotation % 180) === 90
   const [sarWidth = 1, sarHeight = 1] = (video.sample_aspect_ratio ?? '1:1').split(':').map(Number)
   const sar = sarWidth > 0 && sarHeight > 0 && Number.isFinite(sarWidth / sarHeight) ? sarWidth / sarHeight : 1
@@ -176,13 +187,22 @@ export async function poster(path: string, outFile: string, opts: PreviewOptions
   const width = Math.max(1, Math.round(sourceWidth * scale))
   const height = Math.max(1, Math.round(sourceHeight * scale))
   const checker = "if(mod(floor(X/12)+floor(Y/12),2),190,220)"
-  const filter = `scale=${width}:${height},setsar=1${streamHasAlpha(video) ? `,format=rgba,split[fg][bg];[bg]geq=r='${checker}':g='${checker}':b='${checker}':a=255[checker];[checker][fg]overlay` : ''}`
+  // A still image that can be transparent keeps its alpha as a PNG, so the canvas card shows it on the same surface as
+  // the original; a JPEG would flatten it. Video posters keep the checkerboard, which their players draw around them.
+  const transparent = opts.stillImage && stillHasAlpha(video)
+  const filter = `scale=${width}:${height},setsar=1${transparent ? ',format=rgba' : streamHasAlpha(video) ? `,format=rgba,split[fg][bg];[bg]geq=r='${checker}':g='${checker}':b='${checker}':a=255[checker];[checker][fg]overlay` : ''}`
+  const encode = transparent ? ['-c:v', 'png', '-pix_fmt', 'rgba'] : ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-q:v', '3']
   // Still images have no seekable frame; preserve the existing first-frame seek for videos.
   await runMedia(opts.ffmpegPath ?? 'ffmpeg', [
     '-v', 'error', '-nostdin', ...(opts.stillImage ? [] : ['-ss', '0.001', '-noaccurate_seek']), ...alphaDecoder(video), '-i', path, '-map', `0:${video.index}`, '-an',
-    '-vf', filter, '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-q:v', '3', '-f', 'image2', '-update', '1', '-y', outFile,
+    '-vf', filter, '-frames:v', '1', ...encode, '-f', 'image2', '-update', '1', '-y', outFile,
   ], previewRun(path, outFile, opts))
-  return { width, height }
+  return transparent ? { width, height, alpha: true } : { width, height }
+}
+
+/** Palette images (PNG, GIF) may mark any entry transparent, and ffprobe reports them as pal8 either way. */
+function stillHasAlpha(stream: AlphaStream) {
+  return streamHasAlpha(stream) || stream.pix_fmt === 'pal8'
 }
 
 function previewRun(path: string, outFile: string, opts: PreviewOptions) {
@@ -219,6 +239,7 @@ function validFilmstrip(value: Filmstrip) {
 function validPoster(value: Poster) {
   return Number.isInteger(value.width) && value.width > 0 && value.width <= 960
     && Number.isInteger(value.height) && value.height > 0 && value.height <= 960
+    && (value.alpha === undefined || value.alpha === true)
 }
 
 export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffprobePath?: string; limit?: <T>(task: () => Promise<T>) => Promise<T> }) {
@@ -231,7 +252,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
     ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}),
   }
   const limit = opts.limit ?? (<T>(task: () => Promise<T>) => task())
-  const keyFor = (id: string, kind: string) => `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}-${hash(id)}-${kind}-v${PREVIEW_RENDERER_VERSION}`
+  const keyFor = (id: string, kind: string, version = PREVIEW_RENDERER_VERSION) => `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}-${hash(id)}-${kind}-v${version}`
 
   async function single<T>(key: string, task: () => Promise<T>): Promise<T> {
     if (controller.signal.aborted) throw abortError(controller.signal)
@@ -247,6 +268,31 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
   async function atomic(path: string, content: string) {
     const temp = `${path}.${randomUUID()}.tmp`
     try { await writeFile(temp, content); await rename(temp, path) } finally { await rm(temp, { force: true }) }
+  }
+
+  /** One cached still: a JPEG, or a PNG when it kept alpha, next to metadata that names which one and its checksum. */
+  function frame(key: string, render: (out: string) => Promise<Poster>): Promise<CachedPoster> {
+    return single(key, async () => {
+      const file = join(opts.dir, `${key}.json`)
+      const image = (result: Poster) => join(opts.dir, `${key}.${result.alpha ? 'png' : 'jpg'}`)
+      try {
+        const { sha256, metadataSha256, ...result } = JSON.parse(await readFile(file, 'utf8')) as Poster & { sha256: string; metadataSha256: string }
+        if (validPoster(result) && metadataSha256 === hash(JSON.stringify(result)) && sha256 === hash(await readFile(image(result)))) {
+          return { ...result, path: image(result) }
+        }
+      } catch {}
+      return limit(async () => {
+        await mkdir(opts.dir, { recursive: true })
+        const temp = join(opts.dir, `${key}.${randomUUID()}.tmp`)
+        try {
+          const result = await render(temp)
+          const sha256 = hash(await readFile(temp))
+          await rename(temp, image(result))
+          await atomic(file, JSON.stringify({ ...result, sha256, metadataSha256: hash(JSON.stringify(result)) }))
+          return { ...result, path: image(result) }
+        } finally { await rm(temp, { force: true }) }
+      })
+    })
   }
 
   return {
@@ -306,29 +352,15 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
         })
       })
     },
-    poster(assetVersionId: string, path: string, stillImage = false): Promise<CachedPoster> {
-      const key = keyFor(assetVersionId, 'poster')
-      return single(key, async () => {
-        const file = join(opts.dir, `${key}.json`)
-        const jpeg = join(opts.dir, `${key}.jpg`)
-        try {
-          const { sha256, metadataSha256, ...result } = JSON.parse(await readFile(file, 'utf8')) as Poster & { sha256: string; metadataSha256: string }
-          if (validPoster(result) && metadataSha256 === hash(JSON.stringify(result)) && sha256 === hash(await readFile(jpeg))) {
-            return { ...result, path: jpeg }
-          }
-        } catch {}
-        return limit(async () => {
-          await mkdir(opts.dir, { recursive: true })
-          const temp = join(opts.dir, `${key}.${randomUUID()}.jpg`)
-          try {
-            const result = await poster(path, temp, { ...options, stillImage })
-            const sha256 = hash(await readFile(temp))
-            await rename(temp, jpeg)
-            await atomic(file, JSON.stringify({ ...result, sha256, metadataSha256: hash(JSON.stringify(result)) }))
-            return { ...result, path: jpeg }
-          } finally { await rm(temp, { force: true }) }
-        })
-      })
+    poster(assetVersionId: string, path: string): Promise<CachedPoster> {
+      return frame(keyFor(assetVersionId, 'poster'), out => poster(path, out, options))
+    },
+    /**
+     * Image thumbnails have their own key: those cached under the poster key before alpha was kept are checkerboard
+     * JPEGs, and must never be served for a transparent image.
+     */
+    thumbnail(assetVersionId: string, path: string): Promise<CachedPoster> {
+      return frame(keyFor(assetVersionId, 'thumbnail', THUMBNAIL_VERSION), out => poster(path, out, { ...options, stillImage: true }))
     },
     clear(): Promise<void> {
       if (clearing) return clearing

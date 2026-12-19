@@ -206,6 +206,7 @@ readWorkMessageBatch(tx: SpaceTx, sessionId: string, deliveryId: string): WorkMe
 - `mark…Delivered` 在回合真正开始时设置首次 `delivered_at`；重复调用不会覆盖时间，返回修改行数。
 - `replay` 恢复未确认的已有批次，保留 `delivery_id`；已开始投递过的消息标记 `redelivered`。它不自行向 Agent 发消息。
 - `ack` 只确认该会话、该批次中已经开始投递的消息，应与成功回合结束放在同一个事务中。首次确认同时登记 `work.messageAcked`，载荷为 `{ deliveryId, sessionId, messageIds, ackedAt }`；重复确认不覆盖时间、不再发事件。`read…Batch` 按会话与批次读取有序记录。
+  Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. When the report's target session reviews it with `expectedRevision` before any batch claims it, the review transaction writes `acked_at` on that one done report and emits `work.messageAcked` with entity type `workMessage`, the message id as entity id and payload `{ deliveryId: null, sessionId, workItemId, messageIds: [messageId], ackedAt }`. Consumers must accept a null `deliveryId` (RFC 0009, delivery).
 
 `SessionService.notifyWorkActivated(sessionId: string): void` 唤醒待投递工作消息与既有用户草稿；只有关联工作项为 `in_progress`、会话未暂停且未归档时才出队。回合成功结束与批次确认同事务。报告投递到父项主会话，回复、打回意见与回收投递到子项主会话；主会话是按 `created_at`、ID 升序的第一个未归档会话。
 

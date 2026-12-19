@@ -135,6 +135,24 @@ export const ResolvedAssetPath = z.object({
 })
 export type ResolvedAssetPath = z.infer<typeof ResolvedAssetPath>
 
+// RFC 0051 amendment: read-only display of unregistered images in a session's project root or working directory.
+// SVG is refused (it is a document that can carry scripts and external references); only these raster types are served.
+export const LOCAL_IMAGE_LIMITS = { bytes: 32 * 1024 ** 2 } as const
+const LocalImageHandle = z.string().regex(/^[A-Za-z0-9_-]{24}$/)
+export const LocalImageRef = z.object({ handle: LocalImageHandle, displayName: z.string() })
+export type LocalImageRef = z.infer<typeof LocalImageRef>
+export type LocalImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/** The image type decided by magic bytes, never by the file extension; null for anything else, including SVG. */
+export function sniffImageMime(bytes: Uint8Array): LocalImageMime | null {
+  const at = (offset: number, ...values: number[]) => values.every((value, index) => bytes[offset + index] === value)
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png'
+  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
+  if (at(0, 0x47, 0x49, 0x46, 0x38) && (at(4, 0x37, 0x61) || at(4, 0x39, 0x61))) return 'image/gif'
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
+  return null
+}
+
 export const asset = {
   get: {
     params: z.object({ assetVersionId: Id }),
@@ -159,9 +177,22 @@ export const asset = {
     result: z.object({ durationMs: z.int().nonnegative(), frames: z.array(ExtractedFrameView) }),
   },
   // 0051: map local paths an Agent viewed to project asset versions; null for anything that is not a project blob.
+  // With sessionId, `local` (same order) carries an opaque handle for an image inside that session's project root or
+  // working directory that is not a registered blob (RFC 0051 amendment); the path itself never goes into a URL.
   resolvePaths: {
-    params: z.object({ paths: z.array(z.string().min(1).max(4096)).min(1).max(64) }),
-    result: z.object({ results: z.array(ResolvedAssetPath.nullable()) }),
+    params: z.object({ paths: z.array(z.string().min(1).max(4096)).min(1).max(64), sessionId: Id.optional() }),
+    result: z.object({ results: z.array(ResolvedAssetPath.nullable()), local: z.array(LocalImageRef.nullable()).optional() }),
+  },
+  // For the local web host only: re-check a handle and return the file and its identity, which the host compares with
+  // the file it opens so a swap after the check is refused.
+  localImage: {
+    params: z.object({ handle: LocalImageHandle }),
+    result: z.object({ path: z.string(), size: z.int().nonnegative(), dev: z.string(), ino: z.string() }),
+  },
+  // Register a local image by handle; studiod imports the snapshot it checked, never a path the caller supplies.
+  importLocal: {
+    params: z.object({ requestId: RequestId, handle: LocalImageHandle }),
+    result: AssetVersionView,
   },
 } as const
 

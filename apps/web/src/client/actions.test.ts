@@ -1,6 +1,8 @@
 import { EMPTY_SCENE, ScriptDocInput, type JobView, type NodeView, type SceneDoc } from '@vis/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { canvasActions, pushNotice, type Notice } from './actions'
+import { canvasActions, pushNotice, textDownloadName, type Notice } from './actions'
+import { actionMessages } from './messages'
+import { messagesFor } from '@vis/ui-kit'
 import { RpcError } from './rpc'
 import type { SpaceConnection } from './space'
 
@@ -780,5 +782,35 @@ describe('Notices', () => {
     expect(dismiss).not.toHaveBeenCalled()
     actions.onConflictResolved!('slot')
     expect(dismiss).toHaveBeenCalledExactlyOnceWith('conflict:slot')
+  })
+})
+
+describe('Text card download names', () => {
+  const en = messagesFor(actionMessages, 'en')
+  const zone = process.env.TZ
+  afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone })
+
+  it('uses the card title, made safe for a file name, with the extension of its format', () => {
+    const now = new Date(2026, 11, 19, 12)
+    expect(textDownloadName({ title: '灯塔守望者' }, now, en)).toBe('灯塔守望者.md')
+    expect(textDownloadName({ title: 'Act 1: Dawn / Dusk?', format: 'markdown' }, now, en)).toBe('Act 1_ Dawn _ Dusk_.md')
+    expect(textDownloadName({ title: 'render.js', format: 'code' }, now, en)).toBe('render.js.txt')
+    expect(textDownloadName({ title: 'Notes. ' }, now, en)).toBe('Notes.md')
+  })
+
+  it('falls back to the dated name without a usable title', () => {
+    const now = new Date(2026, 11, 19, 12)
+    expect(textDownloadName({ title: null }, now, en)).toBe('Text-2026-12-19.md')
+    expect(textDownloadName({ title: '...' }, now, en)).toBe('Text-2026-12-19.md')
+    expect(textDownloadName({ title: 'con', format: 'code' }, now, en)).toBe('Text-2026-12-19.txt')
+    expect(textDownloadName({ title: 'NUL.draft' }, now, en)).toBe('Text-2026-12-19.md')
+    expect(textDownloadName({ title: 'console' }, now, en)).toBe('console.md')
+    expect(textDownloadName({}, now, messagesFor(actionMessages, 'zh-CN'))).toBe('文本-2026-12-19.md')
+  })
+
+  it('dates the fallback by the local day, not the UTC one', () => {
+    process.env.TZ = 'Asia/Shanghai'
+    // 00:30 in Shanghai is still the previous day in UTC
+    expect(textDownloadName({}, new Date(Date.UTC(2026, 11, 18, 16, 30)), en)).toBe('Text-2026-12-19.md')
   })
 })

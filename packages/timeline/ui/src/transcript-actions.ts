@@ -88,7 +88,8 @@ export async function runTranscribe(ctx: TranscribeContext, clipId: string, engi
   const range = { startMs: clip.inMs, endMs: clip.outMs }
   let transcript: Transcript
   try {
-    transcript = await ctx.host.transcribe({ nodeId: target.nodeId, assetVersionId: target.assetVersionId }, { engine, range })
+    const refresh = engine === 'auto' && !!cachedTranscript(clip)
+    transcript = await ctx.host.transcribe({ nodeId: target.nodeId, assetVersionId: target.assetVersionId }, { engine, range, ...(refresh ? { refresh: true } : {}) })
   } catch (error) {
     return ctx.alive() ? { type: 'failed', error } : { type: 'cancelled' }
   }

@@ -334,6 +334,7 @@ it.skipIf(!existsSync(chromePath()))('Keeps text save results and split analysis
         import { flushSync } from 'react-dom'
         import { LocaleProvider } from '@vis/ui-kit'
         import { Ctx, useTextDraft } from '../../packages/canvas/ui/src/CanvasView'
+        import { createSnapshotStore } from '../../packages/canvas/ui/src/render-state'
         import { SplitPanel } from '../../packages/canvas/ui/src/MediaOperationPanels'
         window.run = async () => {
           const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -342,7 +343,8 @@ it.skipIf(!existsSync(chromePath()))('Keeps text save results and split analysis
           let draft
           let finishCommit
           const saved = new Promise(resolve => { finishCommit = resolve })
-          const context = { actions: { onTextCommit: () => saved } }
+          // Cards read the canvas context from a store they subscribe to (render-state.ts).
+          const context = createSnapshotStore({ actions: { onTextCommit: () => saved } })
           function Draft({ revision }) {
             const state = useTextDraft({ slotId: 'text', revision, content: { type: 'text', body: 'original-' + revision } })
             useLayoutEffect(() => { draft = state })

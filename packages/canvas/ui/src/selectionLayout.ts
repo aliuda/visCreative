@@ -9,9 +9,15 @@ export type SnapLines = { x?: number; y?: number }
 
 export function selectionBounds(nodes: readonly LayoutRect[]): LayoutRect | null {
   if (!nodes.length) return null
-  const x = Math.min(...nodes.map(node => node.x))
-  const y = Math.min(...nodes.map(node => node.y))
-  return { x, y, w: Math.max(...nodes.map(node => node.x + node.w)) - x, h: Math.max(...nodes.map(node => node.y + node.h)) - y }
+  // One pass without spread arguments: drags call this on every pointer move.
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity
+  for (const node of nodes) {
+    x = Math.min(x, node.x)
+    y = Math.min(y, node.y)
+    right = Math.max(right, node.x + node.w)
+    bottom = Math.max(bottom, node.y + node.h)
+  }
+  return { x, y, w: right - x, h: bottom - y }
 }
 
 export function alignTargets(nodes: readonly LayoutNode[], align: Align): LayoutTarget[] {
@@ -105,4 +111,9 @@ export function matchingSnapLines(bounds: LayoutRect, guides: SnapLines): SnapLi
     ...(guides.x !== undefined && lines(bounds.x, bounds.w).some(value => Math.abs(value - guides.x!) < 0.01) ? { x: guides.x } : {}),
     ...(guides.y !== undefined && lines(bounds.y, bounds.h).some(value => Math.abs(value - guides.y!) < 0.01) ? { y: guides.y } : {}),
   }
+}
+
+/** Keeping the previous object when lines match lets drag frames skip a guide re-render. */
+export function sameSnapLines(a: SnapLines, b: SnapLines): boolean {
+  return a.x === b.x && a.y === b.y
 }

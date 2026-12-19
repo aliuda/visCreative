@@ -22,7 +22,8 @@ export function listModels(host: SpaceHost): MethodResult<'model.list'> {
 }
 
 /** Probe and persist first (slow, outside the transaction), then register in an idempotent transaction; content-addressed blobs are not duplicated on retry. */
-export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodParams<'asset.import'>, method = 'asset.import', importer: SourceImporter = 'author'): Promise<MethodResult<'asset.import'>> {
+/** reuse: an existing version to return instead of registering, looked up inside the registering transaction so concurrent imports cannot both miss it. */
+export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodParams<'asset.import'>, method = 'asset.import', importer: SourceImporter = 'author', reuse?: (tx: SpaceTx) => string | undefined): Promise<MethodResult<'asset.import'>> {
   if (!isAbsolute(p.path)) throw VisError.of('invalid_params', 'asset.absolute_path_required', {}, 'path must be absolute')
   const stat = readSource(p.path, () => statSync(p.path), importer)
   if (!stat.isFile()) throw fileNotFound(p.path)
@@ -48,6 +49,8 @@ export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodP
   if (p.contentHash && staged.hash !== p.contentHash) throw VisError.of('invalid_params', 'asset.hash_mismatch', {}, 'The uploaded content does not match its hash')
   const identity = p.contentHash ? { requestId: p.requestId, contentHash: p.contentHash } : p
   return runIdempotent(host.db, { requestId: p.requestId, method, params: identity }, tx => {
+    const reused = reuse?.(tx)
+    if (reused) return assetView(host, tx, reused)
     const { assetVersionId } = host.assets.registerVersion(tx, {
       staged, kind: info.kind, mime: info.mime, origin: 'import',
       displayName: p.displayName ?? p.path.split(/[\\/]/).pop()!,

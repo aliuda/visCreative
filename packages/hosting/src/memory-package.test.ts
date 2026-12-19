@@ -3,7 +3,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeEach, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createAssetStore } from '@vis/assets'
 import { createCanvasService, readNodes } from '@vis/canvas-core'
 import type { MemoryEntrySnapshot, ProjectPackageManifest } from '@vis/protocol'
@@ -52,6 +52,36 @@ async function project() {
   db.insert(s.memoryState).values({ id: 1, confirmedAt: at }).run()
   return { db, assets }
 }
+
+it.each([false, true])('keeps raw transcripts out of export staging with history %s', async includeHistory => {
+  const { db, assets } = await project()
+  const targetDir = join(dir, 'destination')
+  mkdirSync(targetDir)
+  const marker = 'private-transcript-marker'
+  try {
+    const { assetVersionId } = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('audio')), kind: 'audio', mime: 'audio/wav', origin: 'import' })
+    db.insert(s.mediaTranscripts).values({
+      id: 'speech', assetVersionId, startMs: 0, endMs: 500, engine: 'local', languageHint: '', truncated: false,
+      transcript: { engine: 'local', durationMs: 500, segments: [{ startMs: 0, endMs: 500, text: marker }] },
+      schemaVersion: 1, createdAt: at,
+    }).run()
+    const backup = db.$client.backup.bind(db.$client)
+    const staged = () => join(targetDir, readdirSync(targetDir).find(name => name.endsWith('.partial'))!, 'project.db')
+    const spy = vi.spyOn(db.$client, 'backup').mockImplementation(async path => {
+      const result = await backup(path)
+      expect(readFileSync(path).includes(marker)).toBe(true)
+      expect(path).not.toBe(staged())
+      return result
+    })
+    const now = vi.fn(() => {
+      expect(readFileSync(staged()).includes(marker)).toBe(false)
+      return at
+    })
+    await exportProjectPackage({ db, blobPath: assets.blobPath, targetDir, projectName: 'Film', includeHistory, productVersion: 'test', now })
+    expect(spy).toHaveBeenCalledOnce()
+    expect(now).toHaveBeenCalledOnce()
+  } finally { db.$client.close() }
+})
 
 async function exported(includeHistory: boolean) {
   const { db, assets } = await project()
@@ -147,40 +177,45 @@ it.each([
   expect((error as PackageRefused).problem).toEqual({ reason: 'space.package_invalid', check })
 })
 
-/** A package written by a build from before migration 0037: same format, storage level 36, no memory tables. */
-async function level36Package() {
+/** Before the memory tables (0037) or the local speech cache (0041). */
+async function oldPackage(level: number) {
   const reference = await exported(false)
   const manifest = JSON.parse(readFileSync(join(reference, 'manifest.json'), 'utf8')) as ProjectPackageManifest
   const pkg = join(dir, 'old.visproject')
   mkdirSync(pkg)
-  const db = openSpaceDbAtMigration(join(pkg, 'project.db'), 36)
+  const db = openSpaceDbAtMigration(join(pkg, 'project.db'), level)
   try {
     db.$client.prepare("INSERT INTO nodes (id, kind, x, y, w, h, z, created_at) VALUES ('node-old', 'text', 0, 0, 100, 100, 0, 1)").run()
     db.$client.exec('VACUUM')
   } finally { db.$client.close() }
-  const old: ProjectPackageManifest = { ...manifest, storageMigration: 36, counts: { nodes: 1, assets: 0, versions: 0 }, blobs: [], totalSize: statSync(join(pkg, 'project.db')).size }
+  const old: ProjectPackageManifest = { ...manifest, storageMigration: level, counts: { nodes: 1, assets: 0, versions: 0 }, blobs: [], totalSize: statSync(join(pkg, 'project.db')).size }
   writeFileSync(join(pkg, 'manifest.json'), JSON.stringify(old))
   return pkg
 }
 
-it('imports a level-36 package on the desktop path and migrates it forward', async () => {
-  expect(latestSpaceMigration()).toBeGreaterThan(36)
+it.each([36, 40])('imports a level-%i package on the desktop path and migrates it forward', async level => {
+  expect(latestSpaceMigration()).toBeGreaterThan(level)
   const target = join(dir, 'desktop')
-  await importProjectPackage({ packageDir: await level36Package(), targetDir: target })
+  await importProjectPackage({ packageDir: await oldPackage(level), targetDir: target })
   const db = openSpaceDb(join(target, 'space.db'))
   try {
     expect(db.select().from(s.nodes).where(eq(s.nodes.id, 'node-old')).all()).toHaveLength(1)
+    expect(all(db, 'SELECT count(*) AS n FROM media_transcripts')).toEqual([{ n: 0 }])
     expect(all(db, 'SELECT count(*) AS n FROM memory_entries')).toEqual([{ n: 0 }])
   } finally { db.$client.close() }
 })
 
-it.each([{ kind: 'local' as const }, { kind: 'author' as const, userId: 'author' }])('rebuilds a level-36 package on the hosted path under $kind attribution', async actor => {
+it.each([36, 40].flatMap(level => [
+  { level, actor: { kind: 'local' as const } },
+  { level, actor: { kind: 'author' as const, userId: 'author' } },
+]))('rebuilds a level-$level package on the hosted path under $actor.kind attribution', async ({ level, actor }) => {
   const out = join(dir, 'hosted-old.db')
-  await rebuildPackage({ inDir: await level36Package(), outDbPath: out, actorPolicy: actor, blobs: { mode: 'copy', blobsDir: join(dir, 'blobs-old') } })
+  await rebuildPackage({ inDir: await oldPackage(level), outDbPath: out, actorPolicy: actor, blobs: { mode: 'copy', blobsDir: join(dir, 'blobs-old') } })
   const db = openSqliteFile(out, { readonly: true })
   try {
     expect(db.prepare('SELECT count(*) - 1 AS level FROM __drizzle_migrations').get()).toEqual({ level: latestSpaceMigration() })
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'memory_entries'").get()).toEqual({ name: 'memory_entries' })
+    expect(db.prepare('SELECT count(*) AS n FROM media_transcripts').get()).toEqual({ n: 0 })
   } finally { db.close() }
 })
 

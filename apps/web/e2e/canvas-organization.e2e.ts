@@ -86,8 +86,12 @@ async function mixedLayoutCanvas() {
     { op: 'node.setMeta', nodeId: images[2]!.nodeId, title: 'Uncategorized upload' },
     { op: 'node.setMeta', nodeId: video.nodeId, title: 'Arrival clip', category: 'Clips', shot: { scriptNodeId: scriptId, shotId: shots.idMap.arrival, role: 'video' } },
   ])
-  await node(scriptId).waitFor()
-  await fitCanvas()
+  // The canvas renders only cards inside the viewport, and the script starts outside it: fit until the client has
+  // the script card and shows it.
+  await expect.poll(async () => {
+    await fitCanvas()
+    return node(scriptId).count()
+  }, { timeout: 10_000 }).toBe(1)
   return { images, video, scriptId }
 }
 

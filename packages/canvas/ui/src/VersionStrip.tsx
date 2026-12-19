@@ -3,7 +3,7 @@ import { PlayIcon, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { nodeWheel } from './wheel'
 import { Position } from '@xyflow/react'
 import type { NodeKind, NodeView, SlotVersionView, SlotView } from '@vis/protocol'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { VersionAuthorContext } from './version-author'
 import type { CanvasActions } from './CanvasView'
 import { freePosition, NODE_GAP } from './graph'
@@ -13,6 +13,8 @@ import { Icon } from './Icon'
 import { VideoPlayer } from './VideoPlayer'
 import { VideoPoster } from './VideoPoster'
 import { mediaMessages } from './messages'
+import { observeVisibility } from './visibilityObserver'
+import { PreviewImage, TieredImage } from './PreviewImage'
 
 export type VersionStripProps = {
   versions: readonly SlotVersionView[]
@@ -23,11 +25,13 @@ export type VersionStripProps = {
   size: 'sm' | 'lg'
   assetUrl(id: string): string
   posterUrl(id: string): string
+  /** Cached image previews for the thumbnails; hosts without them show the original */
+  thumbnailUrl?: ((id: string) => string) | undefined
   running?: boolean
 }
 
 /** Shared filmstrip for canvas and large previews; pass an asset-deduplicated list from oldest to newest */
-export function VersionStrip({ versions, currentRevision, selectedRevision, onHover, onSelect, size, assetUrl, posterUrl, running }: VersionStripProps) {
+export const VersionStrip = memo(function VersionStrip({ versions, currentRevision, selectedRevision, onHover, onSelect, size, assetUrl, posterUrl, thumbnailUrl = assetUrl, running }: VersionStripProps) {
   const m = useMessages(mediaMessages)
   const author = useContext(VersionAuthorContext)
   const { locale } = useLocale()
@@ -60,17 +64,17 @@ export function VersionStrip({ versions, currentRevision, selectedRevision, onHo
     >
       {version.content.mime.startsWith('audio/') ? <Icon kind="audio" /> : version.content.mime.startsWith('video/')
         ? <><VideoPoster src={assetUrl(version.content.assetVersionId)} posterSrc={posterUrl(version.content.assetVersionId)} /><span className="vis-version-play"><PlayIcon /></span></>
-        : <img src={assetUrl(version.content.assetVersionId)} alt="" draggable={false} />}
+        : <PreviewImage preview={thumbnailUrl(version.content.assetVersionId)} original={assetUrl(version.content.assetVersionId)} alt="" draggable={false} decoding="async" loading="lazy" />}
       {version.revision === currentRevision ? <span className="vis-version-current">{m.current}</span> : null}
     </button> : null)}
     {running ? <div className="vis-version-pending" aria-label={m.newVersionGenerating}><span className="vis-node-badge is-running">{m.generating}</span></div> : null}
   </div>{tip ? <div className="vis-version-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{versionDescription(tip.version, tip.index, Date.now(), locale, (tip.version.actor === 'user' || tip.version.actor === 'agent') && tip.version.userId ? author?.(tip.version.userId) : undefined)}</div> : null}</>
-}
+})
 
 const seen = new Map<string, number>()
 const EMPTY: SlotVersionView[] = []
 
-export function useNodeVersions({ view, history, actions, selected, nodes, selectNode, assetUrl, posterUrl, running, preview: inPreview = false }: {
+export function useNodeVersions({ view, history, actions, selected, nodes, selectNode, assetUrl, posterUrl, thumbnailUrl, running, preview: inPreview = false }: {
   view: NodeView
   history: SlotVersionView[] | undefined
   actions: CanvasActions
@@ -79,6 +83,7 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
   selectNode(id: string): void
   assetUrl(id: string): string
   posterUrl(id: string): string
+  thumbnailUrl?: ((id: string) => string) | undefined
   running: boolean
   preview?: boolean
 }) {
@@ -105,9 +110,7 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
   useEffect(() => {
     const target = ref.current
     if (!target) return
-    const observer = new IntersectionObserver(entries => setVisible(entries.some(e => e.isIntersecting)), { root: target.closest('.vis-canvas-wrap') })
-    observer.observe(target)
-    return () => observer.disconnect()
+    return observeVisibility(target, { root: target.closest('.vis-canvas-wrap') }, entry => setVisible(entry.isIntersecting))
   }, [])
   useEffect(() => {
     if ((visible || selected) && !history) void actions.onLoadHistory?.(slot.slotId).catch(() => {})
@@ -121,10 +124,10 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
     if (!selected) { setChosen(null); setHovered(null) }
   }, [selected])
 
-  const choose = (v: SlotVersionView) => {
+  const choose = useCallback((v: SlotVersionView) => {
     setHovered(null)
     setChosen(versionIndex([v], slot.content) === 0 ? null : v)
-  }
+  }, [slot.content])
   const restore = async () => {
     if (!chosen || chosen.content.type !== 'asset' || busy || !actions.onRestoreVersion) return
     setBusy(true)
@@ -158,7 +161,7 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
     refreshSeen(n => n + 1)
     selectNode(view.nodeId)
   }}>{current + 1}/{format.number(versions.length)}{unread ? <span className="vis-version-unread" /> : null}</button> : null
-  const strip = selected && versions.length > 1 ? <VersionStrip versions={versions} currentRevision={versions[current]?.revision ?? -1} selectedRevision={chosen?.revision} onHover={setHovered} onSelect={choose} size={inPreview ? 'lg' : 'sm'} assetUrl={assetUrl} posterUrl={posterUrl} running={running} /> : null
+  const strip = selected && versions.length > 1 ? <VersionStrip versions={versions} currentRevision={versions[current]?.revision ?? -1} selectedRevision={chosen?.revision} onHover={setHovered} onSelect={choose} size={inPreview ? 'lg' : 'sm'} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} running={running} /> : null
   const toolbar = strip && (inPreview ? strip : <FloatingNodeToolbar nodeId={view.nodeId} isVisible position={Position.Bottom} offset={10}><div className="vis-node-version-strip">{strip}</div></FloatingNodeToolbar>)
   const bar = reviewing ? <div className="vis-version-actions nodrag nopan" onPointerDown={e => e.stopPropagation()}>
     <span>v{chosenIndex + 1} / {format.number(versions.length)}</span>
@@ -174,8 +177,11 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
   return { ref, badge, toolbar, bar, reviewing, content, source: preview ? preview.source : slot.source, previewing: preview !== null }
 }
 
-/** Fade in only after the new result loads; keep the old asset underneath until the animation ends */
-export function VersionMedia({ assetId, kind, assetUrl, posterUrl, selected, previewing, source, hasAlpha }: { assetId: string; kind: NodeKind; assetUrl(id: string): string; posterUrl(id: string): string; selected: boolean; previewing: boolean; hasAlpha?: boolean | undefined; source?: SlotView['source'] }) {
+/**
+ * Fade in only after the new result loads; keep the old asset underneath until the animation ends. Images draw their
+ * cached preview and switch to the original only when zoomed past it (PreviewImage.tsx); `w`×`h` is the card's size.
+ */
+export function VersionMedia({ assetId, kind, assetUrl, posterUrl, thumbnailUrl = assetUrl, w, h, selected, previewing, source, hasAlpha }: { assetId: string; kind: NodeKind; assetUrl(id: string): string; posterUrl(id: string): string; thumbnailUrl?: ((id: string) => string) | undefined; w: number; h: number; selected: boolean; previewing: boolean; hasAlpha?: boolean | undefined; source?: SlotView['source'] }) {
   const last = useRef(assetId)
   const wasPreviewing = useRef(previewing)
   const [old, setOld] = useState<string | null>(null)
@@ -191,7 +197,7 @@ export function VersionMedia({ assetId, kind, assetUrl, posterUrl, selected, pre
     return () => clearTimeout(timer)
   }, [old, loaded])
   const media = (id: string, previous = false) => kind === 'image'
-    ? <img key={id} className={`vis-node-media${previous ? ' is-previous' : ''}`} src={assetUrl(id)} alt="" draggable={false} onLoad={() => { if (!previous) { last.current = id; setLoaded(true) } }} />
+    ? <TieredImage key={id} className={`vis-node-media${previous ? ' is-previous' : ''}`} preview={thumbnailUrl(id)} original={assetUrl(id)} w={w} h={h} alt="" draggable={false} decoding="async" onLoad={() => { if (!previous) { last.current = id; setLoaded(true) } }} />
     : <div key={id} className={previous ? 'is-previous' : undefined} style={{ width: '100%', height: '100%' }}><VideoPlayer hasAlpha={hasAlpha} src={assetUrl(id)} posterSrc={posterUrl(id)} selected={!previous && selected} source={previous ? undefined : source} compact onLoadedData={() => { if (!previous) { last.current = id; setLoaded(true) } }} /></div>
   return <div className={`vis-version-media${old ? ' is-changing' : ''}${loaded ? ' is-loaded' : ''}`}>
     {old ? media(old, true) : null}{media(assetId)}

@@ -627,8 +627,8 @@ describe('Provider Gateway integration', () => {
     expect(notices(await c.call('providers.list'))).toBe(0)
     expect(notices(await c.call('providers.list', {}))).toBe(0)
     expect(notices(await c.call('providers.update', { config: config() }))).toBe(0)
-    expect(notices(await c.call('providers.list', { includeNotices: true }))).toBe(7)
-    expect(notices(await c.call('providers.update', { config: config(), includeNotices: true }))).toBe(7)
+    expect(notices(await c.call('providers.list', { includeNotices: true }))).toBe(8)
+    expect(notices(await c.call('providers.update', { config: config(), includeNotices: true }))).toBe(8)
     expect((await c.raw('providers.list', { includeNotices: 'yes' })).error?.data?.code).toBe('invalid_params')
   })
 

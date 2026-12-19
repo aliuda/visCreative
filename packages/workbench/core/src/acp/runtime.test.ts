@@ -275,14 +275,17 @@ it.each(['session/resume', 'session/load'] as const)('uses the configured %s met
   expect(events).toContainEqual(expect.objectContaining({ type: 'resume_id', resumeId: 'native-session' }))
 })
 
-it('resends the full memory block to a replacement session after a failed resume, and only the change otherwise (RFC 0057)', async () => {
+it('resends the full memory block to a replacement session after a failed resume, and only the change otherwise (RFC 0057); turn facts go out every turn', async () => {
   const memory = { slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">rule</project-memory>' }
-  await runtime.dispatchTurn({ ...input(), resumeId: 'native-session', memory })
-  expect(servers[0]!.requests('session/prompt')[0]!.params.prompt.at(-1).text).not.toContain('<project-memory')
+  await runtime.dispatchTurn({ ...input(), resumeId: 'native-session', memory, contextUnchanged: true })
+  const resumed = servers[0]!.requests('session/prompt')[0]!.params.prompt.at(-1).text
+  expect(resumed).not.toContain('<project-memory')
+  // ACP agents never report compaction, so the facts are not trusted to survive in the conversation
+  expect(resumed).toBe(`Inspect the canvas\n\n<session>\nTitle: "ACP test"\nUser-named; do not change.\n</session>\n\n${memory.slice}`)
   handlers['session/resume'] = () => ({ error: { code: -32602, message: 'Missing session' } })
-  await runtime.dispatchTurn({ ...input(), resumeId: 'lost-session', memory })
+  await runtime.dispatchTurn({ ...input(), resumeId: 'lost-session', memory, contextUnchanged: true })
   const replaced = servers.at(-1)!.requests('session/prompt')[0]!.params.prompt.at(-1).text
-  expect(replaced.startsWith(`${memory.full}\n\nInspect the canvas`)).toBe(true)
+  expect(replaced.startsWith(`${memory.full}\n\nInspect the canvas\n\n<session>\nTitle: "ACP test"`)).toBe(true)
   expect(replaced.endsWith(memory.slice)).toBe(true)
 })
 

@@ -6,7 +6,7 @@ import { readNodes } from '@vis/canvas-core'
 import type { GenerationService } from '@vis/generation'
 import { METHODS } from '@vis/protocol'
 import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure } from '@vis/protocol'
-import { and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { ackReviewedWorkReport, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { readAgentOptions, readSessionSummary, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
 
 export type WorkServiceActor = { sessionId: string; workItemId: string }
@@ -943,6 +943,10 @@ export function createWorkService(deps: {
       return mutate('review', params, actor, (t, reserved) => {
         const item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision); transition(item, ['in_review'])
         if (actor && item.reviewBy !== 'parent') throw VisError.of('forbidden', 'work.user_review_required', {}, 'This work item is reviewed by the user')
+        // A review bound to the revision the reviewer read has handled that revision's report, so an unclaimed copy must not
+        // wake it again after this turn. Without expectedRevision the current report may be a newer one it never saw, so it
+        // stays pending. Any later refusal in this method rolls the acknowledgement back with the review.
+        if (actor && item.reviewReportId && params.expectedRevision !== undefined) ackReviewedWorkReport(t, actor.sessionId, item.reviewReportId, now())
         if (params.decision === 'approve') {
           if (actor) childrenDone(t, item)
           return { item: setStatus(t, item, 'done'), queued: false }

@@ -30,6 +30,23 @@ describe('Workspace display and Skill references', () => {
     expect(mentionQuery('@主角 后面', 6)).toBeNull()
     expect(mentionQuery('a@b.com', 7)).toBeNull()
   })
+  it('Recognize @ in unspaced CJK writing, after punctuation and as the full-width at sign, but not inside email addresses', () => {
+    expect(mentionQuery('参照@', 3)).toEqual({ query: '', start: 2, end: 3 })
+    expect(mentionQuery('参照@主角', 5)).toEqual({ query: '主角', start: 2, end: 5 })
+    expect(mentionQuery('参照＠主角', 5)).toEqual({ query: '主角', start: 2, end: 5 })
+    expect(mentionQuery('use,@img', 8)).toEqual({ query: 'img', start: 4, end: 8 })
+    expect(mentionQuery('参照，@', 4)).toEqual({ query: '', start: 3, end: 4 })
+    expect(mentionQuery('(@', 2)).toEqual({ query: '', start: 1, end: 2 })
+    expect(mentionQuery('use@', 4)).toBeNull()
+    expect(mentionQuery('me@example.com', 14)).toBeNull()
+    expect(mentionQuery('room 9@', 7)).toBeNull()
+    // The caret position decides: text after the caret is not part of the query
+    expect(mentionQuery('参照@主角的样子', 5)).toEqual({ query: '主角', start: 2, end: 5 })
+    expect(mentionQuery('josé@', 5)).toBeNull()
+    expect(mentionQuery('first_@', 7)).toBeNull()
+    expect(mentionQuery('参照１@', 4)).toBeNull()
+    expect(mentionQuery('カメラ@', 4)).toEqual({ query: '', start: 3, end: 4 })
+  })
 })
 
 describe('workMessageText', () => {

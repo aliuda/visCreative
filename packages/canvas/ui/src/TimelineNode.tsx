@@ -1,7 +1,7 @@
 import { FloatingNodeToolbar } from './FloatingNodeToolbar'
-import { useEffect, useState } from 'react'
-import { Position, useViewport } from '@xyflow/react'
-import { clipEndMs, timelineDurationMs, type NodeView, type SlotVersionView, type SlotView, type TimelineDoc } from '@vis/protocol'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Position, useStore, type ReactFlowState } from '@xyflow/react'
+import type { NodeView, SlotVersionView, SlotView, TimelineDoc } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { CanvasActions } from './CanvasView'
 import { AudioPlayer } from './AudioPlayer'
@@ -11,12 +11,25 @@ import { Icon } from './Icon'
 import { toolbarOffset } from './toolbar'
 import { nodeTitleNumber } from './node-title'
 import { toolbarMessages } from './toolbar-messages'
-import { latestTimelineExport, miniTimelineTracks, timelineClipCount, timelineExportRequest, timelineOutOfDate, timelineSummary, timelineTimecode } from './timeline-card'
+import { PreviewImage } from './PreviewImage'
+import { latestTimelineExport, nodeIndex, timelineCardModel, timelineClipCount, timelineExportRequest, timelineOutOfDate, timelineSummary, timelineTimecode } from './timeline-card'
 import { timelineMessages } from './timeline-messages'
 import './node-toolbar.css'
 import './timeline-node.css'
 
-export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actions, assetUrl, posterUrl, selected, playerSelected, processing, history }: {
+export const timelineZoomSelector = (state: Pick<ReactFlowState, 'transform'>) => state.transform[2]
+
+/** The toolbar is the only part of the card that follows zoom, and it exists only while the card is selected. */
+function TimelineToolbar({ nodeId, layoutNodes, width, children }: { nodeId: string; layoutNodes: NodeView[]; width: number; children: ReactNode }) {
+  const zoom = useStore(timelineZoomSelector)
+  return <FloatingNodeToolbar nodeId={nodeId} isVisible position={Position.Top} offset={toolbarOffset(nodeId, layoutNodes, zoom, { w: width, h: 44 })}>{children}</FloatingNodeToolbar>
+}
+
+/*
+ * An unselected card subscribes to nothing in React Flow's store, so pan and zoom never render it; what it draws from
+ * its document is computed once per document (timelineCardModel) and node lookups go through one shared index.
+ */
+export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actions, assetUrl, posterUrl, thumbnailUrl = assetUrl, selected, playerSelected, processing, history }: {
   view: NodeView
   slot: SlotView
   doc: TimelineDoc
@@ -25,6 +38,8 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
   actions: CanvasActions
   assetUrl(id: string): string
   posterUrl(id: string): string
+  /** Cached image previews for an image first clip; hosts without them show the original */
+  thumbnailUrl?: ((id: string) => string) | undefined
   selected: boolean
   playerSelected: boolean
   processing: boolean
@@ -34,25 +49,25 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
   const tm = useMessages(toolbarMessages)
   const format = useFormat()
   const { locale } = useLocale()
-  const { zoom } = useViewport()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [chosen, setChosen] = useState<SlotVersionView | null>(null)
-  const versions = history?.filter(version => version.content.type === 'timeline').sort((a, b) => a.revision - b.revision) ?? []
+  const versions = useMemo(() => history?.filter(version => version.content.type === 'timeline').sort((a, b) => a.revision - b.revision) ?? [], [history])
   useEffect(() => {
     if (selected) void actions.onLoadHistory?.(slot.slotId).catch(setError)
   }, [selected, slot.slotId, slot.revision, actions.onLoadHistory])
   useEffect(() => { setChosen(null) }, [selected, slot.revision])
   const currentDoc = chosen?.content.type === 'timeline' ? chosen.content.doc : doc
-  const exported = latestTimelineExport(view.nodeId, nodes)
+  const exported = useMemo(() => latestTimelineExport(view.nodeId, nodes), [view.nodeId, nodes])
   const exportContent = exported?.slots.find(item => item.slotKey === 'main')?.content
   const first = currentDoc.tracks.find(track => track.kind === 'video')?.clips[0]
-  const source = nodes.find(node => node.nodeId === first?.source.nodeId)
-  const title = view.title ?? tm.fallback(m.timeline, format.number(nodeTitleNumber(view, nodes)))
+  const byId = nodeIndex(nodes)
+  const source = first ? byId.get(first.source.nodeId) : undefined
+  const titleNumber = useMemo(() => nodeTitleNumber(view, nodes), [view, nodes])
+  const title = view.title ?? tm.fallback(m.timeline, format.number(titleNumber))
   const time = (ms: number) => timelineTimecode(ms, value => format.number(value))
-  const duration = time(timelineDurationMs(currentDoc))
-  const tracks = miniTimelineTracks(currentDoc)
-  const count = timelineClipCount(currentDoc)
+  const { durationMs, clipCount: count, tracks } = timelineCardModel(currentDoc)
+  const duration = time(durationMs)
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true)
     setError(null)
@@ -61,7 +76,7 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
     finally { setBusy(false) }
   }
   return <>
-    {selected ? <FloatingNodeToolbar nodeId={view.nodeId} isVisible position={Position.Top} offset={toolbarOffset(view.nodeId, layoutNodes, zoom, { w: actions.onOpenTimeline ? 400 : 290, h: 44 })}>
+    {selected ? <TimelineToolbar nodeId={view.nodeId} layoutNodes={layoutNodes} width={actions.onOpenTimeline ? 400 : 290}>
       <div className="vis-operations-toolbar nodrag nopan" role="toolbar" aria-label={m.timeline} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         {actions.onOpenTimeline ? <button aria-label={m.open} onClick={() => actions.onOpenTimeline!(view.nodeId)}><Icon kind="timeline" size={16} />{m.open}</button> : null}
         {/* A host that cannot export (a cloud project without timelineExport) leaves the callback out, so there is no button. */}
@@ -70,14 +85,14 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
         <span className="vis-operation-divider" />
         <button aria-label={m.download} disabled={!exported} onClick={() => { if (exported) actions.onDownload([exported]) }}><Icon kind="download" size={16} />{m.download}</button>
       </div>
-    </FloatingNodeToolbar> : null}
+    </TimelineToolbar> : null}
     <section className="vis-timeline-card" aria-label={m.label(title, format.number(count), duration)} onDoubleClickCapture={event => { event.stopPropagation(); actions.onOpenTimeline?.(view.nodeId) }}>
       {/* The preview is most of the card, so it stays draggable; the players mark their own controls nodrag. */}
       <div className="vis-timeline-preview" role="group" aria-label={!chosen && exportContent?.type === 'asset' ? m.latestExport : m.firstClip}>
         {!chosen && exportContent?.type === 'asset' ? exported?.kind === 'audio'
           ? <AudioPlayer key={exportContent.assetVersionId} assetId={exportContent.assetVersionId} src={assetUrl(exportContent.assetVersionId)} selected={selected} onPreview={actions.onPreview} />
           : <VideoPlayer key={exportContent.assetVersionId} src={assetUrl(exportContent.assetVersionId)} posterSrc={posterUrl(exportContent.assetVersionId)} selected={playerSelected} compact />
-          : first ? <TimelineStill assetId={first.source.assetVersionId} image={source?.kind === 'image'} inMs={first.inMs} assetUrl={assetUrl} posterUrl={posterUrl} />
+          : first ? <TimelineStill assetId={first.source.assetVersionId} image={source?.kind === 'image'} inMs={first.inMs} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} />
             : <div className="vis-timeline-empty"><Icon kind="timeline" size={30} /><p>{count ? timelineSummary(currentDoc, locale) : m.empty}</p></div>}
         {!chosen && timelineOutOfDate(slot.revision, exported) ? <span className="vis-timeline-outdated">{m.outOfDate}</span> : null}
       </div>
@@ -90,10 +105,9 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
             : [m.music, m.soundEffects, m.voice][kindIndex] ?? m.audio(format.number(kindIndex + 1)))
           return <div key={track.id} className="vis-timeline-lane" role="group" aria-label={label} style={{ opacity: track.opacity }}>
             <Icon kind={track.kind === 'overlay' ? 'image' : track.kind} size={12} />
-            <div className="vis-timeline-blocks">{track.clips.map((clip, clipIndex) => {
-              const content = original.clips[clipIndex]!
-              const clipTitle = nodes.find(node => node.nodeId === clip.nodeId)?.title ?? label
-              return <span key={clip.id} role="img" aria-label={m.clip(clipTitle, time(content.startMs), time(clipEndMs(content)))}
+            <div className="vis-timeline-blocks">{track.clips.map(clip => {
+              const clipTitle = byId.get(clip.nodeId)?.title ?? label
+              return <span key={clip.id} role="img" aria-label={m.clip(clipTitle, time(clip.startMs), time(clip.endMs))}
                 className="vis-timeline-clip" style={{ left: `${clip.left}%`, width: `${clip.width}%`, background: track.color }} />
             })}</div>
           </div>
@@ -116,10 +130,11 @@ export function TimelineNodeContent({ view, slot, doc, nodes, layoutNodes, actio
   </>
 }
 
-function TimelineStill({ assetId, image, inMs, assetUrl, posterUrl }: { assetId: string; image: boolean; inMs: number; assetUrl(id: string): string; posterUrl(id: string): string }) {
+function TimelineStill({ assetId, image, inMs, assetUrl, posterUrl, thumbnailUrl }: { assetId: string; image: boolean; inMs: number; assetUrl(id: string): string; posterUrl(id: string): string; thumbnailUrl(id: string): string }) {
   const [asImage, setAsImage] = useState(image)
   useEffect(() => setAsImage(image), [assetId, image])
-  return asImage ? <img src={assetUrl(assetId)} alt="" draggable={false} />
+  // A video whose poster and metadata both fail is shown as an image of the asset itself, as before.
+  return asImage ? image ? <PreviewImage preview={thumbnailUrl(assetId)} original={assetUrl(assetId)} alt="" draggable={false} decoding="async" /> : <img src={assetUrl(assetId)} alt="" draggable={false} />
     : <VideoPoster key={assetId} src={assetUrl(assetId)} posterSrc={posterUrl(assetId)} onError={() => setAsImage(true)}
       onLoadedMetadata={event => { event.currentTarget.currentTime = inMs / 1000 }} />
 }

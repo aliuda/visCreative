@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { readEventsAfter } from './events'
 import { openSpaceDb, type SpaceDb } from './open'
 import * as s from './schema/space'
-import { ackWorkMessages, claimWorkMessages, markWorkMessagesDelivered, readWorkMessageBatch, replayWorkMessages } from './work-messages'
+import { ackReviewedWorkReport, ackWorkMessages, claimWorkMessages, markWorkMessagesDelivered, readWorkMessageBatch, replayWorkMessages } from './work-messages'
 
 describe('Work message batches', () => {
   let db: SpaceDb
@@ -25,9 +25,30 @@ describe('Work message batches', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  function message(id: string, targetSessionId: string | null = 'ses_1', to: 'child' | 'parent' | 'user' = 'child', createdAt = 1) {
-    db.insert(s.workMessages).values({ id, workItemId: 'work_1', kind: 'brief', from: { kind: 'user' }, to, body: id, targetSessionId, createdAt }).run()
+  function message(id: string, targetSessionId: string | null = 'ses_1', to: 'child' | 'parent' | 'user' = 'child', createdAt = 1, kind: 'brief' | 'done' = 'brief') {
+    db.insert(s.workMessages).values({ id, workItemId: 'work_1', kind, from: { kind: 'user' }, to, body: id, targetSessionId, createdAt }).run()
   }
+
+  it('acknowledges a reviewed done report only while unclaimed and only for its target session, leaving siblings pending', () => {
+    message('wmsg_done', 'ses_2', 'parent', 1, 'done')
+    message('wmsg_sibling', 'ses_2', 'parent', 2)
+    message('wmsg_brief', 'ses_2', 'parent', 3)
+    expect(ackReviewedWorkReport(db, 'ses_1', 'wmsg_done', 4)).toBe(false)
+    expect(ackReviewedWorkReport(db, 'ses_2', 'wmsg_brief', 4)).toBe(false)
+    expect(ackReviewedWorkReport(db, 'ses_2', 'wmsg_done', 5)).toBe(true)
+    expect(ackReviewedWorkReport(db, 'ses_2', 'wmsg_done', 6)).toBe(false)
+    expect(db.select().from(s.workMessages).where(eq(s.workMessages.id, 'wmsg_done')).get()).toMatchObject({ deliveryId: null, deliveredAt: null, ackedAt: 5 })
+    expect(readEventsAfter(db, 0)).toMatchObject([{
+      type: 'work.messageAcked', entityId: 'wmsg_done',
+      payload: { deliveryId: null, sessionId: 'ses_2', workItemId: 'work_1', messageIds: ['wmsg_done'], ackedAt: 5 },
+    }])
+    expect(claimWorkMessages(db, 'ses_2', 'dlv_1').map(m => m.id)).toEqual(['wmsg_sibling', 'wmsg_brief'])
+    expect(replayWorkMessages(db, 'ses_2').map(batch => batch.messages.map(m => m.id))).toEqual([['wmsg_sibling', 'wmsg_brief']])
+    message('wmsg_claimed', 'ses_2', 'parent', 7, 'done')
+    claimWorkMessages(db, 'ses_2', 'dlv_2')
+    expect(ackReviewedWorkReport(db, 'ses_2', 'wmsg_claimed', 8)).toBe(false)
+    expect(readWorkMessageBatch(db, 'ses_2', 'dlv_2')).toMatchObject([{ id: 'wmsg_claimed', ackedAt: null }])
+  })
 
   it('merges pending messages for the same recipient; later messages enter a new batch', () => {
     message('wmsg_2', 'ses_1', 'child', 2)

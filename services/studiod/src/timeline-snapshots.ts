@@ -40,7 +40,7 @@ function currentDoc(tx: SpaceTx, slot: { id: string; currentRevision: number }):
   return revision?.doc ?? EMPTY
 }
 
-function snapshotRow(tx: SpaceTx, snapshotId: string) {
+export function snapshotRow(tx: SpaceTx, snapshotId: string) {
   const row = tx.select().from(s.timelineSnapshots).where(eq(s.timelineSnapshots.id, snapshotId)).get()
   if (!row) throw VisError.of('not_found', 'timeline.snapshot_not_found', { snapshotId }, 'The timeline snapshot does not exist')
   const slot = timelineSlot(tx, row.slotId)

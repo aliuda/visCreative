@@ -16,6 +16,10 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { type AssetStore, createAssetStore, type MediaTools } from '@vis/assets'
 import { createMediaTaskService, type MediaTaskService } from './media-tasks'
 import { createMediaPreviewService, type MediaPreviewService } from './media-previews'
+import { createScrubProxyService, type ScrubProxyService } from './scrub-proxies'
+import { createOwnedFlights, type OwnedFlights } from './owned-flights'
+import { createInspectCache } from './inspect-cache'
+import { createTimelineInspect, type TimelineInspectService } from './timeline-inspect'
 import { type CanvasService, createCanvasService, createOrganizeProposalService, markScriptEntitiesChanged, migrateScriptEntities } from '@vis/canvas-core'
 import { createEntityService, createSeriesEntityService, detachSeriesEntities, createSeriesLibrary, type EntityService, type SeriesEntityService, type SeriesLibrary } from '@vis/library-core'
 import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
@@ -123,6 +127,10 @@ export type SpaceHost = {
   assets: AssetStore
   mediaTasks: MediaTaskService
   mediaPreviews: MediaPreviewService
+  scrubProxies: ScrubProxyService
+  /** RFC 0058 1.1/1.2: shared evidence runs, owned by the sessions that asked; stopping a session cancels its share */
+  flights: OwnedFlights
+  inspect: TimelineInspectService
   textDeletion: ReturnType<typeof createTextDeletionService>
   sceneProposals: ReturnType<typeof createSceneProposalService>
   timelineSnapshots: TimelineSnapshotService
@@ -212,6 +220,10 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   let sessions: SessionService | undefined
   const mediaTasks = createMediaTaskService({ db, assets, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
   const mediaPreviews = createMediaPreviewService({ db, assets, dir: join(dir, 'cache', 'previews'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
+  const scrubProxies = createScrubProxyService({ db, assets, dir: join(dir, 'cache', 'scrub'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
+  const flights = createOwnedFlights()
+  // The cache ages entries by file times, so it keeps the real clock even when the host's is faked.
+  const inspect = createTimelineInspect({ db, assets, flights, cache: createInspectCache({ dir: join(dir, 'cache', 'inspect') }), ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
   const generation = createGenerationService({
     db, assets, delivery: memoryAwareDelivery(canvas, now), providers: opts.providers, defaults: opts.defaults, now,
     ...(opts.quotaForSpace ? { quota: opts.quotaForSpace(spaceId) } : {}),
@@ -223,6 +235,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   })
   const scriptBatches = createScriptBatchService({ db, canvas, generation, mediaTasks, providers: opts.providers, defaults: opts.defaults, now })
   const cancelSessionWork = async (sessionId: string) => {
+    flights.cancelSession(sessionId)
     mediaTasks.cancelSession(sessionId)
     await scriptBatches.cancelSession(sessionId)
   }
@@ -303,7 +316,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
 
   return {
-    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspect, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
     async close() {
       for (const timer of organizerTimers) clearTimeout(timer)
       organizerTimers.clear()
@@ -311,13 +324,17 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       textDeletion.close()
       workDeletion.close()
       const previewsClosed = mediaPreviews.close()
+      const scrubClosed = scrubProxies.close()
       await scriptBatches.stop()
       sessions.dispose()
       await runtime.dispose()
       await sessions.idle()
       await generation.stop()
       await mediaTasks.stop()
+      // Flights read the database and write cache/inspect until they settle.
+      await flights.close()
       await previewsClosed
+      await scrubClosed
       db.$client.close()
       ownSeriesLibrary?.closeAll()
     },
@@ -389,7 +406,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     restoreSeries: spaceId => series.prepareRestore(spaceId),
     async close(spaceId) {
       const host = hosts.get(spaceId)
-      if (host) { await host.close(); await host.mediaPreviews.clear(); hosts.delete(spaceId) }
+      if (host) { await host.close(); await host.mediaPreviews.clear(); await host.scrubProxies.clear(); hosts.delete(spaceId) }
     },
     drain: () => workSlots.drain(),
   })

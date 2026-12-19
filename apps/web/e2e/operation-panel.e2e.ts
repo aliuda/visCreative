@@ -245,6 +245,33 @@ describe.skipIf(!ready)('Confirmed generation operations in the prompt panel', (
     expect(writes).toEqual([])
   })
 
+  it('keeps a newer Outpaint draft open when an earlier Upscale submission settles', async () => {
+    await openOperation('Upscale')
+    await page.evaluate(() => {
+      const send = WebSocket.prototype.send
+      WebSocket.prototype.send = function (data) {
+        if (typeof data === 'string' && JSON.parse(data).method === 'generation.submit') {
+          Object.assign(window, { releaseOperation: () => send.call(this, data) })
+          return
+        }
+        send.call(this, data)
+      }
+    })
+    await panel('Upscale').getByRole('button', { name: 'Upscale', exact: true }).click()
+    await page.waitForFunction(() => typeof Reflect.get(window, 'releaseOperation') === 'function')
+    await openOperation('Outpaint')
+    const outpaint = panel('Outpaint').getByRole('textbox', { name: 'Prompt', exact: true })
+    await outpaint.fill('A newer Outpaint draft')
+    await page.evaluate(() => Reflect.get(window, 'releaseOperation')())
+    await resultNode()
+    // A settled Upscale saves its model choice and then closes what it owns; let React apply that.
+    await page.waitForFunction(() => Object.keys(localStorage).some(key => key.endsWith('.image.upscale')))
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect(await panel('Outpaint').count()).toBe(1)
+    expect(await outpaint.textContent()).toBe('A newer Outpaint draft')
+    expect(submits).toMatchObject([{ operation: 'image.upscale' }])
+  })
+
   it('disables submit until its receipt and turns a rapid double press into one job', async () => {
     await openOperation('Outpaint')
     await page.evaluate(() => {

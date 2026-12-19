@@ -1,10 +1,17 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { VisError } from '@vis/domain'
-import { extractSpeech, findLocalWhisper, localWhisperReady, normalizeTranscript, parseWhisperCppJson, parseWhisperJson, runLocalWhisper, whisperEnv } from './transcribe'
+import { TRANSCRIPT_LIMITS as limits } from '@vis/protocol'
+import { extractSpeech, findLocalWhisper, localWhisperReady, normalizeTranscript, parseWhisperCppJson, parseWhisperJson, runLocalWhisper, whisperEnv, type RawSegment } from './transcribe'
+
+vi.mock('node:child_process', async importOriginal => {
+  const original = await importOriginal<typeof import('node:child_process')>()
+  return { ...original, spawn: vi.fn(original.spawn) }
+})
 
 const ffmpegAvailable = (() => {
   try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true } catch { return false }
@@ -15,11 +22,12 @@ const reason = (error: unknown) => error instanceof VisError ? error.details?.re
 
 describe('transcript normalization', () => {
   it('offsets, clamps, orders and de-overlaps words into a schema-valid transcript', () => {
-    const result = normalizeTranscript({ engine: 'local', language: 'EN', segments: [
+    const { transcript: result, truncated } = normalizeTranscript({ engine: 'local', language: 'EN', segments: [
       { startMs: 1500, endMs: 2500, text: ' later\u0007 ', words: [{ startMs: 1600, endMs: 2400, word: ' later' }] },
       { startMs: -100, endMs: 1200, text: 'Hello  world', words: [{ startMs: 500, endMs: 900, word: 'world' }, { startMs: -50, endMs: 600, word: 'Hello' }] },
       { startMs: 1300, endMs: 1400, text: '   ' },
     ] }, 10_000, 2000)
+    expect(truncated).toBe(false)
     expect(result).toEqual({ engine: 'local', language: 'en', durationMs: 2000, segments: [
       { startMs: 10_000, endMs: 11_200, text: 'Hello world', words: [{ startMs: 10_000, endMs: 10_600, word: 'Hello' }, { startMs: 10_600, endMs: 10_900, word: 'world' }] },
       { startMs: 11_500, endMs: 12_000, text: 'later', words: [{ startMs: 11_600, endMs: 12_000, word: 'later' }] },
@@ -27,17 +35,52 @@ describe('transcript normalization', () => {
   })
 
   it('drops words without duration or outside the window instead of inventing a span (#44 review P1-5)', () => {
-    const result = normalizeTranscript({ engine: 'local', segments: [{ startMs: -300, endMs: 3000, text: 'before zero real', words: [
+    const { transcript: result, truncated } = normalizeTranscript({ engine: 'local', segments: [{ startMs: -300, endMs: 3000, text: 'before zero real', words: [
       { startMs: -200, endMs: -50, word: 'before' }, { startMs: 500, endMs: 500, word: 'zero' }, { startMs: 700, endMs: 400, word: 'backwards' },
       { startMs: 2200, endMs: 2600, word: 'real' }, { startMs: 2500, endMs: 2550, word: 'inside' }, { startMs: 4100, endMs: 4500, word: 'after' },
     ] }, { startMs: 4200, endMs: 4200, text: 'empty segment' }] }, 1000, 4000)
+    expect(truncated).toBe(false)
     expect(result.segments).toEqual([{ startMs: 1000, endMs: 4000, text: 'before zero real', words: [{ startMs: 3200, endMs: 3600, word: 'real' }] }])
   })
 
   it('drops non-finite timing and unknown language values', () => {
-    const result = normalizeTranscript({ engine: 'openai', language: 'Klingon', segments: [{ startMs: NaN, endMs: 1, text: 'x' }, { startMs: 0, endMs: 100, text: 'ok', words: [{ startMs: Infinity, endMs: 1, word: 'bad' }] }] }, 0, 1000)
+    const { transcript: result } = normalizeTranscript({ engine: 'openai', language: 'Klingon', segments: [{ startMs: NaN, endMs: 1, text: 'x' }, { startMs: 0, endMs: 100, text: 'ok', words: [{ startMs: Infinity, endMs: 1, word: 'bad' }] }] }, 0, 1000)
     expect(result).toEqual({ engine: 'openai', durationMs: 1000, segments: [{ startMs: 0, endMs: 100, text: 'ok' }] })
   })
+
+  it('reports only actual loss at each transcript limit, including text assembled from words', () => {
+    const line = { startMs: 0, endMs: 2000, text: 'x' }
+    const words = (count: number, size = 1) => Array.from({ length: count }, (_, i) => ({ startMs: i, endMs: i + 1, word: 'w'.repeat(size) }))
+    const normalize = (segments: RawSegment[]) => normalizeTranscript({ engine: 'local', segments }, 0, 2000)
+    for (const extra of [0, 1]) {
+      const text = { ...line, text: 'x'.repeat(limits.segmentChars + extra) }
+      const many = { ...line, words: words(limits.wordsPerSegment + extra) }
+      const long = { ...line, words: words(1, limits.wordChars + extra) }
+      for (const segments of [Array(limits.segments + extra).fill(line), [many], [long], [text]]) {
+        expect(normalize(segments).truncated).toBe(extra === 1)
+      }
+    }
+    const fallback = { ...line, text: '', words: words(21, limits.wordChars) }
+    const result = normalize([fallback])
+    expect(result.truncated).toBe(true)
+    expect(result.transcript.segments[0]!.text).toHaveLength(limits.segmentChars)
+  })
+})
+
+it('keeps the whisper handle through a process error and releases it once on close', async () => {
+  const child = new EventEmitter()
+  vi.mocked(spawn).mockReturnValueOnce(child as ChildProcess)
+  const signal = new AbortController().signal
+  const release = vi.spyOn(signal, 'removeEventListener')
+  const run = runLocalWhisper({ flavor: 'mlx', path: 'fake' }, 'speech.wav', { signal })
+  await vi.waitFor(() => expect(child.listenerCount('close')).toBe(1))
+  child.emit('error', Object.assign(new Error('missing'), { code: 'ENOENT' }))
+  const beforeClose = release.mock.calls.length
+  child.emit('close', -1)
+  child.emit('close', -1)
+  await expect(run).rejects.toSatisfy(error => reason(error) === 'media.asr_local_missing')
+  expect(beforeClose).toBe(0)
+  expect(release).toHaveBeenCalledTimes(1)
 })
 
 describe('whisper result parsers', () => {

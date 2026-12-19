@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Position, useViewport } from '@xyflow/react'
 import type { NodeView } from '@vis/protocol'
 import { useMessages } from '@vis/ui-kit'
@@ -8,6 +8,44 @@ import { messages } from './messages'
 import { selectionBounds, type Align, type SnapLines } from './selectionLayout'
 import { toolbarFocusIndex, toolbarOffset } from './toolbar'
 import './node-toolbar.css'
+
+type HorizontalNodeIndex = { sorted: NodeView[]; maxRight: Float64Array; leaves: number }
+
+/** Index right edges so a zoom change can skip whole subtrees left of the toolbar. */
+export function buildHorizontalNodeIndex(nodes: readonly NodeView[]): HorizontalNodeIndex {
+  const sorted = nodes.filter(node => node.kind !== 'frame').sort((a, b) => a.x - b.x)
+  const leaves = 2 ** Math.ceil(Math.log2(Math.max(1, sorted.length)))
+  const maxRight = new Float64Array(leaves * 2).fill(-Infinity)
+  for (const [index, node] of sorted.entries()) maxRight[leaves + index] = node.x + node.w
+  for (let index = leaves - 1; index > 0; index--) maxRight[index] = Math.max(maxRight[index * 2]!, maxRight[index * 2 + 1]!)
+  return { sorted, maxRight, leaves }
+}
+
+export function horizontalToolbarNodes(index: HorizontalNodeIndex, zoom: number, left: number, right: number): NodeView[] {
+  const { sorted, maxRight, leaves } = index
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (sorted[middle]!.x * zoom < right) low = middle + 1
+    else high = middle
+  }
+  const end = low
+  const matches: NodeView[] = []
+  const visit = (start: number, stop: number, treeIndex: number) => {
+    if (start >= end || maxRight[treeIndex]! * zoom <= left) return
+    if (stop - start === 1) {
+      const node = sorted[start]
+      if (node && node.x * zoom < right && (node.x + node.w) * zoom > left) matches.push(node)
+      return
+    }
+    const middle = Math.floor((start + stop) / 2)
+    visit(start, middle, treeIndex * 2)
+    visit(middle, stop, treeIndex * 2 + 1)
+  }
+  visit(0, leaves, 1)
+  return matches
+}
 
 export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign, onDistribute, onTidy }: {
   selected: NodeView[]
@@ -31,10 +69,25 @@ export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign,
     observer.observe(root.current)
     return () => observer.disconnect()
   }, [])
-  const bounds = selectionBounds(selected)!
-  const anchor = { ...selected[0]!, ...bounds }
-  const ids = new Set(selected.map(node => node.nodeId))
-  const offset = toolbarOffset(anchor.nodeId, [anchor, ...nodes.filter(node => !ids.has(node.nodeId))], zoom, size)
+  const geometry = useMemo(() => {
+    const selection = selectionBounds(selected)!
+    const selectedIds = new Set(selected.map(node => node.nodeId))
+    const anchor = { ...selected[0]!, ...selection }
+    const otherNodes = nodes.filter(node => !selectedIds.has(node.nodeId))
+    return {
+      anchor,
+      bounds: selection,
+      nodeIds: selected.map(node => node.nodeId),
+      index: buildHorizontalNodeIndex(otherNodes),
+      zIndex: Math.max(1, ...selected.map(node => node.z + 1)),
+    }
+  }, [nodes, selected])
+  const { anchor, bounds, nodeIds, index, zIndex } = geometry
+  const offset = useMemo(() => {
+    const center = (anchor.x + anchor.w / 2) * zoom
+    const candidates = horizontalToolbarNodes(index, zoom, center - size.w / 2, center + size.w / 2)
+    return toolbarOffset(anchor.nodeId, [anchor, ...candidates], zoom, size)
+  }, [anchor, index, zoom, size])
   const distributeDisabled = selected.length < 3 ? m.distributeNeedThree : null
   const button = (kind: Align | 'distributeHorizontal' | 'distributeVertical' | 'organize', label: string, action: () => void, reason: string | null = null) => (
     <span key={kind} title={reason ?? label}><button type="button" aria-label={label} title={reason ?? label} disabled={busy || Boolean(reason)} onClick={action}>
@@ -46,7 +99,7 @@ export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign,
     <div className="vis-selection-obstacle" aria-hidden="true" data-canvas-obstacle="selection" style={{
       left: x + bounds.x * zoom, top: y + (bounds.y - 27) * zoom, width: bounds.w * zoom, height: (bounds.h + 27) * zoom,
     }} />
-    <FloatingNodeToolbar nodeId={selected.map(node => node.nodeId)} isVisible position={Position.Top} offset={offset} style={{ zIndex: Math.max(1, ...selected.map(node => node.z + 1)) }}>
+    <FloatingNodeToolbar nodeId={nodeIds} isVisible position={Position.Top} offset={offset} style={{ zIndex }}>
     <div ref={root} role="toolbar" aria-label={m.selectionToolbar} className="vis-operations-toolbar vis-selection-toolbar nodrag nopan"
       onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
         event.stopPropagation()

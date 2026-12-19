@@ -99,7 +99,7 @@ export async function fakeKling(scenario: ContractScenario = 'normal', kind: 'im
   const options = {
     id: 'kling-fixture', label: 'Kling fixture', baseUrl: KLING_REGIONS[0].baseUrl, dataDir: dir,
     imageModels: [{ id: 'kling-v3-omni', label: 'Image' }],
-    videoModels: ['kling-3.0', 'kling-3.0-omni', 'kling-4.0'].map(id => ({ id, label: id })),
+    videoModels: ['kling-3.0', 'kling-3.0-omni', 'kling-4.0', 'kling-4.5-preview'].map(id => ({ id, label: id })),
     audioModels: [], getKey: async () => SECRET, fetch: fetcher, timeoutMs: 2000,
     media: { ...createFfmpegMedia(), probe: async () => ({ kind: 'image' as const, mime: 'image/png', width: 512, height: 512 }) },
   }

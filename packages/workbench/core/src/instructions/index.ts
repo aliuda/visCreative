@@ -92,18 +92,21 @@ ${work.parentId === null && work.hasChildren ? 'If the author asks to clean up c
   return `${CORE_INSTRUCTIONS}\n\n${access}${workspace}`
 }
 
-/** Per-turn input: the user's text followed by session, work item, project, skill and reference facts. */
+/**
+ * Per-turn input: the user's text, then the session, work item and project facts when the native conversation lacks
+ * them (fresh or changed, see contextUnchanged), then this turn's selected skills and references.
+ */
 export function turnPrompt(input: DispatchInput): string {
-  const session = `<session>\nTitle: ${JSON.stringify(input.sessionTitle)}\n${input.titleSource === 'user' ? 'User-named; do not change.' : `Source: ${input.titleSource}`}\n</session>`
+  const session = input.contextUnchanged ? '' : `\n\n<session>\nTitle: ${JSON.stringify(input.sessionTitle)}\n${input.titleSource === 'user' ? 'User-named; do not change.' : `Source: ${input.titleSource}`}\n</session>`
   const project = input.projectContext
-  const projectBlock = project ? `\n\n<project>\nProject root: ${JSON.stringify(project.rootPath)}\nAssets directory: ${JSON.stringify(project.assetsPath)}\nWork directory: ${JSON.stringify(project.workDir)}\nSkills directory: ${JSON.stringify(project.skillsPath)}\nAvailable skills (name, description, SKILL.md path; read and follow the full file as needed):\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || 'none'}\n</project>` : ''
+  const projectBlock = project && !input.contextUnchanged ? `\n\n<project>\nProject root: ${JSON.stringify(project.rootPath)}\nAssets directory: ${JSON.stringify(project.assetsPath)}\nWork directory: ${JSON.stringify(project.workDir)}\nSkills directory: ${JSON.stringify(project.skillsPath)}\nAvailable skills (name, description, SKILL.md path; read and follow the full file as needed):\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || 'none'}\n</project>` : ''
   const selectedBlock = input.skills?.length ? `\n\n<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</selected-skills>` : ''
   const work = input.workContext
-  const workBlock = work ? `\n\n<work-item>\nWork item: ${work.workItemId}\nParent work item: ${work.parentId ?? 'none (root workspace)'}\nHas children: ${work.hasChildren ? 'yes' : 'no'}\n</work-item>` : ''
+  const workBlock = work && !input.contextUnchanged ? `\n\n<work-item>\nWork item: ${work.workItemId}\nParent work item: ${work.parentId ?? 'none (root workspace)'}\nHas children: ${work.hasChildren ? 'yes' : 'no'}\n</work-item>` : ''
   // RFC 0057: the memory block leads the turn only when it changed for this session; the slice follows the references
   const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
   const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''
-  const text = `${memoryBlock}${input.text}\n\n${session}${workBlock}${projectBlock}${selectedBlock}`
+  const text = `${memoryBlock}${input.text}${session}${workBlock}${projectBlock}${selectedBlock}`
   if (input.refs.length === 0) return `${text}${slice}`
   const lines = input.refs.map(ref => ref.revision === null
     ? `- Node ${ref.nodeId} / slot ${ref.slotId}: empty; available as a generation target`

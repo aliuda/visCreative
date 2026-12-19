@@ -131,6 +131,8 @@ export function createSpaceLifecycle(deps: {
     await deps.close(plan.spaceId)
     // The history index is derived local data: it goes with the project and is rebuilt from space.db after a restore
     removeHistoryIndex(resolve(deps.dataDir, row(plan.spaceId).dir))
+    // Inspection frames and mix overviews are derived too, and hold the project's pictures
+    await rm(resolve(deps.dataDir, row(plan.spaceId).dir, 'cache', 'inspect'), { recursive: true, force: true })
     plan.finished = true
     db.update(a.idempotencyKeys).set({ result: plan }).where(eq(a.idempotencyKeys.requestId, requestId)).run()
     unavailable.delete(plan.spaceId)
@@ -156,7 +158,9 @@ export function createSpaceLifecycle(deps: {
         if (!project || project.deletedAt !== null) {
           if (project) {
             await rm(resolve(deps.dataDir, project.dir, 'cache', 'previews'), { recursive: true, force: true })
+            await rm(resolve(deps.dataDir, project.dir, 'cache', 'scrub'), { recursive: true, force: true })
             await rm(resolve(deps.dataDir, project.dir, 'cache', 'exports'), { recursive: true, force: true })
+            await rm(resolve(deps.dataDir, project.dir, 'cache', 'inspect'), { recursive: true, force: true })
           }
           db.update(a.idempotencyKeys).set({ result: { ...plan, finished: true } }).where(eq(a.idempotencyKeys.requestId, key.requestId)).run()
         } else await completeDelete(key.requestId, plan as DeleteRecord)

@@ -6,6 +6,7 @@ import { mediaMessages } from './messages'
 import type { SlotView } from '@vis/protocol'
 import { mediaPanelMessages } from './media-messages'
 import { trackMedia } from './mediaPlayback'
+import { observeVisibility } from './visibilityObserver'
 import { initialVideoLifecycle, POSTER_WAIT_DELAY, shouldReleaseVideo, videoLifecycle, VIDEO_IDLE_DELAY } from './video-lifecycle'
 import './media-panels.css'
 
@@ -123,15 +124,14 @@ export function VideoPlayer({ src, posterSrc, source, hasAlpha = false, compact 
   }, [compact, releaseWhenIdle])
   useEffect(() => {
     if (!compact) void play()
-    const observer = new IntersectionObserver(entries => {
+    const stop = root.current ? observeVisibility(root.current, entry => {
       if (!compact) return
-      const intersecting = entries.some(entry => entry.isIntersecting)
+      const intersecting = entry.isIntersecting
       visible.current = intersecting
       if (!intersecting) video.current?.pause()
       dispatch({ type: 'visibility', value: intersecting })
-    })
-    if (root.current) observer.observe(root.current)
-    return () => { observer.disconnect(); clearTimeout(timer.current) }
+    }) : undefined
+    return () => { stop?.(); clearTimeout(timer.current) }
   }, [src, compact])
   useEffect(() => {
     if (compact) return
@@ -164,7 +164,7 @@ export function VideoPlayer({ src, posterSrc, source, hasAlpha = false, compact 
     {!compact && hover !== null ? <span className="vis-video-tooltip" style={{ left: `${hover * 100}%` }}>{mediaTime(hover * duration)}</span> : null}
   </div>
   return <div ref={root} className={`vis-video-player${hasAlpha ? ' vis-alpha-media' : ''}${compact ? ' is-compact' : ''}${playing ? ' is-playing' : ''}${awake || !playing ? ' is-awake' : ''}`} onPointerMove={wake}>
-    {compact && posterSrc && !lifecycle.fallback && !lifecycle.frameReady ? <img className="vis-video-poster" src={posterSrc} alt="" draggable={false} onLoad={onLoadedData} onError={() => dispatch({ type: 'fallback' })} /> : null}
+    {compact && posterSrc && !lifecycle.fallback && !lifecycle.frameReady ? <img className="vis-video-poster" src={posterSrc} alt="" draggable={false} decoding="async" onLoad={onLoadedData} onError={() => dispatch({ type: 'fallback' })} /> : null}
     {mounted ? <video ref={video} className={compact && !lifecycle.frameReady ? 'is-loading' : undefined} src={src} onLoadedData={() => { dispatch({ type: 'frame' }); onLoadedData?.() }} preload="metadata" playsInline muted={muted} loop={loop} onLoadedMetadata={e => {
       const v = e.currentTarget
       setDuration(Number.isFinite(v.duration) ? v.duration : 0)

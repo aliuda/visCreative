@@ -10,7 +10,7 @@ import { providerTransportError } from '../transport'
 import { replaceRecord } from './persistence'
 import { boundedBody } from '../download'
 import { containsKey, isObject, outputUrl as validatedOutputUrl, providerPaths, redact } from '../http'
-import { arkImageParamsSchema, arkParamsSchema, arkVideoParamsSchema } from './models'
+import { arkImageParamsSchema, arkParamsSchema, arkVideoParamsSchema, isSeedance25Family } from './models'
 
 export { arkImageParamsSchema, arkParamsSchema, arkVideoParamsSchema } from './models'
 
@@ -90,7 +90,7 @@ function outputUrl(value: string): string {
 function referenceLimitsFor(kind: MediaKind, model: string): ReferenceInputs {
   if (kind !== 'video') return { image: kind === 'image' ? 10 : 0 }
   const name = model.replace(/-\d{6}$/, '')
-  const latest = name === 'doubao-seedance-2-5'
+  const latest = isSeedance25Family(model)
   if (!latest && !/^doubao-seedance-2-0(?:-fast|-mini)?$/.test(name)) return { image: 9 }
   const timed = { max: latest ? 10 : 3, minMs: 2000, maxMs: latest ? 30000 : 15000, totalMs: latest ? 30000 : 15000 }
   return { image: latest ? 30 : 9, video: { ...timed, requiresHosting: true }, audio: { ...timed }, ...(latest ? { total: 50 } : {}) }
@@ -98,6 +98,14 @@ function referenceLimitsFor(kind: MediaKind, model: string): ReferenceInputs {
 
 function invalidInputs(message: string): never {
   throw new ProviderError('rejected', message, 'generation.invalid_params', { detail: message })
+}
+
+/** Whether images become first/last frames: structured frames, a frame mode, or auto with exactly one image and no audio or video. */
+function framesTask(inputs: ProviderInputMetadata[], params: Record<string, unknown>): boolean {
+  if (inputs.some(input => input.frameRole)) return true
+  if (inputs.some(input => input.kind !== 'image')) return false
+  const images = inputs.length
+  return images > 0 && (params.imageMode === 'first_frame' || params.imageMode === 'first_last' || ((params.imageMode ?? 'auto') === 'auto' && images === 1))
 }
 
 function validateArkInputs(kind: MediaKind, model: string, inputs: ProviderInputMetadata[], params: Record<string, unknown>, hosted?: HostedInputs): void {
@@ -113,6 +121,8 @@ function validateArkInputs(kind: MediaKind, model: string, inputs: ProviderInput
   if (video.length && !limits.video) invalidInputs('The selected model does not support video references')
   if (video.length && limits.video?.requiresHosting && !hosted?.configured) throw new ProviderError('rejected', 'Configure Media hosting before using video references', 'generation.video_reference_hosting_required')
   if ((audio.length || video.length) && (params.imageMode === 'first_frame' || params.imageMode === 'first_last')) throw new ProviderError('rejected', 'Ark references cannot be combined with first-frame or first-and-last-frame modes', 'generation.frames_reference_mix')
+  // 2.5/2.6 frame tasks accept only an adaptive ratio; refuse another explicit ratio when the job is submitted, not after it is queued.
+  if (isSeedance25Family(model) && params.ratio !== undefined && params.ratio !== 'adaptive' && framesTask(inputs, params)) throw new ProviderError('rejected', 'First-frame and first-and-last-frame tasks on this model require the adaptive aspect ratio; set ratio to adaptive', 'generation.frames_ratio_adaptive')
   for (const [media, items] of [['video', video], ['audio', audio]] as const) {
     if (!items.length) continue
     const timed = limits[media]
@@ -124,7 +134,7 @@ function validateArkInputs(kind: MediaKind, model: string, inputs: ProviderInput
     if (items.reduce((total, input) => total + (input.durationMs ?? 0), 0) > timed.totalMs) throw new ProviderError('rejected', `${media === 'video' ? 'Video' : 'Audio'} reference total duration cannot exceed ${timed.totalMs / 1000} seconds`, `generation.${media}_reference_total_duration`, { totalMs: timed.totalMs })
   }
   if (audio.some(input => !['audio/wav', 'audio/mpeg'].includes(input.mime))) throw new ProviderError('rejected', 'Audio references only support WAV or MP3', 'generation.audio_reference_format')
-  if (audio.length && !model.replace(/-\d{6}$/, '').endsWith('2-5') && !references.some(input => input.kind === 'image' || input.kind === 'video')) throw new ProviderError('rejected', 'Audio references also require at least one reference image or video', 'generation.audio_reference_image_required')
+  if (audio.length && !isSeedance25Family(model) && !references.some(input => input.kind === 'image' || input.kind === 'video')) throw new ProviderError('rejected', 'Audio references also require at least one reference image or video', 'generation.audio_reference_image_required')
   if (video.some(input => !['video/mp4', 'video/quicktime'].includes(input.mime))) throw new ProviderError('rejected', 'Video references only support MP4 or MOV', 'generation.video_reference_format')
   if (video.some(input => input.bytes !== undefined && (!Number.isFinite(input.bytes) || input.bytes < 0 || input.bytes > 200_000_000))) throw new ProviderError('rejected', 'Each video reference size cannot exceed 200 MB', 'generation.video_reference_size', { maxBytes: 200_000_000 })
   if (video.some(input => input.fps !== undefined && (!Number.isFinite(input.fps) || input.fps < 24 || input.fps > 60))) throw new ProviderError('rejected', 'Video references require 24-60 fps', 'generation.video_reference_fps', { minFps: 24, maxFps: 60 })
@@ -362,7 +372,11 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
       content.push(...videoItems)
       audio.forEach(url => content.push({ type: 'audio_url', audio_url: { url }, role: 'reference_audio' }))
       body = { model: req.model, content, watermark: params.watermark, ...(videoItems.length ? { execution_expires_after: expiry } : {}) }
-      if (req.model.replace(/-\d{6}$/, '') === 'doubao-seedance-2-5' && (audio.length || videoItems.length || (images.length && (params.imageMode === 'reference' || (params.imageMode === 'auto' && images.length > 1))))) body.omni_reference_task_type = 'reference'
+      const longForm = isSeedance25Family(req.model)
+      const frameRoles = !audio.length && !videoItems.length && images.length > 0 && (params.imageMode === 'first_frame' || params.imageMode === 'first_last' || (params.imageMode === 'auto' && images.length === 1))
+      if (longForm && (audio.length || videoItems.length || (images.length && !frameRoles))) body.omni_reference_task_type = 'reference'
+      // validateArkInputs already refused another explicit ratio for these frame tasks.
+      if (longForm && frameRoles) params.ratio = 'adaptive'
       for (const [field, value] of Object.entries({ ratio: params.ratio, resolution: params.resolution, duration: params.duration, generate_audio: params.generateAudio, seed: params.seed, camera_fixed: params.cameraFixed, return_last_frame: params.returnLastFrame, execution_expires_after: params.executionExpiresAfter })) {
         if (value !== undefined) body[field] = value
       }
@@ -441,9 +455,9 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
     referenceLimitsFor,
     referenceLabelFor: (kind, model, reference) => {
       const family = model.replace(/-\d{6}$/, '')
-      if (kind !== 'video' || !/^doubao-seedance-2-(?:0(?:-fast|-mini)?|5)$/.test(family)) return undefined
+      if (kind !== 'video' || (!/^doubao-seedance-2-0(?:-fast|-mini)?$/.test(family) && !isSeedance25Family(model))) return undefined
       const label = { image: '图片', video: '视频', audio: '音频' }[reference.kind]
-      return `${family === 'doubao-seedance-2-5' ? '@' : ''}${label}${reference.number}`
+      return `${isSeedance25Family(model) ? '@' : ''}${label}${reference.number}`
     },
     referenceImageLimitFor: (kind, model) => referenceLimitsFor(kind, model).image,
     defaultModels: { ...(opts.imageModels[0] ? { image: opts.imageModels[0].id } : {}), ...(opts.videoModels[0] ? { video: opts.videoModels[0].id } : {}), ...(opts.audioModels?.[0] ? { audio: opts.audioModels[0].id } : {}) },

@@ -1,7 +1,7 @@
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
 import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
-import type { AgentModelOption, AssetVersionView, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
-import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
+import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
 import { NodePreview, RefThumbs, type RefPreview } from './RefThumb'
 import { ApprovalCard } from './ApprovalCard'
@@ -24,7 +24,7 @@ import { AgentIcon } from './AgentIcon'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { AgentConfigPicker } from './AgentConfigPicker'
 import { AttachmentPreview, Attachments } from './Attachments'
-import { useViewedImagePaths, type ViewedImageHost, type ViewedImageResolution } from './ViewedImages'
+import { MarkdownImageContext, useLocalImageImport, useViewedImagePaths, type ViewedImageHost, type ViewedImagePaths, type ViewedImageResolution, type ViewedImagesProps } from './ViewedImages'
 import { ATTACHMENT_ACCEPT, type AttachmentDraft } from './attachmentState'
 import { ApprovalModePicker } from './ApprovalModePicker'
 import { anchoredScrollTop } from './history'
@@ -94,6 +94,8 @@ export type SessionPanelProps = ViewedImageHost & {
   onAddAssetRef(asset: AssetVersionView): void
   /** Canvas nodes available for @ references; selected canvas nodes come first */
   mentionNodes: MentionNode[]
+  /** Called while the @ list is open; library-only assets are added as fixed-version attachments */
+  onSearchMentionAssets?(query: string): Promise<MentionAssets>
   onAddRef(nodeId: string): void
   onRemoveRef(nodeId: string): void
   skills: SkillOption[]
@@ -111,7 +113,17 @@ export type SessionPanelProps = ViewedImageHost & {
   onRespondApproval(approvalId: string, decision: ApprovalDecision): Promise<void>
 }
 
-export type MentionNode = { nodeId: string; label: string; detail: string; selected: boolean }
+export type MentionNode = { nodeId: string; label: string; detail: string; selected: boolean; title?: string | undefined }
+/** Library search for the @ list: asset filenames by the node IDs that use them, and assets on no canvas node */
+export type MentionAssets = { names: ReadonlyMap<string, string>; assets: { asset: AssetVersionView; name: string }[] }
+
+const NO_MENTION_ASSETS: MentionAssets = { names: new Map(), assets: [] }
+
+function mentionAssetPreview(asset: AssetVersionView, name: string, p: Pick<SessionPanelProps, 'assetUrl' | 'posterUrl'>): RefPreview {
+  const src = p.assetUrl(asset.assetVersionId)
+  if (asset.kind === 'video') return { kind: 'video', src, label: name, posterSrc: p.posterUrl(asset.assetVersionId) }
+  return asset.kind === 'image' || asset.kind === 'audio' ? { kind: asset.kind, src, label: name } : { kind: 'empty', nodeKind: 'image', label: name }
+}
 
 function readPreference(key: string): string | null {
   try { return localStorage.getItem(key) } catch { return null }
@@ -121,7 +133,9 @@ type ComposerDraft = { pendingAgentConfig: boolean; text: string; onTextChange(t
 const EMPTY_TRANSCRIPT: TranscriptItem[] = []
 
 export function SessionPanel(p: SessionPanelProps) {
-  const viewedPaths = useViewedImagePaths(p.openSessionId, p.transcript ?? EMPTY_TRANSCRIPT, p)
+  const { resolutions: viewedPaths, reissueLocal, requestMarkdown } = useViewedImagePaths(p.openSessionId, p.transcript ?? EMPTY_TRANSCRIPT, p)
+  // Local image handles imported from this panel show their registered version from then on
+  const localImport = useLocalImageImport(p.importLocalImage, reissueLocal)
   const panel = useRef<HTMLElement>(null)
   const sm = useMessages(skillCopyMessages)
   const agents = useAgents()
@@ -255,7 +269,7 @@ export function SessionPanel(p: SessionPanelProps) {
         </header>}
         <div className="vis-session-stack">
           {!p.openSessionId && p.workTree ? <WorkTree {...p.workTree} openSessionId={p.openSessionId} view={treeView} onViewChange={setTreeView} /> : null}
-          {p.openSessionId ? activeSession ? <section key={activeSession.sessionId} className={`vis-session-card is-${activeSession.agentKind} is-expanded`}><div className="vis-conversation"><Conversation {...p} viewedPaths={viewedPaths} pendingAgentConfig={pendingConfig.has(activeSession.sessionId)} session={activeSession} text={text} onTextChange={setText} sending={sending} onSendingChange={setSending} /></div></section> : <div className="vis-session-empty">{m.loading}</div> : null}
+          {p.openSessionId ? activeSession ? <section key={activeSession.sessionId} className={`vis-session-card is-${activeSession.agentKind} is-expanded`}><div className="vis-conversation"><Conversation {...p} viewedPaths={viewedPaths} localImages={{ ...localImport, reissueLocal, requestMarkdown }} pendingAgentConfig={pendingConfig.has(activeSession.sessionId)} session={activeSession} text={text} onTextChange={setText} sending={sending} onSendingChange={setSending} /></div></section> : <div className="vis-session-empty">{m.loading}</div> : null}
         </div>
       </div>
       {dialog === 'workspace' && p.projectId ? <WorkspaceDialog projects={p.projects} projectId={p.projectId} onClose={() => setDialog(null)} onCreate={p.onCreate} onPickDirectory={p.onPickDirectory} onValidateDirectory={p.onValidateDirectory} onListSkills={p.onListSkills} /> : null}
@@ -287,7 +301,7 @@ function QueueStatus({ session, archived, blocked, onReopen, onResume, onClear }
   </div>
 }
 
-function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionSummary; viewedPaths: ReadonlyMap<string, ViewedImageResolution> }) {
+function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionSummary; viewedPaths: ReadonlyMap<string, ViewedImageResolution>; localImages: ReturnType<typeof useLocalImageImport> & Pick<ViewedImagePaths, 'reissueLocal' | 'requestMarkdown'> }) {
   const agents = useAgents()
   const agentsLoaded = useAgentsLoaded()
   const m = useMessages(sessionMessages)
@@ -304,11 +318,16 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
     if (p.locateViewedAsset?.(assetVersionId)) return
     void p.resolveAsset(assetVersionId).then(asset => { if (previewRequest.current === request) setPreviewAsset(asset) }, error => { if (previewRequest.current === request) setPreviewError(error) })
   }
+  // A local image has nothing to resolve or locate on the canvas, so it opens straight in the same preview
+  const [previewLocal, setPreviewLocal] = useState<{ handle: string; name: string; src: string } | null>(null)
+  const localImageUrl = p.localImageUrl
+  const openLocalImage = localImageUrl ? (handle: string, name: string) => setPreviewLocal({ handle, name, src: localImageUrl(handle) }) : undefined
   useEffect(() => {
     if (p.composerDraft?.sessionId !== p.session.sessionId) return
     const frame = requestAnimationFrame(() => composerInput.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [p.composerDraft?.seq])
+  const viewedImages: ViewedImagesProps = { resolutions: p.viewedPaths, assetUrl: p.assetUrl, onOpenAsset: openViewedAsset, onOpenLocal: openLocalImage, imported: p.localImages.imported, importing: p.localImages.importing, localImageUrl: p.localImageUrl, onImportLocal: p.localImages.onImportLocal, onLocalImageError: p.localImages.reissueLocal, onMarkdownImages: p.localImages.requestMarkdown }
   const [visitedHistory, setVisitedHistory] = useState(false)
   const stick = useRef(true)
   const [loadingHistory, setLoadingHistory] = useState(false)
@@ -385,7 +404,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
   })
 
   return (
-    <>
+    <MarkdownImageContext.Provider value={viewedImages}>
       <div
         className="vis-transcript"
         ref={scroller}
@@ -411,7 +430,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
         {historyError ? <span role="alert">{describeError(historyError, locale)}</span> : null}
         {previewError ? <span role="alert">{describeError(previewError, locale)}</span> : null}
         {groups.map(group => group.kind === 'work'
-          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={{ resolutions: p.viewedPaths, assetUrl: p.assetUrl, onOpenAsset: openViewedAsset }} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
+          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={viewedImages} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
           : group.kind === 'result'
             ? <GenerationResult key={group.job.jobId} job={group.job} archived={archived} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} onLocateRef={p.onLocateRef} onAddRef={p.onAddRef} onAddAssetRef={p.onAddAssetRef} />
             : group.kind === 'sceneProposal'
@@ -431,7 +450,8 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
       </div>
       <Composer {...p} inputRef={composerInput} />
       {previewAsset ? <AttachmentPreview asset={previewAsset} src={p.assetUrl(previewAsset.assetVersionId)} onClose={() => { previewRequest.current++; setPreviewAsset(null) }} /> : null}
-    </>
+      {previewLocal ? <AttachmentPreview asset={{ assetVersionId: previewLocal.handle, kind: 'image', displayName: previewLocal.name }} src={previewLocal.src} onClose={() => setPreviewLocal(null)} /> : null}
+    </MarkdownImageContext.Provider>
   )
 }
 
@@ -506,15 +526,39 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   const skillButton = useRef<HTMLButtonElement>(null)
   const pickerId = useId()
   const filtered = p.skills.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes(query.toLowerCase()))
+  // query: the search these results answer; until it equals the open query a search is pending
+  const [found, setFound] = useState<MentionAssets & { query?: string }>(NO_MENTION_ASSETS)
+  const nodeQuery = pickerOpen && mode === 'node' ? query : null
+  const searchAssets = p.onSearchMentionAssets
+  useEffect(() => {
+    if (nodeQuery === null || !searchAssets) { setFound(NO_MENTION_ASSETS); return }
+    let current = true
+    // A failed or stalled search offers no library options for this query, so Enter is never held for long
+    const settleEmpty = () => { if (current) setFound(previous => previous.query === nodeQuery ? previous : { ...previous, assets: [], query: nodeQuery }) }
+    // Debounced so typing a query costs one library search; filenames found earlier in this open list are kept for display
+    const timer = setTimeout(() => void searchAssets(nodeQuery).then(result => {
+      if (current) setFound(previous => ({ names: new Map([...previous.names, ...result.names]), assets: result.assets, query: nodeQuery }))
+    }, settleEmpty), 150)
+    const stalled = setTimeout(settleEmpty, 2000)
+    return () => { current = false; clearTimeout(timer); clearTimeout(stalled) }
+  }, [nodeQuery, searchAssets])
+  const matches = (...fields: (string | undefined)[]) => fields.filter(Boolean).join(' ').toLowerCase().includes(query.toLowerCase())
   const nodes = p.mentionNodes.map(node => {
     const preview = p.resolveRef(node.nodeId)
-    if (preview.kind !== 'text') return node
+    const name = found.names.get(node.nodeId)
+    const named = name && name !== node.label ? { ...node, detail: [name, node.detail].filter(Boolean).join(' · ') } : node
+    if (preview.kind !== 'text') return named
     const summary = plainTextSummary(preview.text).replace(/\s+/g, ' ')
-    return { ...node, label: summary ? summary.length > 18 ? `${summary.slice(0, 18)}…` : summary : node.label }
-  }).filter(node => `${node.label} ${node.detail}`.toLowerCase().includes(query.toLowerCase()))
-  const count = mode === 'skill' ? filtered.length : nodes.length
+    return { ...named, label: summary ? summary.length > 18 ? `${summary.slice(0, 18)}…` : summary : node.label }
+  }).filter(node => matches(node.label, node.detail, node.title))
+  // Only the answer to the current query: an older one could put a stale asset under Enter during the debounce
+  const libraryAssets = found.query === nodeQuery ? found.assets.filter(item => matches(item.name)) : []
+  const options = [...nodes.map(node => ({ node })), ...libraryAssets.map(item => ({ item }))]
+  const count = mode === 'skill' ? filtered.length : options.length
   useEffect(() => { if (pickerOpen && mode === 'skill') p.onRefreshSkills?.() }, [pickerOpen, mode, p.onRefreshSkills])
   useEffect(() => { setIndex(0) }, [query])
+  // Library results arrive after the query changed; keep the highlight on an existing option
+  useEffect(() => { setIndex(value => Math.min(value, Math.max(0, count - 1))) }, [count])
   useEffect(() => { picker.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' }) }, [index, count])
   useEffect(() => {
     if (!pickerOpen) return
@@ -532,10 +576,50 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     textarea.current?.focus()
   }
   const choose = (skill: SkillOption) => { p.onAddSkill(skill); closePicker() }
-  const chooseNode = (node: MentionNode) => { p.onAddRef(node.nodeId); closePicker() }
+  const chooseOption = (option: typeof options[number]) => {
+    if ('node' in option) p.onAddRef(option.node.nodeId)
+    // The library name can differ from the version's own displayName; the chip shows what the list showed
+    else p.onAddAssetRef({ ...option.item.asset, displayName: option.item.name })
+    closePicker()
+  }
+  // In unspaced writing an @ is often followed by ordinary text; a query that matches nothing shows no list, and keys
+  // keep their usual meaning (Enter sends, arrows move the caret)
+  const mentionListShown = pickerOpen && mode === 'node' && (count > 0 || !query)
+  const activeOption = mentionListShown ? options[index] : undefined
+  const searching = !!searchAssets && nodeQuery !== null && found.query !== nodeQuery
+  const composing = useRef(false)
+  // Start of the @ the author dismissed with Escape: moving the caret within it does not reopen the list, typing does,
+  // and leaving it ends the dismissal
+  const dismissed = useRef<number | null>(null)
+  const trigger = (input: HTMLTextAreaElement, caretOnly = false) => {
+    // Pinyin and other IME text is not final until composition ends
+    if (composing.current) return
+    const skill = slashSkillQuery(input.value, input.selectionStart)
+    const node = skill ? null : mentionQuery(input.value, input.selectionStart)
+    if (caretOnly && node && node.start === dismissed.current) {
+      // Close rather than keep whatever is open: a list for another @ would remove that token on Enter
+      setPickerOpen(false)
+      setSlash(null)
+      return
+    }
+    dismissed.current = null
+    const match = skill ?? node
+    setSlash(match)
+    setMode(node ? 'node' : 'skill')
+    setPickerOpen(Boolean(match))
+    setQuery(match?.query ?? '')
+  }
   const pickerKey = (event: KeyboardEvent) => {
     if (!pickerOpen || event.nativeEvent.isComposing) return false
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPickerOpen(false); return true }
+    if (event.key === 'Escape' && (mode === 'skill' || mentionListShown)) { event.preventDefault(); event.stopPropagation(); setPickerOpen(false); if (mode === 'node') dismissed.current = slash?.start ?? null; return true }
+    // With no list shown, Escape still dismisses this @ so a late library answer cannot pop a list up, but it is not consumed
+    if (event.key === 'Escape' && mode === 'node') { setPickerOpen(false); dismissed.current = slash?.start ?? null; return false }
+    // With no option to pick (hidden list, or an empty one for a bare @), keys keep their usual meaning
+    if (mode === 'node' && (!mentionListShown || options.length === 0)) {
+      // A library match for this query may still be on its way; Enter neither sends the @ text nor picks yet
+      if (event.key === 'Enter' && !event.shiftKey && searching) { event.preventDefault(); return true }
+      return false
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       setIndex(value => (value + (event.key === 'ArrowDown' ? 1 : -1) + Math.max(1, count)) % Math.max(1, count))
@@ -543,7 +627,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      if (mode === 'skill') { const skill = filtered[Math.min(index, filtered.length - 1)]; if (skill) choose(skill) } else { const node = nodes[Math.min(index, nodes.length - 1)]; if (node) chooseNode(node) }
+      if (mode === 'skill') { const skill = filtered[Math.min(index, filtered.length - 1)]; if (skill) choose(skill) } else { const option = options[Math.min(index, options.length - 1)]; if (option) chooseOption(option) }
       return true
     }
     return false
@@ -595,9 +679,14 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
           {p.selectedSkills.map(skill => <span className="vis-skill-chip" key={skill.path} title={skill.path}><SkillIcon />/{skill.name}<IconButton label={m.removeSkill(skill.name)} onClick={() => p.onRemoveSkill(skill.path)}><CloseIcon /></IconButton></span>)}
 
         </div>
-        {pickerOpen && mode === 'node' ? <div ref={picker} className="vis-popover vis-skill-picker vis-mention-picker">
-          {nodes[index] ? <div className="vis-mention-preview"><NodePreview preview={p.resolveRef(nodes[index].nodeId)} large /></div> : null}
-          <div id={pickerId} role="listbox" aria-label={m.canvasNodes} className="vis-skill-list">{nodes.map((node, itemIndex) => <button type="button" role="option" aria-selected={itemIndex === index} className={`vis-mention-option${itemIndex === index ? ' is-active' : ''}`} tabIndex={-1} key={node.nodeId} onPointerMove={() => setIndex(itemIndex)} onClick={() => chooseNode(node)}><NodePreview preview={p.resolveRef(node.nodeId)} /><span className="vis-mention-info"><strong>@{node.label}{p.refs.some(ref => ref.nodeId === node.nodeId) ? ' ✓' : ''}</strong>{node.detail || node.selected ? <span>{[node.detail, node.selected ? m.selectedOnCanvas : ''].filter(Boolean).join(' · ')}</span> : null}</span></button>)}{!nodes.length ? <div className="vis-skill-empty">{p.mentionNodes.length ? m.noMatchingNodes : m.noReferenceNodes}</div> : null}</div>
+        {mentionListShown ? <div ref={picker} className="vis-popover vis-skill-picker vis-mention-picker">
+          {activeOption ? <div className="vis-mention-preview"><NodePreview preview={'node' in activeOption ? p.resolveRef(activeOption.node.nodeId) : mentionAssetPreview(activeOption.item.asset, activeOption.item.name, p)} large /></div> : null}
+          <div id={pickerId} role="listbox" aria-label={m.canvasNodes} className="vis-skill-list">{nodes.map((node, itemIndex) => <button type="button" role="option" aria-selected={itemIndex === index} className={`vis-mention-option${itemIndex === index ? ' is-active' : ''}`} tabIndex={-1} key={node.nodeId} onPointerMove={() => setIndex(itemIndex)} onClick={() => chooseOption({ node })}><NodePreview preview={p.resolveRef(node.nodeId)} /><span className="vis-mention-info"><strong>@{node.label}{p.refs.some(ref => ref.nodeId === node.nodeId) ? ' ✓' : ''}</strong>{node.detail || node.selected ? <span>{[node.detail, node.selected ? m.selectedOnCanvas : ''].filter(Boolean).join(' · ')}</span> : null}</span></button>)}{!options.length ? <div className="vis-skill-empty">{p.mentionNodes.length ? m.noMatchingNodes : m.noReferenceNodes}</div> : null}
+            {libraryAssets.length ? <div role="group" aria-label={m.libraryAssets}><div className="vis-mention-group" aria-hidden="true">{m.libraryAssets}</div>{libraryAssets.map((item, assetIndex) => {
+              const itemIndex = nodes.length + assetIndex
+              const attached = p.attachments.some(draft => draft.status === 'ready' && draft.asset.assetVersionId === item.asset.assetVersionId)
+              return <button type="button" role="option" aria-selected={itemIndex === index} className={`vis-mention-option${itemIndex === index ? ' is-active' : ''}`} tabIndex={-1} key={item.asset.assetVersionId} onPointerMove={() => setIndex(itemIndex)} onClick={() => chooseOption({ item })}><NodePreview preview={mentionAssetPreview(item.asset, item.name, p)} /><span className="vis-mention-info"><strong>@{item.name}{attached ? ' ✓' : ''}</strong><span>{m.libraryVersion(item.asset.version)}</span></span></button>
+            })}</div> : null}</div>
         </div> : null}
         {pickerOpen && mode === 'skill' ? <div ref={picker} className="vis-popover vis-skill-picker">
           <input ref={search} aria-label={m.searchSkill} placeholder={m.searchSkill} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={pickerKey} />
@@ -609,17 +698,12 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
           value={text}
           aria-label={m.messageAgent}
           placeholder={m.messagePlaceholder}
-          aria-controls={pickerOpen ? pickerId : undefined}
-          onChange={e => {
-            setText(e.target.value)
-            const skill = slashSkillQuery(e.target.value, e.target.selectionStart)
-            const node = skill ? null : mentionQuery(e.target.value, e.target.selectionStart)
-            const match = skill ?? node
-            setSlash(match)
-            setMode(node ? 'node' : 'skill')
-            setPickerOpen(Boolean(match))
-            setQuery(match?.query ?? '')
-          }}
+          aria-controls={mentionListShown || pickerOpen && mode === 'skill' ? pickerId : undefined}
+          onChange={e => { setText(e.target.value); trigger(e.target) }}
+          // Caret moves by click or arrow keys change which word the caret is in
+          onSelect={e => { if (!(pickerOpen && mode === 'skill' && !slash)) trigger(e.currentTarget, true) }}
+          onCompositionStart={() => { composing.current = true }}
+          onCompositionEnd={e => { composing.current = false; trigger(e.currentTarget) }}
           onKeyDown={onKeyDown}
           rows={3}
         />

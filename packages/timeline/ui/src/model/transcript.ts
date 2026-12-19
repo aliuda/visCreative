@@ -56,6 +56,7 @@ export function clipTranscriptItems(transcript: Transcript, clip: Placement): Tr
 
 /** Whether a cached transcript of this range can serve the clip: it must cover what the clip plays */
 export const transcriptCovers = (range: { startMs: number; endMs: number }, clip: Pick<TimelineClip, 'inMs' | 'outMs'>) =>
+  range.startMs < clip.outMs && range.endMs > clip.inMs &&
   range.startMs <= clip.inMs + 50 && range.endMs >= clip.outMs - 50
 
 // Scripts written without spaces between words

@@ -299,6 +299,8 @@ MVP 事件类型：
 
 `work.messageAcked` 的载荷为 `{ deliveryId, sessionId, messageIds, ackedAt }`，由批次确认函数在写入首次确认时间的同一事务中登记；幂等确认不重复发出。W1 已提供函数与事件，实际 Agent 回合的调用接线仍属 W2。
 
+Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. When the report's target session reviews it with `expectedRevision` before any batch claims it, the review transaction writes `acked_at` on that one done report and emits `work.messageAcked` with entity type `workMessage`, the message id as entity id and payload `{ deliveryId: null, sessionId, workItemId, messageIds: [messageId], ackedAt }`. Consumers must accept a null `deliveryId` (RFC 0009, delivery).
+
 ## 6. 生成服务配置
 
 完整配置、密钥边界和方舟请求映射见 [0007](0007-generation-providers.md)。

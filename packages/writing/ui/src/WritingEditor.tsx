@@ -1,9 +1,13 @@
 import { ChapterOutline } from './ChapterOutline'
 import { manuscriptMarkdown, markdownProtected } from './markdown'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import { closeSearchPanel, getSearchQuery, searchPanelOpen } from '@codemirror/search'
+import { FindPanel, manuscriptSearch, replaceAfterFlush, type FindBridge } from './search'
+import { formattingKeymap } from './formatting'
 import { applyTextEdits, textEditAnchor, writingChapters, writingWordCount, type SlotVersionView } from '@vis/protocol'
 import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { reviewDecorations, reviewEdits, type ReviewEdit } from './review'
@@ -17,6 +21,9 @@ import type { SelectionRange } from './geometry'
 import { WritingImportDialog } from './ImportDialog'
 import { writingMessages } from './messages'
 import type { WritingHost } from './types'
+
+// Locking must stop search replacements too, and those check readOnly rather than editability.
+const lockedState = (locked: boolean) => [EditorView.editable.of(!locked), EditorState.readOnly.of(locked)]
 
 export function WritingEditor({ host }: { host: WritingHost }) {
   const m = useMessages(writingMessages)
@@ -52,6 +59,17 @@ export function WritingEditor({ host }: { host: WritingHost }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [copied, setCopied] = useState(false)
+  const [findDom, setFindDom] = useState<HTMLElement | null>(null)
+  const [, setFindTick] = useState(0)
+  const [replacing, setReplacing] = useState(false)
+  const findBridge = useRef<FindBridge>(null!)
+  const replacingAll = useRef(false)
+  findBridge.current = {
+    // Closing the panel also collapses replace, so Mod-F always opens plain find.
+    attach: dom => { setFindDom(dom); if (!dom) setReplacing(false) },
+    update: update => { if (update.docChanged || update.selectionSet || getSearchQuery(update.startState) !== getSearchQuery(update.state)) setFindTick(tick => tick + 1) },
+    openReplace: () => setReplacing(true),
+  }
   // Statistics never scan the whole manuscript on the keystroke's critical path.
   useEffect(() => { const timer = setTimeout(() => setMeasured(draft.body), 250); return () => clearTimeout(timer) }, [draft.body])
   const chapters = useMemo(() => writingChapters(measured), [measured])
@@ -66,9 +84,10 @@ export function WritingEditor({ host }: { host: WritingHost }) {
         sources.of(EditorView.decorations.of(Decoration.none)),
         review.of(EditorView.decorations.of(Decoration.none)),
         manuscriptMarkdown(m.editTable),
-        history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping,
+        manuscriptSearch(findBridge, { 'current match': m.phraseCurrentMatch, 'on line': m.phraseOnLine, 'replaced $ matches': m.phraseReplacedMatches, 'replaced match on line $': m.phraseReplacedLine }),
+        history(), keymap.of([...formattingKeymap, ...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping,
         EditorView.contentAttributes.of({ 'aria-label': m.manuscript, role: 'textbox', 'aria-multiline': 'true', spellcheck: 'true' }),
-        editable.of(EditorView.editable.of(!latest.current.conflict)),
+        editable.of(lockedState(latest.current.conflict)),
         EditorView.updateListener.of(update => {
           if (update.docChanged) latest.current.edit(update.state.doc.toString())
           if (update.docChanged || update.selectionSet) {
@@ -84,12 +103,12 @@ export function WritingEditor({ host }: { host: WritingHost }) {
     editor.focus()
     return () => { editor.destroy(); view.current = null }
     // Recreate state after loading their version, so undo cannot resurrect a discarded draft.
-  }, [draft.generation, editable, review, sources, m.manuscript, m.editTable])
+  }, [draft.generation, editable, review, sources, m.manuscript, m.editTable, m.phraseCurrentMatch, m.phraseOnLine, m.phraseReplacedMatches, m.phraseReplacedLine])
   useEffect(() => {
     const editor = view.current
     if (editor && editor.state.doc.toString() !== draft.body) editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: draft.body } })
   }, [draft.body])
-  useEffect(() => { view.current?.dispatch({ effects: editable.reconfigure(EditorView.editable.of(!locked)) }) }, [locked, editable, draft.generation])
+  useEffect(() => { view.current?.dispatch({ effects: editable.reconfigure(lockedState(locked)) }) }, [locked, editable, draft.generation])
   useEffect(() => {
     const leave = (event: BeforeUnloadEvent) => { if (latest.current.state !== 'saved') { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', leave)
@@ -167,6 +186,19 @@ export function WritingEditor({ host }: { host: WritingHost }) {
   const openSource = (shot: PassageShot) => {
     void latest.current.flush().then(saved => { if (saved) return host.openShot?.(shot) }).catch(setError)
   }
+  /** Replace all is one revision of its own: earlier typing is saved first and the replacement is saved at once. */
+  const replaceAllMatches = async () => {
+    const editor = view.current
+    // A second trigger during the first save would replace inside the text the first one inserted.
+    if (!editor || locked || replacingAll.current) return 0
+    replacingAll.current = true
+    setError(null)
+    try {
+      return await replaceAfterFlush(editor, () => latest.current.flush(), () => view.current === editor)
+    } catch (cause) { setError(cause); return 0 }
+    finally { replacingAll.current = false }
+  }
+  const closeFind = () => { const editor = view.current; if (editor) { closeSearchPanel(editor); editor.focus() } }
   const close = async () => {
     setBusy(true); setError(null)
     try { if (await draft.flush()) host.onClose() }
@@ -185,7 +217,12 @@ export function WritingEditor({ host }: { host: WritingHost }) {
   return <section className="vis-writing-editor" role="dialog" aria-modal="true" aria-label={m.title} onKeyDown={event => {
     event.stopPropagation()
     containDialogFocus(event)
-    if (event.key === 'Escape' && !importing && !showHistory && !splitting && !actionRequest) { event.preventDefault(); void close() }
+    // Escape during composition cancels the candidate; it must not close the page.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key !== 'Escape' || importing || showHistory || splitting || actionRequest) return
+    event.preventDefault()
+    if (view.current && searchPanelOpen(view.current.state)) closeFind()
+    else void close()
   }}>
     <header className="vis-writing-header"><button aria-label={m.close} disabled={busy || locked} onClick={() => void close()}><CloseIcon /></button>
       <div><span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span><h1>{host.node.title ?? m.manuscript}</h1></div>
@@ -216,9 +253,10 @@ export function WritingEditor({ host }: { host: WritingHost }) {
         editor.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 28 }) }); editor.focus()
       }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details> : null}</div>} />
     <main className="vis-writing-main">
-      {selection && !locked && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} />}
+      {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} />}
       <SourceMarkers editor={editorView} body={draft.body} shots={host.shots ?? []} open={openSource} />
-      <div ref={mount} className="vis-writing-codemirror" /></main>
+      <div ref={mount} className="vis-writing-codemirror" />
+      {findDom && editorView && createPortal(<FindPanel view={editorView} replacing={replacing} setReplacing={setReplacing} locked={locked} close={closeFind} replaceAll={replaceAllMatches} />, findDom)}</main>
       {showHistory && <aside className="vis-writing-history" aria-label={m.history}><header><h2>{m.history}</h2><button aria-label={m.cancel} onClick={() => setShowHistory(false)}><CloseIcon /></button></header>
         {!versions.length && <p>{busy ? m.loading : m.noHistory}</p>}
         {versions.map(version => <button key={version.revision} aria-pressed={chosen?.revision === version.revision} onClick={() => setChosen(version)}>

@@ -43,6 +43,17 @@ function setup() {
 afterEach(() => clearTranscriptCache())
 
 describe('transcription against a live draft (CE2)', () => {
+  it('bypasses saved text on repeat without changing the selected engine', async () => {
+    const { controller, ctx, host, result } = setup()
+    result.resolve({ ...transcript, engine: 'openai' })
+    for (const engine of ['auto', 'auto', 'openai'] as const) await runTranscribe(ctx, 'a', engine)
+    const range = { startMs: 0, endMs: 6000 }
+    expect(vi.mocked(host.transcribe!).mock.calls.map(([, options]) => options)).toEqual([
+      { engine: 'auto', range }, { engine: 'auto', range, refresh: true }, { engine: 'openai', range },
+    ])
+    controller.dispose()
+  })
+
   it('transcribes what the clip plays and caches it for the clip and its later pieces', async () => {
     const { controller, ctx, host, result } = setup()
     const pending = runTranscribe(ctx, 'a', 'local')

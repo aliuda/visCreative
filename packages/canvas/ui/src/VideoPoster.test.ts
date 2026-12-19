@@ -15,7 +15,7 @@ it('renders an image with the requested presentation and load callback', () => {
   const style = { objectFit: 'cover' as const }
   const result = VideoPoster({ src: '/assets/video', posterSrc: '/posters/video', className: 'thumbnail', style, onLoad })
   expect(result.type).toBe('img')
-  expect(result.props).toMatchObject({ src: '/posters/video', alt: '', draggable: false, className: 'thumbnail', style })
+  expect(result.props).toMatchObject({ src: '/posters/video', alt: '', draggable: false, decoding: 'async', className: 'thumbnail', style })
   result.props.onLoad()
   expect(onLoad).toHaveBeenCalledOnce()
 })

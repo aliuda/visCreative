@@ -99,7 +99,7 @@ Request item, per Ark's create-task API: `{ type: 'video_url', video_url: { url 
 
 `ProviderInputMetadata` gains the fields the pinned asset version already stores: `width`, `height`, `fps`, and `bytes` (from the blob). `submit.ts` fills them for direct and slot inputs. Ark's `validateInputs` then checks, per model:
 
-| | Seedance 2.0 (`-fast`, `-mini`) | Seedance 2.5 |
+| | Seedance 2.0 (`-fast`, `-mini`) | Seedance 2.5 and 2.6 |
 |---|---|---|
 | Reference images | ≤ 9 | ≤ 30 |
 | Reference videos | ≤ 3; 2–15 s each; ≤ 15 s total | ≤ 10; 2–30 s each; ≤ 30 s total |
@@ -125,6 +125,8 @@ Request item, per Ark's create-task API: `{ type: 'video_url', video_url: { url 
 ### 6. Seedance 2.5 registration
 
 `ARK_MODEL_PARAMS['doubao-seedance-2-5']`: like `seedance2` but `resolution` 480p / 720p / 1080p (no 4k), `duration` 4–30 or -1, `generateAudio` default true, `returnLastFrame`, `executionExpiresAfter`; no `seed` or `cameraFixed`. `output_format: mov`, `draft` mode and `tools` are not exposed in this RFC. The model is added to the Ark known-models list so the settings page offers it.
+
+`doubao-seedance-2-6` (added 2026-12-19, see [Seedance 2.6](#seedance-26-2026-12-19)) shares this entry except for resolution.
 
 ### 7. UI
 
@@ -188,10 +190,17 @@ Fake-Ark HTTP tests cover an image and two videos in interleaved input order for
 
 Verified on fakes only: a fake TOS server that checks every signature and the fake Ark server, including a studiod-level flow (upload, signed GET by the vendor, settle, release) that asserts no presigned URL reaches job rows, events, errors, submission records or logs. The signer passes Volcengine's published header and query vectors. Windows PasswordVault writes were checked by hand on 2026-11-10 with the `vis-creative.hosting.test` entry: set, read back, overwrite and delete all behave as on fakes. macOS Keychain passed on 2026-11-11 through the real `createKeychainSecretStore` and `/usr/bin/security`, with the `vis-creative.hosting.test` service and `tos` account only: absent before, set, read back, overwrite with spaces, quotes, a backslash and `$`, delete, absent after, and a harmless repeat delete; no entry was left behind. Not yet verified: the §9 paid run.
 
+### Seedance 2.6 (2026-12-19)
+
+`doubao-seedance-2-6-261215` joins the 2.5 family. One predicate (`isSeedance25Family` in `ark/models.ts`) decides the 2.5 reference limits in §4, audio without an image or video, the `@` labels, `omni_reference_task_type: 'reference'` and the adaptive frame ratio, so 2.5 and 2.6 cannot drift apart. Its schema is the 2.5 one with resolution 720p (default), 1080p or 4k and no 480p. For both models a first-frame or first-and-last-frame job sends `ratio: adaptive`; any other explicit ratio is refused at submission with `generation.frames_ratio_adaptive`, which asks the author to pick Adaptive, before upload, key lookup or a paid call. This also tightens 2.5: a 2.5 frame job with an explicit non-adaptive ratio used to be sent and is now refused, because the provider documents that frames require the adaptive ratio. Edit and extend, web search, MOV output and draft mode stay out, as in §6.
+
+**Limitations.** The local checks are unchanged for 2.6 and are stricter than the provider's documentation: the 3,000-character prompt cap, 10 MiB of local images in total, the 8,295,044-pixel video ceiling (a 2.0 value; 2.6 documents 8,847,360) and the 256 MiB download cap. A request inside the provider's limits can therefore still be refused locally. 2.6 also requires the account to activate the model in the Ark console; the READMEs say so, and the app shows no notice for it.
+
 ## Appendix: sources (checked 2026-11-10)
 
 - Ark create video task: https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh
 - Seedance 2.0 / 2.5 tutorials: https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-0, https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-5
+- Seedance 2.5 and 2.6 tutorial (checked 2026-12-19): https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6?lang=zh
 - Ark pricing: https://ark.volcengine.com/region:cn-beijing/docs/model-pricing
 - Ark reading TOS presigned URLs: https://docs.volcengine.com/docs/82379/2551760?lang=zh
 - Kling Omni: https://kling.ai/document-api/api/video/3-0-omni/video-omni, https://kling.ai/document-api/api/video/4-0/video-omni

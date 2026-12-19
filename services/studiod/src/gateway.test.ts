@@ -576,6 +576,44 @@ it('allows UI asset path resolution and rejects Agent callers at the method regi
   } finally { a?.close(); c.close() }
 })
 
+it('shows a working-directory image by handle and imports the checked snapshot for the UI only (RFC 0051 amendment)', async () => {
+  const c = await ui()
+  let a: Awaited<ReturnType<typeof agent>> | undefined
+  try {
+    await c.call('events.subscribe', { spaceId })
+    const host = studiod.spaces.get(spaceId)!
+    const { sessionId } = await c.call('session.create', { requestId: 'local-image-session' })
+    const path = join(host.workDir(sessionId), 'draft.png')
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    writeFileSync(path, pixel)
+    expect(await c.call('asset.resolvePaths', { paths: [path] })).toEqual({ results: [null] })
+    const { results, local } = await c.call('asset.resolvePaths', { paths: [path], sessionId })
+    expect(results).toEqual([null])
+    const handle = local![0]!.handle
+    expect(local).toEqual([{ handle, displayName: 'draft.png' }])
+    expect(await c.call('asset.localImage', { handle })).toMatchObject({ size: pixel.length })
+    const imported = await c.call('asset.importLocal', { requestId: 'local-import', handle })
+    expect(imported).toMatchObject({ kind: 'image', mime: 'image/png', displayName: 'draft.png', width: 1, height: 1 })
+    expect(await c.call('asset.importLocal', { requestId: 'local-import', handle })).toMatchObject({ assetVersionId: imported.assetVersionId })
+    // A later click (new requestId, for example after a reload) returns the version already holding these bytes
+    expect(await c.call('asset.importLocal', { requestId: 'local-import-again', handle })).toMatchObject({ assetVersionId: imported.assetVersionId })
+    // The tile and the inline image each have a button: two concurrent first imports of new bytes register one version
+    const secondPath = join(host.workDir(sessionId), 'second.png')
+    writeFileSync(secondPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'))
+    const [second] = (await c.call('asset.resolvePaths', { sessionId, paths: [secondPath] })).local!
+    const raced = await Promise.all(['race-a', 'race-b'].map(requestId => c.call('asset.importLocal', { requestId, handle: second!.handle })))
+    expect(raced[0]!.assetVersionId).toBe(raced[1]!.assetVersionId)
+    expect((await c.call('asset.list', { limit: 200 })).items.filter((asset: { displayName?: string | null }) => asset.displayName === 'second.png')).toHaveLength(1)
+    await expect(c.call('asset.localImage', { handle: 'a'.repeat(24) })).rejects.toMatchObject({ code: 'not_found' })
+    await c.call('session.sendMessage', { requestId: 'local-image-turn', sessionId, text: 'Look', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    a = await agent(dispatched.find(turn => turn.sessionId === sessionId)!.token)
+    for (const method of ['asset.localImage', 'asset.importLocal'] as const) {
+      await expect(a.call(method, { requestId: 'agent-import', handle })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason: 'runtime.caller_forbidden' } } })
+    }
+  } finally { a?.close(); c.close() }
+})
+
 const until = async (check: () => boolean, ms = 2000) => {
   const deadline = Date.now() + ms
   while (!check()) {

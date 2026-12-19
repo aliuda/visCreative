@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useReferencePick } from './CanvasView'
 
 const hooks = vi.hoisted(() => ({ values: [] as any[], index: 0 }))
@@ -19,7 +19,15 @@ vi.mock('react', async importOriginal => ({
   },
   useEffect() {},
 }))
-beforeEach(() => { hooks.values = []; hooks.index = 0 })
+// Ending a pick schedules the release of its pin for the next frame.
+let frames: FrameRequestCallback[] = []
+beforeEach(() => {
+  hooks.values = []
+  hooks.index = 0
+  frames = []
+  vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+})
+afterEach(() => { vi.unstubAllGlobals() })
 const render = () => { hooks.index = 0; return useReferencePick() }
 
 it('keeps pick actions stable when the target changes', () => {
@@ -43,4 +51,23 @@ it.each([null, 'reference-target'])('clears an image callback synchronously when
   render().setPickingId('reference-target')
   expect(render().imagePick.current).toBeNull()
   expect(callback).not.toHaveBeenCalled()
+})
+
+it('keeps the card of an ended pick pinned until the next frame, when a reopened script editor pins it itself', () => {
+  render().pickImage('script', vi.fn())
+  expect(render().pinnedId).toBe('script')
+  render().setPickingId(null)
+  expect(render()).toMatchObject({ pickingId: null, pinnedId: 'script' })
+  frames.shift()!(0)
+  expect(render().pinnedId).toBeNull()
+
+  // The frame of an earlier pick does not release the hold of a later one.
+  render().pickImage('first', vi.fn())
+  render().setPickingId(null)
+  render().pickImage('second', vi.fn())
+  render().setPickingId(null)
+  frames.shift()!(0)
+  expect(render().pinnedId).toBe('second')
+  frames.shift()!(0)
+  expect(render().pinnedId).toBeNull()
 })

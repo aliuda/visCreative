@@ -7,6 +7,7 @@ import type { CanvasActions } from './CanvasView'
 import { Icon } from './Icon'
 import { useGenerationChoice } from './ModelPicker'
 import { PromptPanel } from './PromptPanel'
+import { useForgetNodeState, useNodeRef, useNodeState } from './node-state'
 import type { GenerationChoice } from './params'
 import { PrevizLinkDialog, PrevizBatchDialog } from './PrevizDialogs'
 import { newestBlockout, panelShot, previzScripts } from './previz'
@@ -156,6 +157,14 @@ function PanelPopover({ node, panelRef, label, children }: { node: NodeView; pan
   </div>, root) : null
 }
 
+const NO_CHOICES: Partial<Record<'image' | 'video', GenerationChoice>> = {}
+const newPanelRequestId = () => `previz-panel-${crypto.randomUUID()}`
+/**
+ * The panel's request id once a submission sent with `sent` settles: a new one for the next prompt, unless an edit or a
+ * newer submission (the card may have left the viewport and come back) already replaced it; that one stays for retries.
+ */
+export const settledRequestId = (current: string, sent: string, renew: () => string) => current === sent ? renew() : current
+
 function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbnailUrl, saving, update, onClose }: {
   node: NodeView; panel: PrevizPanel; index: number; nodes: NodeView[]; scripts: ReturnType<typeof previzScripts>; actions: CanvasActions
   thumbnailUrl(id: string): string; saving: boolean; onClose(): void; update(fields: Partial<PrevizPanel>): Promise<void>
@@ -165,13 +174,21 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
   const { locale } = useLocale()
   const linked = panelShot(panel, scripts)
   const kind = panel.use === 'frame' && panel.frameRole !== 'last' ? 'video' : 'image'
-  const [choices, setChoices] = useState<Partial<Record<'image' | 'video', GenerationChoice>>>({})
+  // The prompt, the models picked and the request id of an unchanged prompt outlive the card leaving the viewport, so a
+  // retry after the card is back still reuses the id; closing the panel forgets them.
+  const session = `previz-panel:${panel.id}`
+  const [choices, setChoices] = useNodeState<Partial<Record<'image' | 'video', GenerationChoice>>>(`${session}:choices`, NO_CHOICES)
   const view: NodeView = { ...node, kind, generation: choices[kind] ?? node.generation, inputs: [] }
   const generation = useGenerationChoice(view, async (_id, choice) => { if (choice?.provider && choice.model) setChoices(previous => ({ ...previous, [kind]: { provider: choice.provider!, model: choice.model!, params: choice.params ?? {} } })) })
-  const [text, setText] = useState(panel.note || (kind === 'video' ? linked?.shot.videoPrompt : linked?.shot.framePrompt) || linked?.shot.description || '')
+  const [text, setText] = useNodeState(`${session}:text`, panel.note || (kind === 'video' ? linked?.shot.videoPrompt : linked?.shot.framePrompt) || linked?.shot.description || '')
   const [error, setError] = useState<unknown>(null)
   const [settingFrame, setSettingFrame] = useState(false)
-  const request = useRef(`previz-panel-${crypto.randomUUID()}`)
+  const request = useNodeRef(`${session}:request`, newPanelRequestId)
+  const forget = useForgetNodeState()
+  const close = () => {
+    forget(session)
+    onClose()
+  }
   const action = panel.use === 'composition' ? m.generateFrame : m.generateVideo
   // A composition reference can come from the blockout alone; a frame must be the panel's own picture.
   const reference = panel.image ?? (panel.use === 'composition' ? panel.blockout : null)
@@ -199,10 +216,14 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
   </div>
   return <PromptPanel view={view} nodes={nodes} text={text} saving={saving} generation={generation} assetUrl={thumbnailUrl} posterUrl={thumbnailUrl}
-    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last || actions.previzGeneration === false }} picking={false} onPick={() => {}} onChange={value => { setText(value); request.current = `previz-panel-${crypto.randomUUID()}` }} onCommit={async () => true} onReset={onClose}
+    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last || actions.previzGeneration === false }} picking={false} onPick={() => {}} onChange={value => { setText(value); request.current = newPanelRequestId() }} onCommit={async () => true} onReset={close}
     actions={{ ...actions, onGenerate: async () => {
       setError(null)
-      try { await actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'generate', prompt: text, requestId: request.current, ...(generation.choice ? { choice: generation.choice } : {}) }); request.current = `previz-panel-${crypto.randomUUID()}` }
+      const sent = request.current
+      try {
+        await actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'generate', prompt: text, requestId: sent, ...(generation.choice ? { choice: generation.choice } : {}) })
+        request.current = settledRequestId(request.current, sent, newPanelRequestId)
+      }
       catch (cause) { setError(cause); throw cause }
     } }} />
 }

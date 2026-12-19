@@ -351,7 +351,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     const { asset: current } = source(db, p.nodeId, p.slotId)
     const asset = p.assetVersionId === undefined || p.assetVersionId === current.id ? current : pinnedVersion(db, p.slotId, p.assetVersionId)
     if (asset.kind !== 'audio' && asset.kind !== 'video') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Audio analysis requires an audio or video source')
-    return { path: assets.blobPath(asset.blobHash), kind: asset.kind, ...(asset.durationMs !== null && asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}) }
+    return { assetVersionId: asset.id, path: assets.blobPath(asset.blobHash), kind: asset.kind, ...(asset.durationMs !== null && asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}) }
   }
 
   return {
@@ -418,7 +418,10 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
             throw VisError.of('invalid_params', 'timeline.range_outside', { startMs: range.startMs, endMs: range.endMs }, 'The export range must lie within the timeline duration')
           }
           // An explicit [0, duration] is the whole revision: stored without range, so its exportOf is not an excerpt
-          if (range && !partialExportRange(range, timelineDurationMs(slot.content.doc))) params = {}
+          if (range && !partialExportRange(range, timelineDurationMs(slot.content.doc))) {
+            params = { ...p.params }
+            if ('range' in params) delete params.range
+          }
         } else {
           const { asset } = source(tx, p.nodeId, p.slotId)
           if (asset.kind !== operationKind(p.operation)) throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'The source media kind does not match the operation')
@@ -443,6 +446,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     },
     soundSource,
     async analyze(p: MethodParams<'media.analyze'>) {
+      if (p.operation !== 'audio.silence') throw VisError.of('invalid_params', 'media.invalid_params', {}, 'Expected audio.silence')
       const { path } = soundSource(p)
       return media.analyzeSilence(path, {
         ...(p.params?.minSilenceMs !== undefined ? { minSilenceMs: p.params.minSilenceMs } : {}),

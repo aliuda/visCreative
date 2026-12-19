@@ -124,6 +124,10 @@ export function createSessionService(deps: {
   const stoppingTurns = new Set<string>()
   const runtimeWaitingTurns = new Set<string>()
   const sendNowTurns = new Set<string>()
+  /** Per session: the native conversation id and the serialized facts it last accepted. A restart forgets this, so facts go out again. */
+  const acceptedContext = new Map<string, { resumeId: string; facts: string }>()
+  /** Counts compactions per session, so a compaction reported while a dispatch was in flight voids that turn's record. */
+  const compactions = new Map<string, number>()
   const sendingNow = new Map<string, Promise<MethodResult<'session.sendNow'>>>()
   const heldQueues = new Map<string, number>()
   const activity = new Map<string, number>()
@@ -488,27 +492,40 @@ export function createSessionService(deps: {
     try {
       const session = readSessionSummary(db, sessionId)
       const work = session.workItemId ? db.select().from(s.workItems).where(eq(s.workItems.id, session.workItemId)).get() : undefined
+      const workContext = work ? {
+        workItemId: work.id, parentId: work.parentId,
+        hasChildren: !!db.select({ id: s.workItems.id }).from(s.workItems).where(and(eq(s.workItems.parentId, work.id), isNull(s.workItems.archivedAt))).get(),
+      } : undefined
+      const projectContext = deps.rootPath ? {
+        rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
+        workDir: session.workDir, skills: deps.listSkills?.() ?? [],
+      } : undefined
+      // Resend the facts unless this native conversation already accepted exactly these; when in doubt they go out
+      const facts = JSON.stringify([session.title, session.titleSource, workContext ?? null, projectContext ?? null])
+      const accepted = acceptedContext.get(sessionId)
+      const contextUnchanged = resumeId !== null && accepted?.resumeId === resumeId && accepted.facts === facts
+      const compactionsBefore = compactions.get(sessionId) ?? 0
       await runtime.dispatchTurn({
         sessionId, sessionTitle: session.title, titleSource: session.titleSource, turnId, text: message.text + snapshot.assetText,
         inputSnapshotId: snapshot.snapshotId, refs: snapshot.refs, resumeId, agentConfig,
-        ...(work ? { workContext: {
-          workItemId: work.id, parentId: work.parentId,
-          hasChildren: !!db.select({ id: s.workItems.id }).from(s.workItems).where(and(eq(s.workItems.parentId, work.id), isNull(s.workItems.archivedAt))).get(),
-        } } : {}),
+        ...(workContext ? { workContext } : {}),
         ...(message.skills.length ? { skills: message.skills } : {}),
         ...(snapshot.memory && (snapshot.memory.block || snapshot.memory.slice || snapshot.memory.full) ? { memory: {
           ...(snapshot.memory.block ? { block: snapshot.memory.block } : {}), ...(snapshot.memory.slice ? { slice: snapshot.memory.slice } : {}),
           ...(snapshot.memory.full ? { full: snapshot.memory.full } : {}),
         } } : {}),
-        ...(deps.rootPath ? { projectContext: {
-          rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
-          workDir: session.workDir, skills: deps.listSkills?.() ?? [],
-        } } : {}),
+        ...(projectContext ? { projectContext } : {}),
+        ...(contextUnchanged ? { contextUnchanged } : {}),
       })
       if (activeTurn(db, sessionId)?.id !== turnId) return
       tx(t => {
         const current = t.select({ state: s.messages.deliveryState }).from(s.messages).where(eq(s.messages.id, message.id)).get()
         if (current?.state === 'submitted') setMessageState(t, message.id, 'delivered', now())
+        // Adapters report the conversation id before sending the prompt. Facts that went out reached whichever
+        // conversation accepted them; omitted facts count only if that is still the conversation that had them.
+        const conversation = t.select({ id: s.sessions.agentResumeId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id ?? null
+        if (conversation !== null && (!contextUnchanged || conversation === resumeId) && (compactions.get(sessionId) ?? 0) === compactionsBefore) acceptedContext.set(sessionId, { resumeId: conversation, facts })
+        else acceptedContext.delete(sessionId)
         // The session now holds this memory block; record it so unchanged turns carry nothing
         // On failure the next turn simply re-sends the block
         if (snapshot.memory?.onDelivered) savepoint(() => snapshot.memory!.onDelivered!(t, now()))
@@ -516,6 +533,8 @@ export function createSessionService(deps: {
       // Stop during delivery handshake: the runtime has not registered an instance yet, so interruption is ignored; resend it once after acceptance
       if (stoppingTurns.has(turnId) && !disposed) await runtime.interruptTurn({ sessionId, turnId })
     } catch (error) {
+      // A refused or unknown dispatch leaves it unclear which facts the conversation holds
+      acceptedContext.delete(sessionId)
       if (activeTurn(db, sessionId)?.id !== turnId) return
       const kind = error instanceof DispatchError ? error.kind : 'unknown'
       const sendNow = sendNowTurns.has(turnId)
@@ -929,6 +948,9 @@ export function createSessionService(deps: {
           tx(t => upsertItem(t, { sessionId: event.sessionId, itemId: event.itemId, revision: event.revision, turnId: event.turnId, kind: event.kind, payload: event.payload }, at))
           return
         case 'context_compacted':
+          // The summary may have dropped the facts; the next turn sends them again
+          acceptedContext.delete(event.sessionId)
+          compactions.set(event.sessionId, (compactions.get(event.sessionId) ?? 0) + 1)
           tx(t => appendNotice(t, event.sessionId, null, 'context_compacted', '上下文已压缩：Agent 不再记得完整的早期细节，必要时请重新说明关键设定', at))
           return
         case 'turn_waiting':
@@ -965,6 +987,8 @@ export function createSessionService(deps: {
           stoppingTurns.delete(event.turnId)
           sendNowTurns.delete(event.turnId)
           runtimeWaitingTurns.delete(event.turnId)
+          // A failed or cut-off turn may not have kept its input in the native history
+          if (ended && event.status !== 'completed') acceptedContext.delete(event.sessionId)
           if (ended) pumpQueue(event.sessionId)
           return
         }

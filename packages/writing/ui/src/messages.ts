@@ -24,6 +24,13 @@ export const writingMessages = defineMessages({
   formats: '支持 .txt、.md 和 .docx，最大 10 MB', chapters: (count: string) => `检测到 ${count} 个章节`,
   encoding: (name: string) => `编码：${name}`, opening: '开头预览', previewHint: '仅展示开头。确认后插入完整文稿。',
   moreChapters: '更多章节',
+  findPanel: '查找和替换', find: '查找', replaceWith: '替换为', replace: '替换', replaceAll: '全部替换',
+  matchCase: '区分大小写', wholeWord: '全字匹配', regexp: '正则表达式', previousMatch: '上一处', nextMatch: '下一处', closeFind: '关闭查找',
+  showReplace: '展开替换', hideReplace: '收起替换', keyHint: (label: string, keys: string) => `${label}（${keys}）`,
+  matchPosition: (current: string, total: string) => `第 ${current} 处，共 ${total} 处`, matchTotal: (total: string) => `共 ${total} 处`,
+  noMatches: '没有找到', invalidRegexp: '正则表达式有误', zeroWidth: '这个正则表达式匹配到的是空内容，无法替换', replaced: (count: string) => `已替换 ${count} 处`,
+  // CodeMirror fills in $ for its own screen reader announcements.
+  phraseCurrentMatch: '当前匹配', phraseOnLine: '行号', phraseReplacedMatches: '已替换 $ 处', phraseReplacedLine: '已替换第 $ 行的匹配',
   loading: '正在读取…', noHistory: '暂无历史版本', preamble: '序言', importName: '文稿文件',
 }, {
   moreActions: 'More', linkedPassages: 'Linked passages', linkedShots: (count: string) => `${count} linked ${count === '1' ? 'shot' : 'shots'}`,
@@ -49,5 +56,11 @@ export const writingMessages = defineMessages({
   formats: 'Accepts .txt, .md and .docx, up to 10 MB', chapters: (count: string) => `${count} ${count === '1' ? 'chapter' : 'chapters'} detected`,
   encoding: (name: string) => `Encoding: ${name}`, opening: 'Opening preview', previewHint: 'Only the opening is shown. Confirm to insert the complete manuscript.',
   moreChapters: 'More chapters',
+  findPanel: 'Find and replace', find: 'Find', replaceWith: 'Replace with', replace: 'Replace', replaceAll: 'Replace all',
+  matchCase: 'Match case', wholeWord: 'Whole word', regexp: 'Regular expression', previousMatch: 'Previous match', nextMatch: 'Next match', closeFind: 'Close find',
+  showReplace: 'Show replace', hideReplace: 'Hide replace', keyHint: (label: string, keys: string) => `${label} (${keys})`,
+  matchPosition: (current: string, total: string) => `${current} of ${total}`, matchTotal: (total: string) => `${total} ${total === '1' ? 'match' : 'matches'}`,
+  noMatches: 'No results', invalidRegexp: 'Invalid regular expression', zeroWidth: 'This pattern matches empty text, so there is nothing to replace', replaced: (count: string) => `Replaced ${count} ${count === '1' ? 'match' : 'matches'}`,
+  phraseCurrentMatch: 'current match', phraseOnLine: 'on line', phraseReplacedMatches: 'replaced $ matches', phraseReplacedLine: 'replaced match on line $',
   loading: 'Reading…', noHistory: 'No historical versions', preamble: 'Preamble', importName: 'Manuscript file',
 })

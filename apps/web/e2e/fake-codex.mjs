@@ -2,7 +2,8 @@
 // Fake `codex app-server` for end-to-end tests: no model calls. Each turn echoes the first user-message line as a streaming reply;
 // Messages containing the slow marker (Unicode U+6162) produce long replies; other probe prefixes run deterministic MCP / CLI scenarios without model calls.
 import { execFile } from 'node:child_process'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 let buffer = ''
@@ -258,9 +259,23 @@ async function readmeShotTurn(turnId, text) {
 
 async function runTurn(turnId, text) {
   if (await readmeShotTurn(turnId, text)) return
+  const evidence = text.match(/^inspect-cut (.+)$/m)
+  if (evidence) {
+    const { tool, args } = JSON.parse(evidence[1])
+    const output = await workTool(tool, args)
+    for (const { path } of output.frames ?? []) {
+      const item = { type: 'imageView', id: crypto.randomUUID(), path }
+      notify('item/started', { threadId: thread, turnId, item })
+      notify('item/completed', { threadId: thread, turnId, item })
+    }
+    return replyNow(turnId, JSON.stringify(output))
+  }
   const viewImages = text.match(/^view-images (.+)$/m)
   if (viewImages) {
-    const { assetVersionIds, scratch = 0 } = JSON.parse(viewImages[1])
+    // scratch: PNGs in the working directory; outside: PNGs in a temp folder outside every root of the session;
+    // missing: viewed paths that do not exist (Codex records imageView even when the view failed)
+    const { assetVersionIds, scratch = 0, outside = 0, missing = 0, markdown = false } = JSON.parse(viewImages[1])
+    const outsideDir = join(tmpdir(), 'vis-e2e-outside-images')
     const paths = []
     for (const assetVersionId of assetVersionIds) paths.push((await workTool('asset_get', { assetVersionId })).path)
     for (let i = 0; i < scratch; i++) {
@@ -268,12 +283,29 @@ async function runTurn(turnId, text) {
       writeFileSync(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64'))
       paths.push(path)
     }
+    const outsidePaths = []
+    for (let i = 0; i < outside; i++) {
+      // The system temp directory is outside every session root; viewed-images.e2e.ts removes this folder afterwards
+      mkdirSync(outsideDir, { recursive: true })
+      const path = join(outsideDir, `vis-outside-${turnId}-${i}.png`)
+      writeFileSync(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64'))
+      outsidePaths.push(path)
+    }
+    paths.push(...outsidePaths)
+    for (let i = 0; i < missing; i++) paths.push(join(outsideDir, `vis-missing-${turnId}-${i}.png`))
     for (const [index, path] of paths.entries()) {
       const item = { type: 'imageView', id: `image-view-${index}`, path }
       notify('item/started', { threadId: thread, turnId, item, startedAtMs: Date.now() })
       notify('item/completed', { threadId: thread, turnId, item, completedAtMs: Date.now() })
     }
-    return replyNow(turnId, 'viewed-images-done')
+    if (!markdown) return replyNow(turnId, 'viewed-images-done')
+    // Forward slashes, as Agents usually write Windows paths in Markdown
+    const slashes = path => path.replaceAll('\\', '/')
+    // A real image next to the viewed one that the Agent never viewed: prose alone must not reveal it
+    const unviewed = join(outsideDir, `vis-unviewed-${turnId}.png`)
+    mkdirSync(outsideDir, { recursive: true })
+    writeFileSync(unviewed, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64'))
+    return replyNow(turnId, `viewed-images-done\n\nInline ![inline scratch](<${slashes(join(process.cwd(), 'scratch-0.png'))}>) ![inline outside](<${slashes(outsidePaths[0] ?? '')}>) ![inline unviewed](<${slashes(unviewed)}>) ![inline remote](https://example.com/remote.png)`)
   }
   const skillDraft = text.match(/^author-skill-draft (.+)$/m)
   if (skillDraft) {

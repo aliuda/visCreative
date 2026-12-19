@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SkillView } from '@vis/protocol'
 import { and, currentSeq, eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { type AgentRuntimePort, DispatchError, type DispatchInput } from './runtime-port'
 import { createSessionService, type SessionService } from './session-service'
@@ -750,4 +754,115 @@ it('Send now unpauses an idle session and sends once without stopping; changed r
   await expect(sessions.sendNow({ ...params, messageId: first.messageId })).rejects.toMatchObject({ code: 'idempotency_conflict' })
   expect(runtime.interrupts).toEqual([])
   expect(runtime.dispatched).toHaveLength(1)
+})
+
+describe('Turn context facts', () => {
+  /** Reports a conversation id before accepting each turn, as the adapters do; can be told to report a different one once. */
+  function conversationRuntime() {
+    const dispatched: DispatchInput[] = []
+    let count = 0
+    let replaced: string | undefined
+    let failure: Error | undefined
+    let compacting = false
+    const port: AgentRuntimePort = {
+      async ensureReady() {},
+      async dispatchTurn(input) {
+        if (failure) { const e = failure; failure = undefined; throw e }
+        const resumeId = replaced ?? input.resumeId ?? `conv_${++count}`
+        replaced = undefined
+        sessions.handleAgentEvent({ type: 'resume_id', sessionId: input.sessionId, resumeId })
+        // A compaction can be reported before runTurn records the accepted turn
+        if (compacting) { compacting = false; sessions.handleAgentEvent({ type: 'context_compacted', sessionId: input.sessionId }) }
+        dispatched.push(input)
+      },
+      async terminateTurn() {},
+      async interruptTurn() {},
+    }
+    return { port, dispatched, replaceNext(id: string) { replaced = id }, failNext(e: Error) { failure = e }, compactNext() { compacting = true } }
+  }
+
+  let dir: string
+  let skills: SkillView[]
+  let conversations: ReturnType<typeof conversationRuntime>
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'vis-turn-context-'))
+    skills = []
+    conversations = conversationRuntime()
+    sessions = createSessionService({ db, runtime: conversations.port, rootPath: dir, listSkills: () => skills, now: () => ++clock })
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** Run one turn to completion (or the given ending) and return whether its facts were omitted. */
+  async function turn(sessionId: string, status: 'completed' | 'failed' | 'interrupted' = 'completed') {
+    const before = conversations.dispatched.length
+    const sent = await send(sessionId, `turn ${before + 1}`)
+    expect(conversations.dispatched).toHaveLength(before + 1)
+    endTurn(sessionId, sent.messageId, status)
+    await sessions.idle()
+    return conversations.dispatched.at(-1)!.contextUnchanged ?? false
+  }
+
+  it('sends the facts on a fresh conversation and afterwards only when title, children, paths or skills change', async () => {
+    const parent = sessions.create({ requestId: req(), title: 'Root' })
+    const sid = parent.sessionId
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    expect(await turn(sid)).toBe(true)
+    sessions.rename({ requestId: req(), sessionId: sid, title: 'Renamed root' })
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    const child = sessions.create({ requestId: req(), title: 'Child' })
+    db.update(s.workItems).set({ parentId: parent.workItemId }).where(eq(s.workItems.id, child.workItemId!)).run()
+    expect(await turn(sid)).toBe(false)
+    expect(conversations.dispatched.at(-1)!.workContext).toMatchObject({ hasChildren: true })
+    expect(await turn(sid)).toBe(true)
+    db.update(s.sessions).set({ workDir: join(dir, 'moved') }).where(eq(s.sessions.id, sid)).run()
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    skills = [{ name: 'storyboard', description: 'Plan shots', path: join(dir, 'skills', 'storyboard', 'SKILL.md') }]
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    // Each session tracks its own conversation
+    expect(await turn(child.sessionId)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+  })
+
+  it('falls back to the full facts after compaction, a replaced conversation, a failed, cut-off or undelivered turn, and a restart', async () => {
+    const sid = sessions.create({ requestId: req(), title: 'Fallbacks' }).sessionId
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    sessions.handleAgentEvent({ type: 'context_compacted', sessionId: sid })
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    // Compaction reported during the dispatch handshake must not be overwritten by that turn's acceptance
+    conversations.compactNext()
+    expect(await turn(sid)).toBe(true)
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    // The adapter started a new conversation for a turn that omitted the facts (resume refused)
+    conversations.replaceNext('conv_replaced')
+    expect(await turn(sid)).toBe(true)
+    expect(session(sid).agentResumeId).toBe('conv_replaced')
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+    expect(await turn(sid, 'failed')).toBe(true)
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid, 'interrupted')).toBe(true)
+    expect(await turn(sid)).toBe(false)
+    conversations.failNext(new DispatchError('unknown', 'Delivery timed out'))
+    const unknown = await send(sid, 'maybe delivered')
+    expect(message(unknown.messageId).deliveryState).toBe('unknown')
+    const retried = sessions.retryMessage({ requestId: req(), messageId: unknown.messageId })
+    await sessions.idle()
+    expect(conversations.dispatched.at(-1)!.text).toBe('maybe delivered')
+    expect(conversations.dispatched.at(-1)!.contextUnchanged).toBeUndefined()
+    endTurn(sid, retried.messageId)
+    await sessions.idle()
+    expect(await turn(sid)).toBe(true)
+    sessions.dispose()
+    await sessions.idle()
+    sessions = createSessionService({ db, runtime: conversations.port, rootPath: dir, listSkills: () => skills, now: () => ++clock })
+    expect(await turn(sid)).toBe(false)
+    expect(await turn(sid)).toBe(true)
+  })
 })

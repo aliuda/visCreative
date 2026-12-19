@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NodeView } from '@vis/protocol'
-import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, leaveFrameOps, memberMoveOps } from './frameBounds'
+import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
 
 const node = (nodeId: string, extra: Partial<NodeView> = {}): NodeView => ({ nodeId, kind: 'text', x: 40, y: 70, w: 100, h: 80, z: 0, layoutRevision: 0, slots: [], ...extra })
 const frame = node('frame', { kind: 'frame', x: 0, y: 0, w: 400, h: 300 })
@@ -71,5 +71,18 @@ describe('Frame bounds', () => {
       { op: 'node.layout', nodeId: 'middle', x: 100, y: 100, w: 948, h: 748 },
       { op: 'node.layout', nodeId: 'inner', x: 276, y: 244, w: 748, h: 580 },
     ])
+  })
+})
+
+describe('Frame growth memory', () => {
+  it('tells every grown layout apart and recognizes it again, well past a hundred growths', () => {
+    const frame = node('frame', { kind: 'frame', x: 0, y: 0, w: 400, h: 300 })
+    const layouts = Array.from({ length: 250 }, (_, index) => [frame, node('member', { frameId: 'frame', x: 20 + index, y: 260 })])
+    const signatures = layouts.map(nodes => growthSignature(growFrames(nodes), nodes))
+    expect(new Set(signatures).size).toBe(250)
+    // Undoing back to the oldest growth brings back its exact layout, which must still be recognized.
+    expect(growthSignature(growFrames(layouts[0]!), layouts[0]!.map(item => ({ ...item })))).toBe(signatures[0])
+    // Content and unframed nodes do not change what growth started from.
+    expect(growthSignature(growFrames(layouts[0]!), [...layouts[0]!, node('loose', { x: 900 })])).toBe(signatures[0])
   })
 })

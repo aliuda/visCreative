@@ -181,7 +181,112 @@ export const Transcript = z.strictObject({
 })
 export type Transcript = z.infer<typeof Transcript>
 
+/** Most clips one media.scrub call names: the clip under the playhead and its neighbours, with room to spare */
+export const SCRUB_MAX_CLIPS = 8
+
+/**
+ * A ready scrub proxy (edit-perf Phase 2): a silent all-intra file sized to the preview, never an asset. Times are
+ * source milliseconds in the original element's currentTime domain; `file` is a name for the local web host's scrub
+ * route, which asks media.scrubFile for its path. Map times with scrubProxySeconds.
+ */
+export const ScrubProxy = z.strictObject({
+  file: z.string().regex(/^[\w.-]+\.mp4$/).max(160),
+  rangeStartMs: z.int().nonnegative(),
+  /** End of the encoded range, exclusive */
+  rangeEndMs: z.int().positive(),
+  /** Source time of the first frame the proxy holds; earlier times are not covered */
+  firstMs: z.number().nonnegative(),
+  /** Signed offset of the proxy's timestamps from source time minus rangeStartMs */
+  offsetMs: z.number().finite(),
+  height: z.int().positive(),
+})
+export type ScrubProxy = z.infer<typeof ScrubProxy>
+
+/** Seconds on a proxy element that show the frame the original shows at source time `sourceMs`; studiod checks its output with the same map */
+export function scrubProxySeconds(proxy: Pick<ScrubProxy, 'rangeStartMs' | 'offsetMs' | 'firstMs'>, sourceMs: number): number {
+  return (Math.max(sourceMs, proxy.firstMs) - proxy.rangeStartMs + proxy.offsetMs) / 1000
+}
+
+/** Inverse of scrubProxySeconds: the source time a proxy timestamp stands for */
+export function scrubSourceMs(proxy: Pick<ScrubProxy, 'rangeStartMs' | 'offsetMs'>, seconds: number): number {
+  return seconds * 1000 - proxy.offsetMs + proxy.rangeStartMs
+}
+
+export const SilenceParams = z.strictObject({
+  minSilenceMs: z.int().min(100).max(5000).optional(),
+  thresholdDb: z.number().min(-90).max(-10).optional(),
+})
+export const EvidenceWaitMs = z.int().min(0).max(25000)
+const Cursor = z.string().max(64)
+const BeatsParams = z.strictObject({ range: TimeRange.optional(), cursor: Cursor.optional() })
+const TranscriptParams = BeatsParams.extend({ language: z.string().regex(/^[a-z]{2,3}$/).optional() })
+const analyzeSource = {
+  nodeId: Id, slotId: Id,
+  // A timeline clip can pin an earlier version held by this slot.
+  assetVersionId: Id.optional(),
+  waitMs: EvidenceWaitMs.optional(),
+}
+const AnalyzeParams = z.discriminatedUnion('operation', [
+  z.object({ ...analyzeSource, operation: z.literal('audio.silence'), params: SilenceParams.optional() }),
+  z.strictObject({ ...analyzeSource, operation: z.literal('audio.beats'), params: BeatsParams.optional() }),
+  z.strictObject({ ...analyzeSource, operation: z.literal('speech.transcript'), params: TranscriptParams.optional() }),
+])
+
+// MCP clients require an object at the root. The runtime union also checks which options belong to each operation.
+export const AnalyzeToolParams = z.strictObject({
+  ...analyzeSource,
+  operation: z.enum(['audio.silence', 'audio.beats', 'speech.transcript']),
+  params: z.union([SilenceParams, TranscriptParams]).optional(),
+})
+
+const page = { status: z.literal('ready'), assetVersionId: Id, nextCursor: Cursor.optional() }
+const AnalyzeResult = z.union([
+  // Silence stays untagged. Midpoints are candidate split points in ascending order.
+  z.object({
+    durationMs: Ms, pointsMs: z.array(Ms),
+    intervals: z.array(z.strictObject({ startMs: Ms, endMs: Ms })).optional(),
+  }),
+  z.strictObject({
+    ...page, operation: z.literal('audio.beats'), durationMs: Ms,
+    bpm: z.number().positive().optional(), confidence: z.number().min(0).max(1).optional(),
+    beatsMs: z.array(Ms).max(2000),
+  }),
+  z.strictObject({
+    ...page, operation: z.literal('speech.transcript'),
+    provenance: z.strictObject({ engine: TranscribeEngine, language: z.string().optional(), cached: z.boolean() }),
+    coverage: TimeRange, truncated: z.boolean(),
+    segments: z.array(TranscriptSegment).max(300)
+      .refine(items => items.reduce((n, item) => n + (item.words?.length ?? 0), 0) <= 3000, 'Too many words in transcript page')
+      .refine(items => items.reduce((n, item) => n + item.text.length, 0) <= 48000, 'Too much text in transcript page'),
+  }),
+  z.strictObject({
+    operation: z.enum(['audio.beats', 'speech.transcript']), status: z.literal('pending'),
+    assetVersionId: Id, retryAfterMs: Ms, progress: z.number().optional(),
+  }),
+])
+
 export const media = {
+  // edit-perf Phase 2: scrub proxies for slow-to-seek footage. A read plus a request: a ready covering file comes
+  // back, a slow clip without one is queued. Missing just means the drag uses the original.
+  scrub: {
+    params: z.strictObject({
+      clips: z.array(z.strictObject({
+        assetVersionId: Id,
+        fromMs: z.int().nonnegative(),
+        toMs: z.int().positive(),
+        /** Device-pixel height of the picture the preview shows */
+        height: z.int().positive().max(8640),
+      }).refine(clip => clip.fromMs < clip.toMs, { message: 'fromMs must be less than toMs' })).min(1).max(SCRUB_MAX_CLIPS),
+    }),
+    result: z.strictObject({
+      clips: z.array(z.strictObject({ state: z.enum(['fast', 'slow', 'excluded']), proxy: ScrubProxy.optional() })),
+    }),
+  },
+  /** For the local web host's scrub route only: the path of a ready proxy file, refreshing its last access */
+  scrubFile: {
+    params: z.strictObject({ assetVersionId: Id, file: ScrubProxy.shape.file }),
+    result: z.strictObject({ path: z.string() }),
+  },
   process: {
     params: ProcessParams,
     result: MediaTaskView,
@@ -196,26 +301,7 @@ export const media = {
     params: z.strictObject({ taskId: Id }),
     result: z.object({ path: z.string(), filename: z.string(), mime: z.literal('video/quicktime'), byteSize: z.int().nonnegative() }),
   },
-  analyze: {
-    params: z.object({
-      operation: z.literal('audio.silence'),
-      nodeId: Id,
-      slotId: Id,
-      // Pack C: analyze this earlier version of the slot (a timeline clip's pinned source) instead of the current one
-      assetVersionId: Id.optional(),
-      params: z.strictObject({
-        minSilenceMs: z.int().min(100).max(5000).optional(),
-        thresholdDb: z.number().min(-90).max(-10).optional(),
-      }).optional(),
-    }),
-    // pointsMs: midpoint of each silence, ascending, as candidate split points.
-    // intervals (Pack C, additive): each detected silence as source milliseconds, ascending and non-overlapping.
-    result: z.object({
-      durationMs: z.int().nonnegative(),
-      pointsMs: z.array(z.int().nonnegative()),
-      intervals: z.array(z.strictObject({ startMs: z.int().nonnegative(), endMs: z.int().nonnegative() })).optional(),
-    }),
-  },
+  analyze: { params: AnalyzeParams, result: AnalyzeResult },
   // #44 Part B: read-only, but the openai engine is a paid call made with the author's own OpenAI service key, so only
   // the UI may start it. auto prefers a locally installed whisper CLI (free, and the audio
   // stays on this computer), then the configured OpenAI service.
@@ -226,6 +312,8 @@ export const media = {
       // A timeline clip's pinned source; only versions this slot has held may be read, as with media.analyze
       assetVersionId: Id.optional(),
       engine: z.enum(['auto', 'openai', 'local']).optional(),
+      // An explicit repeat skips saved text but keeps Auto's normal engine selection.
+      refresh: z.boolean().optional(),
       // Source milliseconds to transcribe, such as a clip's inMs..outMs; the whole source when absent
       range: TimeRange.optional(),
       // ISO 639-1 hint; detected when absent

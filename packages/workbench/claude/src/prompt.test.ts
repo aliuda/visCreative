@@ -83,6 +83,18 @@ describe('Project and skill prompts', () => {
     expect(prompt).toContain('空，可作为生成目标')
   })
 
+  it('A conversation that already holds the work and project facts gets only this turn\'s skills and references', () => {
+    const turn = { ...input, projectContext, workContext: { workItemId: 'work_1', parentId: null, hasChildren: true }, skills: [skill.name], refs: [{ nodeId: 'target', slotId: 'main', revision: null }] }
+    const prompt = buildPrompt({ ...turn, contextUnchanged: true })
+    expect(buildPrompt(turn)).toContain('<项目>')
+    expect(buildPrompt(turn)).toContain('<工作项>')
+    expect(prompt).not.toContain('<项目>')
+    expect(prompt).not.toContain('<工作项>')
+    expect(prompt.startsWith(`${input.text}\n\n<指定 skill>`)).toBe(true)
+    expect(prompt).toContain(JSON.stringify(skill))
+    expect(prompt).toContain('空，可作为生成目标')
+  })
+
   it('Explicitly mark an empty skill directory without loading full skill content', () => {
     const prompt = buildPrompt({ ...input, projectContext: { ...projectContext, skills: [] }, skills: [] })
     expect(prompt).toContain('\n无\n</项目>')

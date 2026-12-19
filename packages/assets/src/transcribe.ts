@@ -26,27 +26,32 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 /**
  * A schema-valid transcript in source milliseconds: offset by where the extracted audio started, clamped to the audio,
  * sorted, empty text dropped, and words made ascending and non-overlapping so a cut between two words never removes
- * part of either. Anything past the protocol limits is dropped rather than failing the whole transcript.
+ * part of either. Report losses to protocol limits separately from the strict UI transcript.
  */
-export function normalizeTranscript(input: { engine: TranscribeEngine; language?: string | undefined; segments: readonly RawSegment[] }, offsetMs: number, durationMs: number): Transcript {
+export function normalizeTranscript(input: { engine: TranscribeEngine; language?: string | undefined; segments: readonly RawSegment[] }, offsetMs: number, durationMs: number) {
   const end = offsetMs + Math.max(0, Math.round(durationMs))
   const clamp = (ms: number) => Math.min(end, Math.max(offsetMs, Math.round(offsetMs + ms)))
   const segments: TranscriptSegment[] = []
+  let truncated = false
   let lastWordEnd = offsetMs
   const sorted = input.segments.filter(segment => finite(segment.startMs) && finite(segment.endMs)).sort((a, b) => a.startMs - b.startMs)
   for (const segment of sorted) {
-    if (segments.length >= TRANSCRIPT_LIMITS.segments) break
-    const text = clean(segment.text).slice(0, TRANSCRIPT_LIMITS.segmentChars)
+    const text = clean(segment.text)
     const words: TranscriptWord[] = []
     for (const word of [...(segment.words ?? [])].filter(word => finite(word.startMs) && finite(word.endMs)).sort((a, b) => a.startMs - b.startMs)) {
-      const value = clean(word.word).slice(0, TRANSCRIPT_LIMITS.wordChars)
+      const value = clean(word.word)
       // A word with no duration, wholly outside the window, or inside the previous word has no media of its own:
       // it is dropped rather than given an invented span (#44 review P1-5)
-      if (!value || words.length >= TRANSCRIPT_LIMITS.wordsPerSegment || !(word.endMs > word.startMs)) continue
+      if (!value || !(word.endMs > word.startMs)) continue
       const startMs = Math.max(clamp(word.startMs), lastWordEnd)
       const endMs = clamp(word.endMs)
       if (endMs <= startMs) continue
-      words.push({ startMs, endMs, word: value })
+      if (words.length >= TRANSCRIPT_LIMITS.wordsPerSegment) {
+        truncated = true
+        break
+      }
+      if (value.length > TRANSCRIPT_LIMITS.wordChars) truncated = true
+      words.push({ startMs, endMs, word: value.slice(0, TRANSCRIPT_LIMITS.wordChars) })
       lastWordEnd = endMs
     }
     if (!text && !words.length) continue
@@ -54,10 +59,17 @@ export function normalizeTranscript(input: { engine: TranscribeEngine; language?
     const endMs = Math.max(clamp(segment.endMs), words.at(-1)?.endMs ?? 0)
     // Text without words needs a span of its own inside the window
     if (endMs <= startMs) continue
-    segments.push({ startMs, endMs, text: text || words.map(word => word.word).join(' ').slice(0, TRANSCRIPT_LIMITS.segmentChars), ...(words.length ? { words } : {}) })
+    if (segments.length >= TRANSCRIPT_LIMITS.segments) {
+      truncated = true
+      break
+    }
+    const line = text || words.map(word => word.word).join(' ')
+    if (line.length > TRANSCRIPT_LIMITS.segmentChars) truncated = true
+    segments.push({ startMs, endMs, text: line.slice(0, TRANSCRIPT_LIMITS.segmentChars), ...(words.length ? { words } : {}) })
   }
   const language = typeof input.language === 'string' && /^[a-z]{2,3}$/.test(input.language.trim().toLowerCase()) ? input.language.trim().toLowerCase() : undefined
-  return Transcript.parse({ engine: input.engine, ...(language ? { language } : {}), durationMs: end - offsetMs, segments })
+  const transcript = Transcript.parse({ engine: input.engine, ...(language ? { language } : {}), durationMs: end - offsetMs, segments })
+  return { transcript, truncated }
 }
 
 const ISO_LANGUAGE: Record<string, string> = { english: 'en', chinese: 'zh', japanese: 'ja', korean: 'ko', french: 'fr', german: 'de', spanish: 'es', italian: 'it', portuguese: 'pt', russian: 'ru' }
@@ -228,13 +240,13 @@ function runWhisperProcess(executable: string, args: string[], cwd: string, sign
     signal.addEventListener('abort', stop, { once: true })
     // Drained so a chatty CLI never blocks on a full pipe; its text is not kept
     child.stderr?.resume()
-    child.once('error', error => {
-      signal.removeEventListener('abort', stop)
-      reject(mediaError('unavailable', (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'media.asr_local_missing' : 'media.asr_failed', 'Cannot start the local whisper CLI'))
-    })
+    // An error can precede closure of the child's handles. Only close releases the temporary directory.
+    let failure: NodeJS.ErrnoException | undefined
+    child.once('error', error => { failure = error })
     child.once('close', code => {
       signal.removeEventListener('abort', stop)
       if (signal.aborted) reject(abortError(signal))
+      else if (failure) reject(mediaError('unavailable', failure.code === 'ENOENT' ? 'media.asr_local_missing' : 'media.asr_failed', 'Cannot start the local whisper CLI'))
       // The CLI's own output stays out of the RPC error: it can echo paths and settings from the author's machine
       else if (code !== 0) reject(mediaError('unavailable', 'media.asr_failed', `The local whisper CLI exited with code ${code}`))
       else resolve()

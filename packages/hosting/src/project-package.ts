@@ -2,6 +2,7 @@
 // content; import treats a package as hostile input and rebuilds a brand-new space.db from validated rows.
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, fstatSync, realpathSync, createReadStream, createWriteStream, copyFileSync, linkSync, mkdtempSync, existsSync, lstatSync, mkdirSync, openSync, readSync, closeSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { Transform } from 'node:stream'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -15,7 +16,7 @@ import { latestSpaceMigration, openSpaceDbReadOnly, openSpaceDb, openSpaceDbAtMi
 export const PACKAGE_LOCAL_TABLES = [
   'work_items', 'sessions', 'work_messages', 'agent_instances', 'messages', 'message_refs', 'turns', 'transcript_entries',
   'library_state', 'library_runs', 'library_run_changes', 'entity_proposals', 'input_snapshots', 'snapshot_items',
-  'generation_jobs', 'media_tasks', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
+  'generation_jobs', 'media_tasks', 'media_transcripts', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
   'idempotency_keys', 'contract_migrations', 'script_batches', 'events', 'undo_entries', 'text_proposals', 'scene_proposals', 'organize_proposals',
   // RFC 0057: proposals cite sessions and turns, telemetry is per machine, and confirmation is the importer's own act.
   'memory_proposals', 'memory_telemetry', 'memory_state',
@@ -157,17 +158,13 @@ export async function buildPackage(opts: {
   } finally { db.$client.close() }
 }
 
-async function writePackage(opts: Omit<ExportOptions, 'blobPath'> & Partial<Pick<ExportOptions, 'blobPath'>>, outDir?: string) {
-  const now = opts.now ?? Date.now
-  if (!isAbsolute(opts.targetDir)) throw VisError.of('invalid_params', 'space.absolute_path_required', {}, 'Project directory must be an absolute path')
-  const targetDir = resolve(opts.targetDir)
-  if (!statSync(targetDir, { throwIfNoEntry: false })?.isDirectory()) throw VisError.of('invalid_params', 'space.export_target_invalid', {}, 'Choose an existing folder to export into')
-  const staging = join(targetDir, `.visproject-${randomUUID()}.partial`)
-  mkdirSync(staging)
+// The destination can be a shared drive. Only the vacuumed copy may cross that boundary.
+async function stageDatabase(opts: Pick<ExportOptions, 'db' | 'includeHistory'>, dbFile: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-package-'))
   try {
-    const dbFile = join(staging, 'project.db')
-    await opts.db.$client.backup(dbFile)
-    const copy = openSqliteFile(dbFile)
+    const local = join(dir, 'project.db')
+    await opts.db.$client.backup(local)
+    const copy = openSqliteFile(local)
     let blobs: { hash: string; size: number }[]
     let counts: ProjectPackageManifest['counts']
     try {
@@ -184,6 +181,23 @@ async function writePackage(opts: Omit<ExportOptions, 'blobPath'> & Partial<Pick
     } finally {
       copy.close()
     }
+    copyFileSync(local, dbFile)
+    return { blobs, counts }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+async function writePackage(opts: Omit<ExportOptions, 'blobPath'> & Partial<Pick<ExportOptions, 'blobPath'>>, outDir?: string) {
+  const now = opts.now ?? Date.now
+  if (!isAbsolute(opts.targetDir)) throw VisError.of('invalid_params', 'space.absolute_path_required', {}, 'Project directory must be an absolute path')
+  const targetDir = resolve(opts.targetDir)
+  if (!statSync(targetDir, { throwIfNoEntry: false })?.isDirectory()) throw VisError.of('invalid_params', 'space.export_target_invalid', {}, 'Choose an existing folder to export into')
+  const staging = join(targetDir, `.visproject-${randomUUID()}.partial`)
+  mkdirSync(staging)
+  try {
+    const dbFile = join(staging, 'project.db')
+    const { blobs, counts } = await stageDatabase(opts, dbFile)
     if (opts.blobPath) for (const blob of blobs) {
       const source = opts.blobPath(blob.hash)
       if (statSync(source, { throwIfNoEntry: false })?.size !== blob.size) throw VisError.of('unavailable', 'space.package_blob_missing', {}, 'An asset file of this project is missing or damaged')

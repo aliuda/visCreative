@@ -110,6 +110,21 @@ function portable(nodes: NodeView[]) {
 }
 
 describe('project packages (RFC 0054)', () => {
+  it.each([true, false])('removes local transcript bytes with includeHistory=%s', async includeHistory => {
+    const f = await fixture()
+    try {
+      const text = 'private unreleased dialogue'
+      f.db.insert(s.mediaTranscripts).values({
+        id: 'speech', assetVersionId: f.video.assetVersionId, engine: 'local', languageHint: '',
+        startMs: 0, endMs: 2000, truncated: false, schemaVersion: 1, createdAt: 1,
+        transcript: { engine: 'local', durationMs: 2000, segments: [{ startMs: 0, endMs: 1000, text }] },
+      }).run()
+      const pkg = await exportFixture(f, includeHistory)
+      expect(readFileSync(join(pkg.path, 'project.db')).includes(text)).toBe(false)
+      expect(rows(f.db, 'media_transcripts')).toBe(1)
+    } finally { close(f.db) }
+  })
+
   it('classifies every space.db table and documents every portable column', () => {
     const db = openSpaceDb(':memory:')
     try {
@@ -270,6 +285,10 @@ describe('untrusted package refusals (RFC 0054)', () => {
 
   it.each([
     ['an extra table', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec('CREATE TABLE extra (x)') }, 'schema'],
+    ['a local transcript', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec(`
+      INSERT INTO media_transcripts (id, asset_version_id, start_ms, end_ms, engine, language_hint, truncated, transcript, schema_version, created_at)
+      SELECT 'speech', id, 0, 1000, 'local', '', 0, '{}', 1, 1 FROM asset_versions LIMIT 1
+    `) }, 'local_rows:media_transcripts'],
     ['a trigger', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec(`CREATE TRIGGER evil AFTER INSERT ON nodes BEGIN DELETE FROM assets; END`) }, 'schema'],
     ['a view', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec('CREATE VIEW peek AS SELECT * FROM nodes') }, 'schema'],
     ['a changed column definition', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec('ALTER TABLE nodes ADD COLUMN extra text') }, 'schema'],

@@ -505,6 +505,24 @@ Deprecation notices, from the vendors' own pages:
 - No Qwen-Image 3.0 prompt guide was found, so only its API reference is linked (RFC 0045).
 - Batch 2 covers Seedream 5.5 RGBA and layers, Seedance 2.5 Flash, Kling 4.0 Flash and Image 4.0, MiniMax H3 Image and `wan2.7-videoedit`.
 
+## Video model additions (2026-12-19)
+
+Checked against the vendors' public documentation on 2026-12-19, with documentation requests only. Fake-server tests cover each request. No contract change, no new default and no edit to saved model lists. Neither addition quotes a price.
+
+| Service | Added | Checked contract |
+| --- | --- | --- |
+| Ark | `doubao-seedance-2-6-261215` (quick-pick) | Same family as 2.5 through one predicate: duration −1 or 4–30 s, the 2.5 reference limits and `@视频1` labels, audio references alone, audio on by default, no seed or fixed camera. Resolution 720p (default), 1080p or 4k; 480p is refused. Ratios adaptive, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16. For 2.5 and 2.6, first-frame and first-and-last-frame jobs send `ratio: adaptive`, and any other explicit ratio is refused before upload or a paid call. Links the joint 2.5/2.6 tutorial. The account must activate Seedance 2.6 in the Ark console first (balance, savings plan or resource pack). This is documented here and in the READMEs, not as a notice: it is not a region limit, and known models carry no help text without a contract change. |
+| Kling | `kling-4.5-preview` | Its own strict schema: optional duration 3–45 s (omitted lets the service choose), resolution 1080p (default) or 480p as a draft-quality preview, no 720p. Text ratio adaptive (default), 21:9, 16:9, 4:3, 1:1, 3:4, 9:16; frame jobs send no ratio. Frames only (first, or first and last), no general references, so it never reaches the Omni route. n = 1. JPEG/PNG up to 30 MB each. `prompt_mode` is omitted so the documented default applies. Offered in both regions; a region notice says the public examples use Singapore, Beijing may refuse it, and a Singapore account is the fallback. The account's region is never changed. |
+
+Kling create code 1103 (an authenticated key denied the API or model) now maps to `generation.kling_model_access_denied` (the account has no access to this model) instead of an authentication failure, for every Kling model. A 2.5 or 2.6 frame job with another explicit ratio fails with `generation.frames_ratio_adaptive`, which asks for the adaptive ratio.
+
+**Left out or unconfirmed.**
+
+- Seedance 2.6 edit and extend, web search, MOV output and Seedance 2.6 Flash (its API is announced as coming soon).
+- The documented 2.6 limits are wider than the local checks, which stay as they were (RFC 0043 limitations).
+- Kling's prompt limit is weighted (`E/52000 + N/22000 ≤ 1`) without a precise character split. The adapter caps 4.5 Preview at 22,000 code points, which is safe for any mix and refuses some longer valid English prompts.
+- Kling draft-to-1080p conversion is a separate paid call and is not offered. Beijing access to 4.5 Preview, its output limits and its rate limits are unverified.
+
 ## Optional local Baku (Phase 1)
 
 Issue #47 adds a free built-in adapter alongside `render`. The provider ID is `baku`, the image model ID is `frame` and the video model ID is `sequence`. It never enters the configurable vendor registry and needs no API key. An existing configured service with this ID retains priority. No existing default changes. The built-in guide is available through `vis guide baku-3d`. The [importable skill](../../skills/baku-3d/SKILL.md) is optional and never written into author projects automatically.

@@ -580,7 +580,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     const path = join(dir, 'providers.json')
     const config = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { providers: [], defaults: {} }
     const noticed = builtinProviderTypes.flatMap(type => type.knownModels.filter(model => model.notice).map(model => ({ type: type.type, ...model, notice: model.notice! })))
-    expect(noticed).toHaveLength(7)
+    expect(noticed).toHaveLength(8)
     // One saved model keeps its notice in the model list instead of on a chip.
     const saved = noticed.find(model => model.id === 'gpt-image-2')!
     const services = [...new Set(noticed.map(model => model.type))].map(type => ({

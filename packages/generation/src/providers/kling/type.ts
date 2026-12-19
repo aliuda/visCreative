@@ -1,4 +1,4 @@
-import type { ModelDocLink } from '@vis/protocol'
+import type { ModelDocLink, ModelNotice } from '@vis/protocol'
 import type { ProviderType } from '../registry'
 import { createKlingProvider, KLING_ENDPOINTS, KLING_REGIONS } from './index'
 import { KLING_MODELS } from './models'
@@ -9,7 +9,14 @@ const KLING_DOCS: Record<(typeof KLING_MODELS)[number]['id'], ModelDocLink[]> = 
   'kling-3.0': [{ kind: 'prompt_guide', url: 'https://kling.ai/quickstart/klingai-video-3-model-user-guide' }],
   'kling-3.0-omni': [{ kind: 'prompt_guide', url: 'https://kling.ai/quickstart/klingai-video-3-omni-model-user-guide' }],
   'kling-4.0': [{ kind: 'prompt_guide', url: 'https://kling.ai/quickstart/kling-4-model-user-guide' }],
+  'kling-4.5-preview': [{ kind: 'api_reference', url: 'https://kling.ai/document-api/api/video/4-5-preview' }, { kind: 'api_reference', url: 'https://kling.ai/document-api/api/video/4-5-preview/image-to-video' }],
   'kling-v3-omni': [{ kind: 'api_reference', url: 'https://kling.ai/document-api/api/image/3-0-omni/image-omni' }],
+}
+
+// Checked 2026-12-19: the public examples use the Singapore host; Beijing access was not confirmed. A hint, not a gate.
+const previewNotice: ModelNotice = {
+  kind: 'region',
+  text: { zh: '服务方预览版。公开接口示例使用新加坡地址，北京地址可能无法使用；若北京账户被拒绝，请改用新加坡账户。', en: 'Provider preview. The public API examples use the Singapore endpoint and access may be limited on Beijing; if a Beijing account is rejected, use a Singapore account.' },
 }
 
 export const klingProviderType: ProviderType = {
@@ -20,7 +27,7 @@ export const klingProviderType: ProviderType = {
   regions: KLING_REGIONS,
   allowCustomBaseUrl: true,
   endpoints: KLING_ENDPOINTS,
-  knownModels: KLING_MODELS.map(({ id, label, kind }) => ({ id, label, kind, docs: KLING_DOCS[id] })),
+  knownModels: KLING_MODELS.map(({ id, label, kind }) => ({ id, label, kind, docs: KLING_DOCS[id], ...(id === 'kling-4.5-preview' ? { notice: previewNotice } : {}) })),
   help: {
     consoleUrl: 'https://kling.ai/dev/api-key',
     key: { zh: '在所选地区的可灵控制台创建 API Key。', en: 'Create an API key in the Kling console for the selected region.' },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SKILL_SOURCE_LIMITS } from './runtime'
 import { METHODS, isMethodName } from './methods'
+import { sniffImageMime } from './asset'
 import { WorkMessageKind, WorkMessageFrom, WorkFailure, WorkSessionView } from './work'
 import { NodeView, ORGANIZE_LIMITS, ORGANIZE_PROPOSAL_LIMITS, OrganizeProposalStatus } from './canvas'
 import { ApprovalPayload, MessageRef, SessionSummary, TranscriptItem, UserMessagePayload, ViewedImages, VIEWED_IMAGES_LIMITS } from './session'
@@ -613,6 +614,26 @@ describe('protocol', () => {
     const result = { results: [{ assetId: 'asset_1', assetVersionId: 'av_1', kind: 'image', displayName: 'frame' }, null] }
     expect(resolve.result.parse(result)).toEqual(result)
     expect(resolve.result.safeParse({ results: [{ assetVersionId: 'av_1', kind: 'audio' }] }).success).toBe(false)
+  })
+
+  it('carries local images as opaque handles and sniffs raster types by content (RFC 0051 amendment)', () => {
+    const resolve = METHODS['asset.resolvePaths']
+    const handle = 'abcdefghijklmnopqrstuvwx'
+    const result = { results: [null, null], local: [{ handle, displayName: 'a.png' }, null] }
+    expect(resolve.result.parse(result)).toEqual(result)
+    expect(resolve.params.safeParse({ paths: ['/a.png'], sessionId: 'session_1' }).success).toBe(true)
+    expect(METHODS['asset.localImage'].params.safeParse({ handle }).success).toBe(true)
+    expect(METHODS['asset.localImage'].params.safeParse({ handle: '../../etc/passwd' }).success).toBe(false)
+    expect(METHODS['asset.importLocal'].params.safeParse({ requestId: 'r', handle: 'C:/a.png' }).success).toBe(false)
+    expect(METHODS['asset.localImage'].callers).toEqual(['ui'])
+    expect(METHODS['asset.importLocal'].callers).toEqual(['ui'])
+    expect(sniffImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]))).toBe('image/png')
+    expect(sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')
+    expect(sniffImageMime(new TextEncoder().encode('GIF89a'))).toBe('image/gif')
+    expect(sniffImageMime(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 '))).toBe('image/webp')
+    expect(sniffImageMime(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull()
+    expect(sniffImageMime(new TextEncoder().encode('SQLite format 3\0'))).toBeNull()
+    expect(sniffImageMime(new Uint8Array())).toBeNull()
   })
 
   it('audio reuses media generation, asset and canvas contracts without requiring visual dimensions', () => {

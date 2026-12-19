@@ -308,16 +308,16 @@ describe('A single turn', () => {
     expect(server.options.env.VIS_AGENT_TOKEN).toBeUndefined()
   })
 
-  it('resends the full memory block when a lost thread is replaced, and only the change on a resumed one (RFC 0057)', async () => {
+  it('resends the full memory block and turn facts when a lost thread is replaced, and only the change on a resumed one (RFC 0057)', async () => {
     const memory = { slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">rule</project-memory>' }
-    const turn = (sessionId: string, turnId: string) => ({ sessionId, sessionTitle: 'T', titleSource: 'user' as const, turnId, text: 'Draw it', inputSnapshotId: 'snap', refs: [], resumeId: 'thr_old', memory })
+    const turn = (sessionId: string, turnId: string) => ({ sessionId, sessionTitle: 'T', titleSource: 'user' as const, turnId, text: 'Draw it', inputSnapshotId: 'snap', refs: [], resumeId: 'thr_old', memory, contextUnchanged: true })
     await runtime.dispatchTurn(turn(newSession(), 'turn-resumed'))
-    expect(servers[0]!.requests('turn/start')[0]!.params.input[0].text).not.toContain('<project-memory')
+    expect(servers[0]!.requests('turn/start')[0]!.params.input[0].text).toBe(`Draw it\n\n${memory.slice}`)
     handlers['thread/resume'] = () => ({ error: { code: -32600, message: 'thread not found' } })
     await runtime.dispatchTurn(turn(newSession(), 'turn-replaced'))
     const text: string = servers.at(-1)!.requests('turn/start')[0]!.params.input[0].text
     expect(servers.at(-1)!.requests('thread/start')).toHaveLength(1)
-    expect(text.startsWith(`${memory.full}\n\nDraw it`)).toBe(true)
+    expect(text.startsWith(`${memory.full}\n\nDraw it\n\n<session>\nTitle: "T"\nUser-named; do not change.\n</session>`)).toBe(true)
     expect(text).toContain(memory.slice)
   })
 
@@ -620,6 +620,39 @@ describe('A single turn', () => {
     await until(() => notices(sid).includes('context_compacted'))
     const result = sessions.getTranscript({ sessionId: sid }).items.find(i => i.kind === 'tool_result')!
     expect(result.payload).toMatchObject({ isError: true })
+  })
+
+  it('a v2 contextCompaction item reports compaction once, even with the legacy event, and the next turn resends the facts', async () => {
+    const sid = newSession()
+    const prompt = (index: number): string => servers[index]!.requests('turn/start')[0]!.params.input[0].text
+    const turn = async (text: string, events: (server: FakeAppServer, turnId: string) => void = () => {}) => {
+      const sent = send(sid, text)
+      await sessions.idle()
+      const server = servers.at(-1)!
+      const turnId = `t${servers.length}`
+      events(server, turnId)
+      server.notify('turn/completed', { threadId: 'thr_new', turn: { id: turnId, status: 'completed' } })
+      await until(() => turnOf(sent.messageId).status === 'completed')
+    }
+    const compaction = { id: 'cc1', type: 'contextCompaction' }
+    await turn('A')
+    expect(prompt(0)).toContain('<session>')
+    await turn('B', (server, turnId) => {
+      server.notify(...item('started', turnId, compaction))
+      server.notify(...item('completed', turnId, compaction))
+    })
+    expect(prompt(1)).toBe('B')
+    expect(notices(sid)).toEqual(['context_compacted'])
+    await turn('C', (server, turnId) => {
+      server.notify(...item('completed', turnId, { ...compaction, id: 'cc2' }))
+      server.notify('thread/compacted', { threadId: 'thr_new', turnId })
+    })
+    expect(prompt(2).startsWith('C\n\n<session>\nTitle: "分镜"\nUser-named; do not change.\n</session>')).toBe(true)
+    expect(notices(sid)).toEqual(['context_compacted', 'context_compacted'])
+    await turn('D')
+    expect(prompt(3)).toContain('<session>')
+    await turn('E')
+    expect(prompt(4)).toBe('E')
   })
 })
 

@@ -91,7 +91,7 @@ it('sends known-model notices only on request, so a strict decoder from before t
   expect(Object.keys(knownModelBefore.shape).sort()).toEqual(['docs', 'id', 'kind', 'label'])
   const before = providers.list.result.extend({ providerTypes: ProviderTypeDescriptor.extend({ knownModels: knownModelBefore.array() }).array() })
   const noticed = (catalog: Awaited<ReturnType<typeof manager.list>>) => catalog.providerTypes.flatMap(type => type.knownModels.filter(model => model.notice).map(model => `${type.type}/${model.id}`)).sort()
-  const all = ['gemini/gemini-2.5-flash-image', 'gemini/gemini-omni-1.1-flash', 'minimax/MiniMax-H3-MG', 'minimax/MiniMax-H3-Max-Turbo', 'minimax/MiniMax-H3-NC', 'openai/gpt-image-2', 'openai/gpt-image-2-2026-04-21']
+  const all = ['gemini/gemini-2.5-flash-image', 'gemini/gemini-omni-1.1-flash', 'kling/kling-4.5-preview', 'minimax/MiniMax-H3-MG', 'minimax/MiniMax-H3-Max-Turbo', 'minimax/MiniMax-H3-NC', 'openai/gpt-image-2', 'openai/gpt-image-2-2026-04-21']
   for (const catalog of [await manager.list(), await manager.list({}), await manager.list({ includeNotices: false })]) {
     expect(before.safeParse(catalog).error?.issues ?? []).toEqual([])
     expect(JSON.stringify(catalog)).not.toContain('"notice"')

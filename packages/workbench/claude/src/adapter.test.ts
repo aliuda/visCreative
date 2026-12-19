@@ -642,6 +642,17 @@ describe('A single turn', () => {
     expect(calls[1]!.prompt).toBe(`${memory.full}\n\nDraw it\n\n${memory.slice}`)
   })
 
+  it('omits work facts on a resumed conversation that holds them and restores them on a new one', async () => {
+    const work = { workContext: { workItemId: 'work_1', parentId: null, hasChildren: false } }
+    const base = { turnId: 'turn-facts', sessionTitle: 'Test', titleSource: 'user' as const, text: 'Draw it', refs: [], inputSnapshotId: 'snapshot', contextUnchanged: true, ...work }
+    nextQuery = q => q.push(init())
+    await runtime.dispatchTurn({ ...base, sessionId: newSession(), resumeId: 'claude-ses-1' })
+    expect(calls[0]!.prompt).toBe('Draw it')
+    nextQuery = q => q.push(init())
+    await runtime.dispatchTurn({ ...base, turnId: 'turn-facts-2', sessionId: newSession(), resumeId: null })
+    expect(calls[1]!.prompt).toBe('Draw it\n\n<工作项>\n所属工作项：work_1\n父工作项：无（根工作区）\n有子工作项：否\n</工作项>')
+  })
+
   it('leaves model and effort to the SDK when session and runtime defaults are unset', async () => {
     nextQuery = q => q.push(init())
     send(newSession(), 'Default turn')

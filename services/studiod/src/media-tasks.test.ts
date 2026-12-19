@@ -67,6 +67,22 @@ async function fixture(options: { scheduler?: MediaScheduler; timeoutMs?: number
 
 const user = { kind: 'user' } as const
 
+it('returns the resolved sound source version and path for historical pins and current slots', async () => {
+  const { assets, db, canvas, service } = await fixture()
+  const register = async (bytes: string) => assets.registerVersion(db, {
+    staged: await assets.stageBytes(Buffer.from(bytes)), kind: 'audio', mime: 'audio/wav', origin: 'import', durationMs: 1000,
+  }).assetVersionId
+  const pinned = await register('first recording')
+  const current = await register('second recording')
+  const created = canvas.apply(user, { requestId: 'audio', ops: [{ op: 'node.create', tempId: 'audio', kind: 'audio', content: { assetVersionId: pinned } }] })
+  const nodeId = created.idMap.audio!
+  const slotId = canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!.slotId
+  canvas.apply(user, { requestId: 'replace', ops: [{ op: 'slot.setAsset', slotId, assetVersionId: current, expectedRevision: 1 }] })
+  const path = (id: string) => assets.blobPath(assets.getVersion(db, id)!.blobHash)
+  expect(service.soundSource({ nodeId, slotId, assetVersionId: pinned })).toMatchObject({ assetVersionId: pinned, path: path(pinned) })
+  expect(service.soundSource({ nodeId, slotId })).toMatchObject({ assetVersionId: current, path: path(current) })
+})
+
 it('rejects a queued preview limit on stop and propagates generation errors without creating task records', async () => {
   const scheduler = new MediaScheduler()
   const f = await fixture({ scheduler })

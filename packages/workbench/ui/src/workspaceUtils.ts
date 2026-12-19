@@ -2,9 +2,13 @@ export function shortenDirectory(path: string): string {
   return path.length > 44 ? `${path.slice(0, 18)}…${path.slice(-23)}` : path
 }
 
-/** @ word before the cursor: reference canvas nodes in the input; @ without preceding whitespace, as in email addresses, does not trigger */
+/**
+ * @ word before the cursor: reference canvas nodes in the input. Authors writing Chinese put no space before @, so @ or the
+ * full-width at sign (U+FF20) triggers after anything except a Latin, Greek or Cyrillic letter, a digit or an underscore,
+ * which keeps name@example.com and josé@example.com plain text.
+ */
 export function mentionQuery(text: string, cursor: number): { query: string; start: number; end: number } | null {
-  const match = /(?:^|\s)@([^\s@]*)$/.exec(text.slice(0, cursor))
+  const match = /(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}_])[@＠]([^\s@＠]*)$/u.exec(text.slice(0, cursor))
   return match ? { query: match[1]!, start: cursor - match[1]!.length - 1, end: cursor } : null
 }
 

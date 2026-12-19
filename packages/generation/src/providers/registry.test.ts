@@ -9,7 +9,7 @@ describe('model catalog notices and saved configurations', () => {
   it('keeps notices bilingual, unique per model and limited to models that exist in the catalog', () => {
     const noticed = builtinProviderTypes.flatMap(type => type.knownModels.filter(model => model.notice).map(model => `${type.type}/${model.id}:${model.notice!.kind}`))
     expect(noticed.sort()).toEqual([
-      'gemini/gemini-2.5-flash-image:deprecated', 'gemini/gemini-omni-1.1-flash:deprecated',
+      'gemini/gemini-2.5-flash-image:deprecated', 'gemini/gemini-omni-1.1-flash:deprecated', 'kling/kling-4.5-preview:region',
       'minimax/MiniMax-H3-MG:region', 'minimax/MiniMax-H3-Max-Turbo:region', 'minimax/MiniMax-H3-NC:region',
       'openai/gpt-image-2-2026-04-21:deprecated', 'openai/gpt-image-2:deprecated',
     ])

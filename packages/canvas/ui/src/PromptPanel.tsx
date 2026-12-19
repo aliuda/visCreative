@@ -20,7 +20,7 @@ import { videoReferenceState } from './reference-validation'
 import { useVideoReferences } from './use-video-references'
 
 type PromptPanelProps = {
-  operation?: { operation: GenerationOperation; onClose(): void } | undefined
+  operation?: { operation: GenerationOperation; onClose(settled?: GenerationOperation): void } | undefined
   source?: GenerationSource | undefined
   expectedPromptRevision?: number | undefined
   editingDraft?: boolean | undefined

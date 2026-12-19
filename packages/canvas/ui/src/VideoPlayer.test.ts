@@ -100,9 +100,13 @@ beforeEach(() => {
   vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.stubGlobal('Node', class {})
   vi.stubGlobal('Image', class { onload = null; onerror = null; src = ''; constructor() { preload = this } })
+  // The player subscribes through the shared observer pool, which routes each entry by its target.
   vi.stubGlobal('IntersectionObserver', class {
-    constructor(callback: typeof intersection) { intersection = callback }
+    constructor(callback: (entries: { target: unknown; isIntersecting: boolean }[]) => void) {
+      intersection = entries => callback(entries.map(entry => ({ target: root, ...entry })))
+    }
     observe() {}
+    unobserve() {}
     disconnect() {}
   })
 })

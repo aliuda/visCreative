@@ -23,6 +23,23 @@ describe('Canvas relationships and positions', () => {
     expect(inputEdges([source, { ...target, slots: [{ slotId: 'main', slotKey: 'main', contentType: 'image', revision: 1, content: { type: 'empty' }, source: { jobId: 'job', inputNodeIds: ['source'] } }] }, other], new Set(), 'en', edges)[0]).not.toBe(edges[0])
   })
 
+  it('Interns markers and reuses unchanged edges and their style objects', () => {
+    const nodes = [node('source'), node('first', { inputs: ['source'] }), node('second', { inputs: ['source'] })]
+    const edges = inputEdges(nodes)
+    expect(edges).toHaveLength(2)
+    expect(edges[0]!.markerEnd).toBe(edges[1]!.markerEnd)
+
+    const repeated = inputEdges(nodes, new Set(), 'zh-CN', edges)
+    expect(repeated).toBe(edges)
+    expect(repeated[0]).toBe(edges[0])
+    expect(repeated[0]!.style).toBe(edges[0]!.style)
+    expect(repeated[0]!.markerEnd).toBe(edges[0]!.markerEnd)
+
+    const fresh = inputEdges(nodes)
+    expect(fresh[0]).not.toBe(edges[0])
+    expect(fresh[0]!.markerEnd).toBe(edges[0]!.markerEnd)
+  })
+
   it('Reuses another relation when only one relation changes its highlighted state', () => {
     const nodes = [node('a'), node('b', { inputs: ['a'] }), node('c', { inputs: ['a'] })]
     const edges = inputEdges(nodes, new Set(['b']), 'en')

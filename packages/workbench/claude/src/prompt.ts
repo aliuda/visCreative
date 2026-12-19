@@ -94,13 +94,13 @@ ${work.hasChildren
   return mcpText(`${SYSTEM_APPEND}\n\n${environment} Ask questions in your reply; AskUserQuestion is unavailable.${workspace}`)
 }
 
-/** Turn input: original user text + references for this turn (versions fixed in the snapshot) */
+/** Turn input: original user text, work and project facts unless contextUnchanged, then selected skills and references (versions fixed in the snapshot) */
 export function buildPrompt(input: DispatchInput): string {
   const project = input.projectContext
-  const projectBlock = project ? `\n\n<项目>\n项目根目录：${JSON.stringify(project.rootPath)}\n素材目录：${JSON.stringify(project.assetsPath)}\n工作目录：${JSON.stringify(project.workDir)}\n技能目录：${JSON.stringify(project.skillsPath)}\n可用 skill（名称、描述、SKILL.md 路径；按任务需要读取完整文件后遵循）：\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || '无'}\n</项目>` : ''
+  const projectBlock = project && !input.contextUnchanged ? `\n\n<项目>\n项目根目录：${JSON.stringify(project.rootPath)}\n素材目录：${JSON.stringify(project.assetsPath)}\n工作目录：${JSON.stringify(project.workDir)}\n技能目录：${JSON.stringify(project.skillsPath)}\n可用 skill（名称、描述、SKILL.md 路径；按任务需要读取完整文件后遵循）：\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || '无'}\n</项目>` : ''
   const selectedBlock = input.skills?.length ? `\n\n<指定 skill>\n用户明确指定了以下 skill；开始相关工作前必须读取并遵循各自的 SKILL.md：\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</指定 skill>` : ''
   const work = input.workContext
-  const workBlock = work ? `\n\n<工作项>\n所属工作项：${work.workItemId}\n父工作项：${work.parentId ?? '无（根工作区）'}\n有子工作项：${work.hasChildren ? '是' : '否'}\n</工作项>` : ''
+  const workBlock = work && !input.contextUnchanged ? `\n\n<工作项>\n所属工作项：${work.workItemId}\n父工作项：${work.parentId ?? '无（根工作区）'}\n有子工作项：${work.hasChildren ? '是' : '否'}\n</工作项>` : ''
   // RFC 0057: the memory block leads the turn and the slice closes it, as in the shared turnPrompt
   const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
   const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''

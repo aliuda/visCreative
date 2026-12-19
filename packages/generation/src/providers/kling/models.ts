@@ -20,6 +20,14 @@ const video4 = z.strictObject({
   imageMode,
   n: z.literal(1).default(1).meta({ 'x-vis-label': { zh: '数量', en: 'Count' } }),
 })
+// 4.5 Preview has no general references, so its image mode offers frames only and can never route to Omni.
+const video45 = z.strictObject({
+  duration: z.int().min(3).max(45).optional().meta({ 'x-vis-label': { zh: '时长', en: 'Duration' }, 'x-vis-description': { zh: '视频秒数，3–45；留空由服务根据提示词决定', en: 'Video duration in seconds, 3–45; leave empty to let the service decide from the prompt' } }),
+  aspect_ratio: z.enum(['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']).default('adaptive').meta({ 'x-vis-label': { zh: '画幅', en: 'Aspect ratio' }, 'x-vis-options': { adaptive: { zh: '自适应', en: 'Adaptive' } } }),
+  resolution: z.enum(['1080p', '480p']).default('1080p').meta({ 'x-vis-label': { zh: '分辨率', en: 'Resolution' }, 'x-vis-description': { zh: '480p 为草稿质量预览', en: '480p is a draft-quality preview' }, 'x-vis-options': { '480p': { zh: '480p 草稿', en: '480p draft' } } }),
+  imageMode: z.enum(['auto', 'first_frame', 'first_last']).default('auto').meta({ 'x-vis-label': { zh: '参考图片模式', en: 'Reference image mode' }, 'x-vis-options': { 'auto': { zh: '自动', en: 'Auto' }, 'first_frame': { zh: '首帧', en: 'First frame' }, 'first_last': { zh: '首尾帧', en: 'First and last frames' } } }),
+  n: z.literal(1).default(1).meta({ 'x-vis-label': { zh: '数量', en: 'Count' } }),
+})
 const image3 = z.strictObject({
   resolution: z.enum(['1k', '2k', '4k']).default('1k').meta({ 'x-vis-label': { zh: '分辨率', en: 'Resolution' } }),
   aspect_ratio: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9', 'auto']).default('auto').meta({ 'x-vis-label': { zh: '画幅', en: 'Aspect ratio' } }),
@@ -35,6 +43,7 @@ const image3 = z.strictObject({
 // https://kling.ai/document-api/api/video/4-0/image-to-video (api-DzZlXDtw.js)
 // https://kling.ai/document-api/api/video/4-0/video-omni (api-xzby8pT2.js)
 // https://kling.ai/document-api/api/image/3-0-omni/image-omni (api-CUCmNDnV.js)
+// https://kling.ai/document-api/api/video/4-5-preview (text) and .../4-5-preview/image-to-video, checked 2026-12-19.
 // Bundles are served under https://s15-kling.klingai.com/kos/s101/nlav112918/api-doc/assets/.
 // Video IDs are the current path IDs; images still use the documented legacy model_name.
 // 4.0 has native audio but documents no audio/multi_shot request controls: do not invent them.
@@ -45,6 +54,9 @@ export const KLING_MODELS = [
   { id: 'kling-3.0-omni', label: 'Kling VIDEO 3.0 Omni', kind: 'video', schema: video3, references: 7, inputBytes: 50_000_000, promptLength: 3072 },
   // A conservative 11,000-character cap also satisfies the documented mixed-language weighted limit.
   { id: 'kling-4.0', label: 'Kling VIDEO 4.0', kind: 'video', schema: video4, references: 10, inputBytes: 300_000_000, imageInputBytes: 30_000_000, promptLength: 11000 },
+  // Weighted limit E/52000 + N/22000 <= 1 with an undefined character split: 22,000 code points is safe for any mix.
+  // prompt_mode is omitted so the documented director default applies; draft-to-video stays a separate paid action.
+  { id: 'kling-4.5-preview', label: 'Kling VIDEO 4.5 Preview', kind: 'video', schema: video45, references: 0, inputBytes: 30_000_000, imageInputBytes: 30_000_000, promptLength: 22000 },
   { id: 'kling-v3-omni', label: 'Kling IMAGE 3.0 Omni', kind: 'image', schema: image3, references: 10, inputBytes: 10_000_000, promptLength: 2500 },
 ] as const
 

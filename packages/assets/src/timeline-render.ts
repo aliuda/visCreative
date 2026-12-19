@@ -1,4 +1,4 @@
-import { captureTool, probeAccess, type ToolSpawner } from './tool-spawner'
+import { captureTool, probeAccess, type ToolLaunch, type ToolSpawner } from './tool-spawner'
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { VisError } from '@vis/domain'
@@ -326,8 +326,54 @@ const frameSeconds = (frames: number, fps: number) => (frames / fps).toFixed(6).
 /** Options of one export (timeline.export params); omitted fields keep the original video export. */
 export type TimelineRenderOptions = { audioOnly?: boolean | undefined; quality?: TimelineExportQuality | undefined }
 
+/**
+ * RFC 0058 1.1: what an inspection writes instead of an export file. frames are composite frame indices (the frame
+ * shown at T is floor(T * fps / 1000)), at most maxSide pixels on the longer side. mix measures the export mix of an
+ * optional window.
+ */
+export type TimelineInspectSink =
+  | { kind: 'frames'; frames: readonly number[]; maxSide: number }
+  | { kind: 'mix'; range?: TimelineExportRange | undefined }
+
+/** Most composite frames one frames plan selects by index (the tail window comes on top) */
+export const INSPECT_MAX_FRAMES = 64
+
+export type TimelineInspectPlan = {
+  /** frames: image2 files named by composite frame index; pcm: 48 kHz stereo f32le of the mix */
+  output: 'frames' | 'pcm'
+  /** The program length, or the window length for a mix window */
+  durationMs: number
+  width?: number
+  height?: number
+  fps?: number
+  /** The same rate as a rational string, which frame indexing uses as its time base */
+  frameRate?: string
+  /** Near the end the emitted frame count is not known in advance, so every frame from here on is written too */
+  tailFrom?: number
+  cwd?: string
+  /** Inputs, graph and output options; the caller appends the output (a file pattern for frames, pipe:1 for pcm) */
+  args: string[]
+  files: { name: string; content: string }[]
+  copies: { name: string; path: string }[]
+}
+
 /** Compile a validated edit document without filesystem access or process execution. */
 export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: { encoder: VideoEncoder; fonts?: CaptionFonts; plan?: 'encode-only'; range?: TimelineExportRange } & TimelineRenderOptions): TimelinePlan {
+  return compileTimeline(input, sources, opts) as TimelinePlan
+}
+
+/**
+ * RFC 0058 1.1: compile the export graph for an inspection. It never takes stream copy. Frames burn captions on the
+ * full timeline clock (no window cut, no audio, no encoder filter), so a frame matches the same frame of a full
+ * export. A mix keeps the audio-only export graph up to its final [audio] and adds a loudness meter beside it.
+ */
+export function planTimelineInspect(input: TimelineDoc, sources: Sources, opts: { fonts?: CaptionFonts; sink: TimelineInspectSink }): TimelineInspectPlan {
+  return compileTimeline(input, sources, { ...(opts.fonts ? { fonts: opts.fonts } : {}), ...(opts.sink.kind === 'mix' && opts.sink.range ? { range: opts.sink.range } : {}) }, opts.sink) as TimelineInspectPlan
+}
+
+const rationalRate = (rate: string) => /^\d+(\/\d+)?$/.test(rate) ? rate : undefined
+
+function compileTimeline(input: TimelineDoc, sources: Sources, opts: { encoder?: VideoEncoder; fonts?: CaptionFonts; plan?: 'encode-only'; range?: TimelineExportRange } & TimelineRenderOptions, sink?: TimelineInspectSink): TimelinePlan | TimelineInspectPlan {
   const parsed = TimelineDoc.safeParse(input)
   if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
   const doc = parsed.data
@@ -337,8 +383,10 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
   const slice = exportWindow(opts.range, durationMs)
   const outputMs = slice ? slice.endMs - slice.startMs : durationMs
   // An audio-only export keeps every clip's sound but plans no picture: no main video, overlays or captions.
-  const audioOnly = !!opts.audioOnly
-  const encoder = encoderForQuality(opts.encoder, opts.quality)
+  const audioOnly = !!opts.audioOnly || sink?.kind === 'mix'
+  // Frames need the picture alone: no audio inputs, mix or encoder.
+  const pictureOnly = sink?.kind === 'frames'
+  const encoder = sink ? undefined : encoderForQuality(opts.encoder!, opts.quality)
   const videoTrack = audioOnly ? undefined : doc.tracks.find(track => track.kind === 'video' && track.clips.length)
   const first = videoTrack ? sourceFor(sources, videoTrack.clips[0]!) : undefined
   const visual = first?.video
@@ -351,10 +399,11 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
   const width = doc.output?.width ?? fallback?.width ?? (visual ? Math.floor(visual.width / 2) * 2 : undefined)
   const height = doc.output?.height ?? fallback?.height ?? (visual ? Math.floor(visual.height / 2) * 2 : undefined)
   if (visualOutput && (!width || !height || !fps || !Number.isFinite(fps))) invalid('output_invalid', 'Cannot determine the output size or frame rate')
+  if (pictureOnly && !visualOutput) invalid('no_picture', 'The timeline has no picture to inspect')
   const base = { output: visualOutput ? 'video' as const : 'audio' as const, ext: visualOutput ? 'mp4' as const : 'm4a' as const, durationMs: outputMs, ...(visualOutput ? { width: width!, height: height!, fps: fps! } : {}) }
   // Stream copy concatenates whole files without changing the encoding, so only a default whole-timeline export may
-  // take it: a window needs frame-exact cuts (F3), and audio only or another quality re-encodes.
-  if (!slice && opts.plan !== 'encode-only' && !audioOnly && (opts.quality ?? 'standard') === 'standard' && copyEligible(doc, sources)) {
+  // take it: a window needs frame-exact cuts (F3), and audio only or another quality re-encodes. Inspection never copies.
+  if (!sink && !slice && opts.plan !== 'encode-only' && !audioOnly && (opts.quality ?? 'standard') === 'standard' && copyEligible(doc, sources)) {
     return {
       ...base, mode: 'copy',
       args: ['-f', 'concat', '-safe', '0', '-i', 'list.txt', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart'],
@@ -400,7 +449,7 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
       graph.push(`${use(source, 'video')}${opening}${clock},${filters.join(',')}${animated ? '' : `,fps=${fps}`},setsar=1,${source.video?.hasAlpha ? 'format=yuva420p,premultiply=inplace=1,' : ''}format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=${frameSpan(clip.startMs, clip.startMs + length, fps!)},settb=AVTB[${label}]`)
       videos.push(`[${label}]`)
     }
-    if ((!isOverlayTrack(track) || source.kind === 'video') && !track.muted && track.volume && clip.volume && source.audio) {
+    if (!pictureOnly && (!isOverlayTrack(track) || source.kind === 'video') && !track.muted && track.volume && clip.volume && source.audio) {
       const label = `a${audios.length}`
       const filters = [
         `atrim=start=${seconds(start)}:end=${seconds(end)}`, 'asetpts=PTS-STARTPTS',
@@ -508,9 +557,17 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
   const cut = slice && fps ? `,${frameTrim(slice, fps)},setpts=PTS-STARTPTS` : ''
   // Text is burned in after the picture is assembled, on top of everything else.
   const captions = picture ? planCaptions(doc, { width: width!, height: height! }, opts.fonts, slice) : undefined
-  if (composite) graph.push(`${composite}${cut}${captions ? ',' + localCaptionFilter : ''}${encoder.filter ? `,${encoder.filter}` : ''}[video]`)
+  const frameRate = sink?.kind === 'frames' ? rationalRate(String(doc.output?.fps ?? fallback?.fps ?? (first?.kind === 'image' ? 30 : visual!.frameRate))) : undefined
+  // Indexing is only right on the composite's own clock, so the rational rate must be the one fps came from.
+  if (sink?.kind === 'frames' && (!frameRate || fpsValue(frameRate) !== fps)) invalid('output_invalid', 'Cannot determine the output frame rate')
+  const frames = sink?.kind === 'frames' ? frameSink(sink, durationMs, fps!, frameRate!) : undefined
+  if (composite && frames) graph.push(`${composite}${captions ? ',' + localCaptionFilter : ''},${frames.filter}[frames]`)
+  else if (composite) graph.push(`${composite}${cut}${captions ? ',' + localCaptionFilter : ''}${encoder!.filter ? `,${encoder!.filter}` : ''}[video]`)
   // A finite silent bed retains gaps and makes every video export concatenable downstream.
-  graph.push(...planAudioMix(audios, { durationMs, loudnessTargetLufs: doc.loudnessTargetLufs, range: slice }))
+  if (!pictureOnly) graph.push(...planAudioMix(audios, { durationMs, loudnessTargetLufs: doc.loudnessTargetLufs, range: slice }))
+  // The meter reads the same samples as the PCM output; ametadata prints its values to the log, and the branch must
+  // end in a sink because the f32le muxer takes a single audio stream. 100 ms frames keep that log small.
+  if (sink?.kind === 'mix') graph.push('[audio]asplit=2[pcm][meter]', '[meter]asetnsamples=n=4800:p=0,ebur128=peak=true:metadata=1,ametadata=mode=print,anullsink')
   const splits = inputs.flatMap((input, index) => (['video', 'audio'] as const).flatMap(kind => {
     const uses = input[kind]
     if (!uses.length) return []
@@ -518,19 +575,57 @@ export function planTimelineRender(input: TimelineDoc, sources: Sources, opts: {
     return [`[${stream}]${uses.length > 1 ? `${kind === 'video' ? 'split' : 'asplit'}=${uses.length}` : kind === 'video' ? 'null' : 'anull'}${uses.map(label => `[${label}]`).join('')}`]
   }))
   const cwd = inputs.length ? commonDirectory(inputs.map(input => input.path)) : process.cwd()
+  const files = [{ name: 'filter.txt', content: [...splits, ...graph].join(';\n') + '\n' }, ...(captions ? [{ name: 'captions.ass', content: captions.ass }] : [])]
+  const copies = captions ? captions.fonts.map(font => ({ name: `fonts/${font.name}`, path: font.path })) : []
+  if (sink) {
+    const inputArgs = [...inputs.flatMap(input => [...input.decoder, '-i', relative(cwd, input.path) || input.path]), '-/filter_complex', 'filter.txt']
+    // Frames keep their own timestamps (frame indices), so the muxer names each file after the frame it holds.
+    const args = frames
+      ? [...inputArgs, '-map', '[frames]', '-an', '-fps_mode', 'passthrough', '-q:v', '3', '-f', 'image2', '-frame_pts', 'true']
+      : [...inputArgs, '-map', '[pcm]', '-vn', '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', '-t', seconds(outputMs), '-f', 'f32le']
+    checkCommandBudget(args)
+    return {
+      output: frames ? 'frames' : 'pcm', durationMs: outputMs,
+      ...(frames ? { width: width!, height: height!, fps: fps!, frameRate: frameRate!, ...(frames.tailFrom !== undefined ? { tailFrom: frames.tailFrom } : {}) } : {}),
+      cwd, args, files, copies,
+    }
+  }
   const args = [
-    ...(visualOutput ? encoder.inputArgs ?? [] : []),
+    ...(visualOutput ? encoder!.inputArgs ?? [] : []),
     ...inputs.flatMap(input => [...input.decoder, '-i', relative(cwd, input.path) || input.path]),
     '-/filter_complex', 'filter.txt',
-    ...(visualOutput ? ['-map', '[video]', '-c:v', encoder.name, ...encoder.args] : ['-vn']),
+    ...(visualOutput ? ['-map', '[video]', '-c:v', encoder!.name, ...encoder!.args] : ['-vn']),
     '-map', '[audio]', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', seconds(outputMs), '-movflags', '+faststart',
   ]
   checkCommandBudget(args)
+  return { ...base, mode: 'encode', cwd, args, files, copies }
+}
+
+/**
+ * Select composite frames by index in one ordered pass. The composite runs on AV_TIME_BASE, where setpts=N would be
+ * microseconds that image2 rounds away, so the time base becomes one frame first and each frame's pts is its index.
+ * FFmpeg 9 would also name the frames by index without it, by choosing 1/fps as the encoder time base; the sink sets
+ * the pts itself so file names never depend on that choice.
+ * How many frames the last instant of a program yields is not known in advance (a short black base can end a frame
+ * early), so when a requested frame lies within the last second, every frame from a second before it is written too
+ * and the caller takes the last one that exists. The window reaches one frame further back than the planned count
+ * says, because that count is exactly what can come out one short.
+ */
+function frameSink(sink: Extract<TimelineInspectSink, { kind: 'frames' }>, durationMs: number, fps: number, frameRate: string) {
+  const programFrames = Math.ceil(durationMs * fps / 1000 - 1e-6)
+  const wanted = [...new Set(sink.frames)].sort((a, b) => a - b)
+  if (!wanted.length || wanted.length > INSPECT_MAX_FRAMES) invalid('inspect_frames', `Select between 1 and ${INSPECT_MAX_FRAMES} frames`)
+  if (wanted.some(frame => !Number.isInteger(frame) || frame < 0 || frame >= programFrames)) invalid('range_outside', 'A selected frame lies outside the timeline')
+  if (!Number.isInteger(sink.maxSide) || sink.maxSide < 2) invalid('inspect_frames', 'The frame size bound must be an integer of at least 2')
+  const last = wanted.at(-1)!
+  const window = Math.ceil(fps)
+  const tailFrom = last >= programFrames - window - 1 ? Math.max(0, last - window) : undefined
+  const terms = [...wanted.filter(frame => tailFrom === undefined || frame < tailFrom).map(frame => `eq(n\\,${frame})`), ...(tailFrom !== undefined ? [`gte(n\\,${tailFrom})`] : [])]
+  const [num, den = '1'] = frameRate.split('/')
+  const bound = `${sink.maxSide}`
   return {
-    ...base, mode: 'encode',
-    cwd, args,
-    files: [{ name: 'filter.txt', content: [...splits, ...graph].join(';\n') + '\n' }, ...(captions ? [{ name: 'captions.ass', content: captions.ass }] : [])],
-    copies: captions ? captions.fonts.map(font => ({ name: `fonts/${font.name}`, path: font.path })) : [],
+    tailFrom,
+    filter: `settb=${den}/${num},setpts=N,trim=end_frame=${last + 1},select='${terms.join('+')}',scale=w='min(iw\\,${bound})':h='min(ih\\,${bound})':force_original_aspect_ratio=decrease`,
   }
 }
 
@@ -556,6 +651,83 @@ export async function probeTimelineSource(path: string, opts: { ffprobePath?: st
     if (opts.signal?.aborted) throw abortError(opts.signal)
     throw VisError.of('unavailable', 'timeline.probe_failed', { tool: ffprobe }, `Cannot probe timeline source: ${tool(error, ffprobe)}`)
   }
+}
+
+/**
+ * Everything a render needs before planning: ffmpeg 7+, the ASS filter when the picture has text, and one probe per
+ * distinct source file. Export and inspection share it; probe lets a caller reuse results it already holds.
+ */
+export async function prepareTimelineRender(doc: TimelineDoc, sources: ReadonlyMap<string, TimelineSource>, opts: {
+  audioOnly?: boolean | undefined
+  spawn?: ToolSpawner | undefined
+  ffmpegPath?: string | undefined
+  ffprobePath?: string | undefined
+  signal: AbortSignal
+  probe?: typeof probeTimelineSource | undefined
+}): Promise<{ ffmpeg: string; parsed: { data: TimelineDoc }; probed: Map<string, TimelineSource & ProbedStreams>; paths: string[] }> {
+  const { signal } = opts
+  const ffmpeg = opts.ffmpegPath && /[/\\]/.test(opts.ffmpegPath) ? resolve(opts.ffmpegPath) : opts.ffmpegPath ?? 'ffmpeg'
+  if (signal.aborted) throw abortError(signal)
+  await requireFfmpeg7(ffmpeg, opts.spawn)
+  if (signal.aborted) throw abortError(signal)
+  const parsed = TimelineDoc.safeParse(doc)
+  if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
+  if (!opts.audioOnly && visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg, opts.spawn))) {
+    throw VisError.of('unavailable', 'media.captions_unavailable', {}, 'This ffmpeg executable does not provide the ASS caption filter')
+  }
+  const probed = new Map<string, Source>()
+  const paths = new Map<string, ProbedStreams>()
+  for (const clip of parsed.data.tracks.flatMap(track => track.clips)) {
+    const source = sources.get(clip.source.assetVersionId)
+    if (!source) invalid('source_missing', 'A referenced asset version has no registered source')
+    const path = resolve(source.path)
+    let streams = paths.get(path)
+    if (!streams) {
+      streams = await (opts.probe ?? probeTimelineSource)(path, { ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}), ...(opts.spawn ? { spawn: opts.spawn } : {}), signal })
+      paths.set(path, streams)
+    }
+    probed.set(clip.source.assetVersionId, { ...source, ...streams })
+  }
+  return { ffmpeg, parsed: { data: parsed.data }, probed, paths: [...paths.keys()] }
+}
+
+/**
+ * Write a compiled plan into its temporary directory and resolve its arguments there, for export and inspection
+ * alike. With a launcher, inputs, generated files and fonts are declared to it, and file operands embedded in the
+ * graph (the caption script and fonts) get the same mapping as its argv. The caller adds the output and runs ffmpeg
+ * in the returned cwd; outputDir declares where that output may be written when it is not the staging directory.
+ */
+export async function stageTimelinePlan(
+  plan: { args: string[]; files: { name: string; content: string }[]; copies: { name: string; path: string }[]; cwd?: string | undefined; mode?: TimelinePlan['mode'] },
+  dir: string,
+  opts: { sourcePaths: string[]; spawn?: ToolSpawner; timeoutMs: number; maxOutputBytes: number; outputDir?: string },
+): Promise<{ args: string[]; cwd: string | undefined; launch: ToolLaunch | undefined }> {
+  const captions = plan.files.some(file => file.name === 'captions.ass')
+  const launch = opts.spawn && { spawn: opts.spawn, access: {
+    inputs: [...opts.sourcePaths, ...plan.files.map(f => join(dir, f.name)), ...plan.copies.map(f => join(dir, f.name))],
+    ...(captions ? { fontsDir: join(dir, 'fonts') } : {}),
+    outputDir: opts.outputDir ?? dir, timeoutMs: opts.timeoutMs, maxOutputBytes: opts.maxOutputBytes,
+  } }
+  for (const file of plan.files) {
+    let content = file.content
+    if (file.name === 'filter.txt' && launch?.access.fontsDir && launch.spawn.mapInputPath) {
+      // File operands embedded in the generated graph need the same mapping as the launcher's argv.
+      const script = launch.spawn.mapInputPath(join(dir, 'captions.ass'), launch.access)
+      const fonts = launch.spawn.mapInputPath(launch.access.fontsDir, launch.access)
+      content = content.replace(localCaptionFilter, () => captionFilter(script, fonts))
+    }
+    await writeFile(join(dir, file.name), content, 'utf8')
+  }
+  for (const copy of plan.copies) {
+    await mkdir(dirname(join(dir, copy.name)), { recursive: true })
+    await copyFile(copy.path, join(dir, copy.name))
+  }
+  const args = plan.args.map((arg, index) => {
+    if (plan.args[index - 1] === '-/filter_complex' || (plan.mode === 'copy' && plan.args[index - 1] === '-i')) return join(dir, arg)
+    if ((captions || opts.spawn) && plan.args[index - 1] === '-i') return resolve(plan.cwd ?? process.cwd(), arg)
+    return arg
+  })
+  return { args, cwd: captions ? dir : plan.cwd, launch: launch || undefined }
 }
 
 export type RenderedTimeline = {
@@ -584,28 +756,7 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
   onProgress?: (progress: number) => void
 }): Promise<RenderedTimeline> {
   const signal = opts.signal ?? new AbortController().signal
-  const ffmpeg = opts.ffmpegPath && /[/\\]/.test(opts.ffmpegPath) ? resolve(opts.ffmpegPath) : opts.ffmpegPath ?? 'ffmpeg'
-  if (signal.aborted) throw abortError(signal)
-  await requireFfmpeg7(ffmpeg, opts.spawn)
-  if (signal.aborted) throw abortError(signal)
-  const parsed = TimelineDoc.safeParse(doc)
-  if (!parsed.success) invalid('invalid_doc', 'The timeline document is invalid')
-  if (!opts.audioOnly && visibleTextTracks(parsed.data).length && !(await detectAssFilter(ffmpeg, opts.spawn))) {
-    throw VisError.of('unavailable', 'media.captions_unavailable', {}, 'This ffmpeg executable does not provide the ASS caption filter')
-  }
-  const probed = new Map<string, Source>()
-  const paths = new Map<string, ProbedStreams>()
-  for (const clip of parsed.data.tracks.flatMap(track => track.clips)) {
-    const source = sources.get(clip.source.assetVersionId)
-    if (!source) invalid('source_missing', 'A referenced asset version has no registered source')
-    const path = resolve(source.path)
-    let streams = paths.get(path)
-    if (!streams) {
-      streams = await probeTimelineSource(path, { ...opts, signal })
-      paths.set(path, streams)
-    }
-    probed.set(clip.source.assetVersionId, { ...source, ...streams })
-  }
+  const { ffmpeg, parsed, probed, paths } = await prepareTimelineRender(doc, sources, { ...opts, signal })
   let encoder = opts.encoder
   let plan = planTimelineRender(parsed.data, probed, opts)
   const softwareEncoders = ['libx264', 'libopenh264']
@@ -628,37 +779,13 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
     let progress = 0
     let attempts = 0
     const run = async () => {
-      const captions = plan.files.some(file => file.name === 'captions.ass')
-      const launch = opts.spawn && { spawn: opts.spawn, access: {
-        inputs: [...paths.keys(), ...plan.files.map(f => join(dir, f.name)), ...plan.copies.map(f => join(dir, f.name))],
-        ...(captions ? { fontsDir: join(dir, 'fonts') } : {}),
-        outputDir: dir, timeoutMs: opts.timeoutMs ?? 600_000, maxOutputBytes: 2 ** 31,
-      } }
-      for (const file of plan.files) {
-        let content = file.content
-        if (file.name === 'filter.txt' && launch?.access.fontsDir && launch.spawn.mapInputPath) {
-          // File operands embedded in the generated graph need the same mapping as the launcher's argv.
-          const script = launch.spawn.mapInputPath(join(dir, 'captions.ass'), launch.access)
-          const fonts = launch.spawn.mapInputPath(launch.access.fontsDir, launch.access)
-          content = content.replace(localCaptionFilter, () => captionFilter(script, fonts))
-        }
-        await writeFile(join(dir, file.name), content, 'utf8')
-      }
-      for (const copy of plan.copies) {
-        await mkdir(dirname(join(dir, copy.name)), { recursive: true })
-        await copyFile(copy.path, join(dir, copy.name))
-      }
-      const args = plan.args.map((arg, index) => {
-        if (plan.args[index - 1] === '-/filter_complex' || (plan.mode === 'copy' && plan.args[index - 1] === '-i')) return join(dir, arg)
-        if ((captions || opts.spawn) && plan.args[index - 1] === '-i') return resolve(plan.cwd ?? process.cwd(), arg)
-        return arg
-      })
+      const { args, cwd, launch } = await stageTimelinePlan(plan, dir, { sourcePaths: paths, ...(opts.spawn ? { spawn: opts.spawn } : {}), timeoutMs: opts.timeoutMs ?? 600_000, maxOutputBytes: 2 ** 31 })
       checkCommandBudget([...args, path], ffmpeg)
       attempts++
       await runMedia(ffmpeg, ['-v', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats', ...args, '-y', path], {
         signal,
         ...(launch ? { launch } : {}),
-        ...(captions ? { cwd: dir } : plan.cwd ? { cwd: plan.cwd } : {}),
+        ...(cwd ? { cwd } : {}),
         onTime(ms) {
           progress = Math.max(progress, Math.min(1, ms / plan.durationMs))
           opts.onProgress?.(progress)

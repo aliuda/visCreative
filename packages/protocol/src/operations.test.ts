@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { METHODS } from './methods'
 import { NodeView } from './canvas'
 import { EVENT_TYPES } from './events'
-import { exportRangeFits, LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, modelOperations, operationKind, promptRef, promptRefs } from './operations'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, modelOperations, operationKind, promptRef, promptRefs, SCRUB_MAX_CLIPS, scrubProxySeconds, scrubSourceMs } from './operations'
 
 const base = { requestId: 'r', nodeId: 'n', slotId: 's', expectedRevision: 1 }
 const process = (operation: string, params: unknown) => METHODS['media.process'].params.safeParse({ ...base, operation, params }).success
@@ -49,6 +49,68 @@ describe('0021 operation catalog', () => {
     expect(METHODS['media.process'].params.safeParse({ requestId: 'r', nodeId: 'n', slotId: 's', operation: 'video.frame', params: { atMs: 0 } }).success).toBe(false)
   })
 
+  it('requires one inspection source and only the options for its mode', () => {
+    expect(METHODS['timeline.inspect'].description).toMatch(/frame-accurate.*stream copy.*50 ms.*accumulate/i)
+    const { params, callers } = METHODS['timeline.inspect']
+    expect(callers).toEqual(['agent'])
+    const slot = { nodeId: 'n', slotId: 's', revision: 1 }
+    const frames = { mode: 'frames', atMs: [3, 0, 3] }
+    expect(params.parse({ ...slot, ...frames }).atMs).toEqual(frames.atMs)
+    expect(params.parse({ mode: 'sheet', snapshotId: 'x', count: 24, waitMs: 0 })).toMatchObject({ count: 24 })
+    expect(params.parse({ mode: 'audio', doc: { version: 1, tracks: [] } }).mode).toBe('audio')
+    for (const input of [
+      frames, { ...frames, ...slot, snapshotId: 'x' }, { ...frames, nodeId: 'n' },
+      { ...frames, snapshotId: 'x', revision: 1 }, { ...frames, doc: {} },
+      { ...slot, ...frames, mode: 'sheet' }, { ...slot, mode: 'frames' },
+      { ...slot, ...frames, atMs: Array(17).fill(0) }, { ...slot, ...frames, atMs: [-1] },
+      { ...slot, mode: 'sheet', silence: {} }, { ...slot, mode: 'audio', count: 2 },
+      { ...slot, mode: 'audio', waitMs: 25001 }, { ...slot, mode: 'sheet', range: { startMs: 1, endMs: 1 } },
+    ]) expect(params.safeParse(input).success).toBe(false)
+  })
+
+  it('keeps silence untagged and scopes source evidence parameters by operation', () => {
+    const { params, result, callers } = METHODS['media.analyze']
+    expect(callers).toEqual(['ui', 'agent'])
+    const slot = { nodeId: 'n', slotId: 's' }
+    const silence = { ...slot, operation: 'audio.silence' }
+    expect(params.parse(silence)).toEqual(silence)
+    const old = { pointsMs: [10], durationMs: 20 }
+    expect(result.parse(old)).toEqual(old)
+    const transcript = { ...slot, operation: 'speech.transcript' }
+    const beats = { ...slot, operation: 'audio.beats' }
+    expect(params.parse({ ...transcript, params: { language: 'en' } }).operation).toBe(transcript.operation)
+    expect(params.parse({ ...beats, params: { cursor: 'x' } }).operation).toBe(beats.operation)
+    for (const request of [silence, beats, transcript]) {
+      expect(params.safeParse({ ...request, params: { engine: 'openai' } }).success).toBe(false)
+      expect(params.safeParse({ ...request, params: { cursor: 'x'.repeat(65) } }).success).toBe(false)
+    }
+    expect(params.safeParse({ ...beats, params: { language: 'en' } }).success).toBe(false)
+    for (const name of ['media.preview', 'media.transcribe', 'media.transcribeEngines'] as const) {
+      expect(METHODS[name].callers).toEqual(['ui'])
+    }
+  })
+
+  it('pins pending evidence and limits pages without inventing word timings', () => {
+    const inspect = METHODS['timeline.inspect'].result
+    const pending = { mode: 'frames', status: 'pending', retryAfterMs: 2000 }
+    const source = { nodeId: 'n', slotId: 's', revision: 2 }
+    expect(inspect.parse({ ...pending, source })).toEqual({ ...pending, source })
+    expect(inspect.safeParse({ ...pending, source: { nodeId: 'n', slotId: 's' } }).success).toBe(false)
+    const analyze = METHODS['media.analyze'].result
+    const page = { status: 'ready', assetVersionId: 'v' }
+    const beats = { ...page, operation: 'audio.beats', durationMs: 5000, beatsMs: [10], nextCursor: 'v.1' }
+    expect(analyze.parse(beats)).toEqual(beats)
+    expect(analyze.safeParse({ ...beats, beatsMs: Array(2001).fill(0) }).success).toBe(false)
+    const coverage = { startMs: 100, endMs: 200 }
+    const segment = { ...coverage, text: 'hello' }
+    const speech = {
+      ...page, operation: 'speech.transcript', coverage, truncated: false,
+      provenance: { engine: 'local', cached: true }, segments: [segment],
+    }
+    expect(analyze.parse(speech)).toEqual(speech)
+    expect(analyze.safeParse({ ...speech, segments: Array(301).fill(segment) }).success).toBe(false)
+  })
+
   it('media.analyze and media.get', () => {
     expect(METHODS['media.analyze'].params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's' }).success).toBe(true)
     expect(METHODS['media.analyze'].params.safeParse({ operation: 'audio.silence', nodeId: 'n', slotId: 's', params: { minSilenceMs: 50 } }).success).toBe(false)
@@ -63,6 +125,7 @@ describe('0021 operation catalog', () => {
     const params = METHODS['media.transcribe'].params
     expect(params.safeParse({ nodeId: 'n', slotId: 's' }).success).toBe(true)
     expect(params.safeParse({ nodeId: 'n', slotId: 's', assetVersionId: 'v', engine: 'local', range: { startMs: 0, endMs: 1000 }, language: 'zh' }).success).toBe(true)
+    expect(params.safeParse({ nodeId: 'n', slotId: 's', engine: 'auto', refresh: true }).success).toBe(true)
     expect(params.safeParse({ nodeId: 'n', slotId: 's', engine: 'whisper' }).success).toBe(false)
     expect(params.safeParse({ nodeId: 'n', slotId: 's', range: { startMs: 1000, endMs: 1000 } }).success).toBe(false)
     expect(params.safeParse({ nodeId: 'n', slotId: 's', language: 'Chinese' }).success).toBe(false)
@@ -91,6 +154,29 @@ describe('0021 operation catalog', () => {
     expect(METHODS['media.preview'].result.safeParse({ kind: 'peaks', durationMs: 1000, binsPerSecond: 50, peaks: [0, 0.5, 1] }).success).toBe(true)
     expect(METHODS['media.preview'].result.safeParse({ kind: 'peaks', durationMs: 1000, binsPerSecond: 50, peaks: [1.5] }).success).toBe(false)
     expect(METHODS['media.preview'].result.safeParse({ kind: 'filmstrip', durationMs: 1000, frameWidth: 96, frameHeight: 54, intervalMs: 1000, frames: 1 }).success).toBe(true)
+  })
+
+  it('media.scrub and media.scrubFile are UI-only, bounded and never take a path', () => {
+    expect(METHODS['media.scrub'].callers).toEqual(['ui'])
+    expect(METHODS['media.scrubFile'].callers).toEqual(['ui'])
+    const clip = { assetVersionId: 'v', fromMs: 0, toMs: 4000, height: 1080 }
+    expect(METHODS['media.scrub'].params.safeParse({ clips: [clip] }).success).toBe(true)
+    expect(METHODS['media.scrub'].params.safeParse({ clips: [] }).success).toBe(false)
+    expect(METHODS['media.scrub'].params.safeParse({ clips: [{ ...clip, toMs: 0 }] }).success).toBe(false)
+    expect(METHODS['media.scrub'].params.safeParse({ clips: Array(SCRUB_MAX_CLIPS + 1).fill(clip) }).success).toBe(false)
+    const proxy = { file: '0-8000-540-h264_nvenc-r1-ab12cd34.mp4', rangeStartMs: 0, rangeEndMs: 8000, firstMs: 0, offsetMs: -3.3, height: 540 }
+    expect(METHODS['media.scrub'].result.safeParse({ clips: [{ state: 'slow', proxy }, { state: 'fast' }] }).success).toBe(true)
+    expect(METHODS['media.scrub'].result.safeParse({ clips: [{ state: 'slow', proxy: { ...proxy, path: '/x' } }] }).success).toBe(false)
+    expect(METHODS['media.scrubFile'].params.safeParse({ assetVersionId: 'v', file: proxy.file }).success).toBe(true)
+    for (const file of ['../space.db', 'a/b.mp4', 'x.json', '..mp4/']) expect(METHODS['media.scrubFile'].params.safeParse({ assetVersionId: 'v', file }).success).toBe(false)
+  })
+
+  it('scrub proxy time mapping is signed, clamps to the first frame and inverts', () => {
+    const proxy = { rangeStartMs: 3000, offsetMs: -5, firstMs: 3010 }
+    expect(scrubProxySeconds(proxy, 4000)).toBeCloseTo(0.995, 9)
+    // Never into the head handle before the first retained frame
+    expect(scrubProxySeconds(proxy, 3000)).toBeCloseTo(0.005, 9)
+    expect(scrubSourceMs(proxy, scrubProxySeconds(proxy, 4321.5))).toBeCloseTo(4321.5, 9)
   })
 
   it('generation operations: generate needs a prompt, others need an input', () => {

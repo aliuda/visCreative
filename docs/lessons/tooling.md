@@ -479,3 +479,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Instead:** keep pure helpers out of modules that tests mock wholesale (export quality lives in `encoder-quality.ts`), or make the mock spread the original module.
 - **Found in:** `packages/assets/src/encoder-quality.ts`, RFC 0024 amendment (2026-12-15).
 
+
+## A browser render test bundles a second CodeMirror, or reads a CSS fade mid-frame
+
+- **Symptom:** an esbuild-bundled Playwright harness in `apps/web` fails to resolve `@codemirror/*`, or a visibility check on a fading control passes even when the rule that keeps it visible is removed.
+- **Cause:** `apps/web` does not depend on CodeMirror, and resolving it from another package would load a second copy whose `EditorState` the panel does not recognize. Separately, `getComputedStyle(...).opacity` during a transition reports an in-between value, so a poll for `'1'` can succeed on the first frame of a fade-out.
+- **Instead:** set the bundle's `resolveDir` to the package under test (`packages/writing/ui/src`) and import it relatively, so the harness and the component share one CodeMirror. When a test injects real CSS to check visibility, append `* { transition: none !important }` so each read is the settled state.
+- **Found in:** `apps/web/src/client/writing-find-render.test.ts`, `apps/web/src/client/viewed-images-render.test.ts` (2026-12-19).

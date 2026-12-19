@@ -51,6 +51,20 @@ describe('Video encoder selection', () => {
     }
   })
 
+  it('trials and returns all-intra settings for scrub proxies without sharing the export detection', async () => {
+    const exec = runner(all)
+    const opts = options(exec)
+    const intra = await detectVideoEncoder({ ...opts, intra: true })
+    expect(intra.name).toBe('h264_nvenc')
+    // Measured on the packaged build: NVENC refuses -g 1 with its default B-frames, and takes -g 0 as intra-only
+    expect(intra.args.slice(-4)).toEqual(['-g', '0', '-bf', '0'])
+    const trial = exec.mock.calls.find(([, args]) => args.includes('lavfi'))![1]
+    expect(trial.slice(trial.indexOf('-c:v'))).toEqual(expect.arrayContaining(['-g', '0', '-bf', '0']))
+    expect((await detectVideoEncoder(opts)).args).not.toContain('-bf')
+    const software = runner(['libopenh264'])
+    expect((await detectVideoEncoder({ ...options(software), intra: true })).args.slice(-4)).toEqual(['-g', '1', '-bf', '0'])
+  })
+
   it('skips a listed encoder with a failed trial and returns the next device', async () => {
     const exec = runner(all, ['h264_nvenc'])
     expect(await detectVideoEncoder(options(exec))).toMatchObject({ name: 'h264_qsv', hardware: true, args: expect.arrayContaining(['-global_quality', '20']) })

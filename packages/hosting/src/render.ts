@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
-import { captureTool, detectVideoEncoder, type ToolSpawner, readAssFontFamily, renderTimeline, type AssetStore, type MediaRunOptions, type ProcessedMedia, type TimelineSource, type VideoEncoder } from '@vis/assets'
+import { captureTool, detectVideoEncoder, type ToolSpawner, readAssFontFamily, renderTimeline, type AssetStore, type MediaRunOptions, type ProcessedMedia, type TimelineSource, type VideoEncoder, type CaptionFonts } from '@vis/assets'
 import { VisError } from '@vis/domain'
 import { type BuiltinFontId, TEXT_PRESETS, TimelineExportRange, fontKey, isMediaKind, overlayTracks, timelineExportOptions, visibleTextTracks, TimelineDoc } from '@vis/protocol'
 import { and, eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
@@ -25,19 +25,14 @@ export function taskExportRange(params: Record<string, unknown> | null | undefin
 }
 
 /**
- * Resolve the submitted revision in the project's own database, never the current slot content. The task's params
- * carry the export options and range; a task without them (or a grant's `{ origin }`) exports exactly as before.
+ * Resolve every pinned clip source and caption font of a document to local files in this project's store: the blob
+ * must exist and be a media file, fonts must be readable with a family name. Export and inspection share it; an
+ * audio-only render draws no captions, so it neither needs nor checks their fonts.
  */
-export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number; params?: Record<string, unknown> | null }, opts: MediaRunOptions, tools: TimelineExportTools): Promise<ProcessedMedia> {
-  // A task cancelled while queued exits before any disk or encoder work.
-  opts.signal?.throwIfAborted()
-  const { audioOnly, quality } = timelineExportOptions(task.params)
-  const revision = tx.select().from(s.slotRevisions).where(and(eq(s.slotRevisions.slotId, task.slotId), eq(s.slotRevisions.revision, task.expectedRevision))).get()
-  const parsed = TimelineDoc.safeParse(revision?.timelineDoc)
-  if (!parsed.success) throw VisError.of('invalid_params', 'timeline.invalid_doc', {}, 'The submitted timeline revision is invalid')
-  const range = taskExportRange(task.params)
+export async function resolveTimelineInputs(tx: SpaceTx, assets: AssetStore, doc: TimelineDoc, opts: { audioOnly?: boolean; signal?: AbortSignal }, tools: Pick<TimelineExportTools, 'builtinFontPath'>): Promise<{ sources: Map<string, TimelineSource>; fonts: CaptionFonts }> {
+  const { audioOnly } = opts
   const sources = new Map<string, TimelineSource>()
-  for (const clip of parsed.data.tracks.flatMap(track => track.clips)) {
+  for (const clip of doc.tracks.flatMap(track => track.clips)) {
     opts.signal?.throwIfAborted()
     const id = clip.source.assetVersionId
     if (sources.has(id)) continue
@@ -57,7 +52,7 @@ export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { sl
   }
   const fonts = new Map<string, { path: string; family: string }>()
   // An audio-only export draws no captions, so it neither needs nor checks their fonts.
-  for (const track of audioOnly ? [] : visibleTextTracks(parsed.data)) for (const clip of track.clips) {
+  for (const track of audioOnly ? [] : visibleTextTracks(doc)) for (const clip of track.clips) {
     const font = clip.style.font ?? { builtin: TEXT_PRESETS[clip.style.preset].font }
     const key = fontKey(font)
     if (fonts.has(key)) continue
@@ -74,6 +69,22 @@ export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { sl
       fonts.set(key, { path, family: readAssFontFamily(await readFile(path)) })
     }
   }
+  return { sources, fonts }
+}
+
+/**
+ * Resolve the submitted revision in the project's own database, never the current slot content. The task's params
+ * carry the export options and range; a task without them (or a grant's `{ origin }`) exports exactly as before.
+ */
+export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { slotId: string; expectedRevision: number; params?: Record<string, unknown> | null }, opts: MediaRunOptions, tools: TimelineExportTools): Promise<ProcessedMedia> {
+  // A task cancelled while queued exits before any disk or encoder work.
+  opts.signal?.throwIfAborted()
+  const { audioOnly, quality } = timelineExportOptions(task.params)
+  const revision = tx.select().from(s.slotRevisions).where(and(eq(s.slotRevisions.slotId, task.slotId), eq(s.slotRevisions.revision, task.expectedRevision))).get()
+  const parsed = TimelineDoc.safeParse(revision?.timelineDoc)
+  if (!parsed.success) throw VisError.of('invalid_params', 'timeline.invalid_doc', {}, 'The submitted timeline revision is invalid')
+  const range = taskExportRange(task.params)
+  const { sources, fonts } = await resolveTimelineInputs(tx, assets, parsed.data, { audioOnly, ...(opts.signal ? { signal: opts.signal } : {}) }, tools)
   const paths = {
     ...(tools.spawn ? { spawn: tools.spawn, exec: (exe: string, args: string[], options: { timeoutMs: number }) =>
       captureTool('ffmpeg', exe, args, { inputs: [], timeoutMs: options.timeoutMs, maxOutputBytes: 1024 ** 2 }, tools.spawn, opts.signal) } : {}),

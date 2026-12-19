@@ -40,6 +40,12 @@ describe('transcript items through a clip', () => {
     expect(clipTranscriptItems(plain, clip('a'))).toEqual([{ key: '0-3000', segment: 0, text: 'hello there', startMs: 0, endMs: 3000, timelineMs: 0, selectable: true }])
   })
 
+  it('requires overlap even when adjacent clips fit the 50 ms tolerance', () => {
+    expect(transcriptCovers({ startMs: 0, endMs: 500 }, { inMs: 500, outMs: 550 })).toBe(false)
+    expect(transcriptCovers({ startMs: 500, endMs: 1000 }, { inMs: 450, outMs: 500 })).toBe(false)
+    expect(transcriptCovers({ startMs: 0, endMs: 500 }, { inMs: 499, outMs: 550 })).toBe(true)
+  })
+
   it('serves a narrower clip from a cached range but not a wider one', () => {
     expect(transcriptCovers({ startMs: 0, endMs: 6000 }, { inMs: 1000, outMs: 4000 })).toBe(true)
     expect(transcriptCovers({ startMs: 1000, endMs: 4000 }, { inMs: 0, outMs: 6000 })).toBe(false)

@@ -3,11 +3,15 @@ import { basename, dirname, join } from 'node:path'
 import type { MethodParams, MethodResult, ResolvedAssetPath } from '@vis/protocol'
 import { and, desc, eq, inArray, isNull, spaceSchema as s } from '@vis/storage'
 import type { SpaceHost } from './space-host'
+import { nativePath } from './local-images'
 
 export function resolveAssetPaths(host: Pick<SpaceHost, 'assets' | 'db'>, p: MethodParams<'asset.resolvePaths'>): MethodResult<'asset.resolvePaths'> {
   let blobsDir: string
   try { blobsDir = realpathSync.native(host.assets.blobsDir) } catch { return { results: p.paths.map(() => null) } }
-  const paths = p.paths.map(path => {
+  const paths = p.paths.map(input => {
+    // Paths can come from Agent text: file:// URLs become native paths, network and relative paths are never touched
+    const path = nativePath(input)
+    if (!path) return null
     let canonical: string
     // Native realpath follows symlink/.. segments before checking the blob boundary.
     try { canonical = realpathSync.native(path) } catch { return null }

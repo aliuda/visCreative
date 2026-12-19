@@ -69,6 +69,27 @@ export function ackWorkMessages(tx: SpaceTx, sessionId: string, deliveryId: stri
   return messages.length
 }
 
+/**
+ * In the same write transaction as a successful work.review by the report's intended session: the reviewer has handled
+ * this done report, so acknowledge it outside any batch (deliveryId and deliveredAt stay null) and the queue never wakes
+ * the session with it again. A report already claimed into a batch keeps its normal delivery and acknowledgement.
+ */
+export function ackReviewedWorkReport(tx: SpaceTx, sessionId: string, messageId: string, now = Date.now()): boolean {
+  const message = tx.update(workMessages).set({ ackedAt: now }).where(and(
+    eq(workMessages.id, messageId),
+    eq(workMessages.targetSessionId, sessionId),
+    eq(workMessages.kind, 'done'),
+    eq(workMessages.to, 'parent'),
+    isNull(workMessages.deliveryId),
+    isNull(workMessages.ackedAt),
+  )).returning({ id: workMessages.id, workItemId: workMessages.workItemId }).get()
+  if (message) appendEvent(tx, {
+    type: 'work.messageAcked', entityType: 'workMessage', entityId: message.id,
+    payload: { deliveryId: null, sessionId, workItemId: message.workItemId, messageIds: [message.id], ackedAt: now },
+  }, now)
+  return !!message
+}
+
 export function readWorkMessageBatch(tx: SpaceTx, sessionId: string, deliveryId: string): WorkMessageRow[] {
   return tx.select().from(workMessages).where(and(
     eq(workMessages.targetSessionId, sessionId),

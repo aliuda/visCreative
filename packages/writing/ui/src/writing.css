@@ -113,3 +113,29 @@
 .vis-writing-table th, .vis-writing-table td { border: 1px solid var(--vis-panel-border); padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vis-writing-table th { background: var(--vis-panel); font-weight: 600; }
 .vis-writing-table table:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
+
+/* Find and replace: a docked bar whose fields line up with the prose column, so the query sits over the text it searches. */
+.vis-writing-codemirror .cm-editor .cm-panels { background: var(--vis-panel); color: var(--vis-text); font: 13px/1.4 var(--vis-font, sans-serif); }
+.vis-writing-codemirror .cm-editor .cm-panels-top { border-bottom: 1px solid var(--vis-panel-border); }
+.vis-writing-find-inner { position: relative; width: min(calc(100% - 64px), 790px); margin-inline: auto; padding: 8px 48px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; }
+.vis-writing-find-field { display: flex; align-items: center; gap: 2px; min-width: 0; height: 32px; padding: 0 3px 0 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-bg); }
+.vis-writing-find-field:focus-within { border-color: var(--vis-accent); box-shadow: 0 0 0 1px var(--vis-accent); }
+.vis-writing-find-field.is-invalid, .vis-writing-find-field.is-invalid:focus-within { border-color: var(--vis-danger); box-shadow: 0 0 0 1px var(--vis-danger); }
+.vis-writing-find-field input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--vis-text); font: inherit; font-size: 14px; }
+.vis-writing-find-field input::placeholder { color: var(--vis-text-faint); }
+.vis-writing-find-field input[readonly] { color: var(--vis-text-dim); }
+.vis-writing-editor .vis-writing-find-option { width: 26px; height: 24px; padding: 0; border-color: transparent; background: transparent; color: var(--vis-text-dim); font-size: 12px; line-height: 1; letter-spacing: -.02em; }
+.vis-writing-editor .vis-writing-find-option:nth-of-type(2) { text-decoration: underline; text-underline-offset: 3px; }
+.vis-writing-editor .vis-writing-find-option[aria-pressed=true] { background: var(--vis-accent-soft, var(--vis-node)); border-color: color-mix(in srgb, var(--vis-accent) 55%, transparent); color: var(--vis-accent); }
+.vis-writing-find-actions { display: flex; align-items: center; gap: 4px; }
+.vis-writing-find-status { min-width: 9.5em; padding-inline-end: 6px; text-align: end; color: var(--vis-text-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vis-writing-find-status.is-empty { color: var(--vis-danger); }
+.vis-writing-editor .vis-writing-find-icon, .vis-writing-editor .vis-writing-find-expand { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.vis-writing-editor .vis-writing-find-icon:hover:not(:disabled), .vis-writing-editor .vis-writing-find-expand:hover { color: var(--vis-text); background: var(--vis-node); }
+.vis-writing-editor .vis-writing-find-icon svg, .vis-writing-editor .vis-writing-find-expand svg { width: 16px; height: 16px; }
+/* The toggle hangs in the column's gutter so both fields start where the prose starts. */
+.vis-writing-editor .vis-writing-find-expand { position: absolute; inset-inline-start: 16px; top: 10px; }
+.vis-writing-find-actions > button:not(.vis-writing-find-icon) { height: 30px; padding: 0 11px; font-size: 12px; white-space: nowrap; }
+.vis-writing-codemirror .cm-editor .cm-searchMatch { background: color-mix(in srgb, var(--vis-warn) 28%, transparent); border-radius: 2px; }
+.vis-writing-codemirror .cm-editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--vis-accent) 30%, transparent); box-shadow: 0 0 0 1px var(--vis-accent); }
+@media (max-width: 800px) { .vis-writing-find-inner { width: 100%; padding-inline: 40px 12px; } .vis-writing-editor .vis-writing-find-expand { inset-inline-start: 8px; } .vis-writing-find-status { min-width: 0; } }

@@ -17,7 +17,8 @@ export function FloatingNodeToolbar({ children, ...props }: ComponentProps<typeo
       const bounds = element.getBoundingClientRect()
       const area = canvas.getBoundingClientRect()
       const nodeId = element.closest('.react-flow__node-toolbar')?.getAttribute('data-id')
-      const anchor = [...canvas.querySelectorAll('.react-flow__node')].find(node => node.getAttribute('data-id') === nodeId)
+      // This runs on every pan and zoom frame while a toolbar is open; a native attribute match avoids copying every card.
+      const anchor = nodeId ? canvas.querySelector(`.react-flow__node[data-id="${CSS.escape(nodeId)}"]`) : null
       const obstacles = [
         ...(host?.querySelectorAll('[data-canvas-obstacle]') ?? []),
         ...(anchor ? [anchor, ...anchor.querySelectorAll('.vis-node-label')] : []),

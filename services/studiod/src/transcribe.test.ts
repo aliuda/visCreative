@@ -51,6 +51,59 @@ describe('engine choice (CE1)', () => {
   })
 })
 
+describe('shared transcription queue', () => {
+  const source = { path: 'speech.wav', durationMs: 1000 }
+  const range = { startMs: 0, endMs: 1000 }
+  const ui = { nodeId: 'n', slotId: 's' }
+
+  function busy() {
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const openai = vi.fn(async () => {
+      await blocked
+      return undefined
+    })
+    const local = vi.fn(() => undefined)
+    const transcriber = createTranscriber({ openai, local })
+    const active = transcriber.transcribe(source, { ...ui, engine: 'openai' }).catch(reason)
+    return { transcriber, local, openai, release, active }
+  }
+
+  it('rechecks both UI auto and forced-local lookups on dequeue before choosing an engine', async () => {
+    const { transcriber, local, openai, release, active } = busy()
+    const stored = { engine: 'openai' as const, durationMs: 1000, segments: [] }
+    const cache = { lookup: vi.fn(() => stored), store: vi.fn() }
+    const queuedUi = transcriber.transcribe(source, ui, undefined, cache)
+    const queuedLocal = transcriber.transcribeLocal(source, { range }, new AbortController().signal, cache)
+    await vi.waitFor(() => expect(openai).toHaveBeenCalledTimes(1))
+    expect(cache.lookup).not.toHaveBeenCalled()
+    release()
+    expect(await active).toBe('media.asr_openai_unavailable')
+    expect(await Promise.all([queuedUi, queuedLocal])).toEqual([stored, stored])
+    expect(cache.lookup).toHaveBeenCalledTimes(2)
+    expect(cache.store).not.toHaveBeenCalled()
+    expect(local).not.toHaveBeenCalled()
+    expect(openai).toHaveBeenCalledTimes(1)
+  })
+
+  it('withdraws queued recognition immediately without reading the closing project, even after the queue advances', async () => {
+    const { transcriber, local, openai, release, active } = busy()
+    const cache = { lookup: vi.fn(), store: vi.fn() }
+    const controller = new AbortController()
+    await vi.waitFor(() => expect(openai).toHaveBeenCalledTimes(1))
+    const queued = transcriber.transcribeLocal(source, { range }, controller.signal, cache)
+    controller.abort()
+    try {
+      await expect(queued).rejects.toSatisfy(error => reason(error) === 'media.interrupted')
+    } finally { release() }
+    await active
+    await expect(transcriber.transcribe(source, { ...ui, engine: 'local' })).rejects.toSatisfy(error => reason(error) === 'media.asr_local_missing')
+    expect(cache.lookup).not.toHaveBeenCalled()
+    expect(local).toHaveBeenCalledTimes(1)
+    expect(openai).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the configured OpenAI service', () => {
   let dataDir: string
   beforeAll(() => { dataDir = mkdtempSync(join(tmpdir(), 'vis-asr-providers-')) })

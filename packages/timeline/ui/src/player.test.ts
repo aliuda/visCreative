@@ -97,6 +97,23 @@ describe('Audio master clock', () => {
     expect(clock.now()).toBe(0)
     clock.dispose()
   })
+  it('marks a paused drag as a scrub that play ends', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('AudioContext', class { currentTime = 0; resume = vi.fn(async () => {}); close = vi.fn(async () => {}) })
+    const clock = createPlaybackClock(doc)
+    const notify = vi.fn()
+    clock.subscribe(notify)
+    clock.scrub!(true)
+    expect(clock.scrubbing!()).toBe(true)
+    clock.scrub!(true)
+    expect(notify).toHaveBeenCalledTimes(1)
+    clock.play()
+    expect(clock.scrubbing!()).toBe(false)
+    // Dragging while playing is a seek, not a scrub
+    clock.scrub!(true)
+    expect(clock.scrubbing!()).toBe(false)
+    clock.dispose()
+  })
 })
 
 describe('issue #35 monitoring rate and loop on the clock', () => {

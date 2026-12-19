@@ -178,6 +178,7 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 - 发给 Agent 会话的消息，进入该会话现有的消息队列（[0004](0004-runtime-and-agent-entry.md)）。会话空闲时立即开始一个新回合；忙碌时排在当前回合之后。多条待投递消息合并成一个回合，共享一个 `delivery_id`。
 - 回合真正开始时，按 `delivery_id` 整批写入 `delivered_at`。Agent 处理完、回合结束时，整批写入 `acked_at`。**确认一律按批次，不按单条消息 ID**。Orca 等待脚本踩过的坑：按单条 ID 确认，会重复读到上一轮没确认完的旧消息。
 - 回合失败或进程重启时，`delivered_at` 已写而 `acked_at` 为空的批次会重新投递一次，并在消息头标明“重新投递”。
+- Note (2026-12): when the report's target session calls `work.review` (approve or reject) with a matching `expectedRevision` on the item's current `reviewReportId` while that done report is still unclaimed, the same transaction writes its `acked_at` without a `delivery_id` and emits `work.messageAcked`. The session has handled the report, so it no longer wakes that session in a new turn after the current one. Only that one row changes: a report already claimed into a batch keeps its normal delivery and batch acknowledgement, and sibling messages, ordering, retries, restart recovery and `read_at` are untouched. The revision binds the review to the report the session read: without `expectedRevision` the current report may be a newer one it never saw (the author rejected the old one and the child reported again), so such a review leaves the report pending and it is delivered as before. A read through `work.get`, or a review by the user or by another session, does not count as handling.
 - 发给用户的消息显示在看板卡片和收件箱里，用户这一侧按工作项标记已读（`read_at`），不按批次确认。
 - **已读不等于已解决**：卡片角标显示未读数，打开后消失；橙色“等待回复”状态一直保留，直到这条 `question` / `blocked` / `escalation` 被回复或随回收结束（写入 `resolved_by`）。
 - `work.inbox` 只返回未读或未解决的消息。界面在收件箱这次打开期间保留刚处理掉的条目，显示“已由你回复”或 `already_resolved` 附带的首次回复，关闭后再打开时才移除。
@@ -238,6 +239,8 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 | `work.delete({ requestId, spaceId?, workItemId })` | ui | 仅用户：停止并删除工作项及其子工作项，见“删除”。返回被删项 `workItemIds` 与已取消的生成任务 `cancelledJobs`（含 `providerCancelled`） |
 
 事件：`work.itemChanged`（载荷直接为完整卡片视图）、`work.messageAdded`（载荷直接为完整消息视图）、`work.messageAcked`（`{ deliveryId, sessionId, messageIds, ackedAt }`），所有窗口同步。确认事件在工作批次回合成功结束时登记，与 ack 同一事务。`events.workInboxChanged` 和 `events.workSlotsChanged` 直接携带全局计数与名额视图，向全部界面连接推送；它们不占空间 `seq`，重连后重新读取。
+
+Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. When the report's target session reviews it with `expectedRevision` before any batch claims it, the review transaction writes `acked_at` on that one done report and emits `work.messageAcked` with entity type `workMessage`, the message id as entity id and payload `{ deliveryId: null, sessionId, workItemId, messageIds: [messageId], ackedAt }`. Consumers must accept a null `deliveryId` (RFC 0009, delivery).
 
 契约以 `packages/protocol/src/work.ts` 为准，Agent 方法由网关按调用方、所属项目、活动回合及工作区关系检查；不存在 `agentRoles`。无工作项或已归档会话不能作为工作项写入身份。
 

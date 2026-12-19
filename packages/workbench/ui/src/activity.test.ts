@@ -91,3 +91,10 @@ it('localizes the inactivity failure notice in both languages', () => {
   // english-exempt: Chinese UI copy assertion verifies the inactivity notice in its original locale.
   expect(transcriptNotice(notice, 'zh-CN')).toBe('Agent 长时间没有活动，本回合已失败并停止其进程。')
 })
+
+it('puts what is sent to the model provider first, then local analysis and OpenAI transcript reuse', () => {
+  const notice = { code: 'agent_evidence_shared', message: 'Fallback notice' }
+  expect(transcriptNotice(notice, 'en')).toMatch(/model provider.*this computer.*OpenAI/)
+  // english-exempt: Chinese UI notice assertion checks the same disclosures.
+  expect(transcriptNotice(notice, 'zh-CN')).toMatch(/模型服务商.*本机.*OpenAI/)
+})

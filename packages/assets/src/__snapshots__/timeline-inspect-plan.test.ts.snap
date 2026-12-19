@@ -1,0 +1,723 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`normal export plans stay unchanged > audio only 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-i",
+    "music.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-vn",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "m4a",
+  "files": [
+    {
+      "content": "[0:a:0]anull[i0a0];
+[1:a:0]anull[i1a0];
+[2:a:0]anull[i2a0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[i2a0]atrim=start=0.000:end=4.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.5,afade=t=out:st=3.500:d=0.500,adelay=0:all=1[a2];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,asplit=2[fgmix][duckkey];
+[duckkey]agate=threshold=0.003:ratio=9000:range=0:attack=5:release=100:knee=1,volume=30dB,asoftclip=type=hard:threshold=0.1,asplit=1[duckkey0];
+[a2]apad,atrim=duration=4.000,asplit=2[bgm0dry][bgm0in];
+[bgm0in][duckkey0]sidechaincompress=threshold=0.001:ratio=20:attack=20:release=300:knee=1[bgm0wet];
+[bgm0dry]volume=0.251189[bgm0d];
+[bgm0wet]volume=0.748811[bgm0w];
+[bgm0d][bgm0w]amix=inputs=2:normalize=0[ducked0];
+[fgmix][ducked0]amix=inputs=2:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "mode": "encode",
+  "output": "audio",
+}
+`;
+
+exports[`normal export plans stay unchanged > captions, partial range 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "1.800",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [
+    {
+      "name": "fonts/font-0.ttf",
+      "path": "/fonts/noto-sans-sc.ttf",
+    },
+  ],
+  "cwd": "<cwd>",
+  "durationMs": 1800,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000,trim=start=1.083333:end=2.883333,setpts=PTS-STARTPTS,ass=captions.ass:fontsdir=fonts[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=start=1.100:end=2.900,asetpts=PTS-STARTPTS[audio]
+",
+      "name": "filter.txt",
+    },
+    {
+      "content": "[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 240
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Text0,noto-sans-sc,13.2,&H00FFFFFF,&H00FFFFFF,&H00000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.056,0,2,0,0,17,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.40,Text0,,0,0,0,,{\\fade(128,0,255,0,100,1200,1400)}TITLE A
+",
+      "name": "captions.ass",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > captions, whole 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [
+    {
+      "name": "fonts/font-0.ttf",
+      "path": "/fonts/noto-sans-sc.ttf",
+    },
+  ],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000,ass=captions.ass:fontsdir=fonts[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+    {
+      "content": "[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 240
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Text0,noto-sans-sc,13.2,&H00FFFFFF,&H00FFFFFF,&H00000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.056,0,2,0,0,17,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.50,Text0,,0,0,0,,{\\fad(200,200)}TITLE A
+",
+      "name": "captions.ass",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > encode with gain 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "2.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 2000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.8,adelay=0:all=1[a0];
+[v0]concat=n=1:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=2.000,trim=duration=2.000[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=2.000[silence];
+[silence][a0]amix=inputs=2:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=2.000[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > forced encode-only 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > hardware encoder input arguments and filter 1`] = `
+{
+  "args": [
+    "-vaapi_device",
+    "/dev/dri/renderD128",
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "h264_vaapi",
+    "-qp",
+    "28",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [
+    {
+      "name": "fonts/font-0.ttf",
+      "path": "/fonts/noto-sans-sc.ttf",
+    },
+  ],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000,ass=captions.ass:fontsdir=fonts,format=nv12,hwupload[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+    {
+      "content": "[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 240
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Text0,noto-sans-sc,13.2,&H00FFFFFF,&H00FFFFFF,&H00000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.056,0,2,0,0,17,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.50,Text0,,0,0,0,,{\\fad(200,200)}TITLE A
+",
+      "name": "captions.ass",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > high quality 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "medium",
+    "-crf",
+    "16",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > overlay and text on the black base 1`] = `
+{
+  "args": [
+    "-i",
+    "card.png",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "2.500",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [
+    {
+      "name": "fonts/font-0.ttf",
+      "path": "/fonts/noto-sans-sc.ttf",
+    },
+  ],
+  "cwd": "<cwd>",
+  "durationMs": 2500,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+color=c=black:s=1920x1080:r=30,trim=duration=2.500,format=yuv420p,setsar=1[base];
+[i0v0]loop=loop=-1:size=1:start=0,fps=30,settb=AVTB,trim=duration=1.500,setpts=round((N+15)/(30*TB))-0.500/TB,scale=768:576,format=yuva420p,colorchannelmixer=aa=0.8,tpad=stop_mode=clone:stop=1,setpts=PTS+0.500/TB[ov0];
+[base][ov0]overlay=x=96:y=-18:eof_action=pass:enable='between(t,0.500,2.000)*lt(t,2.000)'[over0];
+[over0]format=yuv420p,ass=captions.ass:fontsdir=fonts[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=2.500[silence];
+[silence]amix=inputs=1:normalize=0,alimiter=level=0:latency=1,apad,atrim=duration=2.500[audio]
+",
+      "name": "filter.txt",
+    },
+    {
+      "content": "[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Text0,noto-sans-sc,59.4,&H00FFFFFF,&H00FFFFFF,&H00000000,&HFF000000,0,0,0,0,100,100,0,0,1,4.752,0,2,0,0,76,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.50,Text0,,0,0,0,,{\\fad(200,200)}TITLE A
+",
+      "name": "captions.ass",
+    },
+  ],
+  "fps": 30,
+  "height": 1080,
+  "mode": "encode",
+  "output": "video",
+  "width": 1920,
+}
+`;
+
+exports[`normal export plans stay unchanged > partial range 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "2.600",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 2600,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,adelay=2000:all=1[a1];
+[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000,trim=start=0.483333:end=3.083333,setpts=PTS-STARTPTS[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,alimiter=level=0:latency=1,apad,atrim=start=0.500:end=3.100,asetpts=PTS-STARTPTS[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > stream copy of a default whole export 1`] = `
+{
+  "args": [
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    "list.txt",
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a:0",
+    "-c",
+    "copy",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "file '<root>/one.mp4'
+file '<root>/two.mp4'
+",
+      "name": "list.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "copy",
+  "output": "video",
+  "width": 320,
+}
+`;
+
+exports[`normal export plans stay unchanged > transition, overlay, ducked music and loudness target 1`] = `
+{
+  "args": [
+    "-i",
+    "one.mp4",
+    "-i",
+    "two.mp4",
+    "-i",
+    "music.mp4",
+    "-i",
+    "card.png",
+    "-/filter_complex",
+    "filter.txt",
+    "-map",
+    "[video]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "23",
+    "-map",
+    "[audio]",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-t",
+    "4.000",
+    "-movflags",
+    "+faststart",
+  ],
+  "copies": [],
+  "cwd": "<cwd>",
+  "durationMs": 4000,
+  "ext": "mp4",
+  "files": [
+    {
+      "content": "[0:v:0]null[i0v0];
+[0:a:0]anull[i0a0];
+[1:v:0]null[i1v0];
+[1:a:0]anull[i1a0];
+[2:a:0]anull[i2a0];
+[3:v:0]null[i3v0];
+[i0v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v0];
+[i0a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,afade=t=out:st=1.500:d=0.500,adelay=0:all=1[a0];
+[i1v0]trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,settb=AVTB[v1];
+[i1a0]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1,afade=t=in:st=0:d=0.500,adelay=1500:all=1[a1];
+[i2a0]atrim=start=0.000:end=4.000,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.5,afade=t=out:st=3.500:d=0.500,adelay=0:all=1[a2];
+[v0][v1]xfade=transition=fade:duration=0.500:offset=1.500,fps=30,settb=AVTB[fold1];
+[fold1]tpad=stop_mode=clone:stop_duration=4.000,trim=duration=4.000[base];
+[i3v0]loop=loop=-1:size=1:start=0,fps=30,settb=AVTB,trim=duration=1.500,setpts=round((N+15)/(30*TB))-0.500/TB,scale=128:96,format=yuva420p,colorchannelmixer=aa=0.8,tpad=stop_mode=clone:stop=1,setpts=PTS+0.500/TB[ov0];
+[base][ov0]overlay=x=16:y=12:eof_action=pass:enable='between(t,0.500,2.000)*lt(t,2.000)'[over0];
+[over0]format=yuv420p[video];
+anullsrc=r=48000:cl=stereo,atrim=duration=4.000[silence];
+[silence][a0][a1]amix=inputs=3:normalize=0,asplit=2[fgmix][duckkey];
+[duckkey]agate=threshold=0.003:ratio=9000:range=0:attack=5:release=100:knee=1,volume=30dB,asoftclip=type=hard:threshold=0.1,asplit=1[duckkey0];
+[a2]apad,atrim=duration=4.000,asplit=2[bgm0dry][bgm0in];
+[bgm0in][duckkey0]sidechaincompress=threshold=0.001:ratio=20:attack=20:release=300:knee=1[bgm0wet];
+[bgm0dry]volume=0.251189[bgm0d];
+[bgm0wet]volume=0.748811[bgm0w];
+[bgm0d][bgm0w]amix=inputs=2:normalize=0[ducked0];
+[fgmix][ducked0]amix=inputs=2:normalize=0,alimiter=level=0:latency=1,apad=whole_dur=4.000,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,apad,atrim=duration=4.000[audio]
+",
+      "name": "filter.txt",
+    },
+  ],
+  "fps": 30,
+  "height": 240,
+  "mode": "encode",
+  "output": "video",
+  "width": 320,
+}
+`;

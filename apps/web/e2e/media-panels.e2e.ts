@@ -348,6 +348,51 @@ describe.skipIf(!browserReady || !existsSync(join(root, 'apps/web/dist/client/in
     expect((await nodes()).find(node => node.kind === 'audio')!.inputs).toContain(video.nodeId)
   }, 60_000)
 
+  it('Split keeps points revised after the card came back while an earlier split ran', async () => {
+    const audio = await upload(assets.audio)
+    const before = (await nodes()).length
+    await operation(/^Smart split$/i)
+    await page.getByRole('slider', { name: 'Split point 2', exact: true }).waitFor({ timeout: 20_000 })
+    await page.evaluate(() => {
+      const send = WebSocket.prototype.send
+      WebSocket.prototype.send = function (data) {
+        if (typeof data !== 'string' || JSON.parse(data).method !== 'media.process') return send.call(this, data)
+        WebSocket.prototype.send = send
+        // The client settles the split when a reply reports the task finished.
+        this.addEventListener('message', event => {
+          if (typeof event.data === 'string' && /"result":\{.*"taskId".*"status":"succeeded"/.test(event.data)) Object.assign(window, { splitSettled: true })
+        })
+        Object.assign(window, { releaseSplit: () => send.call(this, data) })
+      }
+    })
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.waitForFunction(() => typeof Reflect.get(window, 'releaseSplit') === 'function')
+
+    // Panning the card out of view and back mounts it again, with its panel and points.
+    const card = page.locator(`.react-flow__node[data-id="${audio.nodeId}"]`)
+    const pan = async (dx: number) => {
+      const box = (await page.locator('.react-flow').boundingBox())!
+      const from = { x: dx > 0 ? box.x + 60 : box.x + box.width - 60, y: box.y + box.height / 2 }
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down({ button: 'middle' })
+      await page.mouse.move(from.x + dx, from.y, { steps: 12 })
+      await page.mouse.up({ button: 'middle' })
+    }
+    await pan(1400)
+    await expect.poll(() => card.count()).toBe(0)
+    await pan(-1400)
+    await page.getByRole('slider', { name: 'Split point 2', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Remove split point 1', exact: true }).click()
+    expect(await page.getByRole('slider', { name: /^Split point / }).count()).toBe(1)
+
+    await page.evaluate(() => Reflect.get(window, 'releaseSplit')())
+    await expect.poll(nodes, { timeout: 20_000 }).toHaveLength(before + 3)
+    await page.waitForFunction(() => Reflect.get(window, 'splitSettled') === true)
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect(await page.getByRole('slider', { name: /^Split point / }).count()).toBe(1)
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  }, 45_000)
+
   it('Smart split draws silence candidates and removing one creates exactly two segments', async () => {
     const audio = await upload(assets.audio)
     const before = (await nodes()).length

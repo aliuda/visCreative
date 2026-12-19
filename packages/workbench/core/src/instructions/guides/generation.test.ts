@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { generation } from './generation'
 
 it('explains video references through discovered model limits, hosting readiness and model-specific prompt naming', () => {
-  for (const text of ['referenceInputs.video', 'requiresHosting', 'videoReferences', 'hosting_required', 'minMs', 'maxMs', 'totalMs', 'Seedance 2.0', 'Seedance 2.5', '视频1', '图片1', '音频1', '@视频1', 'per media type', 'content order', 'first-frame', 'real faces', 'billed tokens']) expect(generation).toContain(text)
+  for (const text of ['referenceInputs.video', 'requiresHosting', 'videoReferences', 'hosting_required', 'minMs', 'maxMs', 'totalMs', 'Seedance 2.0', 'Seedance 2.5 and 2.6', 'adaptive ratio', '视频1', '图片1', '音频1', '@视频1', 'per media type', 'content order', 'first-frame', 'real faces', 'billed tokens']) expect(generation).toContain(text)
   expect(generation).not.toMatch(/video inputs.*(?:rejected|not supported)/i)
   expect(generation).not.toMatch(/(?:15|30) (?:s|seconds)/)
 })

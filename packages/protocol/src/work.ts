@@ -128,6 +128,8 @@ export const WorkMessageView = z.object({
   redelivered: z.boolean(),
   createdAt: z.int(),
   deliveredAt: z.int().nullable(),
+  // Set when the receiving turn completes its batch. A done report with ackedAt but no deliveryId was handled by its
+  // target session's work.review with expectedRevision before any batch claimed it, and is never delivered automatically.
   ackedAt: z.int().nullable(),
   readAt: z.int().nullable(),
 })

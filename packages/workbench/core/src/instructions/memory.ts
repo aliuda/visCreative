@@ -59,12 +59,14 @@ export function renderMemoryPrefix(input: {
 
 /**
  * Delivery is tracked per application session, so a block suppressed as unchanged is still missing from a native
- * conversation the adapter had to start afresh (no resume id, or a resume the Agent refused). Call this at that point.
+ * conversation the adapter had to start afresh (no resume id, or a resume the Agent refused). Call this at that point;
+ * the same holds for the session, work item and project facts.
  */
 export function freshConversation(input: DispatchInput): DispatchInput {
+  const { contextUnchanged: _, ...rest } = input
   const full = input.memory?.full
-  if (!full || input.memory?.block === full) return input
-  return { ...input, memory: { ...input.memory, block: full } }
+  if (!full || input.memory?.block === full) return rest
+  return { ...rest, memory: { ...input.memory, block: full } }
 }
 
 const WITHDRAWN ='Withdrawn since the previous block:'

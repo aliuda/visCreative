@@ -299,3 +299,7 @@ export function manuscriptMarkdown(tableLabel: string) {
   })
   return [codeFences, protectedSource, tables, viewport, markdownView]
 }
+
+/** List continuation must leave fenced code alone, so it reuses the fence ranges the renderer already keeps. */
+export const inCodeFence = (state: EditorState, pos: number) =>
+  state.field(codeFences, false)?.some(range => range.from < pos && pos <= range.to) ?? false

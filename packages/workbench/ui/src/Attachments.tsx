@@ -94,7 +94,7 @@ export function AttachmentThumb({ assetVersionId, asset, resolveAsset, assetUrl,
   </span>
 }
 
-export function AttachmentPreview({ asset, src, onClose }: { asset: AssetVersionView; src: string; onClose(): void }) {
+export function AttachmentPreview({ asset, src, onClose }: { asset: Pick<AssetVersionView, 'assetVersionId' | 'kind' | 'displayName' | 'hasAlpha'>; src: string; onClose(): void }) {
   const m = useMessages(attachmentMessages)
   const dialog = useRef<HTMLDialogElement>(null)
   const name = asset.displayName ?? asset.assetVersionId

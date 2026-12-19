@@ -288,6 +288,13 @@
       "when": 1797343139147,
       "tag": "0040_nosy_silver_centurion",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797675174675,
+      "tag": "0041_numerous_sheva_callister",
+      "breakpoints": true
     }
   ]
 }

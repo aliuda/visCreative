@@ -121,6 +121,22 @@ describe('overlay media playback', () => {
     player.dispose()
   })
 
+  it('sends the held seek of a frozen excess video when the one in flight lands', () => {
+    const { parts, clock, player, video } = setup()
+    parts.draft.doc.tracks.push({ id: 'top', kind: 'overlay', muted: false, volume: 1, clips: [{ ...clip('top'), outMs: 3000 }] })
+    clock.play()
+    clock.seek(220)
+    const element = video()
+    expect(element.currentTime).toBe(1.44)
+    element.seeking = true
+    clock.seek(240)
+    expect(element.currentTime).toBe(1.44)
+    element.seeking = false
+    element.dispatchEvent(new Event('seeked'))
+    expect(element.currentTime).toBe(1.48)
+    player.dispose()
+  })
+
   it('keeps hidden overlay sound and excludes hidden pictures from the preview limit', () => {
     const { parts, clock, video, player, painted, changed } = setup()
     parts.track.hidden = true

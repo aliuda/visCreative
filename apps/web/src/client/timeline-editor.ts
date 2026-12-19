@@ -67,7 +67,8 @@ export function timelineExportRequest(options: TimelineExportRequest | undefined
   }
 }
 
-type TimelineMedia = Pick<TimelineEditorHost, 'assetUrl' | 'filmstripUrl' | 'fontUrl'> & { hosted: boolean }
+/** scrubUrl (edit-perf Phase 2) exists only locally: a hosted project has no scrub route, no classification and no RPC */
+type TimelineMedia = Pick<TimelineEditorHost, 'assetUrl' | 'filmstripUrl' | 'fontUrl'> & { hosted: boolean; scrubUrl?: (assetVersionId: string, file: string) => string }
 
 /**
  * Where the timeline editor reads media. A hosted project's connection carries its own keyed URLs (W4 R11 media, R12
@@ -90,6 +91,7 @@ export function timelineMedia(conn: SpaceConnection, spaceId: string): TimelineM
     hosted: false,
     assetUrl: id => `/assets/${prefix(id)}?t=${token}`,
     filmstripUrl: id => `/previews/${prefix(id)}/filmstrip?t=${token}`,
+    scrubUrl: (id, file) => `/scrub/${prefix(id)}/${encodeURIComponent(file)}?t=${token}`,
     fontUrl: font => 'builtin' in font ? `/fonts/${encodeURIComponent(font.builtin)}?t=${token}` : `/assets/${prefix(font.assetVersionId)}?t=${token}`,
   }
 }
@@ -211,7 +213,7 @@ export function timelineEditorHost(options: {
   const { conn, node, nodes, actions, locale } = options
   const spaceId = conn.getView().space!.spaceId
   const token = encodeURIComponent(conn.token)
-  const { hosted, ...media } = timelineMedia(conn, spaceId)
+  const { hosted, scrubUrl, ...media } = timelineMedia(conn, spaceId)
   const info = metadata.get(conn) ?? new Map<string, Promise<AssetInfo>>()
   metadata.set(conn, info)
   const assertProject = () => {
@@ -257,6 +259,13 @@ export function timelineEditorHost(options: {
       assertProject()
       return conn.rpc.call<MediaPreview>('media.preview', { assetVersionId, kind })
     },
+    ...(scrubUrl ? {
+      async scrub(clips: Parameters<NonNullable<TimelineEditorHost['scrub']>>[0]) {
+        assertProject()
+        const result = await conn.rpc.call<MethodResult<'media.scrub'>>('media.scrub', { clips })
+        return result.clips.map(({ state, proxy }, i) => proxy ? { state, proxy: { ...proxy, url: scrubUrl(clips[i]!.assetVersionId, proxy.file) } } : { state })
+      },
+    } : {}),
     // Issues #28/#29: beats need studiod's local analysis and the library its asset.list; hosted projects offer neither yet
     ...(hosted ? {} : {
       async detectBeats(assetVersionId: string) {
@@ -307,16 +316,16 @@ export function timelineEditorHost(options: {
       assertProject()
       const slot = conn.getView().state.nodes.get(source.nodeId)?.slots.find(slot => slot.slotKey === 'main')
       if (!slot) throw new Error(messagesFor(actionMessages, locale).nodeDeleted)
-      const result = await conn.rpc.call<MethodResult<'media.analyze'>>('media.analyze', { operation: 'audio.silence', nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId, params })
+      const result = await conn.rpc.call<Extract<MethodResult<'media.analyze'>, { pointsMs: number[] }>>('media.analyze', { operation: 'audio.silence', nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId, params })
       return { durationMs: result.durationMs, intervals: result.intervals ?? null }
     },
     // #44 Part B: transcription runs on the local studiod only (its OpenAI key or the author's whisper CLI)
     ...(hosted ? {} : {
-      async transcribe(source: { nodeId: string; assetVersionId: string }, options: { engine: 'auto' | 'openai' | 'local'; range: { startMs: number; endMs: number } }) {
+      async transcribe(source: { nodeId: string; assetVersionId: string }, options: Parameters<NonNullable<TimelineEditorHost['transcribe']>>[1]) {
         assertProject()
         const slot = conn.getView().state.nodes.get(source.nodeId)?.slots.find(slot => slot.slotKey === 'main')
         if (!slot) throw new Error(messagesFor(actionMessages, locale).nodeDeleted)
-        return conn.rpc.call<MethodResult<'media.transcribe'>>('media.transcribe', { nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId, engine: options.engine, range: options.range })
+        return conn.rpc.call<MethodResult<'media.transcribe'>>('media.transcribe', { ...options, nodeId: source.nodeId, slotId: slot.slotId, assetVersionId: source.assetVersionId })
       },
       async transcribeEngines() {
         assertProject()

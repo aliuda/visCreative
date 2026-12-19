@@ -1,6 +1,6 @@
 import * as childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -106,6 +106,17 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(media.preview.result.safeParse(result).success).toBe(true)
     expect(await f.host.mediaPreviews.get({ assetVersionId: id, kind: 'thumbnail' })).toEqual(result)
     expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers a transparent image with a PNG thumbnail inside the protocol shape', async () => {
+    const f = fixture()
+    const image = join(f.dir, 'cutout.png')
+    childProcess.execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red@0.5:size=1280x720,format=rgba', '-frames:v', '1', '-pix_fmt', 'rgba', '-y', image], { shell: false })
+    const id = await version(f.host, image, 'image')
+    const result = await f.host.mediaPreviews.get({ assetVersionId: id, kind: 'thumbnail' })
+    expect(result).toEqual({ kind: 'thumbnail', width: 960, height: 540, path: expect.stringMatching(/\.png$/) })
+    expect(media.preview.result.safeParse(result).success).toBe(true)
+    expect(readFileSync(result.kind === 'thumbnail' ? result.path! : '').subarray(1, 4).toString('latin1')).toBe('PNG')
   })
 
   it('generates contract-valid stereo peaks once, shares concurrent requests and isolates version IDs', async () => {

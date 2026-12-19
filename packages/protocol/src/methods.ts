@@ -21,6 +21,7 @@ import { timelineSnapshot } from './timeline-snapshots'
 import { writing, text, seriesText } from './writing'
 import { scene } from './scene'
 import { timeline } from './timeline-patch'
+import { timelineInspect } from './timeline-inspect'
 import { comment, presence, review } from './collaboration'
 import { projectPackage } from './project-package'
 import { transfer } from './transfer'
@@ -210,7 +211,19 @@ const CORE_METHODS = {
     ...asset.resolvePaths,
     callers: ui,
     summary: '把 Agent 查看过的图像路径解析为素材',
-    description: '把本机绝对路径映射为本空间的素材版本。路径解析符号链接后须是本空间 blob 目录中的文件，否则（包括文件不存在）返回 null。结果保持输入顺序，不读取也不返回文件内容。',
+    description: '把本机绝对路径映射为本空间的素材版本。路径解析符号链接后须是本空间 blob 目录中的文件，否则（包括文件不存在）返回 null。结果保持输入顺序，不读取也不返回文件内容。带 sessionId 时，未登记、且是该会话 Agent 查看过（记录在其对话记录中，任意位置）或解析后位于该会话项目目录或工作目录内的 PNG、JPEG、WebP、GIF 图片在 local 中返回不透明句柄，供只读显示和导入。',
+  },
+  'asset.localImage': {
+    ...asset.localImage,
+    callers: ui,
+    summary: '本机 Web 服务读取只读图片句柄',
+    description: '重新检查句柄：查看过的路径仍须在该会话的对话记录中，其余文件解析后仍须在该会话项目目录或工作目录内；且须解析为同一文件、是普通文件且不超过大小上限。返回路径和文件身份，供本机 Web 服务比对实际打开的文件。句柄无效或过期返回 not_found。',
+  },
+  'asset.importLocal': {
+    ...asset.importLocal,
+    callers: ui,
+    summary: '把只读图片句柄导入素材库',
+    description: '重新检查句柄并读取文件快照，按内容确认是 PNG、JPEG、WebP 或 GIF 后登记为素材版本。须携带 requestId；同一 requestId 重试返回首次结果，内容已在素材库（未归档）时直接返回该版本，不重复登记。',
   },
   'asset.extractFrames': {
     ...asset.extractFrames,
@@ -266,12 +279,20 @@ const CORE_METHODS = {
   'media.analyze': {
     ...media.analyze,
     callers: both,
-    summary: 'Find silence in an audio asset',
-    description: 'audio.silence detects silence in a node’s audio asset, or in the soundtrack of a video asset. Returns the total duration, silence midpoints in ascending order (candidate cut points for media.process audio.split) and intervals: each silence as { startMs, endMs }. assetVersionId analyzes an earlier version of the same slot, such as a timeline clip’s pinned source. Read-only: no canvas changes or charges.',
+    summary: 'Find silences, beats or timed speech in audio or video',
+    description: 'Read source milliseconds from an audio or video slot. Pin assetVersionId for a timeline clip. audio.silence returns split points and intervals (minSilenceMs 500, thresholdDb -35). audio.beats and speech.transcript take range and cursor, plus language for speech only. Pass nextCursor as cursor for another page. Speech reuses cached text or runs locally for up to ten minutes. On pending, repeat with positive waitMs (default 20000). No edits or charges.',
   },
   'media.transcribe': { ...media.transcribe, callers: ui, summary: '转写片段语音（含逐词时间）' },
   'media.transcribeEngines': { ...media.transcribeEngines, callers: ui, summary: '查询可用的语音转写引擎' },
   'media.preview': { ...media.preview, callers: ui, summary: '读取媒体波形、缩略图条、视频封面和节拍' },
+  'media.scrub': { ...media.scrub, callers: ui, summary: '读取或排队时间线拖动用的低清代理' },
+  'media.scrubFile': { ...media.scrubFile, callers: ui, summary: '本机网页宿主读取拖动代理文件' },
+  'timeline.inspect': {
+    ...timelineInspect,
+    callers: agent,
+    summary: 'Inspect composite frames, a contact sheet or the final audio mix',
+    description: 'Choose one source: nodeId and slotId (optional revision), snapshotId, or an unsaved doc. Use sequence milliseconds. Inspection is frame-accurate. Fast exports (stream copy) allow out points within 50 ms of the source end. Cut offsets can accumulate. frames requires atMs, keeps duplicates and returns local image paths. sheet takes count (default 12) and returns a labelled image path. audio measures the export mix and accepts silence settings. Range applies only to sheet and audio and defaults to the whole timeline. On pending, repeat with the resolved revision and positive waitMs (default 20000). Zero may keep returning pending.',
+  },
   'timeline.validate': {
     ...timeline.validate,
     callers: both,
@@ -359,7 +380,7 @@ const CORE_METHODS = {
     callers: both,
     command: ['work', 'review'],
     summary: 'Review a work item awaiting review',
-    description: 'Agents can review only their own child work items configured for parent review; otherwise returns forbidden. approve moves the item to done. reject requires feedback describing the changes needed, moves the item to in_progress and delivers feedback to the child’s main session. Requires requestId.',
+    description: 'Agents can review only their own child work items configured for parent review; otherwise returns forbidden. approve moves the item to done. reject requires feedback describing the changes needed, moves the item to in_progress and delivers feedback to the child’s main session. Requires requestId. Pass expectedRevision from the work_get you reviewed: the review then also counts as handling that done report, so a copy not yet delivered does not wake you again.',
   },
   'work.update': { ...work.update, callers: ui, summary: '编辑工作项' },
   'work.markRead': { ...work.markRead, callers: ui, summary: '标记工作项消息已读' },

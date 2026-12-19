@@ -166,6 +166,7 @@
 .vis-tl-transcript summary { cursor: pointer; font-size: 12px; color: var(--vis-text-dim); }
 .vis-tl-transcript-run, .vis-tl-transcript-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }
 .vis-tl-transcript-run .vis-tl-field, .vis-tl-transcript-actions .vis-tl-field { flex: 1 1 100%; min-width: 0; }
+.vis-tl-transcript-run .vis-tl-field > span { word-break: keep-all; }
 .vis-tl-transcript-run > button, .vis-tl-transcript-actions > button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
 .vis-tl-transcript-actions > button.vis-tl-transcript-cut { color: var(--vis-danger); }
 .vis-tl-transcript-run > button[aria-busy="true"] { color: var(--vis-text-dim); }

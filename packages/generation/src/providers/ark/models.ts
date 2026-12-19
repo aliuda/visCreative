@@ -32,6 +32,9 @@ const seedance2 = (resolutions: readonly [string, ...string[]]) => arkVideoParam
   resolution: z.enum(resolutions).optional().describe(`Video resolution: ${resolutions.join(' / ')}`).meta({ 'x-vis-label': { zh: '分辨率', en: 'Resolution' }, 'x-vis-description': { zh: `视频分辨率：${resolutions.join(' / ')}`, en: `Video resolution: ${resolutions.join(' / ')}` } }),
   duration: z.int().min(4).max(15).optional().describe('Video duration in seconds, 4–15').meta({ 'x-vis-label': { zh: '时长', en: 'Duration' }, 'x-vis-description': { zh: '视频秒数，4–15', en: 'Video duration in seconds, 4–15' } }),
 })
+const seedance25Duration = z.union([z.literal(-1), z.int().min(4).max(30)]).optional().describe('Video duration in seconds, 4–30; -1 lets the model decide').meta({ 'x-vis-label': { zh: '时长', en: 'Duration' }, 'x-vis-description': { zh: '视频秒数，4–30；-1 由模型决定', en: 'Video duration in seconds, 4–30; -1 lets the model decide' } })
+/** Seedance 2.5 and 2.6 share long durations, the larger reference limits, standalone audio, @ labels and adaptive-only frames. */
+export const isSeedance25Family = (model: string) => /^doubao-seedance-2-[56]$/.test(model.replace(/-\d{6}$/, ''))
 const singleImage = arkImageParamsSchema.extend({
   size: z.string().refine(value => {
     if (['1K', '1.5K', '2K'].includes(value)) return true
@@ -51,8 +54,11 @@ export const ARK_MODEL_PARAMS: Record<string, { kind: 'image' | 'video'; schema:
   'doubao-seedance-2-0': { kind: 'video', schema: seedance2(['480p', '720p', '1080p', '4k']) },
   'doubao-seedance-2-0-fast': { kind: 'video', schema: seedance2(['480p', '720p']) },
   'doubao-seedance-2-0-mini': { kind: 'video', schema: seedance2(['480p', '720p']) },
-  'doubao-seedance-2-5': { kind: 'video', schema: seedance2(['480p', '720p', '1080p']).extend({
-    duration: z.union([z.literal(-1), z.int().min(4).max(30)]).optional().describe('Video duration in seconds, 4–30; -1 lets the model decide').meta({ 'x-vis-label': { zh: '时长', en: 'Duration' }, 'x-vis-description': { zh: '视频秒数，4–30；-1 由模型决定', en: 'Video duration in seconds, 4–30; -1 lets the model decide' } }),
+  'doubao-seedance-2-5': { kind: 'video', schema: seedance2(['480p', '720p', '1080p']).extend({ duration: seedance25Duration }) },
+  // 2.6 shares 2.5 durations, references and audio, but drops 480p and adds 4k (720p is the service default).
+  'doubao-seedance-2-6': { kind: 'video', schema: seedance2(['720p', '1080p', '4k']).extend({
+    resolution: z.enum(['720p', '1080p', '4k']).default('720p').describe('Video resolution: 720p / 1080p / 4k').meta({ 'x-vis-label': { zh: '分辨率', en: 'Resolution' }, 'x-vis-description': { zh: '视频分辨率：720p / 1080p / 4k', en: 'Video resolution: 720p / 1080p / 4k' } }),
+    duration: seedance25Duration,
   }) },
   // pro / flash do not support image groups (sequential_image_generation)
   'doubao-seedream-5-0-pro': { kind: 'image', schema: singleImage },

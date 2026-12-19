@@ -116,3 +116,25 @@ Generation updates exposed a gap before the first React Flow dimensions callback
 - 第三轮复审的回归测试在旧 gateway 上重现 9 个失败，并恢复普通调度失败时 99 ms / 1 ms 的等待断言；最终 `pnpm check`（1742 个测试通过）和 build 通过，完整 e2e 连续两轮通过（各 169 个通过、1 个跳过，93.45 / 90.76 秒）。验证结束后同法测量 5 次，CPU 为 328.125 / 406.250 / 171.875 / 171.875 / 125.000 ms，中位数 0.172 秒，均低于 0.5 秒；后台负载仍未受控，由协调者在空闲机器复测。
 - 第四轮复审的回归测试在 8095dc3 上重现 6 个失败及 1 个未处理的 RPC 拒绝，在第三轮实现上重现 4 个失败及 1 个未处理的 RPC 拒绝；恢复全局退避后，聚焦测试 67 个通过，完整 `pnpm check`（1741 个测试通过）和 build 通过，完整 e2e 连续两轮通过（各 169 个通过、1 个跳过，91.45 / 89.22 秒）。验证结束后同法测量 5 次，CPU 为 62.500 / 140.625 / 125.000 / 140.625 / 250.000 ms，中位数 0.141 秒，均低于 0.5 秒；本轮修改前另测 1 次为 281.250 ms，第三轮 5 次中位数为 171.875 ms，后台负载仍未受控，由协调者在空闲机器复测。
 - 合并前 review 留下的小问题（不影响正确性，后续再处理）：退避期间欠下的强制推送要等下一次定时 tick 才补发，eventPollMs 大于退避时延迟会更长；推送中途失败时，已经发出的收件箱和执行槽通知会在重试时重复发送（幂等）；错误去重只记最后一条，交替出现的错误每次重试都会记日志（最多每秒一次）。
+
+## Media previews on canvas cards (2026-12-18)
+
+Live profiling of a real project (77 cards: 26 images including a 13,500×6,750 original and twelve 4080×2296 ones, 24 videos, 11 timelines, 13 texts) found pan and drag at 9–10 FPS. Image cards drew the original asset, so Chromium kept decoding a 91 MP image (170–211 ms per decode) and the compositor spent 14 of 15.8 seconds of a drag in `WaitForCommitCompletion`. Swapping that one image for a 960×480 preview restored 60 FPS.
+
+- **Card images.** Image cards, version strips and the image first clip of a timeline card draw the cached `media.preview` thumbnail (at most 960 px on the long side). Only the main image of an image card upgrades: it switches to the original when a preview pixel would cover more than one device pixel (`max(w / previewWidth, h / previewHeight) × zoom × devicePixelRatio > 1`, using the preview's loaded size) and switches back below 0.8; only that boolean is subscribed, so pan and zoom frames that cross no threshold render nothing. If that upgraded original fails to load, the card returns to its loaded preview and stops upgrading for that preview and original. Version strip thumbnails and timeline stills always stay on the cached preview. Any preview that fails to load falls back to the original once. The full preview, download, media operations and exports keep the original. Hosts without previews (`thumbnailUrl` absent, or cloud projects without stored previews) keep drawing the original.
+- **Alpha.** Thumbnails of images that can be transparent (alpha pixel formats and palettes) are PNGs that keep their alpha; other images and video posters stay JPEGs (alpha video posters keep their checkerboard). They are cached under a new `thumbnail` key, so the checkerboard JPEGs cached under the poster key are never served for them. The web host sends `image/png` for a cached `.png`. The `media.preview` contract is unchanged.
+- **Orientation.** ffmpeg autorotates a still before scaling it, and a JPEG's EXIF orientation shows up only on its decoded first frame, so still-image thumbnails probe the first frame too (`-read_intervals %+#1`, `frame_side_data=rotation`, as the import probe does) and are sized upright: a portrait phone photo stored as 1280×960 with orientation 6 gets a 720×960 thumbnail. The thumbnail key carries its own version (`THUMBNAIL_VERSION`), bumped for this fix, so stale landscape thumbnails from earlier builds are never served while waveforms, filmstrips and posters stay cached.
+- **Timeline cards** no longer subscribe to the viewport; only the selected toolbar reads zoom. Track layout, duration and clip counts are computed once per document, and node lookups use one shared index.
+- **Selection.** The canvas selection lives in a small store outside App's state, so outside collaborative projects a click renders only the @ list. In collaborative projects App subscribes to the selection to feed the comments panel, so a click still renders App there. The script setting picker callback is stable, so App renders no longer render the memoized canvas.
+
+Measured with `apps/web/perf/canvas-media.perf.ts` (`pnpm --filter @vis/web perf canvas-media`; synthetic 91 MP and 4K images, a transparent PNG, video posters and timelines; viewport 1600×1000 at device scale 2; Apple silicon with an integrated GPU). Before uses the 2026-12-17 client after viewport culling and before tiered image previews, with the same host and data:
+
+| Scenario | Before: FPS, long tasks, commit wait | After |
+|---|---|---|
+| Drag-pan, fitted | 8.0 FPS, 180 long tasks, 38.2 s | 59.4 FPS, 0, 15 ms |
+| Fast pan, fitted | 8.3 FPS, 119, 24.5 s | 60.0 FPS, 0, 9 ms |
+| Drag the 91 MP card | 13.0 FPS, 63, 18.2 s | 60.0 FPS, 0, 8 ms |
+| Select 8 cards in turn | 32.0 FPS, 5, 0.9 s | 60.0 FPS, 0, 1 ms |
+| Pan at 400% over the 91 MP original | 6.9 FPS, 120, 26.2 s | 60.0 FPS, 0, 9 ms |
+
+Image decodes over 100 ms fell from 358 to 0 in the fitted drag-pan. Fast zoom into the 91 MP card still decodes the original a few times while it crosses the threshold (4 decodes over 100 ms, at most about 156 ms, off the main thread; 60 FPS and no long tasks).

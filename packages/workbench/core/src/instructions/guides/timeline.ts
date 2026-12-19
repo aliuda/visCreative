@@ -7,6 +7,14 @@ Read the main slot's { type: 'timeline', doc } with canvas_get. Use canvas_apply
 
 Before writing, call timeline_validate (vis timeline validate) with { slotId, expectedRevision, ops } or { doc }. Set returnDoc to true to inspect the result. Check writable for write errors and valid for known export blockers too, including missing files or fonts. Warnings do not block either operation. This check never saves or renders. To commit a patch, send the same slotId, expectedRevision, ops and optional linkCaptions in one canvas_apply operation with op: 'timeline.patch'. The server applies 1–100 edits in order and writes one revision. A failed edit or invalid result aborts the whole batch. Check the error's zero-based opIndex and field path when available.
 
+## Verify a cut
+
+Validate with returnDoc, then call timeline_inspect on the candidate doc before writing. Compare it with the saved { nodeId, slotId, revision } or a snapshotId. After an authorized edit, inspect the revision returned by canvas_apply at the same times. Inspection uses the export graph and creates no nodes.
+
+Use mode: 'frames' with atMs (1–16 sequence times) to check cuts and captions, or 'sheet' with count (2–24) and optional range for an overview. Open the returned paths with your image tool. Use frameStartMs for the actual frame time. On pending, wait retryAfterMs and repeat with a positive waitMs (default 20000), pinning source.revision for a saved cut.
+
+Mode 'audio' measures the final mix before encoding. Use the windows and silences to locate changes. fullScaleSamples counts samples at the limiter ceiling. It cannot tell you whether the input clipped. A truePeakDbtp above zero means the encoded file may clip. Treat these as measurements and ask the author about targets. For source beats and speech, see the media guide.
+
 ## Patch ops
 
 Each op has a kind. For example, split a shot and reduce the volume of its second half with [{ kind: 'clip.split', clipId: 'shot', offsetMs: 1000, newClipId: 'tail' }, { kind: 'clip.update', clipId: 'tail', fields: { volume: 0.5 } }]. Use actual clip IDs. Give new tracks and clips your own id when later ops refer to them. Preview-generated IDs are temporary.

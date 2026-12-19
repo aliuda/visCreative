@@ -7,7 +7,14 @@ import { mediaPanelMessages } from './media-messages'
 import { mediaPositionMs, pauseMedia } from './mediaPlayback'
 import { addSplitPoint, clampRange, clampTime, durationMs, MAX_SPLIT_POINTS, moveSplitPoint, normalizeSplitPoints, pixelToTime, removeSplitPoint, timelineTime, timeToPercent } from './mediaTimeline'
 import type { OperationPanelProps } from './operations-ui'
+import { useNodeState } from './node-state'
 import './media-panels.css'
+
+/** Node-state prefix of the open local operation panel and its settings; the media card forgets it when the panel closes. */
+export const LOCAL_OPERATION_STATE = 'media-op'
+/** Counts the author's edits in the open panel, so a submission that settles after an edit leaves the panel open. */
+export const LOCAL_OPERATION_EDITS = `${LOCAL_OPERATION_STATE}:edits`
+const NO_POINTS: number[] = []
 
 function Panel({ title, onSubmit, onCancel, valid = true, pending = false, children }: {
   title: string
@@ -177,8 +184,16 @@ export function SplitPanel(props: OperationPanelProps) {
   const format = useFormat()
   const media = usePanelMedia(props.src)
   const peaks = useAudioPeaks(props.assetVersionId, props.onPreview)
-  const [points, setPoints] = useState<number[]>([])
-  const [analyzing, setAnalyzing] = useState(props.variant === 'smart')
+  // Placed points outlive the card leaving the viewport; points read back are not replaced by a fresh analysis.
+  const [points, setPoints, restored] = useNodeState(`${LOCAL_OPERATION_STATE}:split:${props.variant ?? 'custom'}:${props.assetVersionId}`, NO_POINTS)
+  const [, setEdits] = useNodeState(LOCAL_OPERATION_EDITS, 0)
+  // Normalizing to a newly known duration is not an edit; everything else that moves the points is.
+  const edit: typeof setPoints = update => {
+    setPoints(update)
+    setEdits(count => count + 1)
+  }
+  const [resumed] = useState(restored)
+  const [analyzing, setAnalyzing] = useState(props.variant === 'smart' && !resumed)
   const [analysisDuration, setAnalysisDuration] = useState(0)
   const [analysisError, setAnalysisError] = useState('')
   const duration = media.duration || analysisDuration
@@ -193,18 +208,18 @@ export function SplitPanel(props: OperationPanelProps) {
       const result = await props.onAnalyze()
       if (!mounted.current || run !== analysisRun.current) return
       setAnalysisDuration(result.durationMs)
-      setPoints(normalizeSplitPoints(result.pointsMs, result.durationMs))
+      edit(normalizeSplitPoints(result.pointsMs, result.durationMs))
     } catch (error) {
       if (mounted.current && run === analysisRun.current) setAnalysisError(error instanceof Error ? error.message : m.analyzeUnavailable)
     } finally { if (mounted.current && run === analysisRun.current) setAnalyzing(false) }
   }
   useEffect(() => {
     mounted.current = true
-    if (props.variant === 'smart') void analyze()
+    if (props.variant === 'smart' && !resumed) void analyze()
     return () => { mounted.current = false; analysisRun.current++ }
   }, [props.src, props.variant])
   useEffect(() => { if (duration) setPoints(previous => normalizeSplitPoints(previous, duration)) }, [duration])
-  const add = (time: number) => { media.seek(time); setPoints(previous => addSplitPoint(previous, time, duration)) }
+  const add = (time: number) => { media.seek(time); edit(previous => addSplitPoint(previous, time, duration)) }
   const validPoints = normalizeSplitPoints(points, duration)
   return <Panel title={props.variant === 'smart' ? m.splitSmart : m.splitCustom} onCancel={props.onCancel} pending={analyzing}
     valid={duration > 0 && validPoints.length > 0 && !media.error} onSubmit={() => props.onSubmit({ pointsMs: validPoints })}>
@@ -212,14 +227,14 @@ export function SplitPanel(props: OperationPanelProps) {
     <PeaksTimeline peaks={peaks} timeMs={media.time} durationMs={duration} onSeek={media.seek} onPick={add} label={m.waveform} disabled={analyzing}>
       {points.map((point, index) => <TimeHandle key={index} split label={m.splitPoint(format.number(index + 1))} value={point}
         min={(points[index - 1] ?? 0) + 1} max={(points[index + 1] ?? duration) - 1} duration={duration} disabled={analyzing}
-        onChange={value => setPoints(previous => moveSplitPoint(previous, index, value, duration))}
-        onRemove={() => setPoints(previous => removeSplitPoint(previous, index))} />)}
+        onChange={value => edit(previous => moveSplitPoint(previous, index, value, duration))}
+        onRemove={() => edit(previous => removeSplitPoint(previous, index))} />)}
     </PeaksTimeline>
     <p>{m.splitHint}</p>
     <p role="status">{analyzing ? m.analyzing : m.splitCount(format.number(points.length), format.number(points.length + 1))}</p>
     {points.length === MAX_SPLIT_POINTS ? <p>{m.limit}</p> : null}
     {!points.length && !analyzing ? <p>{m.noPoints}</p> : null}
-    <div className="vis-media-point-list">{points.map((point, index) => <button key={index} type="button" aria-label={m.removePoint(format.number(index + 1))} onClick={() => setPoints(previous => removeSplitPoint(previous, index))}>{timelineTime(point)}</button>)}</div>
+    <div className="vis-media-point-list">{points.map((point, index) => <button key={index} type="button" aria-label={m.removePoint(format.number(index + 1))} onClick={() => edit(previous => removeSplitPoint(previous, index))}>{timelineTime(point)}</button>)}</div>
     <div className="vis-media-times">
       <button type="button" aria-label={m.addPoint} disabled={!duration || points.length >= MAX_SPLIT_POINTS} onClick={() => add(media.time)}>{m.addPoint}</button>
       <button type="button" aria-label={media.playing ? m.pausePreview : m.preview} disabled={!media.duration} onClick={() => void media.play(media.time)}><Icon kind={media.playing ? 'pause' : 'play'} /></button>

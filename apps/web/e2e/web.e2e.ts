@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { dirname, join } from 'node:path'
-import { type Browser, chromium, type Page } from 'playwright-core'
+import { type Browser, chromium, type Locator, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -38,6 +38,13 @@ async function fitCanvas() {
     last = now
     return settled
   }, { intervals: [100], timeout: 5_000 }).toBe(true)
+}
+/** The canvas renders only cards inside the viewport: fit until the client has the card and shows it. */
+async function fitUntilShown(card: Locator) {
+  await expect.poll(async () => {
+    await fitCanvas()
+    return card.count()
+  }, { timeout: 10_000 }).toBeGreaterThan(0)
 }
 let admin: Awaited<ReturnType<typeof adminClient>>
 let url: string
@@ -407,6 +414,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const nodes = await until(admin.nodes, n => n.some(x => x.kind === 'image'))
     const image = nodes.find(x => x.kind === 'image')
     expect(image).toMatchObject({ w: 320, h: 240 })
+    await fitUntilShown(page.locator(`.react-flow__node[data-id="${image!.nodeId}"]`))
     await expect.poll(() => page.locator('.vis-node-image img').evaluate(i => (i as HTMLImageElement).naturalWidth)).toBe(64)
   })
 
@@ -504,7 +512,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const { idMap } = await admin.call('canvas.apply', { requestId: `admin-${Date.now()}`, ops: [{ op: 'node.create', tempId: 'n', kind: 'image', x: 0, y: 420, w: 240, h: 240 }] })
     const [target] = (await admin.call('canvas.get', { nodeIds: [idMap.n] })).nodes
     const node = page.locator(`.react-flow__node[data-id="${target.nodeId}"]`)
-    await node.waitFor()
+    await fitUntilShown(node)
     await agentGenerate({ kind: 'image', prompt: '屋顶花园', targets: [{ outputIndex: 0, kind: 'slot', slotId: target.slots[0].slotId }] })
     await node.locator('.vis-node-badge.is-running').waitFor()
     expect(await page.locator('.app-status').getAttribute('title')).toContain('1 个生成中')
@@ -530,10 +538,13 @@ describe.skipIf(!ready)('Web UI', () => {
   it('generation and media clearing switch between source and input edges without duplication; deletion removes the pair', async () => {
     const { idMap } = await admin.call('canvas.apply', { requestId: `source-${Date.now()}`, ops: [{ op: 'node.create', tempId: 'source', kind: 'text', x: -400, y: 0, w: 320, h: 200, content: { text: '屋顶花园' } }] })
     const [source] = (await admin.call('canvas.get', { nodeIds: [idMap.source] })).nodes
+    // Edge counts below cover the whole canvas, so keep every card in view.
+    await fitUntilShown(page.locator(`.react-flow__node[data-id="${source.nodeId}"]`))
     const before = await page.locator('.react-flow__edge').count()
     const jobId = await agentGenerate({ kind: 'image', prompt: '屋顶花园', inputs: [{ slotId: source.slots[0].slotId }] })
     const nodes = await until(admin.nodes, nodes => nodes.some(n => n.slots[0]?.source?.jobId === jobId), 10_000)
     const product = nodes.find(n => n.slots[0]?.source?.jobId === jobId)
+    await fitUntilShown(page.locator(`.react-flow__node[data-id="${product.nodeId}"]`))
     await page.locator(`.react-flow__node[data-id="${product.nodeId}"] img`).waitFor()
     await expect.poll(() => page.locator('.react-flow__edge').count()).toBe(before + 1)
     const edge = page.locator(`.react-flow__edge[data-id="source-${source.nodeId}-${product.nodeId}"]`)
@@ -1362,8 +1373,12 @@ describe.skipIf(!ready)('Web UI', () => {
     const release: Array<() => void> = []
     const pending: Promise<void>[] = []
     let holding = true
-    await page.route('**/assets/**', route => {
-      const assetId = new URL(route.request().url()).pathname.split('/').at(-1)!
+    // Cards draw a new image from its preview first (/previews/<space>/<version>/thumbnail), so both routes are held.
+    const media = /\/(?:assets\/[^/]+\/([^/?]+)|previews\/[^/]+\/([^/]+)\/thumbnail)(?:\?|$)/
+    const hold = (url: URL) => media.test(url.pathname)
+    await page.route(hold, route => {
+      const match = new URL(route.request().url()).pathname.match(media)!
+      const assetId = decodeURIComponent(match[1] ?? match[2]!)
       if (known.has(assetId) || !holding) return route.continue()
       held.add(assetId)
       const request = new Promise<void>(resolve => release.push(resolve)).then(() => route.continue())
@@ -1388,7 +1403,7 @@ describe.skipIf(!ready)('Web UI', () => {
       holding = false
       for (const resume of release) resume()
       await Promise.all(pending)
-      await page.unroute('**/assets/**')
+      await page.unroute(hold)
     }
     await expect.poll(() => versionMedia().evaluate(i => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
     await expect.poll(() => versionNode().locator('.vis-version-media.is-changing').count()).toBe(0)
@@ -1626,6 +1641,8 @@ describe.skipIf(!ready)('Web UI', () => {
         expect(image.inputs).toEqual([text.nodeId])
         expect(image.x - text.x).toBe(400)
         expect(image.y - text.y).toBe(80)
+        // The copies can land outside the view, and only cards in view are rendered.
+        await fitUntilShown(page.locator(`.react-flow__node[data-id="${image.nodeId}"]`))
         await page.locator(`.react-flow__edge[data-id="input-${text.nodeId}-${image.nodeId}"]`).waitFor()
         await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(2)
         await page.keyboard.press(`${modifier}+D`)
@@ -1684,14 +1701,15 @@ describe.skipIf(!ready)('Web UI', () => {
       console.info('Context menu screenshot:', join(tmpdir(), 'vis-context-menu.png'))
     })
 
-    it('text downloads use date-based filenames; assets preserve uploaded filenames and original content', async () => {
+    it('untitled text downloads use local-date filenames; assets preserve uploaded filenames and original content', async () => {
       const body = '下载内容\n第二行也要保留'
       const { idMap } = await admin.call('canvas.apply', { requestId: `context-download-${crypto.randomUUID()}`, ops: [{ op: 'node.create', tempId: 'text', kind: 'text', x: 0, y: 0, w: 320, h: 200, content: { text: body } }] })
       await node(idMap.text).waitFor()
       await fitCanvas()
       await node(idMap.text).locator('.vis-node-label').click({ button: 'right' })
       const [textDownload] = await Promise.all([page.waitForEvent('download'), menu().getByRole('menuitem', { name: '下载', exact: true }).click()])
-      expect(textDownload.suggestedFilename()).toBe(`文本-${new Date().toISOString().slice(0, 10)}.txt`)
+      const today = new Date()
+      expect(textDownload.suggestedFilename()).toBe(`文本-${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}.md`)
       expect(readFileSync((await textDownload.path())!, 'utf8')).toBe(body)
       const png = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=purple:s=48x32', '-frames:v', '1', '-f', 'image2', '-c:v', 'png', '-'])
       const at = await canvasPoint(100, 150)

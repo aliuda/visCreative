@@ -70,20 +70,24 @@ describe('Viewed images in the transcript', () => {
     await daemon?.stop('user_quit')
     vi.unstubAllEnvs()
     if (dir) removeTempDir(dir)
+    removeTempDir(join(tmpdir(), 'vis-e2e-outside-images'))
   })
 
-  it('shows two registered thumbnails and one scratch placeholder, locates a node, and previews an unused asset', async () => {
-    await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId, text: `view-images ${JSON.stringify({ assetVersionIds: versionIds.slice(0, 2), scratch: 1 })}`, refs: [] })
+  it('shows registered thumbnails, read-only images the Agent viewed in the workDir and a temp folder, and a placeholder for a missing one', async () => {
+    await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId, text: `view-images ${JSON.stringify({ assetVersionIds: versionIds.slice(0, 2), scratch: 1, outside: 1, missing: 1 })}`, refs: [] })
     await page.getByText('viewed-images-done', { exact: true }).waitFor()
-    const block = page.getByRole('group', { name: 'Viewed 3 images', exact: true })
-    await block.getByText('Viewed 3 images', { exact: true }).waitFor()
-    await expect.poll(() => block.locator('img').count(), { timeout: 8000 }).toBe(2)
-    for (const name of ['Canvas image', 'Preview image']) {
+    const block = page.getByRole('group', { name: 'Viewed 5 images', exact: true })
+    await block.getByText('Viewed 5 images', { exact: true }).waitFor()
+    await expect.poll(() => block.locator('img').count(), { timeout: 8000 }).toBe(4)
+    for (const name of ['Canvas image', 'Preview image', 'scratch-0.png', /^vis-outside-.+\.png$/]) {
       await expect.poll(() => block.getByRole('img', { name, exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
     }
+    // Local images are served by an opaque handle, never by their path, each with an import button
+    for (const name of ['scratch-0.png', /^vis-outside-.+\.png$/]) expect(await block.getByRole('img', { name, exact: true }).getAttribute('src')).toMatch(/^\/local-images\/[^/]+\/[A-Za-z0-9_-]{24}\?t=/)
+    expect(await block.getByRole('button', { name: /^Import .+ to the library$/ }).count()).toBe(2)
     const placeholder = block.getByRole('img', { name: 'Not a project asset', exact: true })
-    await placeholder.getByText(/^scratch-\d+\.png$/).waitFor()
-    expect(await placeholder.getAttribute('title')).toMatch(/[/\\]scratch-\d+\.png$/)
+    await placeholder.getByText(/^vis-missing-.+\.png$/).waitFor()
+    expect(await placeholder.getAttribute('title')).toMatch(/[/\\]vis-missing-.+\.png$/)
     expect(await placeholder.getByRole('button').count()).toBe(0)
     await page.screenshot({ path: join(process.platform === 'win32' ? tmpdir() : '/tmp', 'rfc0051-ui.png'), animations: 'disabled' })
     await block.getByRole('button', { name: 'Canvas image', exact: true }).click()
@@ -99,14 +103,41 @@ describe('Viewed images in the transcript', () => {
     expect(errors).toEqual([])
   })
 
+  it('imports a working-directory image from its tile and Markdown; prose shows only viewed or in-root images, and remote URLs stay links', async () => {
+    await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId, text: `view-images ${JSON.stringify({ assetVersionIds: [], scratch: 1, outside: 1, markdown: true })}`, refs: [] })
+    const block = page.getByRole('group', { name: 'Viewed 2 images', exact: true })
+    await block.getByText('Viewed 2 images', { exact: true }).waitFor()
+    const reply = page.locator('.vis-message-markdown').filter({ hasText: 'Inline' }).last()
+    await expect.poll(() => reply.getByRole('img', { name: 'inline scratch', exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+    expect(await reply.getByRole('link', { name: 'inline remote', exact: true }).getAttribute('href')).toBe('https://example.com/remote.png')
+    await expect.poll(() => reply.getByRole('img', { name: 'inline outside', exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+    expect(await reply.locator('img').count()).toBe(2)
+    // An image next to the viewed one that the Agent never viewed stays text
+    expect(await reply.textContent()).toContain('inline unviewed')
+    const before = (await admin.call('asset.list', {})).items.length
+    await block.getByRole('button', { name: 'Import scratch-0.png to the library', exact: true }).click()
+    // The tile and the inline image name the same file, so both switch to the registered version
+    await block.getByRole('button', { name: 'scratch-0.png', exact: true }).waitFor()
+    await expect.poll(() => reply.getByRole('img', { name: 'inline scratch', exact: true }).getAttribute('src')).toMatch(/^\/assets\//)
+    expect(await reply.getByRole('button', { name: 'Import scratch-0.png to the library', exact: true }).count()).toBe(0)
+    const listed = (await admin.call('asset.list', {})).items
+    expect(listed).toHaveLength(before + 1)
+    expect(listed.some((asset: { displayName?: string }) => asset.displayName === 'scratch-0.png')).toBe(true)
+    expect(errors).toEqual([])
+  })
+
   it('wraps five equal cards and invalidates a renamed asset without querying version lists', async () => {
-    await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId, text: `view-images ${JSON.stringify({ assetVersionIds: versionIds, scratch: 1 })}`, refs: [] })
-    const block = page.getByRole('group', { name: 'Viewed 5 images', exact: true })
+    await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId, text: `view-images ${JSON.stringify({ assetVersionIds: versionIds, missing: 1 })}`, refs: [] })
+    // The first test's block also viewed five images; this turn's block is the newest one
+    const blocks = page.getByRole('group', { name: 'Viewed 5 images', exact: true })
+    // The turn runs through the fake Codex first, like every other wait in this file
+    await expect.poll(() => blocks.count(), { timeout: 8000 }).toBe(2)
+    const block = blocks.last()
     await block.getByText('Viewed 5 images', { exact: true }).waitFor()
     await expect.poll(() => block.locator('img').count(), { timeout: 8000 }).toBe(4)
     for (const [name] of images) await expect.poll(() => block.getByRole('img', { name, exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
     const placeholder = block.getByRole('img', { name: 'Not a project asset', exact: true })
-    await placeholder.getByText(/^scratch-\d+\.png$/).waitFor()
+    await placeholder.getByText(/^vis-missing-.+\.png$/).waitFor()
     const box = (element: HTMLElement) => {
       const rect = element.getBoundingClientRect()
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }

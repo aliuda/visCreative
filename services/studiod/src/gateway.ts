@@ -17,6 +17,7 @@ import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEvents
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
 import { resolveAssetPaths } from './asset-paths'
+import { importLocalImage, issueLocalImages, localImage } from './local-images'
 import { createDirectoryPicker, listProjectSkills, reveal, validateDirectory } from './filesystem'
 import { join } from 'node:path'
 import { statSync } from 'node:fs'
@@ -24,6 +25,8 @@ import type { ProviderManager } from './providers'
 import type { HostingManager } from './hosting'
 import type { OutboundHttp } from './outbound-http'
 import { createTranscriber, type Transcriber } from './transcribe'
+import { createMediaEvidence, type MediaEvidence } from './media-evidence'
+import { shareEvidenceNotice } from './evidence-notice'
 import type { SpaceHost, SpaceRegistry } from './space-host'
 import { readActiveMediaTasks } from './media-tasks'
 import { databaseVersion } from './database-version'
@@ -109,6 +112,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const conns = new Set<ConnState>()
   const directoryPicker = createDirectoryPicker()
   const transcriber = deps.transcriber ?? createTranscriber({ openai: async () => deps.providers?.openaiAudio(), ffmpegPath: deps.media.paths?.ffmpegPath })
+  // Evidence runs on this project's flights and previews, with the one transcriber every project shares.
+  const evidence = new WeakMap<SpaceHost, MediaEvidence>()
+  const evidenceFor = (host: SpaceHost) => {
+    let found = evidence.get(host)
+    if (!found) evidence.set(host, found = createMediaEvidence({ db: host.db, flights: host.flights, previews: host.mediaPreviews, transcriber, soundSource: p => host.mediaTasks.soundSource(p) }))
+    return found
+  }
   const workCards = new Map<string, { cursor: number; cards: Map<string, { serialized: string; revision: number }> }>()
   const doingEmittedAt = new Map<string, number>()
   let closed = false
@@ -138,6 +148,29 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (!turn || ctx.host.sessions.isTurnStopping(turn.turnId)) throw VisError.of('forbidden', 'runtime.turn_inactive', {}, 'The runtime instance has exited, the turn has stopped, or no turn is active')
     requireAgentSession(ctx.host.db, ctx.conn.agent!.sessionId)
     return turn
+  }
+
+  /**
+   * RFC 0058 1.1/1.2: an evidence call may wait while its turn ends, so the turn is checked again before anything is
+   * delivered. A stopped session gets neither the result nor the notice, even when another session kept the run alive.
+   */
+  async function deliverEvidence<T extends { status: string }>(ctx: Ctx, work: (owner: string) => Promise<T>): Promise<T> {
+    if (ctx.caller !== 'agent') return work('ui')
+    const turn = agentTurn(ctx)
+    const stillLive = () => {
+      try { return agentTurn(ctx).turnId === turn.turnId } catch { return false }
+    }
+    const inactive = () => VisError.of('forbidden', 'runtime.turn_inactive', {}, 'The turn ended before the result was ready')
+    let result: T
+    try {
+      result = await work(ctx.conn.agent!.sessionId)
+    } catch (error) {
+      if (!stillLive()) throw inactive()
+      throw error
+    }
+    if (!stillLive()) throw inactive()
+    if (result.status === 'ready') shareEvidenceNotice(ctx.host.db, ctx.conn.agent!.sessionId, turn.turnId, now())
+    return result
   }
 
   function recordAgentActivity(conn: ConnState) {
@@ -505,7 +538,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return assetView(ctx.host, ctx.host.db, p.assetVersionId)
     },
-    'asset.resolvePaths': (p, { host }) => resolveAssetPaths(host, p),
+    'asset.resolvePaths': (p, { host }) => {
+      const resolved = resolveAssetPaths(host, p)
+      // A registered version always wins; only the rest may become read-only local images of this session
+      return p.sessionId ? { ...resolved, local: issueLocalImages(host, p.sessionId, p.paths, resolved.results) } : resolved
+    },
+    'asset.localImage': (p, { host }) => localImage(host, p),
+    'asset.importLocal': (p, { host }) => importLocalImage(host, deps.media, p),
+    'timeline.inspect': (p, ctx) => deliverEvidence(ctx, owner => ctx.host.inspect.inspect(p, { owner, signal: ctx.conn.lifetime.signal })),
     // 0024f: read-only dry run; the probes only stat local files, never hydrate blobs or start ffmpeg
     'timeline.validate': (p, ctx) => {
       if (ctx.caller === 'agent') agentTurn(ctx)
@@ -572,13 +612,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     'script.batch.resume': (p, { host }) => host.scriptBatches.resume(p),
     'media.analyze': (p, ctx) => {
+      if (p.operation !== 'audio.silence') return deliverEvidence(ctx, owner => evidenceFor(ctx.host).analyze(p, { owner, signal: ctx.conn.lifetime.signal }))
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.mediaTasks.analyze(p)
     },
     // UI only: the OpenAI engine is billed to the author's key. A closed connection stops the run.
-    'media.transcribe': (p, { host, conn }) => transcriber.transcribe(host.mediaTasks.soundSource(p), p, conn.lifetime.signal),
+    'media.transcribe': (p, { host, conn }) => evidenceFor(host).transcribeForUi(p, conn.lifetime.signal),
     'media.transcribeEngines': () => transcriber.engines(),
     'media.preview': (p, { host }) => host.mediaPreviews.get(p),
+    'media.scrub': (p, { host }) => host.scrubProxies.request(p),
+    'media.scrubFile': (p, { host }) => host.scrubProxies.file(p),
     'guide.get': (p, ctx) => {
       agentTurn(ctx)
       return getGuide(p.topic)
@@ -913,6 +956,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (op.op === 'timeline.set' || op.op === 'timeline.patch') topics.add('timeline')
       }
       const message = topics.size ? `${detail}. ${[...topics].map(topic => `See guide "${topic}".`).join(' ')}` : detail
+      // The one cross-field rule of timeline.inspect has its own reason, so the UI and the agent can say what to fix.
+      const sourceIssue = method === 'timeline.inspect' && parsed.error.issues.find(issue => issue.code === 'custom' && issue.message.startsWith('timeline.inspect_source:'))
+      if (sourceIssue) throw VisError.of('invalid_params', 'timeline.inspect_source', {}, sourceIssue.message.slice('timeline.inspect_source: '.length))
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)
     }
     const p = parsed.data as never

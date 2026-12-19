@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -44,12 +44,16 @@ describe.skipIf(!existsSync(chromePath()))('Viewed image disclosures and session
             window.calls.push(paths)
             if (window.fail) throw new Error('Resolution failed')
             if (window.hold) await new Promise(resolve => window.pending.push(resolve))
-            return { results: paths.map(path => path.includes('scratch') ? null : asset(path)) }
+            return {
+              results: paths.map(path => path.includes('scratch') || path.includes('local') ? null : asset(path)),
+              local: paths.map(path => path.includes('local') ? { handle: 'handle-' + window.calls.length, displayName: path } : null),
+            }
           },
         }
         window.emit = ids => { for (const listener of listeners) listener(ids) }
         function Cache() {
-          const resolutions = useViewedImagePaths(sessionId, items, host)
+          const { resolutions, reissueLocal } = useViewedImagePaths(sessionId, items, host)
+          window.reissueLocal = reissueLocal
           window.cacheEntries = () => [...resolutions]
           return createElement('output', { 'aria-label': 'Cache entries' }, JSON.stringify([...resolutions]))
         }
@@ -145,6 +149,23 @@ describe.skipIf(!existsSync(chromePath()))('Viewed image disclosures and session
     expect(await page.evaluate('window.calls.length')).toBe(3)
   })
 
+  it('resolves a path again for a new handle when its local handle fails, once per handle', async () => {
+    await page.evaluate('window.configure({ mode: "cache", paths: ["/local.png", "/frame.png"] })')
+    await settled()
+    expect((await cacheEntries())[0]?.[1]).toMatchObject({ status: 'ready', local: { handle: 'handle-1' } })
+    // studiod restarted: the old handle 404s, so only that path is resolved again
+    await page.evaluate('window.reissueLocal("handle-1")')
+    await expect.poll(() => page.evaluate('window.calls')).toEqual([['/local.png', '/frame.png'], ['/local.png']])
+    await settled()
+    expect((await cacheEntries()).find(([path]) => path === '/local.png')?.[1]).toMatchObject({ local: { handle: 'handle-2' } })
+    // The new handle can fail too (an import 12 hours later); an already reissued or unknown handle never resolves again
+    await page.evaluate('window.reissueLocal("handle-2")')
+    await expect.poll(() => page.evaluate('window.calls.length')).toBe(3)
+    await settled()
+    await page.evaluate('window.reissueLocal("handle-1"); window.reissueLocal("handle-2"); window.reissueLocal("unknown")')
+    expect(await page.evaluate('window.calls.length')).toBe(3)
+  })
+
   it('bounds error retries per open and never retries errors or null entries on asset events', async () => {
     await page.evaluate('window.configure({ mode: "cache", paths: ["/scratch.png"] })')
     await settled()
@@ -228,5 +249,218 @@ describe.skipIf(!existsSync(chromePath()))('Viewed image disclosures and session
     await page.evaluate('window.configure({ sessionId: "a", paths: ["/old.png"] })')
     await settled()
     expect(await page.evaluate('window.calls.length')).toBe(3)
+  })
+})
+
+describe.skipIf(!existsSync(chromePath()))('Local images and Markdown images (RFC 0051 amendment)', () => {
+  let localBundle: string
+  beforeAll(async () => {
+    const result = await build({
+      stdin: { contents: `
+        import { createElement, useState } from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { LocaleProvider } from '@vis/ui-kit'
+        import { WorkBlock } from '../../../../packages/workbench/ui/src/WorkBlock'
+        import { workTranscript } from '../../../../packages/workbench/ui/src/workBlocks'
+        import { AgentMarkdown } from '../../../../packages/workbench/ui/src/AgentMarkdown'
+        import { MarkdownImageContext, useLocalImageImport, useViewedImagePaths } from '../../../../packages/workbench/ui/src/ViewedImages'
+        const pixel = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="16" height="9"/%3E'
+        const noop = () => {}
+        window.imports = []
+        window.opened = []
+        window.openedLocal = []
+        const record = (id, kind, payload) => ({ itemId: id, turnId: 'turn', kind, payload, createdSeq: 1, revision: 1, createdAt: 1000, updatedAt: 2000 })
+        const items = [
+          record('call', 'tool_call', { toolUseId: '1', name: 'read', input: { path: '/work/draft.png' }, viewedImages: [{ path: '/work/draft.png' }] }),
+          record('result', 'tool_result', { toolUseId: '1', text: '{}' }),
+        ]
+        const resolutions = new Map([
+          ['/work/draft.png', { status: 'ready', asset: null, local: { handle: 'h-draft', displayName: 'draft.png' } }],
+          ['C:/my proj/board.png', { status: 'ready', asset: null, local: { handle: 'h-board', displayName: 'board.png' } }],
+          ['file:///C:/proj/registered.png', { status: 'ready', asset: { assetId: 'a', assetVersionId: 'v-registered', kind: 'image', displayName: 'registered.png' } }],
+          ['/etc/elsewhere.png', { status: 'ready', asset: null, local: null }],
+        ])
+        function Harness() {
+          const [imported, setImported] = useState(new Map())
+          const [gone, setGone] = useState(false)
+          window.deleteDraft = () => setGone(true)
+          const host = { resolutions: gone ? new Map(resolutions).set('/work/draft.png', { status: 'ready', asset: null, local: null }) : resolutions, imported, assetUrl: id => pixel + '#asset=' + id, localImageUrl: handle => pixel + '#local=' + handle, onOpenAsset: id => window.opened.push(id), onOpenLocal: (handle, name) => window.openedLocal.push([handle, name]),
+            onImportLocal: async handle => {
+              window.imports.push(handle)
+              if (window.failImport) throw new Error('Import failed')
+              setImported(current => new Map(current).set(handle, { assetId: 'imported', assetVersionId: 'v-' + handle, kind: 'image' }))
+            } }
+          const markdown = '![board](<C:/my proj/board.png>) ![reg](file:///C:/proj/registered.png) ![remote](https://example.com/r.png) ![other](/etc/elsewhere.png)'
+          return createElement('div', null,
+            createElement('section', { 'aria-label': 'Tiles' }, createElement(WorkBlock, { block: workTranscript(items)[0], items, expanded: true, onToggle: noop, viewedImages: host })),
+            createElement('section', { 'aria-label': 'Markdown' }, createElement(MarkdownImageContext.Provider, { value: host }, createElement(AgentMarkdown, null, markdown))),
+            createElement('section', { 'aria-label': 'Plain markdown' }, createElement(AgentMarkdown, null, markdown)),
+            createElement(Live))
+        }
+        // The real hook, parser and import state against a resolver that grants what studiod would: these native paths,
+        // plus whatever the Agent views later
+        const granted = new Set(['C:/art/frame(2).png', 'C:/refs/ref.png', 'C:/art/my file.png', 'C:/art/100%.png'])
+        let issued = 0
+        window.resolved = []
+        window.liveImports = []
+        const live = {
+          resolveViewedPaths: async paths => {
+            window.resolved.push(...paths)
+            return { results: paths.map(() => null), local: paths.map(path => granted.has(path) ? { handle: 'h' + ++issued, displayName: path.split('/').pop() } : null) }
+          },
+          importLocalImage: async handle => {
+            window.liveImports.push(handle)
+            await new Promise(resolve => setTimeout(resolve, window.importDelay ?? 0))
+            if (window.expireNext) { window.expireNext = false; throw Object.assign(new Error('The local image is not available'), { code: 'not_found', data: { reason: 'asset.local_image_not_found' } }) }
+            return { assetId: 'asset-' + handle, assetVersionId: 'v-' + handle, displayName: 'imported' }
+          },
+        }
+        const liveMarkdown = [
+          '![frame](C:/art/frame(2).png) ![frame again](C:/art/frame(2).png)',
+          '![ref][r]',
+          '![spaced](C:/art/my%20file.png) ![percent](C:/art/100%.png)',
+          '![later](/tmp/later.png)',
+          '[r]: C:/refs/ref.png',
+          '',
+          'Still streaming ![partial](C:/art/partial',
+        ].join('\\n\\n')
+        function Live() {
+          const [items, setItems] = useState([])
+          window.addView = path => {
+            granted.add(path)
+            setItems(current => [...current, record('view-call', 'tool_call', { toolUseId: '9', name: 'read', input: { path }, viewedImages: [{ path }] }), record('view-result', 'tool_result', { toolUseId: '9', text: '{}' })])
+          }
+          const { resolutions, reissueLocal, requestMarkdown } = useViewedImagePaths('live', items, live)
+          const local = useLocalImageImport(live.importLocalImage, reissueLocal)
+          const host = { resolutions, assetUrl: id => pixel + '#asset=' + id, localImageUrl: handle => pixel + '#local=' + handle, onOpenAsset: noop,
+            imported: local.imported, importing: local.importing, onImportLocal: local.onImportLocal, onLocalImageError: reissueLocal, onMarkdownImages: requestMarkdown }
+          return createElement('section', { 'aria-label': 'Live' }, createElement(MarkdownImageContext.Provider, { value: host }, createElement(AgentMarkdown, null, liveMarkdown)))
+        }
+        createRoot(document.getElementById('root')).render(createElement(LocaleProvider, { locale: 'en', setLocale: noop }, createElement(Harness)))
+      `, resolveDir: import.meta.dirname, loader: 'tsx' },
+      bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'empty' },
+    })
+    localBundle = result.outputFiles[0]!.text
+    browser = await chromium.launch({ executablePath: chromePath(), headless: true })
+  })
+  afterEach(async () => { await page?.close() })
+  afterAll(async () => { await browser?.close() }, 30_000)
+  beforeEach(async () => {
+    page = await browser.newPage()
+    await page.setContent('<div id="root"></div>')
+    await page.addScriptTag({ content: localBundle })
+  })
+
+  it('shows a local tile read-only with an import button, then the registered version after import', async () => {
+    const tiles = page.getByRole('region', { name: 'Tiles' })
+    const img = tiles.getByRole('img', { name: 'draft.png' })
+    await expect.poll(() => img.getAttribute('src')).toContain('#local=h-draft')
+    expect(await tiles.getByText('Not a project asset').count()).toBe(0)
+    await page.evaluate('window.failImport = true')
+    await tiles.getByRole('button', { name: 'Import draft.png to the library' }).click()
+    await expect.poll(() => tiles.getByRole('button', { name: 'Import draft.png to the library' }).textContent()).toBe('Import failed · Retry')
+    await page.evaluate('window.failImport = false')
+    await tiles.getByRole('button', { name: 'Import draft.png to the library' }).click()
+    await expect.poll(() => tiles.getByRole('button', { name: 'draft.png' }).locator('img').getAttribute('src')).toContain('#asset=v-h-draft')
+    expect(await page.evaluate('window.imports')).toEqual(['h-draft', 'h-draft'])
+  })
+
+  it('opens a local tile or Markdown image larger from a button that is not the import button', async () => {
+    const tiles = page.getByRole('region', { name: 'Tiles' })
+    await tiles.getByRole('button', { name: 'draft.png', exact: true }).click()
+    const markdown = page.getByRole('region', { name: 'Markdown', exact: true })
+    await markdown.getByRole('button', { name: 'board', exact: true }).click()
+    expect(await page.evaluate('window.openedLocal')).toEqual([['h-draft', 'draft.png'], ['h-board', 'board']])
+    // Opening is not importing, and the import button is a sibling, never nested inside the open button
+    expect(await page.evaluate('window.imports')).toEqual([])
+    expect(await page.locator('.vis-local-open .vis-local-import').count()).toBe(0)
+  })
+
+  it('says a local image it showed is no longer available once it stops resolving, not that it is outside the project', async () => {
+    const tiles = page.getByRole('region', { name: 'Tiles' })
+    await expect.poll(() => tiles.getByRole('img', { name: 'draft.png' }).count()).toBe(1)
+    await page.evaluate('window.deleteDraft()')
+    await expect.poll(() => tiles.getByRole('img', { name: 'Image no longer available' }).count()).toBe(1)
+    expect(await tiles.getByText('Not a project asset').count()).toBe(0)
+  })
+
+  it('keeps the import pill off the image until the tile is hovered or focused, and in view after a failure', async () => {
+    // Without transitions, so each read is the settled state rather than a frame of the fade
+    await page.addStyleTag({ content: readFileSync(new URL('../../../../packages/workbench/ui/src/session.css', import.meta.url), 'utf8') + '* { transition: none !important }' })
+    const tiles = page.getByRole('region', { name: 'Tiles' })
+    const pill = tiles.getByRole('button', { name: 'Import draft.png to the library' })
+    const opacity = () => pill.evaluate(element => getComputedStyle(element).opacity)
+    await expect.poll(opacity).toBe('0')
+    await tiles.getByRole('button', { name: 'draft.png', exact: true }).hover()
+    await expect.poll(opacity).toBe('1')
+    await page.mouse.move(790, 590)
+    await expect.poll(opacity).toBe('0')
+    // Keyboard: focusing the image's open button reveals the pill, and Tab reaches it
+    await tiles.getByRole('button', { name: 'draft.png', exact: true }).focus()
+    await expect.poll(opacity).toBe('1')
+    await page.keyboard.press('Tab')
+    expect(await pill.evaluate(element => element === document.activeElement)).toBe(true)
+    await page.evaluate('window.failImport = true')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => pill.textContent()).toBe('Import failed · Retry')
+    await page.evaluate('document.activeElement.blur()')
+    await expect.poll(opacity).toBe('1')
+  })
+
+  it('renders Markdown images only for resolved destinations; remote stays a link and others stay text', async () => {
+    const markdown = page.getByRole('region', { name: 'Markdown', exact: true })
+    await expect.poll(() => markdown.locator('img').evaluateAll(images => images.map(image => image.getAttribute('src')!.split('#')[1]))).toEqual(['local=h-board', 'asset=v-registered'])
+    expect(await markdown.getByRole('link', { name: 'remote' }).getAttribute('href')).toBe('https://example.com/r.png')
+    expect(await markdown.textContent()).toContain('other')
+    await markdown.getByRole('button', { name: 'reg' }).click()
+    expect(await page.evaluate('window.opened')).toEqual(['v-registered'])
+    await markdown.getByRole('button', { name: 'Import board.png to the library' }).click()
+    await expect.poll(() => markdown.locator('img').first().getAttribute('src')).toContain('#asset=v-h-board')
+    // Outside a session panel nothing resolves, so no image is ever fetched
+    const plain = page.getByRole('region', { name: 'Plain markdown' })
+    expect(await plain.locator('img').count()).toBe(0)
+    expect(await plain.getByRole('link').count()).toBe(1)
+  })
+
+  const liveImages = () => page.getByRole('region', { name: 'Live' }).locator('img')
+  const liveSources = () => liveImages().evaluateAll(images => images.map(image => image.getAttribute('alt')))
+
+  it('collects destinations from the rendering parser: parentheses, reference images, encoded spaces and literal percents', async () => {
+    await expect.poll(liveSources).toEqual(['frame', 'frame again', 'ref', 'spaced', 'percent'])
+    const resolved: string[] = await page.evaluate('window.resolved')
+    expect(resolved).toEqual(expect.arrayContaining(['C:/art/frame(2).png', 'C:/refs/ref.png', 'C:/art/my file.png', 'C:/art/100%.png', '/tmp/later.png']))
+    // An unterminated destination of a reply still streaming is never resolved, not even as a prefix
+    expect(resolved.filter(path => path.includes('partial'))).toEqual([])
+    expect(await page.getByRole('region', { name: 'Live' }).textContent()).toContain('later')
+  })
+
+  it('shows an image named before the Agent viewed it once the view arrives, without remounting', async () => {
+    await expect.poll(liveSources).toHaveLength(5)
+    await expect.poll(() => page.evaluate(`window.resolved.filter(path => path === '/tmp/later.png').length`)).toBe(1)
+    await page.evaluate(`window.addView('/tmp/later.png')`)
+    await expect.poll(liveSources).toContain('later')
+    expect(await page.evaluate(`window.resolved.filter(path => path === '/tmp/later.png').length`)).toBe(2)
+  })
+
+  it('disables every button for an image while one import runs, and resolves an expired handle again for the next click', async () => {
+    const live = page.getByRole('region', { name: 'Live' })
+    const frameButtons = live.getByRole('button', { name: 'Import frame(2).png to the library' })
+    await expect.poll(() => frameButtons.count()).toBe(2)
+    await page.evaluate('window.importDelay = 300')
+    await frameButtons.first().click()
+    await expect.poll(() => frameButtons.evaluateAll(buttons => buttons.map(button => (button as HTMLButtonElement).disabled))).toEqual([true, true])
+    await expect.poll(() => live.getByRole('img', { name: 'frame again' }).getAttribute('src')).toContain('#asset=')
+    expect(await page.evaluate('window.liveImports.length')).toBe(1)
+    await page.evaluate('window.importDelay = 0; window.expireNext = true')
+    const spaced = live.getByRole('img', { name: 'spaced' })
+    const before = (await spaced.getAttribute('src'))!.split('#local=')[1]
+    await live.getByRole('button', { name: 'Import my file.png to the library' }).click()
+    // The expired handle is replaced before the author clicks again
+    await expect.poll(async () => (await spaced.getAttribute('src'))?.split('#local=')[1]).not.toBe(before)
+    await live.getByRole('button', { name: 'Import my file.png to the library' }).click()
+    await expect.poll(() => spaced.getAttribute('src')).toContain('#asset=')
+    const imports: string[] = await page.evaluate('window.liveImports')
+    expect(imports.slice(1)).toEqual([before, expect.not.stringMatching(`^${before}$`)])
   })
 })

@@ -1,5 +1,13 @@
 # Agent lessons
 
+## Shared evidence can outlive a requesting turn
+
+Another session can keep a render running after the first session stops. Check the original turn again before delivering a result or writing the notice. Beat detection also serves editor previews, so cancelling a waiter must leave that shared decode alone. See [gateway tests](../../services/studiod/src/evidence-gateway.test.ts) and [beat analysis](../../services/studiod/src/analyze-beats.ts).
+
+## Queued transcription can repeat work
+
+Two requests can miss the same transcript before either starts recognition. Check coverage again inside the queue before automatic engine selection, and publish before releasing the queue. Otherwise the second request can upload audio even though the first just transcribed it locally. Pin page cursors to the stored row so replacement cannot splice two transcripts together. See [transcription](../../services/studiod/src/transcribe.ts) and [transcript paging](../../services/studiod/src/transcript-store.ts).
+
 ## A piped tools listing can end halfway through a schema
 
 After adding timeline patch schemas, a one-shot `tools/list` request to `vis mcp` sometimes returned truncated JSON. The server had finished handling the request, but `process.exit` discarded pending stdout bytes after stdin closed. Wait for the final stdout write callback in [the CLI entry point](../../apps/cli/src/bin.ts) and test with a pipe that closes immediately after sending a request.
@@ -241,3 +249,10 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 - **Cause:** `toolNameOf` joins `commandOf(method)` with `_`, so the MCP tool name (and the `tool_<name>` key in `packages/workbench/ui/src/messages.ts`) follows the CLI command, not the method name. A hyphenated command produced `habit_propose-draft`.
 - **Instead:** leave `command` unset unless the CLI really needs another verb, add `tool_<toolName>` to both languages of the workbench UI dictionary for every new Agent method, and add every new backend reason literal to `packages/ui-kit/src/error-messages.ts`; `activity.test.ts` and `error-messages.test.ts` enforce both.
 - **Found in:** [RFC 0057, Phase 3 backend notes](../rfc/0057-project-memory-and-working-habits.md#phase-3-backend-implementation-notes-2026-12-06).
+
+## Reading or reviewing a report does not consume pending work mail
+
+- **Symptom:** a parent read a child's done report through `work.get` during another turn, even approved it, and was then woken again with the same message ID and body once that turn ended.
+- **Cause:** the queue claims unclaimed, unacknowledged rows by recipient and delivery state only; neither reads nor child status took part. Separately, the session, work item and project facts were appended to every user-role turn, piling up in native history and compaction summaries.
+- **Instead:** a successful `work.review` with `expectedRevision` by the report's target session acknowledges that one still-unclaimed report in the review transaction (`ackReviewedWorkReport`); never acknowledge whole batches from a read or tool response. For the turn facts, decide in SessionService (`contextUnchanged`) against what the current native conversation last accepted, and let every adapter clear the flag through `freshConversation` when it opens a new conversation. Only skip facts for runtimes that report compaction: the ACP runtime cannot, so it ignores the flag. A compaction can arrive before the dispatch continuation records acceptance, so guard that record with a compaction count. Codex app-server v2 reports compaction only as a `contextCompaction` item, not `thread/compacted`, so listen for both. Bind the early acknowledgement to `expectedRevision`: an unbound review can name a newer report the parent never saw.
+- **Found in:** [RFC 0009 delivery](../rfc/0009-work-items-and-board.md#投递), [RFC 0026 turn block](../rfc/0026-agent-instructions.md), `services/studiod/src/work-service.ts`, `packages/workbench/core/src/session-service.ts`.

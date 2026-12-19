@@ -94,6 +94,7 @@ describe('Kling adapter', () => {
     ['video', 'kling-3.0', { duration: 15, resolution: '4k', audio: 'native' }, { duration: 16 }],
     ['video', 'kling-3.0-omni', { duration: 3, audio: 'off' }, { audio: 'original' }],
     ['video', 'kling-4.0', { duration: 30, resolution: '1080p', aspect_ratio: '21:9' }, { audio: 'off' }],
+    ['video', 'kling-4.5-preview', { duration: 45, resolution: '480p', aspect_ratio: '4:3' }, { resolution: '720p' }],
     ['image', 'kling-v3-omni', { n: 9, resolution: '4k' }, { n: 10 }],
   ] as const)('validates parameters for %s %s', (kind, model, valid, invalid) => {
     const schema = klingParamsSchema(kind, model)
@@ -110,7 +111,7 @@ describe('Kling adapter', () => {
     expect(() => klingParamsSchema('video', 'future-model').toJSONSchema()).not.toThrow()
   })
 
-  it.each(['kling-3.0', 'kling-3.0-omni', 'kling-4.0'])('translates text generation for %s', async model => {
+  it.each(['kling-3.0', 'kling-3.0-omni', 'kling-4.0', 'kling-4.5-preview'])('translates text generation for %s', async model => {
     const fixture = await setup()
     await fixture.adapter.submit({ ...fixture.request, model }, { idempotencyKey: model })
     const sent = fixture.requests[0]!
@@ -120,6 +121,7 @@ describe('Kling adapter', () => {
     expect(sent.body.settings).not.toHaveProperty('imageMode')
     expect(sent.body.settings).not.toHaveProperty('n')
     if (model === 'kling-4.0') expect(sent.body.settings).toEqual({ resolution: '1080p', aspect_ratio: '16:9' })
+    else if (model === 'kling-4.5-preview') expect(sent.body.settings).toEqual({ resolution: '1080p', aspect_ratio: 'adaptive' })
     else expect(sent.body.settings).toMatchObject({ duration: 5, audio: 'off', multi_shot: true })
   })
 
@@ -130,7 +132,7 @@ describe('Kling adapter', () => {
     expect(JSON.stringify(fixture.requests[0]?.body)).not.toMatch(/shot_type|multi_prompt/)
   })
 
-  it.each(['kling-3.0', 'kling-3.0-omni', 'kling-4.0'])('translates first and first/last frames for %s', async model => {
+  it.each(['kling-3.0', 'kling-3.0-omni', 'kling-4.0', 'kling-4.5-preview'])('translates first and first/last frames for %s', async model => {
     const fixture = await setup()
     const path = join(fixture.dir, 'input.png')
     await writeFile(path, PNG)
@@ -156,6 +158,61 @@ describe('Kling adapter', () => {
       expect(fixture.requests.at(-1)?.path).toBe(`/omni-video/${model}`)
       expect(fixture.requests.at(-1)?.body.contents).toEqual([{ type: 'prompt', text: fixture.request.prompt }, { type: 'refer_image', url: PNG.toString('base64'), id: 'image_1' }, { type: 'refer_image', url: PNG.toString('base64'), id: 'image_2' }])
     }
+  })
+
+  it('registers Kling 4.5 Preview with its docs, a region notice and a strict draft-aware schema', () => {
+    const pick = klingProviderType.knownModels.find(model => model.id === 'kling-4.5-preview')!
+    expect(pick).toMatchObject({ kind: 'video', label: 'Kling VIDEO 4.5 Preview', notice: { kind: 'region' } })
+    expect(pick.docs?.map(doc => doc.url)).toEqual(['https://kling.ai/document-api/api/video/4-5-preview', 'https://kling.ai/document-api/api/video/4-5-preview/image-to-video'])
+    expect(klingProviderType.knownModels.filter(model => model.id !== pick.id).every(model => model.notice === undefined)).toBe(true)
+    const schema = klingParamsSchema('video', 'kling-4.5-preview')
+    expect(schema.parse({})).toEqual({ aspect_ratio: 'adaptive', resolution: '1080p', imageMode: 'auto', n: 1 })
+    for (const duration of [3, 45]) expect(schema.safeParse({ duration }).success).toBe(true)
+    for (const params of [{ duration: 2 }, { duration: 46 }, { resolution: '720p' }, { resolution: '4k' }, { imageMode: 'reference' }, { prompt_mode: 'precision' }, { n: 2 }, { aspect_ratio: '3:2' }]) expect(schema.safeParse(params).success).toBe(false)
+    for (const aspect_ratio of ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']) expect(schema.safeParse({ aspect_ratio }).success).toBe(true)
+    expect(KLING_MODELS.find(model => model.id === 'kling-4.5-preview')).toMatchObject({ references: 0, imageInputBytes: 30_000_000, promptLength: 22000 })
+  })
+
+  it('sends Kling 4.5 Preview text jobs with only documented settings and lets the service pick an omitted duration', async () => {
+    const fixture = await setup()
+    const model = 'kling-4.5-preview'
+    await fixture.adapter.submit({ ...fixture.request, model }, { idempotencyKey: 'preview-default' })
+    expect(fixture.requests[0]).toMatchObject({ path: '/text-to-video/kling-4.5-preview', body: { prompt: fixture.request.prompt, settings: { aspect_ratio: 'adaptive', resolution: '1080p' }, options: { external_task_id: klingExternalId('preview-default') } } })
+    expect(Object.keys(fixture.requests[0]!.body.settings as object).sort()).toEqual(['aspect_ratio', 'resolution'])
+    await fixture.adapter.submit({ ...fixture.request, model, params: { duration: 45, resolution: '480p', aspect_ratio: '9:16' } }, { idempotencyKey: 'preview-draft' })
+    expect(fixture.requests[1]!.body.settings).toEqual({ duration: 45, resolution: '480p', aspect_ratio: '9:16' })
+    expect(JSON.stringify(fixture.requests.map(request => request.body))).not.toMatch(/prompt_mode|draft_id/)
+    expect(fixture.requests.every(request => !request.path.includes('draft-to-video'))).toBe(true)
+  })
+
+  it('never routes Kling 4.5 Preview images to Omni and bounds its prompt and image sizes before create', async () => {
+    const fixture = await setup()
+    const model = 'kling-4.5-preview'
+    const path = join(fixture.dir, 'input.png')
+    await writeFile(path, PNG)
+    const input = { type: 'asset' as const, kind: 'image' as const, mime: 'image/png', path }
+    for (const params of [{}, { imageMode: 'reference' }]) {
+      await expect(fixture.adapter.submit({ ...fixture.request, model, inputs: [input, input], params }, { idempotencyKey: `preview-refs-${JSON.stringify(params)}` })).rejects.toMatchObject({ kind: 'rejected' })
+    }
+    expect(fixture.adapter.referenceImageLimitFor!('video', model)).toBe(0)
+    expect(fixture.adapter.frameModesFor!('video', model)).toEqual(['first', 'first_last'])
+    await expect(fixture.adapter.submit({ ...fixture.request, model, prompt: '镜'.repeat(22001) }, { idempotencyKey: 'preview-long' })).rejects.toMatchObject({ reason: 'generation.kling_prompt_invalid' })
+    await truncate(path, 30_000_001)
+    await expect(fixture.adapter.submit({ ...fixture.request, model, frames: { first: input } }, { idempotencyKey: 'preview-large' })).rejects.toMatchObject({ reason: 'generation.kling_input_size' })
+    expect(fixture.createCalls()).toBe(0)
+    await fixture.adapter.submit({ ...fixture.request, model, prompt: '镜'.repeat(22000) }, { idempotencyKey: 'preview-max' })
+    await writeFile(path, PNG)
+    await fixture.adapter.submit({ ...fixture.request, model, inputs: [input] }, { idempotencyKey: 'preview-auto-frame' })
+    expect(fixture.requests.map(request => request.path)).toEqual(['/text-to-video/kling-4.5-preview', '/image-to-video/kling-4.5-preview'])
+    expect(fixture.requests[1]!.body.contents).toEqual([{ type: 'prompt', text: fixture.request.prompt }, { type: 'first_frame', url: PNG.toString('base64') }])
+  })
+
+  it('reports a Kling 4.5 Preview access denial as a model access error without retrying', async () => {
+    const fixture = await setup()
+    fixture.controls.createError = 1103
+    fixture.controls.httpStatus = 403
+    await expect(fixture.adapter.submit({ ...fixture.request, model: 'kling-4.5-preview' }, { idempotencyKey: 'preview-denied' })).rejects.toMatchObject({ kind: 'rejected', reason: 'generation.kling_model_access_denied' })
+    expect(fixture.createCalls()).toBe(1)
   })
 
   it('rejects unsupported formats, reference counts, mixed frames and frame mismatches before create', async () => {
@@ -231,7 +288,7 @@ describe('Kling adapter', () => {
     [1002, 401, 'rejected', 'generation.provider_auth_failed'],
     [1003, 401, 'rejected', 'generation.provider_auth_failed'],
     [1004, 401, 'rejected', 'generation.provider_auth_failed'],
-    [1103, 403, 'rejected', 'generation.provider_auth_failed'],
+    [1103, 403, 'rejected', 'generation.kling_model_access_denied'],
     [1302, 429, 'transient', undefined],
     [1303, 429, 'transient', undefined],
     [5000, 500, 'timeout', undefined],

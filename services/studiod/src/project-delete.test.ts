@@ -199,6 +199,15 @@ describe('Project deletion', () => {
     expect((await studiod.spaces.listDeleted({})).spaces).toEqual([])
   })
 
+  it('removes the inspection cache with the project, since it holds the project\'s pictures', async () => {
+    const space = create()
+    const inspect = resolve(dir, appDb.select().from(a.spaces).where(eq(a.spaces.id, space.spaceId)).get()!.dir, 'cache', 'inspect')
+    mkdirSync(join(inspect, 'entry'), { recursive: true })
+    writeFileSync(join(inspect, 'entry', 'frame.jpg'), 'frame')
+    await studiod.spaces.delete({ requestId: rid(), spaceId: space.spaceId })
+    expect(existsSync(inspect)).toBe(false)
+  })
+
   it('global views and startup recovery skip deleted projects, usage retains daily counts and old Agent tokens expire', async () => {
     const c = await client()
     const watcher = await client()
@@ -454,6 +463,8 @@ describe('Permanent project deletion', () => {
       if (target === protectedRoot || !target.startsWith(`${dir}${sep}`)) throw new Error(`Test forbids deleting protected directory: ${target}`)
       return remove(path, options)
     })
+    // rm is a spy for the whole file, so drop the calls made before purge (deleting a project clears its scrub cache)
+    guarded.mockClear()
     try {
       const params = { requestId: rid(), spaceId: project.spaceId, deleteProjectDir: true }
       const reason = danger === 'containsAppData' ? 'space.purge_contains_data'

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { ErrorData } from '@vis/protocol'
+import { LOCAL_IMAGE_LIMITS, type ErrorData } from '@vis/protocol'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { createWebHost, parseRange, type WebHost } from './server'
@@ -25,9 +25,15 @@ let rpcErrorData: Omit<ErrorData, 'code'> | undefined
 let assetMetadata: { kind: 'image' | 'video' | 'model'; mime: string; displayName?: string }
 let previewPath: string | undefined
 let previews: unknown[]
+let scrubs: unknown[]
 let previewError: 'invalid_params' | 'unavailable' | undefined
 let hostHello: Record<string, unknown> = {}
 const assetFile = () => join(dir, 'blob.bin')
+const localFile = () => join(dir, 'workdir', 'draft.png')
+const LOCAL_HANDLE = 'abcdefghijklmnopqrstuvwx'
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+let localCalls: string[]
+let localIdentityFile: string | undefined
 
 /** Fake studiod: validates UI tokens, answers several methods, and pushes one event after subscribing */
 function startFakeStudiod(socketPath: string) {
@@ -57,6 +63,13 @@ function startFakeStudiod(socketPath: string) {
             send({ id: msg.id, result: { reset: true, seq: 0, snapshot: { nodes: [], sessions: [], activeJobs: [] } } })
             send({ method: 'events.event', params: { seq: 1, type: 'node.created' } })
             break
+          case 'asset.localImage': {
+            localCalls.push(msg.params.handle)
+            if (msg.params.handle !== LOCAL_HANDLE) { fail('not_found'); break }
+            const identity = statSync(localIdentityFile ?? localFile(), { bigint: true })
+            send({ id: msg.id, result: { path: localFile(), size: Number(identity.size), dev: String(identity.dev), ino: String(identity.ino) } })
+            break
+          }
           case 'asset.get':
             if (msg.params.assetVersionId !== 'astv_1') { fail('not_found'); break }
             send({ id: msg.id, result: { assetVersionId: 'astv_1', ...assetMetadata, url: 'file:///x', path: assetFile() } })
@@ -70,6 +83,11 @@ function startFakeStudiod(socketPath: string) {
             if (msg.params.assetVersionId !== 'astv_1') { fail('not_found'); break }
             if (previewError) { fail(previewError); break }
             send({ id: msg.id, result: { ...(['poster', 'thumbnail'].includes(msg.params.kind) ? { kind: msg.params.kind, width: 960, height: 540 } : { kind: 'filmstrip', durationMs: 10000, frameWidth: 96, frameHeight: 54, intervalMs: 1000, frames: 10 }), ...(previewPath ? { path: previewPath } : {}) } })
+            break
+          case 'media.scrubFile':
+            scrubs.push(msg.params)
+            if (msg.params.assetVersionId !== 'astv_1' || msg.params.file !== 'p.mp4') { fail('not_found'); break }
+            send({ id: msg.id, result: { path: assetFile() } })
             break
           case 'asset.import':
             imported.push({ path: msg.params.path, existed: existsSync(msg.params.path), content: readFileSync(msg.params.path, 'utf8'), displayName: msg.params.displayName })
@@ -95,8 +113,11 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vis-web-'))
   socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\vis-web-test-${randomUUID()}` : join(dir, 'run', 'studiod.sock')
   imported = []
+  localCalls = []
+  localIdentityFile = undefined
   staged = []
   previews = []
+  scrubs = []
   previewError = undefined
   previewPath = assetFile()
   stageError = undefined
@@ -111,6 +132,8 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'secret.txt'), 'outside')
   writeFileSync(join(dir, 'run', 'studiod.token'), STUDIOD_TOKEN)
   writeFileSync(assetFile(), '0123456789')
+  mkdirSync(join(dir, 'workdir'))
+  writeFileSync(localFile(), PNG)
   fake = await startFakeStudiod(socketPath)
   host = await createWebHost({ socketPath, tokenPath: join(dir, 'run', 'studiod.token'), staticDir: `${join(dir, 'client')}/`, maxUploadBytes: 1000 })
 })
@@ -312,6 +335,91 @@ describe('Assets', () => {
   })
 })
 
+describe('scrub proxies', () => {
+  const path = '/scrub/spc/astv_1/p.mp4'
+  it('requires a token, validates Host and Origin, and only allows reads', async () => {
+    expect((await http(path)).status).toBe(403)
+    expect((await http(`${path}?t=wrong`)).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { host: 'evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { origin: 'https://evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { method: 'POST' })).status).toBe(405)
+    expect(scrubs).toEqual([])
+  })
+
+  it('serves the file studiod resolves, with ranges, HEAD and immutable private caching', async () => {
+    const full = await http(`${path}?${t()}`, { headers: { origin: origin() } })
+    expect(full).toMatchObject({ status: 200, body: '0123456789' })
+    expect(full.headers).toMatchObject({ 'content-type': 'video/mp4', 'content-length': '10', 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' })
+    expect(scrubs).toEqual([{ assetVersionId: 'astv_1', file: 'p.mp4' }])
+    const part = await http(`${path}?${t()}`, { headers: { range: 'bytes=2-5' } })
+    expect(part).toMatchObject({ status: 206, body: '2345' })
+    expect(part.headers['content-range']).toBe('bytes 2-5/10')
+    expect((await http(`${path}?${t()}`, { headers: { range: 'bytes=20-' } })).status).toBe(416)
+    expect(await http(`${path}?${t()}`, { method: 'HEAD' })).toMatchObject({ status: 200, body: '' })
+  })
+
+  it('answers 404 for unknown files and malformed names', async () => {
+    for (const unknown of ['/scrub/spc/astv_1/other.mp4', '/scrub/spc/missing/p.mp4', '/scrub/spc/astv_1/%E0%A4%A']) {
+      const response = await http(`${unknown}?${t()}`)
+      expect(response.status).toBe(404)
+      expect(JSON.parse(response.body).error.data.reason).toBe('media.scrub_not_found')
+    }
+  })
+})
+
+describe('local images (RFC 0051 amendment)', () => {
+  const path = `/local-images/spc/${LOCAL_HANDLE}`
+  it('requires a token, validates Host and Origin, and only allows reads', async () => {
+    expect((await http(path)).status).toBe(403)
+    expect((await http(`${path}?t=wrong`)).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { host: 'evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { origin: 'https://evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { method: 'POST' })).status).toBe(405)
+    expect(localCalls).toEqual([])
+  })
+
+  it('serves the sniffed image with no caching and the media security headers', async () => {
+    const full = await http(`${path}?${t()}`, { headers: { origin: origin() } })
+    expect(full.status).toBe(200)
+    expect(full.headers).toMatchObject({
+      'content-type': 'image/png',
+      'content-length': String(PNG.length),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'",
+    })
+    expect(await http(`${path}?${t()}`, { method: 'HEAD' })).toMatchObject({ status: 200, body: '' })
+  })
+
+  it('answers 404 for malformed, unknown or expired handles, without a path in the response', async () => {
+    for (const bad of ['short', '..%2F..%2Fsecret.txt', 'C%3A%2Fsecret.png']) {
+      const response = await http(`/local-images/spc/${bad}?${t()}`)
+      expect(response.status).toBe(404)
+      expect(JSON.parse(response.body).error.data.reason).toBe('host.local_image_not_found')
+    }
+    const badEscape = await http(`/local-images/%E0%A4%A/${'z'.repeat(24)}?${t()}`)
+    expect(badEscape.status).toBe(404)
+    expect(localCalls).toEqual([])
+    const unknown = await http(`/local-images/spc/${'z'.repeat(24)}?${t()}`)
+    expect(unknown.status).toBe(404)
+    expect(unknown.body).not.toContain(dir)
+  })
+
+  it('refuses non-image bytes behind an image name, a swapped file and an oversize file', async () => {
+    writeFileSync(localFile(), 'SQLite format 3  not an image')
+    expect((await http(`${path}?${t()}`)).status).toBe(404)
+    writeFileSync(localFile(), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    expect((await http(`${path}?${t()}`)).status).toBe(404)
+    writeFileSync(localFile(), PNG)
+    // studiod checked a different file than the one the host opens
+    localIdentityFile = assetFile()
+    expect((await http(`${path}?${t()}`)).status).toBe(404)
+    localIdentityFile = undefined
+    writeFileSync(localFile(), Buffer.concat([PNG, Buffer.alloc(LOCAL_IMAGE_LIMITS.bytes)]))
+    expect((await http(`${path}?${t()}`)).status).toBe(404)
+  })
+})
+
 describe.each(['filmstrip', 'poster', 'thumbnail'] as const)('%s previews', kind => {
   it('requires a token, validates Host and Origin, and only allows reads', async () => {
     const path = `/previews/spc/astv_1/${kind}`
@@ -336,6 +444,14 @@ describe.each(['filmstrip', 'poster', 'thumbnail'] as const)('%s previews', kind
     })
     expect(previews).toEqual([{ assetVersionId: 'astv_1', kind }])
     expect(await http(path, { method: 'HEAD' })).toMatchObject({ status: 200, body: '' })
+  })
+
+  it('serves a cached PNG, the thumbnail of a transparent image, as image/png', async () => {
+    previewPath = join(dir, 'astv_1-thumbnail-v2.png')
+    writeFileSync(previewPath, 'png-bytes')
+    const png = await http(`/previews/spc/astv_1/${kind}?${t()}`)
+    expect(png).toMatchObject({ status: 200, body: 'png-bytes' })
+    expect(png.headers).toMatchObject({ 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' })
   })
 
   it('returns a host reason for unknown versions and missing cached files', async () => {

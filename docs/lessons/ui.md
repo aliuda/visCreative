@@ -550,3 +550,118 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Symptom:** at 4× speed, cutting every word but one deleted the whole clip, including the word the author kept (#44 review).
 - **Cause:** text cuts reused silence removal's rule that a range under 100 ms at a clip's edge is a sliver. A 250 ms word plays for 62 ms at 4×, and the range holding it was the only one left, so it counted as an edge.
 - **Instead:** pass the edit's own notion of what must stay (`protect` in `rippleCutClip`: ranges holding unselected speech) and refuse explicitly when it cannot be kept. Test short words at high speed with a nonzero In, not only one-second words at 1×. See `packages/timeline/ui/src/model/transcript.test.ts` and [RFC 0024 review corrections](../rfc/0024-timeline-editing.md#review-corrections-round-1-2026-12-15).
+
+## A controlled React Flow commits twice for every node move
+
+- **Symptom:** a 40-step multi-card drag at 300 cards took 112 React commits and 61 canvas renders, about two commits per frame, even after pointer moves were coalesced to one preview per animation frame.
+- **Cause:** with a `nodes` prop, React Flow copies the prop into its store in an effect (`StoreUpdater`), so every preview renders the canvas once for the new array and then again for the store's subscribers.
+- **Instead:** during a drag, write the preview straight to the store with `useStoreApi().getState().setNodes(next)` and keep React's copy at the drag-start positions. Route every other `setFlowNodes` through the preview while one is active, and hand React Flow a new array at the stop, because the store resyncs only when the prop changes. See `previewNodes` in `packages/canvas/ui/src/CanvasView.tsx`.
+
+## React Flow's `dragging` flag also leaks into box selection
+
+- **Symptom:** a tempting way to keep a culled card with work in progress mounted under `onlyRenderVisibleElements` is to set `dragging: true` on it, because React Flow always renders dragged nodes.
+- **Cause:** `getNodesInside` from `@xyflow/system` serves both culling and the selection box, and returns any node with `dragging` (or without measured handles) whatever rectangle it is asked about. A card flagged that way is selected by every selection box.
+- **Instead:** set the flag only on nodes that really move in a drag, which is what React Flow itself does, or while no selection box can start: a modal dialog makes the canvas inert (CanvasView pins the rendered cards then, so a resize cannot unmount the card that owns the dialog), and an image pick turns `elementsSelectable` off (CanvasView pins the picking card, whose editor waits for the pick). Keep unsaved work in node state that survives the unmount (`packages/canvas/ui/src/node-state.ts`). Chrome blurs a focused element that is removed, and a middle-button pan blurs too, so a focused draft is saved by its own blur handler. Node state is what keeps the drafts nobody is focused on, such as a rejected save waiting for the author's choice.
+
+## A custom property on the canvas restyles every card
+
+- **Symptom:** in low detail, every zoom frame restyled the whole canvas; a 25-step zoom gesture over 1000 cards spent 69–86 ms in Recalc Style.
+- **Cause:** `--vis-zoom` was written on `.vis-canvas-wrap` on every zoom frame. Custom properties inherit, so each change restyled every element of every card, although only text summaries read it.
+- **Instead:** write the variable only on the elements whose rules read it. `createZoomScale` in `packages/canvas/ui/src/zoom-scale.ts` tracks them with a React 19 ref callback and writes new values straight to them.
+
+## A selection-box drag reports through both sets of drag handlers
+
+- **Symptom:** dragging the rectangle of a Shift-marquee selection submitted the move twice, snapped and then raw, so one undo only went back to the snapped layout.
+- **Cause:** for a drag without a node id, the selection rectangle, `XYDrag` calls `onNodeDragStart/Drag/Stop` and also `onSelectionDragStart/Drag/Stop`. It also sets no `dragging` class on the cards then; only a grabbed card's own drag state adds it.
+- **Instead:** handle drags only through the node handlers and let the stop act only while a drag is active (`finishDrag` in `packages/canvas/ui/src/CanvasView.tsx`). In e2e, wait for a selection-rectangle drag by watching the cards move, not for `.react-flow__node.dragging`.
+
+## A drag whose grabbed card is deleted never stops
+
+- **Symptom:** when another session deleted the card being dragged, the canvas stayed in its drag: the preview and snap guides stayed up and later drags misbehaved.
+- **Cause:** `XYDrag` aborts a drag once its grabbed node is gone and the pointer moves: it stops reporting moves, and on release reports the raw positions with `dragging: false` but calls no stop. A `mouseup` listener added at drag start cannot catch that release either, because d3-drag registers its window `mouseup` in the capture phase and stops immediate propagation.
+- **Instead:** at drag start, listen for `pointerup`, `pointercancel` and `blur` in the capture phase (d3 leaves pointer events alone). After the task, if the drag is still active and the element the pointer went down on has left the document, roll the drag back to the stored positions (not React's copy) and ignore every position the rest of that gesture reports; the stop of a normal drag lays the cards out itself, so no React Flow position needs to apply during a drag. Detach the listeners at the stop and on unmount.
+
+## A modal dialog removed from the document stays `open`
+
+- **Symptom:** cards pinned while the script editor was open stayed pinned after the editor's card was deleted, and later selection boxes picked them up.
+- **Cause:** removing an open modal `<dialog>` fires no `close` event and leaves its `open` attribute, so an observer of the `open` attribute alone never sees the dialog go.
+- **Instead:** while a modal is open, also observe `childList` and recheck `dialog:modal` (`watchModalDialogs` in `packages/canvas/ui/src/modal-dialogs.ts`).
+
+## State a card holds dies when culling unmounts it
+
+- **Symptom:** panning away and back lost a previz prompt, the paid model picked for it, split points and the conflict of a save that settled off screen; a resized off-screen card stayed culled at its old size.
+- **Cause:** under `onlyRenderVisibleElements` a card unmounts whenever it leaves the viewport, taking its `useState`, refs and late async results with it. React Flow also keeps a reused node's `measured` size and handles, so culling tested the old bounds.
+- **Instead:** keep such state in the canvas node-state store (`packages/canvas/ui/src/node-state.ts`) under a name that does not change on the first save, for example a slot role rather than a slot id. Let an async completion change it only if its own request is still the current one, forget it when the panel closes, and prune it when the node is deleted. Drop `measured` when a node's size changes from outside (`toFlowNode`).
+
+## A card a few dozen pixels wide still decodes its whole original
+
+- **Symptom:** a project with a 13,500×6,750 image and a dozen 4K photos panned and dragged at 8–10 FPS; a trace showed most of each frame in `WaitForCommitCompletion` and 170–240 ms `GpuImageDecodeCache::DecodeImage` tasks, though the cards were 60–100 CSS px wide.
+- **Cause:** canvas `<img>` elements pointed at the original asset. Chromium decodes the full image (at best a mip level of it), and once several large originals overflow its decode cache they are decoded again on later frames, which the compositor waits for.
+- **Instead:** draw the cached preview (`packages/canvas/ui/src/PreviewImage.tsx`). Main image cards use `TieredImage`, which switches to the original only when the preview would be magnified, with hysteresis and a subscription to the boolean alone, and returns to the loaded preview if the original fails. Version strip thumbnails and timeline stills use `PreviewImage`, which stays on the preview and falls back to the original only if the preview fails. Keep the original wherever the author inspects or takes the media: full preview, download, export. `apps/web/perf/canvas-media.perf.ts` reproduces the case; point `VIS_PERF_CLIENT_DIR` at an older client build to compare.
+
+## An inline render prop re-renders the memoized canvas on every App render
+
+- **Symptom:** selecting a card, a streamed transcript update or any notice rendered the whole canvas again, although none of its inputs had changed.
+- **Cause:** App passed `renderScriptSettingPicker={props => …}`; a new function on every render defeats the canvas `memo`. Selection was App state too, so every click rendered App first.
+- **Instead:** pass stable callbacks (`useCallback`) to `CanvasView`, and keep state only a few readers need outside App: the canvas selection lives in `apps/web/src/client/selection-store.tsx`, read by the @ list. In collaborative projects App itself subscribes to feed the comments panel, so a click still renders App there (`useSelection(selection, view.collaboration === true)` in `App.tsx`); the stable props keep the memoized canvas out of it.
+
+## A preview that changes format needs its own cache key
+
+- **Symptom:** after image thumbnails started keeping alpha as PNG, a transparent image that already had a cached thumbnail would still be served the old checkerboard JPEG.
+- **Cause:** image thumbnails had been cached under the poster key with metadata that only checks the file's checksum, so the stale entry stays valid.
+- **Instead:** give the changed variant its own key (`thumbnail` in `createPreviewCache`, `packages/assets/src/preview.ts`) rather than bumping `PREVIEW_RENDERER_VERSION`, which would also throw away every cached waveform, filmstrip and poster. A later fix to thumbnails alone bumps `THUMBNAIL_VERSION`. The web host picks the content type from the cached file's extension.
+
+## A portrait phone photo got a landscape thumbnail
+
+- **Symptom:** the canvas card of a portrait JPEG taken on a phone showed a 960×720 thumbnail of an upright picture squeezed sideways; at fit zoom the card cropped most of it.
+- **Cause:** the thumbnail was sized from the stream's rotation side data, which an EXIF orientation does not set. ffprobe reports EXIF rotation on the decoded first frame, while ffmpeg autorotates the frame before the scale filter, so the target size and the picture disagreed.
+- **Instead:** for still images, probe the first frame too (`-read_intervals %+#1` with `frame_side_data=rotation`), as the import probe in `packages/assets/src/media.ts` already does, and size the output in the upright orientation. Test with an EXIF orientation 6 JPEG and check both the dimensions and which edge each colour band lands on (`packages/assets/src/preview.test.ts`).
+
+## A seek written during a seek hides every scrub frame
+
+- **Symptom:** dragging the timeline playhead over one loaded H.264 clip froze the preview until release and then showed Loading, although each single click seek drew its frame in about 10 ms.
+- **Cause:** every pointer move wrote `currentTime`. A write while the element is still `seeking` makes the browser drop the earlier seek's frame, so 61 writes produced one frame at the end. After a seek lands, Chrome also keeps decoding ahead, and a seek issued during that waits for it. On a ~100 Mbit/s GOP-30 1080p file a seek issued right after the previous one landed costs ~70 ms, against 5–10 ms when isolated. The loading timer also measured the whole chain of waits rather than the time since the last frame.
+- **Instead:** let at most one seek per element be in flight (`alignMedia` in `packages/timeline/ui/src/player/playback.ts`): hold newer targets as `pending`, and on `seeked` seek once more to the clock's latest position. A seek in flight longer than `SEEK_PATIENCE_MS` is replaced, so a stalled fetch cannot pin the preview. Time Loading per element and restart an element's wait when one of its seeks lands (`createWaits`). Don't debounce to the trailing edge (it freezes feedback), and don't reset the indicator on input (that hides a real stall). Faster scrubbing on heavy media needs proxy media, not more seeks.
+- **Found in:** edit-node scrubbing Phase 1, `player/media.test.ts` (seek gate).
+
+## A held final seek waited forever behind a stalled one
+
+- **Symptom:** after a paused scrub ended over a slow region, the preview stayed on an older frame with Loading shown, and only moved when another input arrived.
+- **Cause:** the patience check in `alignMedia` only ran when something ticked. Paused media has no animation frames, releasing the pointer emits nothing, and the Loading timer stopped once the indicator was due. The first fix armed a timer for the held seek's deadline, but filtered deadlines with a second `performance.now()` reading: a tick that began just before the deadline held the seek, then dropped the deadline as already past.
+- **Instead:** keep one wake timer per player (`createWake` in `packages/timeline/ui/src/player/playback.ts`) armed for the earlier of the Loading threshold and each held seek's `issuedAt + SEEK_PATIENCE_MS`, and filter deadlines against the time the tick began, firing at once for one that passed during the tick. A deadline only survives while its entry is still pending, so this never polls.
+- **Found in:** edit-node scrubbing Phase 1 review, `player/media.test.ts` (held final target tests).
+
+## A seeking video reports HAVE_METADATA, so "has a frame" is not "can show a frame"
+
+- **Symptom:** the scrub proxy flickered back to the original about half the time during a drag in Chrome, and the hidden original was sought again, so motion stayed near 12 frames/s. Fake-media unit tests passed.
+- **Cause:** the layer required `readyState >= 2` on every tick. While a seek is in flight Chrome drops `readyState` to HAVE_METADATA even though the element keeps painting its last frame. A second bug hid behind it: the "no seek completed for a second" stall timer was not reset between drags, so the first seek of the next drag read the previous drag's start time and dropped the proxy.
+- **Instead:** decide once per source whether an element has landed (a `loadeddata`, `seeked` or `canplay` with `readyState >= 2` and not seeking) and keep showing it through later seeks; reset any stall timer when a seek lands and when a gesture starts. Verify presentation changes in a real browser, because fakes keep `readyState` wherever the test left it.
+- **Found in:** [RFC 0024 scrub proxies](../rfc/0024-timeline-editing.md#amendment-scrub-proxies-edit-perf-phase-2-2026-12-19), `packages/timeline/ui/src/player/scrub.ts` and `player/media.test.ts`, 2026-12-19.
+
+## A frame callback can belong to an earlier seek
+
+- **Symptom:** in review, the scrub release could drop the proxy while the original still showed the frame of a seek written during the drag, not the release target.
+- **Cause:** `requestVideoFrameCallback` fires for the next presented frame, whichever seek produced it. A callback armed just after the final write can be answered by a frame from the seek still in flight. A `seeked` event cannot be stale the same way, because `seeking` stays true until the latest write lands.
+- **Instead:** check the callback's `metadata.mediaTime` against the target and re-arm when it does not match, since the callback is one-shot. A fixed window is wrong both ways: at 30 fps 45 ms admits the previous frame, and below 22 fps it rejects the target's own frame. Accept only the frame holding the target, using the source frame rate: `target - 1/fps < mediaTime <= target` with a millisecond of slack. Test with a queued old frame delivered after the final write, at 30 fps and at 16 fps.
+- **Found in:** [RFC 0024 scrub proxies](../rfc/0024-timeline-editing.md#amendment-scrub-proxies-edit-perf-phase-2-2026-12-19), `packages/timeline/ui/src/player/scrub.ts` and `player/media.test.ts`, 2026-12-19.
+
+## Markdown hands components a percent-encoded image destination
+
+- **Symptom:** an Agent wrote `![shot](<C:/my project/shot.png>)`; the path resolved, yet the reply showed only the alt text.
+- **Cause:** the resolver received the destination as written (with the space), but react-markdown passes the `img` component the normalized URL (`my%20project`), so the lookup by source missed.
+- **Instead:** collect the destinations from the parser that renders (each rendered image asks for its own src), not with a regex over the raw text, which misses parentheses, reference-style images and escapes. Try both the `src` and its `decodeURI` form, because an Agent may write an encoded space or a literal `%`. Keep browser tests for those cases.
+- **Found in:** [RFC 0051 amendment](../rfc/0051-viewed-images-in-transcript.md#amendment-read-only-local-images-2026-12-19), `AgentMarkdown.tsx`, `viewed-images.e2e.ts`.
+
+## CodeMirror commands check readOnly, not editability
+
+- **Symptom:** with the writing page locked for a save conflict, Replace all would still rewrite the draft whose autosave is paused.
+- **Cause:** the lock set only `EditorView.editable`. That stops typing, but `@codemirror/search` replace commands (and other state commands) check `EditorState.readOnly`.
+- **Instead:** lock with both facets in the same compartment, and keep checking `readOnly` in custom commands such as the formatting shortcuts. Disable the panel's replace controls from the same lock flag.
+- **Found in:** [RFC 0059 Phase 0](../rfc/0059-long-form-writing-roadmap.md#phase-0-implementation-2026-12-19), `WritingEditor.tsx` (`lockedState`) and `writing-input.e2e.ts`.
+
+## A control that disables itself drops keyboard focus
+
+- **Symptom:** after Replace all removes every match, Escape no longer closes the find panel.
+- **Cause:** the clicked button disables itself when nothing is left to replace. Focus falls back to `<body>`, outside the dialog's key handler.
+- **Instead:** move focus to a stable field before the control disables, here the replace field. A panel rendered by React through CodeMirror's `createPanel` also has to focus its own input on mount, because it renders after CodeMirror's `mount()` hook.
+- **Found in:** [RFC 0059 Phase 0](../rfc/0059-long-form-writing-roadmap.md#phase-0-implementation-2026-12-19), `search.tsx` and `writing-input.e2e.ts`.

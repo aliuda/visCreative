@@ -184,7 +184,9 @@ DeepSeek 原生只读策略不是生成密钥隔离边界；任务 D 使用与 C
 
 会话摘要包含 `titleSource: 'default' | 'user' | 'agent'`。旧会话迁移和新建的默认名字均为 default。若来源为 user，工具返回 `{ applied: false, reason: 'user_named', title }`，不修改；否则返回 `{ applied: true, title }`，新标题写为 agent 并广播 session.updated。标题相同则不写入、不广播。
 
-Codex 与 DeepSeek 每回合输入携带 `<会话>` 块，包含当前标题和来源；user 来源只附标题与“用户已命名，不要修改”。默认名字在理解当前创作之后用正常回合中的工具调用命名，跟随用户语言，中文不超过 12 字，使用无引号、标点及“会话”“任务”等泛词的名词短语。agent 来源仅在工作主题明显变化时更新，user 来源不调用命名工具。不另发模型或 API 请求、不额外询问用户、不在回复中宣布改名；Claude 适配器暂不接入。
+Codex 与 DeepSeek 的回合输入携带 `<会话>` 块，包含当前标题和来源；user 来源只附标题与“用户已命名，不要修改”。默认名字在理解当前创作之后用正常回合中的工具调用命名，跟随用户语言，中文不超过 12 字，使用无引号、标点及“会话”“任务”等泛词的名词短语。agent 来源仅在工作主题明显变化时更新，user 来源不调用命名工具。不另发模型或 API 请求、不额外询问用户、不在回复中宣布改名；Claude 适配器暂不接入。
+
+Note (2026-12): the session block, together with the work item and project facts, is no longer appended to every turn. SessionService sends them on the first turn of a fresh native conversation and afterwards only when the serialized facts (title, title source, work item, parent, children, project paths, skill catalog) differ from the ones that conversation last accepted; unchanged turns carry `contextUnchanged` and the prompt omits these blocks. They go out again after a resume the Agent refused (`freshConversation`), a changed conversation id, context compaction (Claude's compact boundary, Codex's `contextCompaction` item or legacy `thread/compacted`), a dispatch the Agent refused or may have received, a turn that failed or was interrupted after dispatch, and a studiod restart. A failure before dispatch (Agent start, unresolvable reference) sends nothing, so the previous record stays valid. The rename still reaches the next turn, because a changed title is a change in the facts. This applies to Codex and Claude, which report compaction; the shared ACP runtime (DeepSeek, CodeBuddy, Antigravity, MiniMax) gets no compaction signal and keeps sending the facts every turn. The local transcript keeps only the user's text.
 
 ## N2 隔离实测（2026-10-27）
 
