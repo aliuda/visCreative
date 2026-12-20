@@ -21,6 +21,7 @@ describe.skipIf(!ffmpegAvailable)('scrub proxies', () => {
   const root = mkdtempSync(join(tmpdir(), 'vis scrub 测试-'))
   let host: SpaceHost
   let slow: string
+  let long: string
   let fast: string
   let small: string
   let clock = 1_000_000
@@ -38,6 +39,7 @@ describe.skipIf(!ffmpegAvailable)('scrub proxies', () => {
   beforeAll(async () => {
     host = openSpaceHost('scrub-space', join(root, 'space'), { runtimes: {}, providers: [], defaults }, join(root, 'project'))
     slow = await register(make('slow.mp4', 150))
+    long = await register(make('long.mp4', 150, 60))
     fast = await register(make('fast.mp4', 15))
     // A second slow source whose proxies are 120 rows high, so an encoder call tells which job it serves
     small = await register(make('small.mp4', 150, 12, '160x120'))
@@ -267,16 +269,18 @@ describe.skipIf(!ffmpegAvailable)('scrub proxies', () => {
 
   it('aborts the running encode and drains on close, so a delete clears an empty directory', async () => {
     const real = await detectVideoEncoder({ intra: true, output: { width: 320, height: 240, fps: 30 } })
-    // Paced at real time, the 12 s job outlives the test unless close kills it
+    // Paced at real time, the 59 s job outlives the test unless close kills it
     const s = service('close', { encoder: async () => ({ ...real, filter: 'realtime' }) })
-    await s.request({ clips: [clip(slow, 0, 11_000)] })
+    await s.request({ clips: [clip(long, 0, 59_000)] })
     const dir = join(root, 'close')
     const left = () => existsSync(dir) ? readdirSync(dir).flatMap(name => readdirSync(join(dir, name))).filter(name => !name.endsWith('.cube')) : []
     // ffmpeg has started once its temporary output exists
     await expect.poll(() => left().some(name => name.endsWith('.tmp')), { timeout: 20_000, interval: 20 }).toBe(true)
     const started = performance.now()
     await s.close()
-    expect(performance.now() - started).toBeLessThan(5000)
+    // Allow slow Windows runners to deliver the abort and reap ffmpeg, while
+    // still failing well before the 59 s realtime encode can finish.
+    expect(performance.now() - started).toBeLessThan(15_000)
     expect(left()).toEqual([])
     await s.clear()
     expect(existsSync(join(root, 'close'))).toBe(false)

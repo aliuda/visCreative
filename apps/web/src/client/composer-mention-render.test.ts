@@ -109,7 +109,15 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await expect.poll(() => list().count()).toBe(0)
     await page.keyboard.press('ArrowUp')
     await expect.poll(() => options().allTextContents()).toEqual(['@Imagehero-shot.png'])
-    await page.keyboard.press('Control+End')
+    // Set the caret explicitly so the test does not depend on platform-specific
+    // end-of-text keyboard shortcuts, then make a type/delete pair to trigger
+    // the same input path the composer uses for a real edit.
+    await page.evaluate(() => {
+      const input = document.querySelector('textarea')!
+      input.setSelectionRange(input.value.length, input.value.length)
+    })
+    await page.keyboard.type('x')
+    await page.keyboard.press('Backspace')
     // Back on the second @: the list (if any) is for this token, never the first one's
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
     await page.keyboard.press('Enter')
