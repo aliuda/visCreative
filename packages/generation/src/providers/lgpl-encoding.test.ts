@@ -11,21 +11,23 @@ import { createRenderProvider } from './render'
 
 vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof import('node:child_process')>()
+  const probe = JSON.stringify({ streams: [{ codec_type: 'video', width: 256, height: 256, duration: '1', avg_frame_rate: '10/1' }], format: { duration: '1', format_name: 'mov,mp4' } })
   return {
     ...original,
     execFile: Object.assign(vi.fn(), {
       [Symbol.for('nodejs.util.promisify.custom')]: vi.fn(async (command: string, args: string[]) => {
-        if (command === 'probe') return { stdout: JSON.stringify({ streams: [{ codec_type: 'video', width: 256, height: 256, duration: '1', avg_frame_rate: '10/1' }], format: { duration: '1', format_name: 'mov,mp4' } }) }
         writeFileSync(args.at(-1)!, 'encoded video')
         return { stdout: '' }
       }),
     }),
-    spawn: vi.fn((_command: string, args: string[], options: { stdio: string[] }) => {
+    spawn: vi.fn((command: string, args: string[], options: { stdio: string[] }) => {
       const child = new EventEmitter() as any
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
       const finish = () => {
-        writeFileSync(args.at(-1)!, 'encoded video')
+        // The media trim probes its source through captureTool, which spawns ffprobe
+        if (command === 'probe') child.stdout.end(probe)
+        else writeFileSync(args.at(-1)!, 'encoded video')
         child.emit('exit', 0)
         child.emit('close', 0)
       }

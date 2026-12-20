@@ -607,3 +607,7 @@ The canvas is built on [React Flow](https://reactflow.dev) (MIT). We hide its at
 ## License
 
 [MIT](LICENSE) © 2026 aliuda
+
+## Third-party trademarks
+
+Codex, OpenAI, Claude, Anthropic, DeepSeek, MiniMax, CodeBuddy, Tencent, Antigravity, and Google are trademarks or registered trademarks of their respective owners. visCreative uses referenced product marks for identification only and does not imply endorsement or affiliation.

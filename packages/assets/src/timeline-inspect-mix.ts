@@ -5,7 +5,7 @@ import type { TimelineDoc, TimelineExportRange } from '@vis/protocol'
 import { abortError } from './media'
 import { makeTempDir } from './temp-dir'
 import { planTimelineInspect, prepareTimelineRender, stageTimelinePlan, type probeTimelineSource, type TimelineSource } from './timeline-render'
-import type { ToolSpawner } from './tool-spawner'
+import { killMediaProcess, type ToolSpawner } from './tool-spawner'
 
 // RFC 0058 1.1 mix overview. The plan comes from planTimelineInspect (sink kind 'mix'): 48 kHz stereo f32le on the
 // output and ebur128 metadata printed to the info log. The runner reads stdout as binary PCM, so it cannot use
@@ -142,7 +142,7 @@ async function streamMix(ffmpeg: string, staged: Awaited<ReturnType<typeof stage
     : spawn(ffmpeg, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let tail = ''
   let pending = ''
-  const kill = () => child.kill('SIGKILL')
+  const kill = () => killMediaProcess(child)
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.stdout?.on('data', result.pcm)

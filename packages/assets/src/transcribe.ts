@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { killMediaProcess } from './tool-spawner'
 import { accessSync, constants, statSync } from 'node:fs'
 import { readFile, rm, stat } from 'node:fs/promises'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
@@ -235,7 +236,7 @@ function runWhisperProcess(executable: string, args: string[], cwd: string, sign
     const group = process.platform !== 'win32'
     const child = spawn(executable, args, { cwd, env, shell: false, windowsHide: true, detached: group, stdio: ['ignore', 'ignore', 'pipe'] })
     const stop = () => {
-      try { if (group && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL') } catch { child.kill('SIGKILL') }
+      try { if (group && child.pid) process.kill(-child.pid, 'SIGKILL'); else killMediaProcess(child) } catch { killMediaProcess(child) }
     }
     signal.addEventListener('abort', stop, { once: true })
     // Drained so a chatty CLI never blocks on a full pipe; its text is not kept

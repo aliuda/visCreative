@@ -170,11 +170,15 @@ describe.skipIf(!available)('inspection picture cache and render slot', () => {
     const flights = createOwnedFlights()
     let killed = false
     const cancel: ToolSpawner = (tool, args, access) => {
-      const child = launch(tool, args, access)
-      if (args.includes('-/filter_complex')) {
-        child.once('spawn', () => flights.cancelSession('owner'))
-        child.once('close', () => { killed = child.killed })
-      }
+      const graph = args.indexOf('-/filter_complex')
+      if (graph === -1) return launch(tool, args, access)
+      jobs.push({ graph: readFileSync(args[graph + 1]!, 'utf8'), stage: dirname(args[graph + 1]!), output: access.outputDir! })
+      // A realtime 15 s source is still running when the cancel lands. Windows stops the tree through taskkill
+      // asynchronously, so the real one-frame render could finish first and hide whether it was stopped.
+      const child = spawn(tool, ['-v', 'error', '-re', '-f', 'lavfi', '-i', 'color=s=64x64:d=15', '-f', 'null', '-'], { windowsHide: true })
+      child.once('spawn', () => flights.cancelSession('owner'))
+      // taskkill leaves the handle's killed flag unset; the 15 s source exits 0 only when left to finish
+      child.once('close', code => { killed = process.platform === 'win32' ? code !== 0 : child.killed })
       return child
     }
     try {

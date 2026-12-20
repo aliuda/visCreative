@@ -222,8 +222,10 @@ describe.skipIf(!available)('timeline inspection pictures with real ffmpeg', () 
           ? renderTimelineFrames(doc, new Map([['source', { kind: 'image', path: file }]]), { ...frameOpts([0]), ...opts })
           : composeTimelineSheet(Array(2).fill({ file, label: '00:00:00.000' }), { ...sheetOpts(), ...opts })
         await expect(request).rejects.toEqual(reason(stop === 'abort' ? 'media.interrupted' : 'media.timeout'))
-        expect(child?.killed).toBe(true)
         expect(closed).toBe(true)
+        // On Windows taskkill stops the tree, so the handle never records a kill; the 15 s source exits 0 only when left to finish
+        if (process.platform === 'win32') expect(child?.exitCode).not.toBe(0)
+        else expect(child?.killed).toBe(true)
         expect(existsSync(stage!)).toBe(false)
       }, timeoutMs)
     }

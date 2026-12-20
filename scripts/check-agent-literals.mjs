@@ -13,6 +13,7 @@ const allowlist = new Map([
   ['apps/desktop/stage.mjs', 'Desktop packaging copies the bundled SDK executable for the target architecture.'],
   ['apps/web/agent-eval/runner.ts', 'Opt-in evaluation launches only the explicitly approved adapters.'],
   ['apps/web/agent-eval/safety.ts', 'Evaluation safety restricts paid real-Agent runs to the approved subset.'],
+  ['packages/workbench/ui/src/OfficialAgentMarks.tsx', 'UI bundles static JSX brand marks for built-in Agents so descriptors stay small and markup-free; other adapters fall back to registry stroke paths.'],
 ])
 const skipped = new Set(['node_modules', 'dist', 'artifacts', 'migrations'])
 function files(directory) {

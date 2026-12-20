@@ -2,7 +2,7 @@ import * as childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
@@ -17,6 +17,10 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...original, spawn: vi.fn(original.spawn) }
 })
 vi.mock('./timeline-export', { spy: true })
+
+const isDecoder = (command: unknown) => /^ffmpeg/i.test(basename(String(command)))
+/** Decoder launches only: ffprobe probes and Windows taskkill go through spawn as well. */
+const ffmpegLaunches = () => vi.mocked(childProcess.spawn).mock.calls.filter(([command]) => isDecoder(command))
 
 const defaults = { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } }
 const user = { kind: 'user' } as const
@@ -105,7 +109,7 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(result).toMatchObject({ kind: 'thumbnail', width: 960, height: 540 })
     expect(media.preview.result.safeParse(result).success).toBe(true)
     expect(await f.host.mediaPreviews.get({ assetVersionId: id, kind: 'thumbnail' })).toEqual(result)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
   })
 
   it('answers a transparent image with a PNG thumbnail inside the protocol shape', async () => {
@@ -129,11 +133,11 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(media.preview.result.safeParse(first).success).toBe(true)
     expect(first).toMatchObject({ kind: 'peaks', durationMs: 180000, binsPerSecond: 50 })
     if (first.kind === 'peaks') expect(first.peaks).toHaveLength(9000)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     expect(await f.host.mediaPreviews.get(params)).toEqual(first)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     await f.host.mediaPreviews.get({ ...params, assetVersionId: secondId })
-    expect(childProcess.spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
     expect(readdirSync(f.cacheDir)).toHaveLength(2)
     expect(existsSync(join(f.host.rootPath, 'cache'))).toBe(false)
     expect(f.host.db.select().from(s.mediaTasks).all()).toEqual([])
@@ -147,7 +151,7 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(strip).toMatchObject({ kind: 'filmstrip', frames: 10, durationMs: 10000 })
     if (strip.kind === 'filmstrip') expect(existsSync(strip.path!)).toBe(true)
     await f.host.mediaPreviews.get({ assetVersionId: id, kind: 'filmstrip' })
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     const peaks = await f.host.mediaPreviews.get({ assetVersionId: id, kind: 'peaks' })
     expect(peaks.kind).toBe('peaks')
     if (peaks.kind === 'peaks') {
@@ -193,7 +197,7 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(media.preview.result.safeParse(first).success).toBe(true)
     expect(first).toMatchObject({ kind: 'poster', width: 160, height: 90 })
     if (first.kind === 'poster') expect(existsSync(first.path!)).toBe(true)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     expect(enqueue).toHaveBeenCalledTimes(1)
     expect(await f.host.mediaPreviews.get(params)).toEqual(first)
     expect(enqueue).toHaveBeenCalledTimes(1)
@@ -201,7 +205,7 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     const second = await f.host.mediaPreviews.get({ ...params, assetVersionId: secondId })
     expect(second).toMatchObject({ kind: 'poster', width: 160, height: 90 })
     expect(second).not.toEqual(first)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
     expect(enqueue).toHaveBeenCalledTimes(2)
     expect(readdirSync(f.cacheDir)).toHaveLength(4)
     await f.host.mediaPreviews.clear()
@@ -244,7 +248,7 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     await expect.poll(() => enqueue.mock.calls.length).toBe(4)
     expect(await f.host.mediaPreviews.get(params)).toEqual(cached)
     expect(await fresh).toEqual(cached)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
     expect(f.host.db.select().from(s.mediaTasks).all().map(task => task.status)).toEqual(['running', 'running'])
     started[0]!()
     started[1]!()
@@ -254,7 +258,8 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     const children: { finish(): void; kill: ReturnType<typeof vi.fn> }[] = []
     const spawn = vi.mocked(childProcess.spawn)
     const original = spawn.getMockImplementation()!
-    spawn.mockImplementation((() => {
+    spawn.mockImplementation(((command: string, ...rest: unknown[]) => {
+      if (!isDecoder(command)) return (original as (...args: unknown[]) => childProcess.ChildProcess)(command, ...rest)
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) })
       let finished = false
       children.push({
@@ -284,12 +289,12 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     await expect.poll(() => children.length).toBe(1)
     const poster = f.host.mediaPreviews.get({ assetVersionId: videoId, kind: 'poster' })
     await expect.poll(() => enqueue.mock.calls.length).toBe(2)
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     vi.mocked(childProcess.spawn).mockImplementation(original)
     children[0]!.finish()
     await peaks
     expect(await poster).toMatchObject({ kind: 'poster', width: 160, height: 90 })
-    expect(childProcess.spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
   })
 
   it('runs a single preview at a time in FIFO order across projects without holding local media slots', async () => {

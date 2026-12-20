@@ -1,15 +1,25 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TimelineDoc } from '@vis/protocol'
 import type { VideoEncoder } from './video-encoder'
 
 const mocks = vi.hoisted(() => ({ exec: vi.fn(), run: vi.fn(), detect: vi.fn() }))
-vi.mock('node:child_process', async importOriginal => ({
-  ...await importOriginal<typeof import('node:child_process')>(),
-  execFile: Object.assign(() => {}, { [promisify.custom]: mocks.exec }),
-}))
+// captureTool spawns ffprobe; the fake child reports what mocks.exec resolves to.
+vi.mock('node:child_process', async importOriginal => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const spawn = (command: string, args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true })
+    Promise.resolve().then(() => mocks.exec(command, args)).then(({ stdout = '' }: { stdout?: string } = {}) => {
+      child.stdout.end(stdout)
+      child.stderr.end()
+      setImmediate(() => child.emit('close', 0))
+    }, (error: unknown) => child.emit('error', error))
+    return child
+  }
+  return { ...await importOriginal<typeof import('node:child_process')>(), spawn }
+})
 vi.mock('./media', async importOriginal => ({
   ...await importOriginal<typeof import('./media')>(),
   runMedia: mocks.run,

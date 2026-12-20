@@ -607,3 +607,7 @@ visCreative 的大部分开发是在 [Orca](https://github.com/stablyai/orca)（
 ## 许可证
 
 [MIT](LICENSE) © 2026 aliuda
+
+## 第三方商标声明
+
+Codex、OpenAI、Claude、Anthropic、DeepSeek、MiniMax、CodeBuddy、腾讯（Tencent）、Antigravity 和 Google 是其各自所有者的商标或注册商标。visCreative 使用这些产品标志仅用于识别对应的产品，不代表与其所有者存在任何认可、赞助或关联关系。

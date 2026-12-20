@@ -168,7 +168,12 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     await page.getByRole('button', { name: 'Start creating', exact: true }).click()
     const workspace = page.getByRole('dialog', { name: 'New workspace', exact: true })
     const antigravity = workspace.getByRole('button', { name: agyDescriptor.label, exact: true })
-    expect(await antigravity.locator('svg path').first().getAttribute('d')).toBe(agyDescriptor.icon[0])
+    // Built-in Agents show the bundled official mark rather than their descriptor stroke icon.
+    const agyMark = antigravity.locator('svg.vis-agent-icon.is-agy')
+    const agyMask = agyMark.locator('mask')
+    expect(await agyMask.locator('path').getAttribute('d')).toMatch(/^M21\.751 22\.607/)
+    expect(await agyMark.locator('g[mask]').first().getAttribute('mask')).toBe(`url(#${await agyMask.getAttribute('id')})`)
+    expect(await agyMark.locator(`path[d="${agyDescriptor.icon[0]}"]`).count()).toBe(0)
     await antigravity.click()
     await workspace.getByText(summary.en).waitFor()
     await workspace.getByText(guidance, { exact: true }).waitFor({ state: 'hidden' })

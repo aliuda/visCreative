@@ -8,7 +8,7 @@ import { probeSvg } from './svg'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
 import { detectVideoEncoder, SOFTWARE_FIRST_H264_ENCODERS, type EncoderRunner } from './encoders'
-import { captureTool, probeAccess, type ToolLaunch, type ToolSpawner } from './tool-spawner'
+import { captureTool, killMediaProcess, probeAccess, type ToolLaunch, type ToolSpawner } from './tool-spawner'
 import { makeTempDir } from './temp-dir'
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -346,7 +346,7 @@ export function runMedia(executable: string, args: string[], opts: { signal: Abo
     let stderr = ''
     let pendingOut = ''
     let pendingErr = ''
-    const stop = () => child.kill('SIGKILL')
+    const stop = () => killMediaProcess(child)
     opts.signal.addEventListener('abort', stop, { once: true })
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')

@@ -1,7 +1,4 @@
 :root {
-  --vis-agent-codex: #91b6ff;
-  --vis-agent-deepseek: #66d2c4;
-  --vis-agent-claude: #f4aa79;
   --vis-frame-gray: var(--vis-text-dim);
   --vis-frame-blue: #6ea5ff;
   --vis-frame-teal: #4cc3b0;
@@ -142,9 +139,6 @@
 .app-cloud-snapshot { opacity: 0.45; filter: grayscale(0.4); pointer-events: none; user-select: none; }
 
 .vis-agent-icon { display: inline-block; flex: none; vertical-align: middle; margin-right: 4px; }
-.vis-agent-icon.is-codex { color: var(--vis-agent-codex); }
-.vis-agent-icon.is-deepseek { color: var(--vis-agent-deepseek); }
-.vis-agent-icon.is-claude { color: var(--vis-agent-claude); }
 .app-scene-loading { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: var(--vis-text); background: var(--vis-bg); }
 .app-scene-loading button { padding: 8px 14px; color: var(--vis-text); background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font: inherit; cursor: pointer; }
 
@@ -253,3 +247,7 @@ button.vis-comments-anchor:hover:not(:disabled) { color: var(--vis-accent); text
 .vis-review > .vis-review-withdraw { align-self: flex-start; padding: 3px 8px; font-size: 12px; color: var(--vis-text-dim); background: transparent; border-color: transparent; }
 .vis-review > .vis-review-withdraw:hover:not(:disabled) { color: var(--vis-danger); border-color: var(--vis-panel-border); }
 .vis-review > .vis-inline-confirm { margin-left: 0; }
+/* Brand marks keep their own colors, so an unavailable agent desaturates instead of tinting; button:disabled already halves the opacity. */
+.vis-agent-segment button:disabled .vis-agent-icon { filter: grayscale(1); }
+/* The collapsed rail is a 30px circle: the inline gap would push the mark off center. */
+.vis-session-icon .vis-agent-icon { margin-right: 0; }

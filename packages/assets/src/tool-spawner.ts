@@ -1,5 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn, type ChildProcess } from 'node:child_process'
 
 type Tool = 'ffmpeg' | 'ffprobe'
 /** Launchers receive absolute file arguments for hosted renders and enforce the declared process limits. */
@@ -11,18 +10,45 @@ export type ToolSpawner = {
 }
 export type ToolLaunch = { spawn: ToolSpawner; access: ToolAccess }
 
-const exec = promisify(execFile)
+const stoppedMediaProcesses = new WeakSet<ChildProcess>()
+
+/** Stop a media process and its descendants. Windows package-manager shims leave the real tool alive. */
+export function killMediaProcess(child: ChildProcess): void {
+  if (stoppedMediaProcesses.has(child)) return
+  stoppedMediaProcesses.add(child)
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const tree = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' })
+      tree.once('error', () => { try { child.kill('SIGKILL') } catch {} })
+      tree.once('exit', code => {
+        if (code && child.exitCode === null && child.signalCode === null) try { child.kill('SIGKILL') } catch {}
+      })
+      tree.unref()
+      return
+    } catch { /* Fall through when taskkill cannot be started. */ }
+  }
+  try { child.kill('SIGKILL') } catch {}
+}
 
 /** Small text results (metadata and capability probes). Media bytes use streaming pipes or output files. */
-export async function captureTool(tool: Tool, executable: string, args: string[], access: ToolAccess, spawn?: ToolSpawner, signal?: AbortSignal) {
-  if (!spawn) return exec(executable, args, { timeout: access.timeoutMs, maxBuffer: access.maxOutputBytes, windowsHide: true, signal })
+export async function captureTool(tool: Tool, executable: string, args: string[], access: ToolAccess, spawner?: ToolSpawner, signal?: AbortSignal) {
   signal?.throwIfAborted()
-  const child = spawn(tool, args, access)
+  // execFile's own timeout and abort only kill the direct child, which on Windows is often a package-manager
+  // shim; every stop goes through killMediaProcess so the real tool dies with it.
+  const child = spawner
+    ? spawner(tool, args, access)
+    : spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   return new Promise<{ stdout: string }>((resolve, reject) => {
     const output: Buffer[] = []
     let size = 0
     let stderr = ''
-    const kill = () => child.kill('SIGKILL')
+    let timedOut = false
+    const kill = () => killMediaProcess(child)
+    const timer = access.timeoutMs > 0 ? setTimeout(() => { timedOut = true; kill() }, access.timeoutMs) : undefined
+    const settle = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', kill)
+    }
     signal?.addEventListener('abort', kill, { once: true })
     if (signal?.aborted) kill()
     child.stdout?.on('data', (data: Buffer | string) => {
@@ -33,14 +59,15 @@ export async function captureTool(tool: Tool, executable: string, args: string[]
     })
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-65536) })
     child.once('error', error => {
-      signal?.removeEventListener('abort', kill)
+      settle()
       reject(error)
     })
     child.once('close', code => {
-      signal?.removeEventListener('abort', kill)
+      settle()
       if (signal?.aborted) reject(signal.reason)
+      else if (timedOut) reject(Object.assign(new Error(`Media tool timed out after ${access.timeoutMs} ms`), { killed: true, stderr }))
       else if (size > access.maxOutputBytes) reject(new Error('Media tool output exceeds the limit'))
-      else if (code !== 0) reject(new Error(stderr.trim() || 'Media tool failed'))
+      else if (code !== 0) reject(Object.assign(new Error(stderr.trim() || 'Media tool failed'), { code, stderr }))
       else resolve({ stdout: Buffer.concat(output).toString('utf8') })
     })
   })

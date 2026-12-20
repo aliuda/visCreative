@@ -2,7 +2,7 @@ import * as childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { audioPeaks, createPreviewCache, filmstrip, poster, renderPreview } from './preview'
@@ -12,6 +12,20 @@ vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof childProcess>()
   return { ...original, spawn: vi.fn(original.spawn) }
 })
+
+const isDecoder = (command: unknown) => /^ffmpeg/i.test(basename(String(command)))
+/** Decoder launches only: ffprobe probes and Windows taskkill go through spawn as well. */
+const ffmpegLaunches = () => vi.mocked(childProcess.spawn).mock.calls.filter(([command]) => isDecoder(command))
+/** Replace the next decoder launch, letting other launches before it reach the real tool. */
+function mockNextDecoder(launch: typeof childProcess.spawn) {
+  const spawn = vi.mocked(childProcess.spawn)
+  const real = spawn.getMockImplementation()!
+  spawn.mockImplementation(((command: string, ...rest: unknown[]) => {
+    if (!isDecoder(command)) return (real as (...args: unknown[]) => childProcess.ChildProcess)(command, ...rest)
+    spawn.mockImplementation(real)
+    return (launch as (...args: unknown[]) => childProcess.ChildProcess)(command, ...rest)
+  }) as typeof childProcess.spawn)
+}
 
 const available = (() => {
   try { childProcess.execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true } catch { return false }
@@ -67,7 +81,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
   })
 
   it('handles split PCM samples and bounds peaks when decoded audio exceeds the container duration', async () => {
-    vi.mocked(childProcess.spawn).mockImplementationOnce((() => {
+    mockNextDecoder((() => {
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
       queueMicrotask(() => {
         const bytes = Buffer.alloc(64000)
@@ -100,7 +114,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
     await expect(audioPeaks(audio, { signal: controller.signal })).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
     const active = new AbortController()
     const original = vi.mocked(childProcess.spawn).getMockImplementation()!
-    vi.mocked(childProcess.spawn).mockImplementationOnce(((...args: Parameters<typeof childProcess.spawn>) => {
+    mockNextDecoder(((...args: Parameters<typeof childProcess.spawn>) => {
       const child = original(...args)
       child.stdout?.once('data', () => active.abort())
       return child
@@ -133,7 +147,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
     expect(await poster(video, out)).toEqual({ width: 160, height: 90 })
     expect(dimensions(out)).toEqual({ width: 160, height: 90 })
     expect(readFileSync(out).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
-    expect(vi.mocked(childProcess.spawn).mock.calls[0]![1]).toEqual(expect.arrayContaining(['-ss', '0.001']))
+    expect(ffmpegLaunches()[0]![1]).toEqual(expect.arrayContaining(['-ss', '0.001']))
     const firstFrame = join(dir, 'first frame.jpg')
     ffmpeg(['-i', video, '-vf', 'scale=160:90,setsar=1', '-frames:v', '1', '-pix_fmt', 'yuvj420p', '-q:v', '3', '-y', firstFrame])
     expect(readFileSync(out)).toEqual(readFileSync(firstFrame))
@@ -311,15 +325,14 @@ describe.skipIf(!available)('Streaming media previews', () => {
 
   it('caches peaks, shares a generation, uses the injected limiter and sanitizes IDs without collisions', async () => {
     const { cache, cacheDir, limit } = newCache()
-    const spawn = vi.mocked(childProcess.spawn)
     const [first, concurrent] = await Promise.all([cache.peaks('../a/b', audio), cache.peaks('../a/b', audio)])
     expect(first).toEqual(concurrent)
-    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     expect(limit).toHaveBeenCalledTimes(1)
     expect(await cache.peaks('../a/b', audio)).toEqual(first)
-    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     await cache.peaks('.._a_b', audio)
-    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
     expect(readdirSync(cacheDir)).toHaveLength(2)
     expect(readdirSync(cacheDir).every(name => /^[a-zA-Z0-9_.-]+$/.test(name))).toBe(true)
   })
@@ -385,15 +398,14 @@ describe.skipIf(!available)('Streaming media previews', () => {
 
   it('caches filmstrips without running ffmpeg again and detects damaged JPEGs and metadata', async () => {
     const { cache, cacheDir, limit } = newCache()
-    const spawn = vi.mocked(childProcess.spawn)
     const [first, concurrent] = await Promise.all([cache.filmstrip('video', video), cache.filmstrip('video', video)])
     expect(first).toEqual(concurrent)
     expect(dimensions(first.path)).toEqual({ width: 384, height: 54 })
     expect(await cache.filmstrip('video', video)).toEqual(first)
-    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     writeFileSync(first.path, readFileSync(first.path).subarray(0, 50))
     expect(await cache.filmstrip('video', video)).toEqual(first)
-    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(ffmpegLaunches()).toHaveLength(2)
     const meta = join(cacheDir, readdirSync(cacheDir).find(name => name.endsWith('.json'))!)
     const tampered = JSON.parse(readFileSync(meta, 'utf8'))
     tampered.frameWidth = 100
@@ -406,12 +418,11 @@ describe.skipIf(!available)('Streaming media previews', () => {
 
   it('caches posters by immutable version through the limiter and regenerates damaged JPEGs and metadata', async () => {
     const { cache, cacheDir, limit } = newCache()
-    const spawn = vi.mocked(childProcess.spawn)
     const [first, concurrent] = await Promise.all([cache.poster('../video', video), cache.poster('../video', video)])
     expect(first).toEqual(concurrent)
     expect(dimensions(first.path)).toEqual({ width: 160, height: 90 })
     expect(await cache.poster('../video', join(dir, 'unavailable-source.mp4'))).toEqual(first)
-    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     writeFileSync(first.path, readFileSync(first.path).subarray(0, 50))
     expect(await cache.poster('../video', video)).toEqual(first)
     const metadata = join(cacheDir, readdirSync(cacheDir).find(name => name.endsWith('.json'))!)
@@ -422,7 +433,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
     writeFileSync(metadata, '{}')
     expect(await cache.poster('../video', video)).toEqual(first)
     await cache.poster('.._video', video)
-    expect(spawn).toHaveBeenCalledTimes(5)
+    expect(ffmpegLaunches()).toHaveLength(5)
     expect(limit).toHaveBeenCalledTimes(5)
     expect(readdirSync(cacheDir)).toHaveLength(4)
     expect(readdirSync(cacheDir).every(name => /^[a-zA-Z0-9_.-]+$/.test(name))).toBe(true)
@@ -481,7 +492,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
     const { cache, cacheDir } = newCache()
     let closing: Promise<void> | undefined
     const original = vi.mocked(childProcess.spawn).getMockImplementation()!
-    vi.mocked(childProcess.spawn).mockImplementationOnce(((...args: Parameters<typeof childProcess.spawn>) => {
+    mockNextDecoder(((...args: Parameters<typeof childProcess.spawn>) => {
       const child = original(...args)
       child.stdout?.once('data', () => { closing = cache.close() })
       return child
@@ -494,7 +505,7 @@ describe.skipIf(!available)('Streaming media previews', () => {
     await expect(cache.peaks('audio', audio)).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
     await expect(cache.filmstrip('video', video)).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
     await expect(cache.poster('video', video)).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
-    expect(childProcess.spawn).toHaveBeenCalledTimes(1)
+    expect(ffmpegLaunches()).toHaveLength(1)
     expect(existsSync(cacheDir)).toBe(false)
   })
 })

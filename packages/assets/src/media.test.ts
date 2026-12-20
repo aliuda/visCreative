@@ -1,12 +1,93 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { classifyUploadName, MEDIA_TOOL_REQUIREMENTS } from '@vis/protocol'
-import { createFfmpegMedia, mimeOf, probeMedia } from './media'
-import type { ToolSpawner } from './tool-spawner'
+import { createFfmpegMedia, mimeOf, probeMedia, runMedia } from './media'
+import { captureTool, type ToolSpawner } from './tool-spawner'
 import extensions from '../../protocol/fixtures/upload-kinds.json'
+
+// A two-level shim: the direct child starts the "real tool", which inherits the media pipes and prints its pid.
+const shimScript = "const {spawn}=require('node:child_process'); const c=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:['ignore','inherit','inherit']}); console.log(c.pid); setTimeout(()=>{},30000)"
+const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+const killQuietly = (pid: number) => { if (pid > 0) try { process.kill(pid, 'SIGKILL') } catch {} }
+
+/** Collect stdout until the first full line, which may arrive split across chunks. */
+function onFirstLine(stream: NodeJS.ReadableStream, handle: (line: string) => void) {
+  let buffered = ''
+  const read = (chunk: string | Buffer) => {
+    buffered += chunk.toString()
+    const end = buffered.indexOf('\n')
+    if (end < 0) return
+    stream.off('data', read)
+    handle(buffered.slice(0, end).trim())
+  }
+  stream.on('data', read)
+}
+
+describe.skipIf(process.platform !== 'win32')('Windows shim process trees', () => {
+  it('runMedia kills a shim grandchild that inherits media pipes on abort', async () => {
+    const controller = new AbortController()
+    const started = Date.now()
+    let grandchild = 0
+    try {
+      const run = runMedia(process.execPath, ['-e', shimScript], { signal: controller.signal, onSpawn: child => {
+        child.stdout!.setEncoding('utf8')
+        onFirstLine(child.stdout!, line => { grandchild = Number(line); controller.abort() })
+      } })
+      await expect(run).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
+      expect(Date.now() - started).toBeLessThan(5000)
+      expect(grandchild).toBeGreaterThan(0)
+      await expect.poll(() => alive(grandchild)).toBe(false)
+    } finally {
+      killQuietly(grandchild)
+    }
+  })
+
+  it('captureTool kills a shim grandchild that inherits media pipes on abort', async () => {
+    const controller = new AbortController()
+    const started = Date.now()
+    let grandchild = 0
+    // captureTool buffers stdout, so the pid comes back through a file the grandchild-spawning shim writes.
+    const dir = mkdtempSync(join(tmpdir(), 'vis-shim-'))
+    const pidFile = join(dir, 'pid')
+    const script = shimScript.replace('console.log(c.pid)', `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))`)
+    try {
+      const run = captureTool('ffprobe', process.execPath, ['-e', script], { inputs: [], timeoutMs: 30_000, maxOutputBytes: 1024 ** 2 }, undefined, controller.signal)
+      const settled = run.then(() => undefined, error => error)
+      await expect.poll(() => { try { return Number(readFileSync(pidFile, 'utf8')) } catch { return 0 } }).toBeGreaterThan(0)
+      grandchild = Number(readFileSync(pidFile, 'utf8'))
+      controller.abort(new Error('stop'))
+      expect(await settled).toMatchObject({ message: 'stop' })
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(grandchild).toBeGreaterThan(0)
+      await expect.poll(() => alive(grandchild)).toBe(false)
+    } finally {
+      killQuietly(grandchild)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('captureTool kills a shim grandchild on timeout', async () => {
+    const started = Date.now()
+    let grandchild = 0
+    const dir = mkdtempSync(join(tmpdir(), 'vis-shim-'))
+    const pidFile = join(dir, 'pid')
+    const script = shimScript.replace('console.log(c.pid)', `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))`)
+    try {
+      const error = await captureTool('ffprobe', process.execPath, ['-e', script], { inputs: [], timeoutMs: 1500, maxOutputBytes: 1024 ** 2 }).catch(caught => caught)
+      expect(error).toMatchObject({ killed: true, message: 'Media tool timed out after 1500 ms' })
+      expect(Date.now() - started).toBeLessThan(10_000)
+      grandchild = Number(readFileSync(pidFile, 'utf8'))
+      expect(grandchild).toBeGreaterThan(0)
+      await expect.poll(() => alive(grandchild)).toBe(false)
+    } finally {
+      killQuietly(grandchild)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 it('matches the shared upload fixture for every Desktop media MIME', () => {
   for (const [extension, kind] of Object.entries(extensions)) {

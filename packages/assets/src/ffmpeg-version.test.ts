@@ -1,8 +1,21 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { promisify } from 'node:util'
 
 const run = vi.hoisted(() => vi.fn())
-vi.mock('node:child_process', () => ({ execFile: Object.assign(() => {}, { [promisify.custom]: run }) }))
+// captureTool spawns the tool; the fake child reports what run resolves to.
+vi.mock('node:child_process', async importOriginal => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const spawn = (command: string, args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true })
+    Promise.resolve().then(() => run(command, args)).then(({ stdout = '' }: { stdout?: string } = {}) => {
+      child.stdout.end(stdout)
+      child.stderr.end()
+      setImmediate(() => child.emit('close', 0))
+    }, (error: unknown) => child.emit('error', error))
+    return child
+  }
+  return { ...await importOriginal<typeof import('node:child_process')>(), spawn }
+})
 afterEach(() => { vi.resetModules(); run.mockReset() })
 
 it.each(['6.1.2', '5.1.6', '4.4'])('rejects ffmpeg %s with its version and requirement', async version => {

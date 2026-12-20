@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { AssetKind } from '@vis/protocol'
-import { captureTool, previewAccess, probeAccess, type ToolSpawner } from './tool-spawner'
+import { captureTool, killMediaProcess, previewAccess, probeAccess, type ToolSpawner } from './tool-spawner'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { abortError, mediaError, runMedia, tool } from './media'
 import { createBeatAccumulator, validBeats, type AudioBeats } from './beats'
@@ -123,7 +123,7 @@ function pcm(executable: string, args: string[], signal: AbortSignal, onData: (c
   return new Promise((resolve, reject) => {
     const child = launch ? launch('ffmpeg', args, previewAccess(path)) : spawn(executable, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
-    const stop = () => child.kill('SIGKILL')
+    const stop = () => killMediaProcess(child)
     signal.addEventListener('abort', stop, { once: true })
     child.stdout?.on('data', onData)
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-65536) })
