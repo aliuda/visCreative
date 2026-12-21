@@ -20,13 +20,13 @@ import { createScrubProxyService, type ScrubProxyService } from './scrub-proxies
 import { createOwnedFlights, type OwnedFlights } from './owned-flights'
 import { createInspectCache } from './inspect-cache'
 import { createTimelineInspect, type TimelineInspectService } from './timeline-inspect'
-import { type CanvasService, createCanvasService, createOrganizeProposalService, markScriptEntitiesChanged, migrateScriptEntities } from '@vis/canvas-core'
+import { type CanvasService, createCanvasService, createOrganizeProposalService, markScriptEntitiesChanged, migrateScriptEntities, type SpaceRole } from '@vis/canvas-core'
 import { createEntityService, createSeriesEntityService, detachSeriesEntities, createSeriesLibrary, type EntityService, type SeriesEntityService, type SeriesLibrary } from '@vis/library-core'
 import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
-import { type AppDb, appSchema, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
-import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
+import { type AppDb, appSchema, and, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
+import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
@@ -121,7 +121,11 @@ export type SpaceHostOptions = {
 /** An open space: one space.db and the services assembled on top of it. */
 export type SpaceHost = {
   spaceId: string
+  // RFC 0059: fixed at creation; every write primitive below checks against it
+  kind: SpaceKind
   rootPath: string
+  /** Canonical root for rendered timeline evidence handles. */
+  inspectDir: string
   workDir(sessionId: string): string
   db: SpaceDb
   assets: AssetStore
@@ -165,13 +169,14 @@ export function suffixedProjectName(name: string, n: number): string {
   return `${head.trimEnd()}${suffix}`
 }
 
-export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptions, rootPath = join(dir, 'project')): SpaceHost {
+export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptions & { kind: SpaceKind }, rootPath = join(dir, 'project')): SpaceHost {
   const now = opts.now ?? Date.now
+  const role: SpaceRole = { spaceKind: opts.kind }
   mkdirSync(dir, { recursive: true })
   const db = openSpaceDb(join(dir, 'space.db'))
   // Detaching bumps setting revisions, which memory anchors pin (RFC 0057 Phase 2)
   if (opts.detachSeriesPending) detachSeriesEntities(db, now(), (tx, ids) => { refreshMemoryHealth(tx, now(), { entityIds: ids }) })
-  migrateScriptEntities(db, now())
+  migrateScriptEntities(db, role, now())
   if (!opts.preserveRootPath) for (const folder of ['assets', 'skills', 'workspaces']) mkdirSync(join(rootPath, folder), { recursive: true })
   // Recovering existing sessions must preserve the original adapter cwd, without moving them into a new project directory.
   for (const session of db.select().from(spaceSchema.sessions).all()) {
@@ -196,15 +201,15 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const skills = createSkillService(rootPath, dir, now)
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs'), now })
   const library = createLibraryService({ db, blobPath: hash => assets.blobPath(hash), now })
-  const canvas = createCanvasService({ db, now, onChanged: tx => { refreshReviews(tx, now()) } })
-  const organizeProposals = createOrganizeProposalService({ db, now, onChanged: tx => { refreshReviews(tx, now()) } })
-  const sceneProposals = createSceneProposalService(db, now)
+  const canvas = createCanvasService({ db, role, now, onChanged: tx => { refreshReviews(tx, now()) } })
+  const organizeProposals = createOrganizeProposalService({ db, role, now, onChanged: tx => { refreshReviews(tx, now()) } })
+  const sceneProposals = createSceneProposalService(db, role, now)
   // Restore checks the files themselves, not only their rows: export refuses a missing blob or font file
   const timelineSnapshots = createTimelineSnapshotService(db, now, { blobExists: hash => {
     try { return statSync(assets.blobPath(hash)).isFile() } catch { return false }
   } })
-  const textProposals = createTextProposalService(db, now)
-  const textDeletion = createTextDeletionService(db, now)
+  const textProposals = createTextProposalService(db, role, now)
+  const textDeletion = createTextDeletionService(db, role, now)
   const ownSeriesLibrary = opts.seriesLibraries ? undefined : createSeriesLibrary({ dataDir: dir, now })
   const habitTokens = () => opts.workingHabits?.tokens() ?? 0
   const memory = createMemoryService({ db, now, habitTokens, series: { libraries: opts.seriesLibraries ?? ownSeriesLibrary!, series: opts.seriesMembership ?? (() => null), spaceId,
@@ -212,13 +217,13 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   // Anchor health is derived, never imported: recompute it once on open so a rebuilt package shows true staleness
   if (!opts.suspended) db.transaction(tx => { sweepMemory(tx, now(), { habits: habitTokens() }) }, { behavior: 'immediate' })
   // RFC 0057 Phase 2: every entity write marks memory anchors that pin the setting, in the same transaction
-  const entitiesChanged = (tx: SpaceTx, ids: string[]) => { markScriptEntitiesChanged(tx, ids, now()); refreshMemoryHealth(tx, now(), { entityIds: ids }) }
+  const entitiesChanged = (tx: SpaceTx, ids: string[]) => { markScriptEntitiesChanged(tx, role, ids, now()); refreshMemoryHealth(tx, now(), { entityIds: ids }) }
   const seriesEntities = createSeriesEntityService({ db, assets, spaceId, libraries: opts.seriesLibraries ?? ownSeriesLibrary!,
     series: opts.seriesMembership ?? (() => null), now, onEntitiesChanged: entitiesChanged,
     onEntityRevised: (tx, ids) => { refreshMemoryHealth(tx, now(), { entityIds: ids }) } })
   const entities = createEntityService({ db, now, latestSeriesRevisions: seriesEntities.latestRevisions, onEntitiesChanged: entitiesChanged })
   let sessions: SessionService | undefined
-  const mediaTasks = createMediaTaskService({ db, assets, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
+  const mediaTasks = createMediaTaskService({ db, assets, role, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
   const mediaPreviews = createMediaPreviewService({ db, assets, dir: join(dir, 'cache', 'previews'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const scrubProxies = createScrubProxyService({ db, assets, dir: join(dir, 'cache', 'scrub'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const flights = createOwnedFlights()
@@ -316,7 +321,9 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
 
   return {
-    spaceId, rootPath, workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspect, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+
+    spaceId, kind: opts.kind, rootPath, inspectDir: join(dir, 'cache', 'inspect'), workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspect, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+
     async close() {
       for (const timer of organizerTimers) clearTimeout(timer)
       organizerTimers.clear()
@@ -343,16 +350,24 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
 
 
 /** Spaces are registered in app.db; opened on first access and kept resident until studiod exits. */
-export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecycle>, 'deletePlan' | 'delete' | 'listDeleted' | 'diskUsage' | 'restore' | 'purge' | 'recoverDeletes'> {
+export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecycle>, 'deletePlan' | 'delete' | 'listDeleted' | 'diskUsage' | 'restore' | 'purge' | 'recoverDeletes' | 'assertCanCreate'> {
   assertAgent?(kind: string): void
+  /** Runs on every permanent purge, after the space's own data is gone; returns the unsubscribe. */
+  onPurge?(hook: (spaceId: string) => Promise<void>): () => void
   agents?(): import('@vis/protocol').AgentView[]
   projectsDir: string
+  /** The app data directory; RFC 0058 1.4 keeps editable timeline bundles out of it */
+  dataDir: string
   skillLibrary: SkillLibrary
   workingHabits: WorkingHabits
   workSlots: WorkSlots
   series: SeriesRegistry
   list(): SpaceSummary[]
-  create(params: string | MethodParams<'space.create'>): SpaceSummary
+  create(params: string | SpaceCreateInput): SpaceSummary
+  /** RFC 0059: the kind of a live space, read from app.db without opening it; undefined when missing or deleted. */
+  kindOf(spaceId: string): SpaceKind | undefined
+  /** Implementation detail. */
+  assertProjectSpace(spaceId: string): void
   /** RFC 0054: validate an untrusted package and register it as a new standalone project. */
   spaceStateToken(spaceId: string): string
   importedPackage(requestId: string, packageHash: string): SpaceSummary | undefined
@@ -395,14 +410,16 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!row) return undefined
     if (row.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits,
+    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, kind: row.kind, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits,
       seriesLibraries: series.libraries, seriesMembership: () => series.membership(spaceId), detachSeriesPending: row.seriesDetachPending }, row.rootPath)
     hosts.set(spaceId, host)
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()
     if (row.lastOpenedAt === null) appDb.update(a.spaces).set({ lastOpenedAt: now() }).where(eq(a.spaces.id, spaceId)).run()
     return host
   }
+  const purgeHooks = new Set<(spaceId: string) => Promise<void>>()
   const lifecycle = createSpaceLifecycle({ db: appDb, dataDir: deps.dataDir, projectsDir, now, open,
+    async purged(spaceId) { for (const hook of purgeHooks) await hook(spaceId) },
     restoreSeries: spaceId => series.prepareRestore(spaceId),
     async close(spaceId) {
       const host = hosts.get(spaceId)
@@ -413,24 +430,30 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const registry: SpaceRegistry = {
     agents: () => listAgents(deps.host.runtimes),
     assertAgent: kind => assertAgent(deps.host.runtimes, kind),
-    ...lifecycle, projectsDir, workSlots, series, skillLibrary, workingHabits,
+    ...lifecycle, projectsDir, dataDir: deps.dataDir, workSlots, series, skillLibrary, workingHabits,
+    onPurge(hook) { purgeHooks.add(hook); return () => { purgeHooks.delete(hook) } },
     list() {
       return appDb.select().from(a.spaces).where(isNull(a.spaces.deletedAt)).orderBy(desc(a.spaces.lastOpenedAt), asc(a.spaces.createdAt)).all()
         .filter(r => !lifecycle.unavailable(r.id) && !lifecycle.pendingDelete(r.id))
         .map(r => {
           const membership = series.membership(r.id)
-          return { spaceId: r.id, name: r.name, rootPath: r.rootPath, createdAt: r.createdAt, ...(membership ? { series: membership } : {}) }
+          return { spaceId: r.id, name: r.name, rootPath: r.rootPath, createdAt: r.createdAt, kind: r.kind, ...(membership ? { series: membership } : {}) }
         })
     },
     create(params) {
       lifecycle.assertCanCreate()
-      const p: Partial<MethodParams<'space.create'>> & { name: string } = typeof params === 'string' ? { name: params } : params
+      const p: Partial<SpaceCreateInput> & { name: string } = typeof params === 'string' ? { name: params } : params
+      const kind = p.kind ?? 'project'
+  // RFC 0059 implementation detail.
+      if (kind === 'work' && p.series) throw VisError.of('forbidden', 'writing.work_unsupported', {}, 'A work cannot join a series')
       const name = p.name.trim()
       if (!name) throw VisError.of('invalid_params', 'space.name_required', {}, 'Project name cannot be empty')
       if (p.rootPath && !isAbsolute(p.rootPath)) throw VisError.of('invalid_params', 'space.absolute_path_required', {}, 'Project directory must be an absolute path')
       const rootPath = p.rootPath ? resolve(p.rootPath) : resolve(projectsDir, name.replace(/[\\/\0]/g, '-').replace(/^\.+$/, '-'))
       return appDb.transaction(tx => {
-        const fp = fingerprint('space.create', p)
+        // Project requests fingerprint as they did before kinds existed, so a retry across the upgrade still replays
+        const { kind: _kind, ...unkinded } = p
+        const fp = fingerprint('space.create', kind === 'project' ? unkinded : p)
         const requestId = 'requestId' in p ? p.requestId : undefined
         const existing = requestId ? tx.select().from(a.idempotencyKeys).where(eq(a.idempotencyKeys.requestId, requestId)).get() : undefined
         if (existing) {
@@ -443,13 +466,21 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
         const id = newId('space', at)
         const seriesId = p.series ? series.target(tx, p.series) : null
         const episode = seriesId ? series.episode(tx, seriesId, p.episode) : null
-        tx.insert(a.spaces).values({ id, name, rootPath, dir: join('spaces', id), createdAt: at, seriesId, episode }).run()
+        tx.insert(a.spaces).values({ id, name, rootPath, dir: join('spaces', id), createdAt: at, seriesId, episode, kind }).run()
         const membership = series.membership(id)
         const skippedSkills = skillLibrary.addToProject(id, rootPath)
-        const result: SpaceSummary = { spaceId: id, name, rootPath, createdAt: at, ...(membership ? { series: membership } : {}), ...(skippedSkills.length ? { skippedSkills } : {}) }
+        const result: SpaceSummary = { spaceId: id, name, rootPath, createdAt: at, kind, ...(membership ? { series: membership } : {}), ...(skippedSkills.length ? { skippedSkills } : {}) }
         if (requestId) tx.insert(a.idempotencyKeys).values({ requestId, fingerprint: fp, result }).run()
         return result
       }, { behavior: 'immediate' })
+    },
+    kindOf(spaceId) {
+      return appDb.select({ kind: a.spaces.kind }).from(a.spaces).where(and(eq(a.spaces.id, spaceId), isNull(a.spaces.deletedAt))).get()?.kind
+    },
+    assertProjectSpace(spaceId) {
+      const kind = registry.kindOf(spaceId)
+      if (!kind) throw VisError.of('not_found', 'space.missing_id', { spaceId }, `Space ${spaceId} does not exist`)
+      if (kind === 'work') throw VisError.of('forbidden', 'writing.work_unsupported', { spaceId }, 'Works cannot be packaged, transferred or joined to a series')
     },
     spaceStateToken(spaceId) {
       const host = registry.get(spaceId)
@@ -540,7 +571,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
             if (nameTaken(tx, displayName)) return { taken: true as const }
             tx.insert(a.spaces).values({ id, name: displayName, rootPath: projectRoot, dir, createdAt: at }).run()
             const skippedSkills = skillLibrary.addToProject(id, projectRoot)
-            const result: SpaceSummary = { spaceId: id, name: displayName, rootPath: projectRoot, createdAt: at, ...(skippedSkills.length ? { skippedSkills } : {}) }
+            const result: SpaceSummary = { spaceId: id, name: displayName, rootPath: projectRoot, createdAt: at, kind: 'project', ...(skippedSkills.length ? { skippedSkills } : {}) }
             tx.insert(a.idempotencyKeys).values({ requestId: params.requestId, fingerprint: fp, result }).run()
             return { result }
           }, { behavior: 'immediate' })

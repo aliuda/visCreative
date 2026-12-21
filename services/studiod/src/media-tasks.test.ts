@@ -18,7 +18,7 @@ async function fixture(options: { scheduler?: MediaScheduler; timeoutMs?: number
   const dir = mkdtempSync(join(tmpdir(), 'vis-media-task-'))
   const db = openSpaceDb(':memory:')
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const staged = await assets.stageBytes(Buffer.from('source image'))
   const source = assets.registerVersion(db, { staged, kind: 'image', mime: 'image/png', origin: 'import', width: 200, height: 100 })
   const created = canvas.apply({ kind: 'user' }, { requestId: 'source', ops: [{ op: 'node.create', tempId: 'source', kind: 'image', content: { assetVersionId: source.assetVersionId } }] })
@@ -54,7 +54,7 @@ async function fixture(options: { scheduler?: MediaScheduler; timeoutMs?: number
     },
     analyzeSilence: vi.fn(async () => ({ durationMs: 2000, pointsMs: [1000] })),
   }
-  const service = createMediaTaskService({ db, assets, media, exportDir: join(dir, 'exports'), ...options })
+  const service = createMediaTaskService({ db, assets, role: { spaceKind: 'project' }, media, exportDir: join(dir, 'exports'), ...options })
   const params = { requestId: 'crop', operation: 'image.crop' as const, nodeId: node.nodeId, slotId: slot.slotId, expectedRevision: slot.revision, params: { x: 0, y: 0, w: 100, h: 100 } }
   const f = { dir, db, assets, canvas, source, node, slot, created, service, pending, params, media }
   cleanups.push(async () => {
@@ -308,7 +308,7 @@ it('marks queued and running tasks interrupted on recovery, and never resumes th
   const row = f.db.select().from(s.mediaTasks).get()!
   f.db.update(s.mediaTasks).set({ status: 'running', error: null }).where(eq(s.mediaTasks.id, task.taskId)).run()
   f.db.insert(s.mediaTasks).values({ ...row, id: 'queued-before-restart', requestId: 'queued-before-restart', status: 'queued', error: null }).run()
-  const recovered = createMediaTaskService({ db: f.db, assets: f.assets, media: f.media })
+  const recovered = createMediaTaskService({ db: f.db, assets: f.assets, role: { spaceKind: 'project' }, media: f.media })
   try {
     expect(f.db.select().from(s.mediaTasks).all().map(row => [row.status, row.error?.code])).toEqual([['failed', 'media.interrupted'], ['failed', 'media.interrupted']])
     expect(readActiveMediaTasks(f.db)).toEqual([])

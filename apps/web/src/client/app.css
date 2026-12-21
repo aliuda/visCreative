@@ -251,3 +251,65 @@ button.vis-comments-anchor:hover:not(:disabled) { color: var(--vis-accent); text
 .vis-agent-segment button:disabled .vis-agent-icon { filter: grayscale(1); }
 /* The collapsed rail is a 30px circle: the inline gap would push the mark off center. */
 .vis-session-icon .vis-agent-icon { margin-right: 0; }
+/* RFC 0059: a work's page, the chapter list beside one embedded chapter; no canvas and no board */
+.app-work-page { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.app-work-editor { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.app-work-editor > .app-error { margin: 0; padding: 8px 28px; }
+.app-work-slots { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 7px 16px; border-bottom: 1px solid var(--vis-panel-border); background: var(--vis-panel); font-size: 12px; }
+.app-work-slots > span { display: inline-flex; align-items: center; gap: 8px; }
+.app-work-slots > span > span { color: var(--vis-warn); }
+/* RFC 0059 1B: adapting a chapter, and comparing a pinned source copy with its work */
+/* Inline in the editor header after the title; a long list clips rather than pushing the header's buttons away */
+.app-work-adaptations { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font-size: 12px; color: var(--vis-text-dim); white-space: nowrap; }
+.app-work-adaptations > button { flex: none; padding: 2px 8px; }
+.app-source-dialog { width: min(760px, 92vw); }
+/* RFC 0059 1C: export and backup */
+.app-export-dialog { width: min(560px, 92vw); }
+.app-export-body { display: grid; gap: 14px; }
+.app-export-group { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.app-export-group legend, .app-export-group h3 { margin: 0 0 4px; padding: 0; font-size: 13px; font-weight: 600; }
+.app-export-range { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-left: 22px; }
+.app-export-backups { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.app-export-backups li { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.app-export-group p { margin: 0; }
+.app-export-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin-top: 4px; }
+/* An odd field out takes the whole row instead of leaving half of one empty */
+.app-export-options > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.app-export-advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; width: fit-content; }
+.app-export-advanced[open] > summary { margin-bottom: 8px; }
+/* Secondary dialog actions sit apart on the leading side; Close and the one primary action stay together at the end */
+.app-dialog-aside { display: flex; gap: 8px; margin-inline-end: auto; }
+.app-adapt-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+@media (max-width: 560px) { .app-export-options { grid-template-columns: minmax(0, 1fr); } }
+/* Fields in the adaptation and export dialogs follow the dark theme instead of the platform's light controls */
+.app-source-dialog .app-adapt-field :is(select, input) { min-width: 0; font: inherit; font-size: 13px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); padding: 6px 8px; }
+.app-source-dialog .app-adapt-field :is(select, input):focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 1px; }
+.app-source-dialog .app-adapt-field :is(select, input):disabled { opacity: .55; }
+.app-source-dialog.is-small { width: min(440px, 92vw); }
+.app-source-dialog .vis-dialog-header > span { color: var(--vis-text-dim); font-size: 12px; }
+.app-source-dialog h3 { margin: 16px 0 8px; font-size: 13px; }
+.app-source-hint { color: var(--vis-text-dim); font-size: 12px; }
+.app-source-diff { max-height: 40vh; overflow: auto; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font-size: 13px; line-height: 1.6; }
+.app-source-diff > div { padding: 0 10px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-source-diff > div > span { display: inline-block; width: 16px; color: var(--vis-text-faint); }
+.app-source-diff > .is-added { background: color-mix(in srgb, var(--vis-ok) 14%, transparent); }
+.app-source-diff > .is-removed { background: color-mix(in srgb, var(--vis-danger) 14%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--vis-danger) 60%, transparent); }
+.app-source-diff > .is-fold { color: var(--vis-text-faint); text-align: center; }
+.app-source-shots { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.app-source-shots li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 13px; }
+.app-source-shots label { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.app-source-shots small { color: var(--vis-text-dim); }
+.app-source-shots li.is-ambiguous small { color: var(--vis-warn); }
+.app-source-shots li.is-missing small { color: var(--vis-danger); }
+.app-adapt-body { display: grid; gap: 12px; }
+.app-adapt-field { display: grid; gap: 4px; font-size: 12px; color: var(--vis-text-dim); }
+.app-adapt-check { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+.app-adapt-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.app-adapt-steps .is-waiting { color: var(--vis-text-faint); }
+.app-adapt-steps .is-done { color: var(--vis-ok); }
+.app-adapt-steps .is-failed { color: var(--vis-danger); }
+.app-work-slots button { padding: 2px 8px; font-size: 12px; }
+.app-work-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px; text-align: center; color: var(--vis-text-dim); }
+.app-work-empty h2 { margin: 0; color: var(--vis-text); font-size: 18px; font-weight: 600; }
+.app-work-empty p { max-width: 36em; margin: 0 0 6px; line-height: 1.6; }
+.app-work-empty button { padding: 6px 16px; }

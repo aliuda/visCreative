@@ -32,6 +32,7 @@ let imageAsset: string
 let worker: WorkItemView
 let agentAttempt: { code: number; out: unknown } | undefined
 let agentFailure: string | undefined
+let agentTimeline: string | undefined
 const errors: string[] = []
 const nodes = async (): Promise<NodeView[]> => (await admin.call('canvas.get', {})).nodes
 const apply = (ops: CanvasOp[]) => admin.call('canvas.apply', { requestId: crypto.randomUUID(), ops })
@@ -67,8 +68,14 @@ describe.skipIf(!ready)('Timeline speed and transitions', () => {
           })
           void (async () => {
             try {
+              // The author's cut takes Agent changes only as proposals (RFC 0058 1.3), so the Agent writes its own timeline
+              const image = ((await vis('canvas', 'get')).out as { nodes: NodeView[] }).nodes.find(node => node.title === 'Speed image')!
+              const created = await vis('canvas', 'apply', '--params', JSON.stringify({
+                requestId: crypto.randomUUID(), ops: [{ op: 'node.create', tempId: 'agentCut', kind: 'timeline', title: 'Agent image speed guard', content: { timelineFrom: [image.nodeId] } }],
+              }))
+              agentTimeline = (created.out as { idMap: Record<string, string> }).idMap.agentCut
               const snapshot = await vis('canvas', 'get')
-              const node = (snapshot.out as { nodes: NodeView[] }).nodes.find(node => node.title === 'Image speed guard')!
+              const node = (snapshot.out as { nodes: NodeView[] }).nodes.find(node => node.nodeId === agentTimeline)!
               const doc = document(node)
               doc.tracks[0]!.clips[0]!.speed = 2
               agentAttempt = await vis('canvas', 'apply', '--params', JSON.stringify({
@@ -258,5 +265,8 @@ describe.skipIf(!ready)('Timeline speed and transitions', () => {
     await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId: worker.sessions[0]!.sessionId, text: 'timeline-speed-image', refs: [] })
     await expect.poll(() => agentAttempt ?? agentFailure, { timeout: 15_000 }).toMatchObject({ code: 1, out: { error: { code: 'invalid_params', reason: 'timeline.speed_image' } } })
     expect(document((await nodes()).find(current => current.nodeId === node.nodeId)!)).not.toEqual(invalid)
+    const agentCut = (await nodes()).find(current => current.nodeId === agentTimeline)!
+    expect(main(agentCut).revision).toBe(1)
+    expect(document(agentCut).tracks[0]!.clips[0]!.speed ?? 1).toBe(1)
   })
 })

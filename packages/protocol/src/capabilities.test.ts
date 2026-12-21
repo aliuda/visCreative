@@ -14,6 +14,13 @@ describe('capabilities', () => {
     expect(describeCapability('asset.resolvePaths', 'ui')).toBeDefined()
   })
 
+  it('keeps editable timeline export UI-only (RFC 0058 1.4)', () => {
+    expect(METHODS['timeline.exportInterchange'].callers).toEqual(['ui'])
+    expect(listCapabilities('agent').map(capability => capability.method)).not.toContain('timeline.exportInterchange')
+    expect(describeCapability('timeline.exportInterchange', 'agent')).toBeUndefined()
+    expect(describeCapability('timeline.exportInterchange', 'ui')).toBeDefined()
+  })
+
   it('keeps all hosting methods UI-only and refuses agent capability descriptions', () => {
     const ui = listCapabilities('ui').map(capability => capability.method)
     const agent = listCapabilities('agent').map(capability => capability.method)
@@ -81,8 +88,11 @@ describe('capabilities', () => {
     expect(agent.map(capability => capability.method)).toEqual([
       'asset.list', 'asset.label', 'library.state',
       'text.requestDelete', 'scene.propose', 'scene.proposal.list', 'text.propose', 'text.proposal.list', 'series.textList', 'series.textRead',
+      // RFC 0059: a body-free outline; chapter structure itself stays with the author
+      'writing.outline',
+      'writing.pinChapter',
       'session.setTitle',
-      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'timeline.inspect', 'timeline.validate', 'font.list',
+      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'timeline.inspect', 'timeline.validate', 'timeline.propose', 'font.list',
       // The gateway additionally checks work item API permissions by workspace relationships.
       'work.list', 'work.get', 'work.dispatch', 'work.agentOptions', 'work.setAgentConfig', 'work.activate', 'work.recall', 'work.requestDelete', 'work.report', 'work.reply', 'work.review',
       'skill.proposeDraft',

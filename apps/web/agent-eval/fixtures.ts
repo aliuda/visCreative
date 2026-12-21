@@ -2,9 +2,10 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
-import { EMPTY_SCENE, emptyPrevizPanel, type CanvasOp, type EntityView, type MethodName, type MethodParams, type MethodResult, type NodeView, type PrevizDoc, type SceneDoc, type ScriptDoc, type TextProposal, type TimelineDoc, type WorkItemView } from '@vis/protocol'
+import { EMPTY_SCENE, emptyPrevizPanel, type CanvasOp, type EntityView, type MethodInput, type MethodName, type MethodParams, type MethodResult, type NodeView, type PrevizDoc, type SceneDoc, type ScriptDoc, type TextProposal, type TimelineDoc, type WorkItemView } from '@vis/protocol'
 
-export type Call = <M extends MethodName>(method: M, params: MethodParams<M>) => Promise<MethodResult<M>>
+// The daemon parses params, so callers pass the schema input: fields with defaults stay optional
+export type Call = <M extends MethodName>(method: M, params: MethodInput<M>) => Promise<MethodResult<M>>
 export type EpisodeSnapshot = { spaceId: string; seq: number; nodes: NodeView[]; entities: EntityView[]; proposals: TextProposal[] }
 export type Fixture = { vars: Record<string, string>; nodeIds: string[]; jobIds: string[]; earlierEpisode?: EpisodeSnapshot; workItems?: WorkItemView[] }
 export const requestId = () => randomUUID()

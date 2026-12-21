@@ -62,3 +62,21 @@ const result = z.union([
 ])
 
 export const timelineInspect = { params, result }
+
+const reviewImagesParams = z.strictObject({
+  proposalId: Id.optional(), slotId: Id.optional(), revision: z.int().positive().optional(),
+  mode: z.enum(['sheet', 'frames']), count: z.int().min(2).max(12).optional(),
+  atMs: z.array(Ms).min(1).max(4).optional(), waitMs: EvidenceWaitMs.optional(),
+}).superRefine((p, ctx) => {
+  const slot = p.slotId !== undefined || p.revision !== undefined
+  if (Number(p.proposalId !== undefined) + Number(slot) !== 1 || (slot && (p.slotId === undefined || p.revision === undefined))) {
+    ctx.addIssue({ code: 'custom', message: 'timeline.review_images_source: supply proposalId, or slotId and revision' })
+  }
+  if ((p.mode === 'frames') !== (p.atMs !== undefined)) ctx.addIssue({ code: 'custom', path: ['atMs'], message: 'atMs is required only for frames' })
+  if (p.mode !== 'sheet' && p.count !== undefined) ctx.addIssue({ code: 'custom', path: ['count'], message: 'count requires sheet' })
+})
+const reviewImagesResult = z.strictObject({
+  status: z.enum(['ready', 'pending']), retryAfterMs: z.int().nonnegative().optional(),
+  images: z.array(z.strictObject({ handle: z.string().regex(/^[A-Za-z0-9_-]{24}$/), mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), atMs: z.array(Ms).max(12) })).max(4).optional(),
+})
+export const timelineReviewImages = { params: reviewImagesParams, result: reviewImagesResult }

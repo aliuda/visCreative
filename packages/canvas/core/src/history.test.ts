@@ -10,7 +10,7 @@ let clock: number
 beforeEach(() => {
   clock = 1_800_000_000_000
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => clock })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => clock })
 })
 afterEach(() => db.$client.close())
 

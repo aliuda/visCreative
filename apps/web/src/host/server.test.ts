@@ -20,6 +20,8 @@ let host: WebHost
 let imported: { path: string; existed: boolean; content: string; displayName?: string }[]
 let staged: { params: { spaceId: string; path: string }; existed: boolean; content: string }[]
 let stageError: string | undefined
+let restores: { params: { requestId: string; path: string }; existed: boolean; content: string }[]
+let restoreError: string | undefined
 let importError: string | undefined
 let rpcErrorData: Omit<ErrorData, 'code'> | undefined
 let assetMetadata: { kind: 'image' | 'video' | 'model'; mime: string; displayName?: string }
@@ -33,6 +35,9 @@ const localFile = () => join(dir, 'workdir', 'draft.png')
 const LOCAL_HANDLE = 'abcdefghijklmnopqrstuvwx'
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
 let localCalls: string[]
+let writingDownloads: { exportId: string; consume: boolean }[]
+let writingDisposition: 'attachment' | 'inline'
+const EXPORT_ID = 'ab'.repeat(16)
 let localIdentityFile: string | undefined
 
 /** Fake studiod: validates UI tokens, answers several methods, and pushes one event after subscribing */
@@ -78,6 +83,11 @@ function startFakeStudiod(socketPath: string) {
             if (msg.params.taskId !== 'media_1' || Object.keys(msg.params).length !== 1) { fail('not_found'); break }
             send({ id: msg.id, result: { path: assetFile(), filename: 'video.mov', mime: 'video/quicktime', byteSize: 10 } })
             break
+          case 'writing.exportDownload':
+            writingDownloads.push(msg.params)
+            if (msg.params.exportId !== EXPORT_ID) { fail('not_found'); break }
+            send({ id: msg.id, result: { path: assetFile(), fileName: '小说 - 第一章.md', mime: 'text/markdown; charset=utf-8', disposition: writingDisposition } })
+            break
           case 'media.preview':
             previews.push(msg.params)
             if (msg.params.assetVersionId !== 'astv_1') { fail('not_found'); break }
@@ -93,6 +103,11 @@ function startFakeStudiod(socketPath: string) {
             imported.push({ path: msg.params.path, existed: existsSync(msg.params.path), content: readFileSync(msg.params.path, 'utf8'), displayName: msg.params.displayName })
             if (importError) { fail(importError); break }
             send({ id: msg.id, result: { assetVersionId: 'astv_2', displayName: msg.params.displayName } })
+            break
+          case 'writing.backupRestore':
+            restores.push({ params: msg.params, existed: existsSync(msg.params.path), content: readFileSync(msg.params.path, 'utf8') })
+            if (restoreError) fail(restoreError)
+            else send({ id: msg.id, result: { spaceId: 'work_2', name: 'Restored work', kind: 'work' } })
             break
           case 'skill.stage':
             staged.push({ params: msg.params, existed: existsSync(msg.params.path), content: readFileSync(msg.params.path, 'utf8') })
@@ -114,6 +129,8 @@ beforeEach(async () => {
   socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\vis-web-test-${randomUUID()}` : join(dir, 'run', 'studiod.sock')
   imported = []
   localCalls = []
+  writingDownloads = []
+  writingDisposition = 'attachment'
   localIdentityFile = undefined
   staged = []
   previews = []
@@ -121,6 +138,8 @@ beforeEach(async () => {
   previewError = undefined
   previewPath = assetFile()
   stageError = undefined
+  restores = []
+  restoreError = undefined
   importError = undefined
   rpcErrorData = undefined
   assetMetadata = { kind: 'video', mime: 'video/mp4' }
@@ -706,4 +725,79 @@ it('protects MOV download artifacts with token, Host and Origin checks and resol
   expect(await http(url, { method: 'HEAD' })).toMatchObject({ status: 200, body: '', headers: { 'content-length': '10' } })
   expect(await http(url, { headers: { Range: 'bytes=2-4' } })).toMatchObject({ status: 206, body: '234' })
   expect((await http(`/exports/spc/missing?${t()}&path=${assetFile()}`)).status).toBe(404)
+})
+
+describe('work backup uploads (RFC 0059 1C)', () => {
+  const path = (query = '') => `/upload?kind=work-backup&requestId=work-backup-1${query}`
+
+  it('requires the token, a POST and the host Origin, and never restores a rejected upload', async () => {
+    for (const query of ['', '&t=wrong']) expect((await http(path(query), { method: 'POST', body: 'zip', headers: { origin: origin() } })).status).toBe(403)
+    for (const headers of [{}, { origin: 'http://evil.example' }]) expect((await http(path(`&${t()}`), { method: 'POST', body: 'zip', headers })).status).toBe(403)
+    expect((await http(path(`&${t()}`))).status).toBe(405)
+    expect((await http(`/upload?kind=work-backup&${t()}`, { method: 'POST', body: 'zip', headers: { origin: origin() } })).status).toBe(400)
+    expect(restores).toEqual([])
+  })
+
+  it('restores through the global link without a project and removes the temporary file before answering', async () => {
+    const res = await http(path(`&${t()}&name=${encodeURIComponent('../备份.visworkbackup')}`), { method: 'POST', body: 'backup bytes', headers: { origin: origin() } })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toEqual({ spaceId: 'work_2', name: 'Restored work', kind: 'work' })
+    expect(restores).toEqual([{ params: { requestId: 'work-backup-1', path: expect.stringMatching(/restore\.visworkbackup$/) }, existed: true, content: 'backup bytes' }])
+    expect(existsSync(dirname(restores[0]!.params.path))).toBe(false)
+  })
+
+  it.each([['invalid_params', 400], ['forbidden', 403], ['internal', 500]])('a failed restore (%s) keeps the reason and still removes the temporary file', async (code, status) => {
+    restoreError = code
+    rpcErrorData = { reason: 'writing.backup_invalid' }
+    const res = await http(path(`&${t()}`), { method: 'POST', body: 'not a backup', headers: { origin: origin() } })
+    expect(res.status).toBe(status)
+    expect(JSON.parse(res.body)).toEqual({ error: { code, message: code, data: { code, reason: 'writing.backup_invalid' } } })
+    expect(existsSync(dirname(restores[0]!.params.path))).toBe(false)
+  })
+
+  it('shares the upload size limit and restores nothing oversized', async () => {
+    const res = await http(path(`&${t()}`), { method: 'POST', body: 'x'.repeat(2000), headers: { origin: origin() } })
+    expect(res.status).toBe(413)
+    expect(restores).toEqual([])
+  })
+})
+
+describe('writing exports (RFC 0059 1C)', () => {
+  const path = `/writing-exports/work_1/${EXPORT_ID}`
+  it('requires a token, validates Host and Origin, and only allows reads', async () => {
+    expect((await http(path)).status).toBe(403)
+    expect((await http(`${path}?t=wrong`)).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { host: 'evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { headers: { origin: 'https://evil.example' } })).status).toBe(403)
+    expect((await http(`${path}?${t()}`, { method: 'POST' })).status).toBe(405)
+    expect(writingDownloads).toEqual([])
+  })
+
+  it('serves attachments with a UTF-8 name, no caching and a sandbox; only a plain GET consumes a download', async () => {
+    const full = await http(`${path}?${t()}`)
+    expect(full).toMatchObject({ status: 200, body: '0123456789' })
+    expect(full.headers).toMatchObject({
+      'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      'content-security-policy': "sandbox; default-src 'none'",
+    })
+    expect(full.headers['content-disposition']).toBe(`attachment; filename="__ - ___.md"; filename*=UTF-8''${encodeURIComponent('小说 - 第一章.md')}`)
+    expect((await http(`${path}?${t()}`, { method: 'HEAD' })).status).toBe(200)
+    expect(await http(`${path}?${t()}`, { headers: { range: 'bytes=2-4' } })).toMatchObject({ status: 206, body: '234' })
+    expect(writingDownloads.map(call => call.consume)).toEqual([true, false, false])
+  })
+
+  it('serves the print view inline with only its own styles allowed', async () => {
+    writingDisposition = 'inline'
+    const view = await http(`${path}?${t()}`)
+    expect(view.headers['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'")
+    expect(view.headers['content-disposition']).toMatch(/^inline; /)
+  })
+
+  it('answers 404 with writing.export_expired for unknown or malformed IDs', async () => {
+    for (const unknown of ['/writing-exports/work_1/other', '/writing-exports/work_1/%E0%A4%A']) {
+      const response = await http(`${unknown}?${t()}`)
+      expect(response.status).toBe(404)
+      expect(JSON.parse(response.body).error.data.reason).toBe('writing.export_expired')
+    }
+  })
 })

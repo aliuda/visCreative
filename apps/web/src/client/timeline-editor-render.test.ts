@@ -26,7 +26,8 @@ describe.skipIf(!existsSync(chromePath()))('timeline editor host invalidation', 
         const actions = { onApply() {}, onMediaProcess(request) { window.processed.push(request) }, onDownload() {} }
         const close = () => {}
         let input
-        const conn = { token: 'test', rpc: { call: async method => method === 'timeline.snapshotList' ? { snapshots: [], limit: 50 } : { kind: 'video', version: 1, durationMs: 1000 } }, getView: () => ({ ready: true, space: { spaceId: 'project' }, state: {
+        const conn = { token: 'test', rpc: { call: async method => method === 'timeline.snapshotList' ? { snapshots: [], limit: 50 }
+          : method === 'timeline.proposal.list' ? { proposals: [] } : method === 'timeline.agentEdits' ? { edits: [] } : { kind: 'video', version: 1, durationMs: 1000 } }, getView: () => ({ ready: true, space: { spaceId: 'project' }, state: {
           nodes: new Map(input.nodes.map(node => [node.nodeId, node])),
           mediaTasks: new Map(input.task ? [['task', input.task]] : []), sessions: new Map(),
         } }) }

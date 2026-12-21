@@ -16,7 +16,7 @@ it('agrees with the export path on patched revisions: empty timelines, missing f
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs'), releaseMode: 'retain' })
   const store = { db, assets }
   try {
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const user = { kind: 'user' } as const
     let serial = 0
     const register = async (kind: 'video' | 'font', bytes: string) => assets.registerVersion(db, {

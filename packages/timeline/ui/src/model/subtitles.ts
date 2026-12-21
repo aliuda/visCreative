@@ -1,12 +1,12 @@
-import { TimelineDoc, TIMELINE_LIMITS, textClipEndMs, visibleTextTracks, type TextClip, type TextTrack } from '@vis/protocol'
+import { TimelineDoc, TIMELINE_LIMITS, textClipEndMs, visibleTextTracks, type SubtitleCue, type SubtitleFormat, type TextClip, type TextTrack } from '@vis/protocol'
 import { newId } from './edit'
 
 // Issue #44: SRT / WebVTT interchange for text tracks. Everything here is pure; the toolbar reads the file and offers
 // the download. Imported cues are fitted to the same invariants TimelineDoc enforces, so an import never yields a
 // document the draft would refuse.
 
-export type SubtitleFormat = 'srt' | 'vtt'
-export type SubtitleCue = { startMs: number; endMs: number; text: string }
+// The writer lives in protocol so the interchange bundle (RFC 0058 1.4) writes the same SRT in studiod.
+export { formatTimestamp, serializeSubtitles, type SubtitleCue, type SubtitleFormat } from '@vis/protocol'
 export type ParsedSubtitles = {
   format: SubtitleFormat
   cues: SubtitleCue[]
@@ -30,13 +30,6 @@ export function parseTimestamp(value: string): number | undefined {
   // A short fraction is a decimal fraction (",5" is half a second), as players read it
   const ms = Number(frac!.padEnd(3, '0'))
   return ((Number(h ?? 0) * 60 + minutes) * 60 + seconds) * 1000 + ms
-}
-
-export function formatTimestamp(ms: number, format: SubtitleFormat): string {
-  const total = Math.max(0, Math.round(ms))
-  const pad = (n: number, width = 2) => String(n).padStart(width, '0')
-  const h = Math.floor(total / 3_600_000), m = Math.floor(total / 60_000) % 60, s = Math.floor(total / 1000) % 60
-  return `${pad(h)}:${pad(m)}:${pad(s)}${format === 'srt' ? ',' : '.'}${pad(total % 1000, 3)}`
 }
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', nbsp: ' ', quot: '"', apos: "'", lrm: '', rlm: '' }
@@ -235,22 +228,6 @@ export function scopeCues(doc: Pick<TimelineDoc, 'textTracks'>, scope: SubtitleS
   const tracks = scope.kind === 'all' ? visibleTextTracks(doc) : (doc.textTracks ?? []).filter(track => track.id === scope.trackId)
   return tracks.flatMap(track => track.clips.map(clip => ({ startMs: clip.startMs, endMs: textClipEndMs(clip), text: clip.text })))
     .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
-}
-
-const escapeVtt = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-/**
- * SRT or WebVTT text of cues, sorted by start. A blank line would end a cue early in both formats, so empty lines
- * inside a caption are left out. WebVTT escapes &, < and >, which also keeps a literal "-->" out of the payload.
- */
-export function serializeSubtitles(cues: readonly SubtitleCue[], format: SubtitleFormat): string {
-  const sorted = [...cues].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
-  const body = sorted.map((cue, index) => {
-    const lines = cue.text.split('\n').filter(line => line.trim()).map(line => format === 'vtt' ? escapeVtt(line) : line)
-    const timing = `${formatTimestamp(cue.startMs, format)} --> ${formatTimestamp(cue.endMs, format)}`
-    return `${format === 'srt' ? `${index + 1}\n` : ''}${timing}\n${lines.join('\n')}\n\n`
-  }).join('')
-  return format === 'vtt' ? `WEBVTT\n\n${body}` : body
 }
 
 /** Download name: the timeline title (and the track when exporting one of several), without path or reserved characters */

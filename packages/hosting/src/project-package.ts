@@ -18,10 +18,14 @@ export const PACKAGE_LOCAL_TABLES = [
   'library_state', 'library_runs', 'library_run_changes', 'entity_proposals', 'input_snapshots', 'snapshot_items',
   'generation_jobs', 'media_tasks', 'media_transcripts', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
   'idempotency_keys', 'contract_migrations', 'script_batches', 'events', 'undo_entries', 'text_proposals', 'scene_proposals', 'organize_proposals',
+  // RFC 0058 1.3: timeline proposals cite local sessions and are never portable content
+  'timeline_proposals',
   // RFC 0057: proposals cite sessions and turns, telemetry is per machine, and confirmation is the importer's own act.
   'memory_proposals', 'memory_telemetry', 'memory_state',
   // RFC 0057 Phase 2: Organize memory runs belong to this machine's sessions; links travel as content
   'memory_runs', 'memory_run_changes',
+  // RFC 0059: chapters exist only in works, which never package; a project package that carries one is refused
+  'chapters',
 ] as const
 // Present in every space.db: migrations are compared with the product's own, rebuilt sequence state is compared with a fresh database.
 export const PACKAGE_BOOKKEEPING_TABLES = ['__drizzle_migrations', 'sqlite_sequence'] as const
@@ -56,7 +60,7 @@ export function safeDirectoryName(name: string): string {
   return safe || 'project'
 }
 
-function uniquePath(dir: string, base: string, suffix: string) {
+export function uniquePath(dir: string, base: string, suffix: string) {
   for (let n = 1; ; n++) {
     const path = join(dir, n === 1 ? `${base}${suffix}` : `${base} (${n})${suffix}`)
     if (!existsSync(path)) return path
@@ -495,6 +499,14 @@ function checkRelations(db: SqliteClient) {
       SELECT id FROM nodes WHERE frame_id IS NULL UNION ALL SELECT n.id FROM nodes n JOIN forest f ON n.frame_id = f.id
     ) SELECT 1 WHERE (SELECT count(*) FROM forest) <> (SELECT count(*) FROM nodes)`)) refuse('references', 'frame')
   if (any('SELECT 1 FROM node_inputs WHERE node_id = input_node_id')) refuse('references', 'inputs')
+  // Level 43 (RFC 0059 1B): a source copy names all three, on a text node with a text main slot; otherwise none
+  if ((db.prepare("SELECT 1 FROM pragma_table_info('nodes') WHERE name = 'source_work_id'").get())) {
+    if (any('SELECT 1 FROM nodes WHERE (source_work_id IS NULL) <> (source_chapter_id IS NULL) OR (source_work_id IS NULL) <> (source_revision IS NULL)')) refuse('rows', 'nodes.source')
+    if (any("SELECT 1 FROM nodes n WHERE n.source_work_id IS NOT NULL AND (n.kind <> 'text' OR NOT EXISTS (SELECT 1 FROM slots s WHERE s.node_id = n.id AND s.slot_key = 'main' AND s.content_type = 'text'))")) refuse('rows', 'nodes.source')
+    // A copy carries its text: a main slot at revision 1 or later whose current revision holds a body. G5 refuses every
+    // write to a copy, so one imported empty could never be filled in, and an empty one must not arrive at all
+    if (any("SELECT 1 FROM nodes n WHERE n.source_work_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM slots s JOIN slot_revisions r ON r.slot_id = s.id AND r.revision = s.current_revision WHERE s.node_id = n.id AND s.slot_key = 'main' AND s.current_revision >= 1 AND r.text_body IS NOT NULL)")) refuse('rows', 'nodes.source')
+  }
   for (const c of CONTENT_COLUMNS) {
     const types = Object.entries(CONTENT_COLUMN).filter(([, column]) => column === c).map(([type]) => "'" + type + "'")
     if (any('SELECT 1 FROM slot_revisions r JOIN slots s ON s.id = r.slot_id WHERE r.' + c + ' IS NOT NULL AND s.content_type NOT IN (' + types.join(', ') + ')')) refuse('rows', 'slot_revisions.' + c)
@@ -735,4 +747,79 @@ export async function rebuildPackage(opts: { inDir: string; outDbPath: string; a
     linkSync(dbPath, opts.outDbPath)
     return { manifest }
   } finally { rmSync(staging, { recursive: true, force: true }) }
+}
+
+// -- RFC 0059 slice 1C: work backups --------------------------------------------------------------------------------
+
+const migrationLevel = (client: SqliteClient) => (client.prepare('SELECT count(*) FROM __drizzle_migrations').pluck().get() as number) - 1
+
+/**
+ * A consistent, self-contained copy of a work's whole space.db: the SQLite backup API into a private temporary
+ * directory, a rollback journal, VACUUM, then integrity and foreign keys checked before it is moved to `target`.
+ * Unlike a project package nothing is stripped: a backup restores the work as it was, sessions included.
+ */
+export async function snapshotSpaceDb(db: SpaceDb, target: string): Promise<{ spaceMigration: number; chapters: number }> {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-backup-'))
+  try {
+    const local = join(dir, 'space.db')
+    await db.$client.backup(local)
+    const copy = openSqliteFile(local)
+    let result: { spaceMigration: number; chapters: number }
+    try {
+      copy.pragma('journal_mode = DELETE')
+      copy.exec('VACUUM')
+      const integrity = copy.pragma('integrity_check(1)') as { integrity_check: string }[]
+      if (integrity.length !== 1 || integrity[0]!.integrity_check !== 'ok') throw new Error('The backup copy failed its integrity check')
+      if (copy.prepare('PRAGMA foreign_key_check').get()) throw new Error('The backup copy failed its foreign key check')
+      result = { spaceMigration: migrationLevel(copy), chapters: copy.prepare('SELECT count(*) FROM chapters').pluck().get() as number }
+    } finally {
+      copy.close()
+    }
+    copyFileSync(local, target)
+    return result
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Verify an untrusted work backup database read-only, before it is ever opened writable: a rollback-journal file, intact,
+ * at a migration level this build knows with exactly that level's schema, and holding only what a work holds. Throws
+ * PackageRefused; the caller maps it with packageError.
+ */
+export function verifyWorkBackupDb(path: string, expectedLevel: number): { chapters: number } {
+  regularFile(path, 'database')
+  if (['-wal', '-shm', '-journal'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }))) refuse('files', 'sidecar')
+  if (expectedLevel > latestSpaceMigration()) tooNew('storage')
+  const header = readHeader(path)
+  if (header.subarray(0, 16).toString('latin1') !== 'SQLite format 3\0' || header[18] !== 1 || header[19] !== 1) refuse('database', 'header')
+  let client: SqliteClient | undefined
+  try {
+    client = openSqliteFile(path, { readonly: true, fileMustExist: true })
+    client.pragma('trusted_schema = OFF')
+    client.pragma('temp_store = FILE')
+    client.pragma('query_only = ON')
+    const integrity = client.pragma('integrity_check(1)') as { integrity_check: string }[]
+    if (integrity.length !== 1 || integrity[0]!.integrity_check !== 'ok') refuse('database', 'integrity')
+    if (client.prepare('PRAGMA foreign_key_check').get()) refuse('references')
+    const level = migrationLevel(client)
+    if (level > latestSpaceMigration()) tooNew('storage')
+    if (level !== expectedLevel) refuse('migrations')
+    const expected = expectedSchema(level)
+    if (JSON.stringify(readSchema(client)) !== JSON.stringify(expected.schema)) refuse('schema')
+    const migrations = client.prepare('SELECT hash, created_at FROM __drizzle_migrations ORDER BY id LIMIT ?').all(expected.migrations.length + 1)
+    if (JSON.stringify(migrations) !== JSON.stringify(expected.migrations)) refuse('migrations')
+    const any = (sql: string) => !!client!.prepare(sql + ' LIMIT 1').get()
+    // A work holds text only, never source copies (those live in projects), and every chapter is a live text node
+    if (any("SELECT 1 FROM nodes WHERE kind <> 'text'")) refuse('rows', 'nodes.kind')
+    if (any('SELECT 1 FROM nodes WHERE source_work_id IS NOT NULL OR source_chapter_id IS NOT NULL OR source_revision IS NOT NULL')) refuse('rows', 'nodes.source')
+    if (any("SELECT 1 FROM chapters c LEFT JOIN nodes n ON n.id = c.node_id WHERE n.id IS NULL OR n.deleted_at IS NOT NULL OR n.kind <> 'text'")) refuse('references', 'chapters')
+    if (any('SELECT 1 FROM slots s WHERE s.current_revision <> COALESCE((SELECT max(revision) FROM slot_revisions WHERE slot_id = s.id), 0)')) refuse('rows', 'slots.current_revision')
+    return { chapters: client.prepare('SELECT count(*) FROM chapters').pluck().get() as number }
+  } catch (error) {
+    if (error instanceof PackageRefused) throw error
+    return refuse('database', 'unreadable')
+  } finally {
+    client?.close()
+  }
 }

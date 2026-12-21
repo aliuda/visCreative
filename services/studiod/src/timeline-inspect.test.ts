@@ -37,7 +37,7 @@ describe('timeline inspection service', () => {
     flights = createOwnedFlights()
     probe = vi.fn(async () => structuredClone(streams))
     shot = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('shot')), kind: 'video', mime: 'video/mp4', origin: 'import', durationMs: 2000, width: 64, height: 48 }).assetVersionId
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const source = canvas.apply(user, { requestId: 'source', ops: [{ op: 'node.create', tempId: 'shot', kind: 'video', content: { assetVersionId: shot } }] }).idMap.shot!
     nodeId = canvas.apply(user, { requestId: 'timeline', ops: [{ op: 'node.create', tempId: 'cut', kind: 'timeline', content: { timelineFrom: [source] } }] }).idMap.cut!
     slotId = canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!.slotId
@@ -53,12 +53,12 @@ describe('timeline inspection service', () => {
     runners: { frames: async (_run, nominal) => new Map(nominal.map(index => [index, frameArtifact(index)])), ...runners },
   })
   const slotDoc = () => {
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const content = canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!.content as { doc: TimelineDoc }
     return content.doc
   }
   const patch = (ops: TimelinePatchOp[]) => {
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const slot = canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!
     canvas.apply(user, { requestId: `patch-${++serial}`, ops: [{ op: 'timeline.patch', slotId, expectedRevision: slot.revision, ops }] })
   }

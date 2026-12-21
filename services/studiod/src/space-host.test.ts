@@ -99,7 +99,7 @@ describe('Model options', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vis-options-unavailable-'))
     const probe = vi.fn().mockRejectedValueOnce(new Error('Not logged in')).mockResolvedValue(models)
     const runtime: AgentRuntimeFactory = () => ({ ensureReady: async () => {}, dispatchTurn: async () => {}, terminateTurn: async () => {}, interruptTurn: async () => {} })
-    const host = openSpaceHost('space_options', dir, { runtimes: { codex: ctx => ({ ...runtime(ctx), agentOptions: probe }), claude: runtime }, providers: [], defaults })
+    const host = openSpaceHost('space_options', dir, { kind: 'project', runtimes: { codex: ctx => ({ ...runtime(ctx), agentOptions: probe }), claude: runtime }, providers: [], defaults })
     try {
       const codex = host.sessions.create({ requestId: 'codex' })
       await expect(host.sessions.agentOptions({ sessionId: codex.sessionId })).rejects.toMatchObject({ code: 'unavailable', message: expect.stringContaining('Not logged in') })
@@ -136,7 +136,7 @@ describe('Space closing', () => {
         await Promise.resolve()
       },
     })
-    const host = openSpaceHost('space_close', dir, { runtimes: { codex: runtime }, providers: [], defaults })
+    const host = openSpaceHost('space_close', dir, { kind: 'project', runtimes: { codex: runtime }, providers: [], defaults })
     try {
       const { sessionId } = host.sessions.create({ requestId: 'create', title: '关闭测试' })
       host.sessions.sendMessage({ requestId: 'first', sessionId, text: 'A', refs: [] })
@@ -175,7 +175,7 @@ describe('Space closing', () => {
       async terminateTurn() {}, async interruptTurn() {},
       async dispose() { disposed() },
     })
-    const host = openSpaceHost('space_drain', dir, { runtimes: { codex: runtime }, providers: [], defaults })
+    const host = openSpaceHost('space_drain', dir, { kind: 'project', runtimes: { codex: runtime }, providers: [], defaults })
     const { sessionId } = host.sessions.create({ requestId: 'create', title: '关闭测试' })
     const message = host.sessions.sendMessage({ requestId: 'first', sessionId, text: 'A', refs: [] })
     await dispatchEntered
@@ -207,14 +207,14 @@ describe('Deletion recovery', () => {
     const provider = createMockProvider()
     const submit = vi.spyOn(provider, 'submit')
     const runtime: AgentRuntimeFactory = () => ({ ensureReady: async () => {}, dispatchTurn: async () => {}, terminateTurn: async () => {}, interruptTurn: async () => {} })
-    let host = openSpaceHost('space_delete_recovery', dir, { runtimes: { codex: runtime }, providers: [provider], defaults })
+    let host = openSpaceHost('space_delete_recovery', dir, { kind: 'project', runtimes: { codex: runtime }, providers: [provider], defaults })
     try {
       await host.generation.stop()
       const item = host.work.create({ requestId: 'recover-create', title: '待删除', chat: { agentKind: 'codex' } }).item
       const { jobId } = host.generation.submit({ sessionId: item.sessions[0]!.sessionId, turnId: null, inputSnapshotId: null }, { requestId: 'recover-generation', kind: 'image', prompt: '不要实际提交' })
       host.db.insert(s.idempotencyKeys).values({ requestId: 'recover-delete', method: 'work.delete', fingerprint: 'pending', result: { workItemIds: [item.workItemId], stops: [], cancelledJobs: [{ jobId, providerCancelled: false }], finished: false }, createdAt: Date.now() }).run()
       await host.close()
-      host = openSpaceHost('space_delete_recovery', dir, { runtimes: { codex: runtime }, providers: [provider], defaults })
+      host = openSpaceHost('space_delete_recovery', dir, { kind: 'project', runtimes: { codex: runtime }, providers: [provider], defaults })
       await host.generation.pump()
       expect(submit).not.toHaveBeenCalled()
       await host.work.recoverRecalls()
@@ -252,7 +252,7 @@ describe('Generation cancellation fence during deletion', () => {
       terminateTurn: async () => {},
       interruptTurn: async () => { if (slow === '停止回合') { entered(); await gate } },
     })
-    const host = openSpaceHost('space_delete_cancel', dir, { runtimes: { codex: runtime }, providers: [provider], defaults })
+    const host = openSpaceHost('space_delete_cancel', dir, { kind: 'project', runtimes: { codex: runtime }, providers: [provider], defaults })
     let deleting: Promise<unknown> | undefined
     try {
       const item = host.work.create({ requestId: 'create-delete-race', title: '删除中的排队生成', chat: { agentKind: 'codex' } }).item

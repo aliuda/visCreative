@@ -299,11 +299,14 @@ describe.skipIf(!ready)('Timeline text and font acceptance', () => {
     await expect.poll(() => agentToken).toBeTypeOf('string')
     const agent = await agentClient(agentToken!)
     try {
-      const node = (await nodes()).find(node => node.nodeId === nodeId)!
-      const doc = timelineDocument(node)
+      const doc = timelineDocument((await nodes()).find(node => node.nodeId === nodeId)!)
       doc.textTracks![0]!.clips[0]!.style.font = { assetVersionId: videoAsset }
+      // The author's cut takes Agent changes only as proposals (RFC 0058 1.3): the Agent writes the same doc to its own timeline
+      const { idMap } = await agent.call('canvas.apply', { requestId: crypto.randomUUID(), ops: [{ op: 'node.create', tempId: 'agentCut', kind: 'timeline', title: 'Agent font check' }] })
+      const node = (await nodes()).find(node => node.nodeId === idMap.agentCut)!
       await expect(agent.call('canvas.apply', { requestId: crypto.randomUUID(), ops: [{ op: 'timeline.set', slotId: main(node).slotId, expectedRevision: main(node).revision, doc }] }))
         .rejects.toMatchObject({ code: 'invalid_params', reason: 'timeline.font_missing' })
+      expect(main((await nodes()).find(current => current.nodeId === node.nodeId)!).revision).toBe(main(node).revision)
       expect(errors).toEqual([])
     } finally { agent.close(); endAgent?.() }
   })

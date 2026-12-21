@@ -183,6 +183,8 @@ export const session = {
   sendMessage: {
     params: z.object({
       requestId: RequestId,
+      // UI only: a session of another project, as Break into shots in… sends from a work page. Agents never pass it
+      spaceId: Id.optional(),
       sessionId: Id,
       text: z.string().min(1),
       refs: z.array(MessageRef),

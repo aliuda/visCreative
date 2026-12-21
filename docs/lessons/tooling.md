@@ -486,3 +486,45 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** `apps/web` does not depend on CodeMirror, and resolving it from another package would load a second copy whose `EditorState` the panel does not recognize. Separately, `getComputedStyle(...).opacity` during a transition reports an in-between value, so a poll for `'1'` can succeed on the first frame of a fade-out.
 - **Instead:** set the bundle's `resolveDir` to the package under test (`packages/writing/ui/src`) and import it relatively, so the harness and the component share one CodeMirror. When a test injects real CSS to check visibility, append `* { transition: none !important }` so each read is the settled state.
 - **Found in:** `apps/web/src/client/writing-find-render.test.ts`, `apps/web/src/client/viewed-images-render.test.ts` (2026-12-19).
+
+## A fake Codex must keep its item ids unique across app-server processes
+
+- **Symptom:** in an e2e with several turns, only the first turn's tool calls and reply appear in the transcript. Later turns run and write to the canvas, but a test waiting for their reply times out. A helper matching an earlier reply by prefix passes by accident.
+- **Cause:** studiod can start a new app-server process for a later turn. A fake that numbers turns and items from 1 in each process reuses ids, and the transcript upserts items by id, so later items merge into the first turn's.
+- **Instead:** prefix every turn and item id with a per-process random value. In the test, count the replies before sending and wait for a new one, rather than the latest reply with a matching prefix.
+- **Found in:** [RFC 0058 Phase 1.3](../rfc/0058-timeline-editor-roadmap.md#phase-13-implementation), `apps/web/e2e/fake-timeline-review-agent.mjs`, `timeline-review.e2e.ts`.
+
+## `cpSync` can fail on Windows for destinations with `%` in the path
+
+- **Symptom:** a test that copies a folder to `moved dir #1 %41 剪辑` finds nothing at the destination; reading it throws `ENOENT`.
+- **Cause:** Node 24's `fs.cpSync` on Windows did not create that destination; the same copy to a plain path works.
+- **Instead:** when a test needs awkward characters in a path (spaces, `#`, `%`, CJK), copy file by file with `mkdirSync({ recursive: true })` and `copyFileSync`, and assert that the copy exists before testing anything else on it.
+- **Found in:** [RFC 0058 Phase 1.4](../rfc/0058-timeline-editor-roadmap.md#phase-14-implementation), `services/studiod/src/interchange.test.ts`.
+
+## A platform argument does not change Node's path semantics
+
+- **Symptom:** `isInside('/Data', '/data/blobs', 'linux')` is true when the test runs on Windows.
+- **Cause:** `node:path` follows the host platform; on Windows `relative()` ignores case whatever platform the caller passes.
+- **Instead:** treat a `platform` parameter as a policy switch only, and run checks that depend on another platform's path rules on that platform (`it.runIf`).
+- **Found in:** `packages/hosting/src/interchange-target.test.ts`.
+
+## A folder claimed on the author's disk must be findable without the database
+
+- **Symptom:** after a crash during an editable export's finalize, restart recovery removed the staging folder but left a half-filled `<timeline> r<n>` folder in the author's target.
+- **Cause:** finalize claimed the folder with `mkdir` and wrote the incomplete marker, but the path reached the task row only afterwards, in `onClaim`. A crash between the two left recovery with no record of the folder.
+- **Instead:** write the task ID into the marker, and let recovery scan the claim candidates for a marker naming that task. Never remove a folder whose marker names another task or that has no marker; an empty folder from a crash between `mkdir` and the marker write stays, because it cannot be told apart from the author's own.
+- **Found in:** [RFC 0058 Phase 1.4](../rfc/0058-timeline-editor-roadmap.md#phase-14-implementation), `packages/hosting/src/interchange.ts` (`cleanupInterchange`), `services/studiod/src/interchange.test.ts`.
+
+## A test path from tmpdir() is not the canonical path the code returns
+
+- **Symptom:** export target tests passed locally on Linux but failed on macOS (`/private/var/...` against `/var/...`) and on Windows runners (`runneradmin` against `RUNNER~1`).
+- **Cause:** `resolveInterchangeTarget` returns `realpathSync.native` of the target. `os.tmpdir()` lies under the `/var` symlink on macOS and is an 8.3 short name on hosted Windows runners, so a path built from it never equals the canonical one.
+- **Instead:** canonicalize the temporary directory with the same `realpathSync.native` before building expected paths, and compare whole paths (`dirname(bundleDir)`), not a substring split on one separator.
+- **Found in:** `packages/hosting/src/interchange-target.test.ts`, `services/studiod/src/evidence-gateway.test.ts`.
+
+## A browser test that needs an unsaved timeline draft races the autosave
+
+- **Symptom:** the timeline review render test timed out on a hosted macOS runner while waiting for the "You have unsaved changes" guard; it takes about 350 ms locally.
+- **Cause:** the draft autosaves 500 ms after an edit. On a loaded runner the clicks between the edit and the guarded action took longer, the draft was saved, no guard opened, and the click on the guard's button waited until the test timeout.
+- **Instead:** pause the page clock (`page.clock.pauseAt`) before the edit and resume it when the test wants the save to happen, so the draft stays unsaved however slow the runner is. Resume the clock in `beforeEach` so a failed test cannot leave it paused. Never pause at a time read from the page (`pauseAt(await page.evaluate(() => Date.now()))`): the page clock runs on during the round trip, and `pauseAt` throws `Cannot fast-forward to the past` on a slow runner (seen on hosted Windows). Pause a margin ahead instead, longer than the test timeout, and make the edit after the pause so the jump cannot fire its autosave.
+- **Found in:** `apps/web/src/client/timeline-review-render.test.ts`.

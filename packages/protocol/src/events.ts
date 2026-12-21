@@ -8,6 +8,7 @@ import { SessionSummary } from './session'
 import { WorkInboxCounts, WorkItemView, WorkSlotsView } from './work'
 import { CommentChanged, PresenceChanged, RuntimeCapabilities, People, UserId } from './collaboration'
 import { CloudChanged, TeamInboxChanged } from './cloud'
+import { WorkChanged, WorkDocView } from './writing'
 
 export const EVENT_TYPES = [
   'node.created',
@@ -55,6 +56,17 @@ export const EVENT_TYPES = [
   'memory.runChanged',
   // 0024 named snapshots (#45): a timeline snapshot was saved, renamed or deleted; payload { slotId, snapshotId, deleted? }
   'timeline.snapshotChanged',
+
+  // 0058 1.3: timeline proposals changed state; payload { proposalId, slotId, status }
+  'timeline.proposalChanged',
+  // 0058 1.3: Undo Agent edit reverted an Agent operation; entityId is that operation; payload { operationId, slotId, nodeId }
+  'timeline.agentEditReverted',
+  // 0058 1.3: a canvas undo or redo applied the history entry of an Undo Agent edit; entityId is that revert; payload { direction }
+  'canvas.historyApplied',
+
+  // RFC 0059: a chapter's metadata changed, or it stopped being a chapter; payload { nodeId, chapter: ChapterMeta | null }
+  'chapter.updated',
+
 ] as const
 export const EventType = z.enum(EVENT_TYPES)
 export type EventType = z.infer<typeof EventType>
@@ -68,6 +80,8 @@ export const SpaceSnapshot = z.object({
   activeMediaTasks: z.array(MediaTaskView).optional(),
   // 0023: batches not finished yet (pending_approval, running, paused)
   activeScriptBatches: z.array(BatchView).optional(),
+  // RFC 0059: a work sends nodes: [] and this body-free index instead; open bodies load through canvas.get by nodeIds
+  work: z.object({ docs: z.array(WorkDocView) }).optional(),
 })
 export type SpaceSnapshot = z.infer<typeof SpaceSnapshot>
 
@@ -130,4 +144,6 @@ export const NOTIFICATIONS = {
   'runtime.hostChanged': z.strictObject({ capabilities: RuntimeCapabilities.optional(), people: People.optional(), userId: UserId.optional() }),
   'cloud.changed': CloudChanged,
   'teamInbox.changed': TeamInboxChanged,
+  // RFC 0059 1B: a chapter of a work changed or was deleted; open projects update the status of their source copies
+  'writing.workChanged': WorkChanged,
 } as const

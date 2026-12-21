@@ -11,7 +11,7 @@ let db: SpaceDb
 let canvas: CanvasService
 const user = { kind: 'user' } as const
 const titles = { uncategorized: 'Uncategorized', untitledScript: 'Untitled script' }
-beforeEach(() => { db = openSpaceDb(':memory:'); canvas = createCanvasService({ db, now: () => 1 }) })
+beforeEach(() => { db = openSpaceDb(':memory:'); canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => 1 }) })
 afterEach(() => db.$client.close())
 const preview = (extra: Partial<MethodParams<'canvas.organize'>> = {}) => {
   const params = { requestId: 'organize', mode: 'category' as const, columns: 'auto' as const, removeEmptyFrames: true, titles, description: 'Organize canvas', ...extra }
@@ -24,7 +24,7 @@ const other = { kind: 'user', userId: 'user_b' } as const
 const organizeAsAuthor = (extra: Partial<MethodParams<'canvas.organize'>> = {}) => {
   const params = preview(extra)
   const plan = planOrganize({ ...params, nodes: canvas.get({}).nodes })
-  return db.transaction(tx => applyOps(tx, author, { requestId: params.requestId, description: params.description, ops: plan.ops }, 1, { organize: true }))
+  return db.transaction(tx => applyOps(tx, { spaceKind: 'project', actor: author }, { requestId: params.requestId, description: params.description, ops: plan.ops }, 1, { organize: true }))
 }
 
 it('organizes through the shared view builder, replays after later edits and keeps one undo entry', () => {
@@ -88,7 +88,7 @@ it('keeps layouts, memberships and history across frame creation and deletion', 
   ] }
   const params = { requestId: 'mixed', description: 'Mixed organize', planDigest: organizePlanDigest(plan) }
   const seq = currentSeq(db)
-  const result = db.transaction(tx => applyOrganize(tx, params, plan, 1))
+  const result = db.transaction(tx => applyOrganize(tx, { spaceKind: 'project' }, params, plan, 1))
   const created = result.idMap['new-frame']!
   expect(result).toMatchObject({ operationId: 'mixed', changed: 5, idMap: { 'new-frame': expect.any(String) } })
   const expectedChanges = new Map<string, Partial<NodeView>>([
@@ -153,7 +153,7 @@ it.each(['missing', 'deleted'])('rolls back an organize layout batch with a %s n
   ] }
   const before = canvas.get({}).nodes
   const seq = currentSeq(db)
-  expect(() => db.transaction(tx => applyOrganize(tx, { requestId: 'invalid', planDigest: organizePlanDigest(plan) }, plan, 1)))
+  expect(() => db.transaction(tx => applyOrganize(tx, { spaceKind: 'project' }, { requestId: 'invalid', planDigest: organizePlanDigest(plan) }, plan, 1)))
     .toThrow(expect.objectContaining({ code: 'not_found', details: { reason: 'canvas.node_not_found', params: { nodeId } } }))
   expect(canvas.get({}).nodes).toEqual(before)
   expect(readEventsAfter(db, seq)).toEqual([])

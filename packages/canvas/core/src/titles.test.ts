@@ -6,7 +6,7 @@ const db = openSpaceDb(':memory:')
 afterEach(() => db.$client.close())
 
 it('preserves titles through create, clear, undo, redo and copying metadata', () => {
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const created = canvas.apply({ kind: 'user' }, { requestId: 'create-title', ops: [{ op: 'node.create', tempId: 'n', kind: 'image', title: 'Original title' }] })
   const nodeId = created.idMap.n!
   expect(canvas.get({ nodeIds: [nodeId] }).nodes[0]!.title).toBe('Original title')

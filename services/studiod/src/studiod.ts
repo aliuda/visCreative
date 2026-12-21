@@ -237,7 +237,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   const gateway = createGateway({
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     onShutdown: reason => { void stop(reason) },
-    media, providers, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now,
+    media, providers, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now, dataDir: opts.dataDir,
     usage: () => {
       const date = localDate(now())
       const ledger = db.select().from(appSchema.generationQuota).where(eq(appSchema.generationQuota.date, date)).all()

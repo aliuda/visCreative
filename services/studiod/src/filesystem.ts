@@ -101,9 +101,15 @@ export function listProjectSkills(rootPath: string): SkillView[] {
   })
 }
 
-export async function reveal(path: string, options: { platform?: NodeJS.Platform; run?: (command: string, args: string[]) => Promise<unknown> } = {}): Promise<MethodResult<'fs.reveal'>> {
+/** open shows the folder's contents (Windows otherwise selects the folder in its parent; macOS opens it either way) */
+export async function reveal(path: string, options: { open?: boolean; platform?: NodeJS.Platform; run?: (command: string, args: string[]) => Promise<unknown> } = {}): Promise<MethodResult<'fs.reveal'>> {
   const platform = options.platform ?? process.platform
   if (platform !== 'darwin' && platform !== 'win32') return { ok: true, path, revealed: false }
-  await (options.run ?? run)(platform === 'win32' ? 'explorer.exe' : 'open', platform === 'win32' ? [`/select,${path}`] : [path])
+  try {
+    await (options.run ?? run)(platform === 'win32' ? 'explorer.exe' : 'open', platform === 'win32' ? [options.open ? path : `/select,${path}`] : [path])
+  } catch (error) {
+    // explorer.exe exits with 1 even when the window opened
+    if (platform !== 'win32' || (error as { code?: unknown }).code !== 1) throw error
+  }
   return { ok: true, path, revealed: true }
 }

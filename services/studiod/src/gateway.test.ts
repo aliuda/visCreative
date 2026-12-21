@@ -2111,11 +2111,12 @@ describe('Agent', () => {
       const register = async (bytes: string) => host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from(bytes)), kind: 'video', mime: 'video/mp4', origin: 'import', durationMs: 2000, width: 20, height: 20 })
       const first = await register('timeline shot one')
       const second = await register('timeline shot two')
-      const { idMap } = await c.call('canvas.apply', { requestId: rid(), ops: [
+      const sources = (await c.call('canvas.apply', { requestId: rid(), ops: [
         { op: 'node.create', tempId: 'one', kind: 'video', content: { assetVersionId: first.assetVersionId } },
         { op: 'node.create', tempId: 'two', kind: 'video', content: { assetVersionId: second.assetVersionId } },
-        { op: 'node.create', tempId: 'cut', kind: 'timeline', content: { timelineFrom: ['one'] } },
-      ] })
+      ] })).idMap
+      // The Agent's own timeline: no author revision, so direct writes stay allowed (RFC 0058 1.3)
+      const idMap = { ...sources, ...(await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'cut', kind: 'timeline', content: { timelineFrom: [sources.one] } }] })).idMap }
       const slot = () => host.canvas.get({ nodeIds: [idMap.cut] }).nodes[0]!.slots[0]!
       const ops = [{ kind: 'clip.insert', id: 'two', source: { nodeId: idMap.two } }, { kind: 'transition.set', clipId: 'two', transition: { kind: 'crossfade', durationMs: 500 } }]
       const seq = currentSeq(host.db)
@@ -4065,20 +4066,26 @@ describe('Timeline snapshots at the gateway (RFC 0024 #45)', () => {
       const saved = await c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Version A' })
       expect(saved).toMatchObject({ name: 'Version A', sourceRevision: 2, textCount: 1, actorKind: 'user' })
       const revisions = host.db.select().from(s.slotRevisions).where(eq(s.slotRevisions.slotId, slotId)).all().length
-      // The author moves on, then an Agent writes concurrently while the editor still holds revision 3
+      // The author moves on, then another client saves while the editor still holds revision 3. An Agent cannot write
+      // this author cut directly (RFC 0058 1.3).
       await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 2, doc: caption('Version B') }] })
-      await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: caption('Agent cut') }] })
+      await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: caption('Agent cut') }] }))
+        .rejects.toMatchObject({ code: 'forbidden' })
+      const other = await ui()
+      await other.call('events.subscribe', { spaceId })
+      await other.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: caption('Other cut') }] })
+      other.close()
       const snapshot = await c.call('timeline.snapshotGet', { snapshotId: saved.snapshotId })
       expect(snapshot).toMatchObject({ restorable: true, issues: [] })
       await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 3, doc: snapshot.doc }] }))
         .rejects.toMatchObject({ code: 'revision_conflict' })
-      expect(main().content).toMatchObject({ doc: caption('Agent cut') })
+      expect(main().content).toMatchObject({ doc: caption('Other cut') })
       await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'timeline.set', slotId, expectedRevision: 4, doc: snapshot.doc }] })
       expect(main()).toMatchObject({ revision: 5, content: { doc: caption('Version A') } })
       // Snapshot calls themselves never wrote a revision; the restore wrote exactly one
       expect(host.db.select().from(s.slotRevisions).where(eq(s.slotRevisions.slotId, slotId)).all().length).toBe(revisions + 3)
       await c.call('canvas.undo', { requestId: rid() })
-      expect(main().content).toMatchObject({ doc: caption('Agent cut') })
+      expect(main().content).toMatchObject({ doc: caption('Other cut') })
     } finally { a.close(); c.close() }
   })
 
@@ -4139,5 +4146,399 @@ describe('Timeline snapshots at the gateway (RFC 0024 #45)', () => {
       const missing = { version: 1, tracks: [{ id: 'v', kind: 'video', muted: false, volume: 1, clips: [{ id: 'x', source: { nodeId: 'node_none', assetVersionId: 'assetVersion_none' }, startMs: 0, inMs: 0, outMs: 1000, volume: 1, fadeInMs: 0, fadeOutMs: 0 }] }] }
       await expect(c.call('timeline.snapshotCreate', { requestId: rid(), slotId, name: 'Missing', doc: missing })).rejects.toMatchObject({ code: 'invalid_params', rpc: { data: { reason: 'timeline.source_node_missing' } } })
     } finally { a.close(); c.close() }
+  })
+})
+
+describe('RFC 0059 works', () => {
+  const reason = (r: string) => ({ rpc: { data: { reason: r } } })
+  const openWork = async (c: Awaited<ReturnType<typeof ui>>, params: Record<string, unknown>) => {
+    const created = await c.call('writing.createWork', { requestId: rid(), name: 'Novel', ...params })
+    const subscribed = await c.call('events.subscribe', { spaceId: created.workId })
+    return { ...created, snapshot: subscribed.snapshot }
+  }
+
+  it('creates works from a file with full titles, replays by requestId, and subscribes body-free', async () => {
+    const c = await ui()
+    try {
+      const long = '第一章 ' + '长'.repeat(80)
+      const body = `序言\n\n# 第一卷\n\n## ${long}\n正文一\n\n## 第二章\n正文二`
+      const params = { requestId: 'work-file', name: 'Novel', source: { kind: 'file', fileName: 'novel.md', body },
+        split: { level: 2, chapters: [{ index: 0, title: '开篇' }, { index: 1, title: long }, { index: 2, title: '第二章' }] } }
+      const first = await c.call('writing.createWork', params)
+      expect(await c.call('writing.createWork', params)).toEqual(first)
+      await expect(c.call('writing.createWork', { ...params, name: 'Other' })).rejects.toMatchObject({ code: 'idempotency_conflict' })
+      const spaces = (await c.call('space.list')).spaces
+      expect(spaces.filter((space: { kind: string }) => space.kind === 'work')).toHaveLength(1)
+      expect(spaces.find((space: { spaceId: string }) => space.spaceId === spaceId).kind).toBe('project')
+
+      const { snapshot } = await c.call('events.subscribe', { spaceId: first.workId })
+      expect(snapshot.nodes).toEqual([])
+      expect(JSON.stringify(snapshot)).not.toContain('正文一')
+      const docs = snapshot.work.docs.sort((x: { chapter: { position: number } }, y: { chapter: { position: number } }) => x.chapter.position - y.chapter.position)
+      expect(docs.map((doc: { title: string; nodeId: string }) => [doc.nodeId, doc.title])).toEqual(first.chapterIds.map((id: string, i: number) => [id, ['开篇', long, '第二章'][i]]))
+      // D2: the volume heading stays at the top of the chapter after it; the chapter heading moved into the title
+      const read = async (id: string) => (await c.call('canvas.get', { nodeIds: [id] })).nodes[0].slots[0].content.body
+      expect(await read(first.chapterIds[1])).toBe('# 第一卷\n\n正文一')
+      expect(docs[1]).toMatchObject({ purpose: 'artifact', format: 'markdown', revision: 1, words: 6 })
+    } finally { c.close() }
+  })
+
+  it('turns a manuscript revision into a work without touching the project, and recovers from a crash after each step', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const created = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'm', kind: 'text', format: 'markdown', content: { text: '# 一\n甲\n# 二\n乙' } }] })
+      const nodeId = created.idMap.m
+      const before = await c.call('canvas.get', { nodeIds: [nodeId] })
+      const params = { requestId: 'work-manuscript', name: 'From draft', source: { kind: 'manuscript', spaceId, nodeId, revision: 1 }, split: { level: 1, chapters: [{ index: 0, title: '一' }, { index: 1, title: '二' }] } }
+      // Crash after step 2: the work exists, nothing else does. The source project stays readable.
+      const real = studiod.spaces.get.bind(studiod.spaces)
+      const get = vi.spyOn(studiod.spaces, 'get').mockImplementation(id => id === spaceId ? real(id) : undefined)
+      await expect(c.call('writing.createWork', params)).rejects.toMatchObject(reason('space.missing_id'))
+      get.mockRestore()
+      // The manuscript changes before the retry; the work still gets the bound revision
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: before.nodes[0].slots[0].slotId, expectedRevision: 1, body: 'changed' }] })
+      const first = await c.call('writing.createWork', params)
+      expect((await c.call('space.list')).spaces.filter((space: { kind: string }) => space.kind === 'work')).toHaveLength(1)
+      // Crash after step 3, before step 4
+      const appDb = openAppDb(join(dir, 'app.db'))
+      try { appDb.update(appSchema.idempotencyKeys).set({ result: { state: 'pending' } }).where(eq(appSchema.idempotencyKeys.requestId, 'work-manuscript')).run() }
+      finally { appDb.$client.close() }
+      expect(await c.call('writing.createWork', params)).toEqual(first)
+      const work = studiod.spaces.get(first.workId)!
+      expect(work.db.select().from(s.chapters).all()).toHaveLength(2)
+      expect(work.db.select({ body: s.slotRevisions.textBody }).from(s.slotRevisions).all().map(row => row.body)).toEqual(['甲', '乙'])
+      expect((await c.call('canvas.get', { nodeIds: [nodeId] })).nodes[0].slots[0]).toMatchObject({ revision: 2, content: { body: 'changed' } })
+      await expect(c.call('writing.createWork', { requestId: rid(), name: 'x', source: { kind: 'manuscript', spaceId, nodeId, revision: 9 } })).rejects.toMatchObject(reason('writing.manuscript_not_found'))
+      await expect(c.call('writing.createWork', { requestId: rid(), name: 'x', source: { kind: 'manuscript', spaceId: first.workId, nodeId: first.chapterIds[0], revision: 1 } })).rejects.toMatchObject(reason('writing.work_unsupported'))
+    } finally { c.close() }
+  })
+
+  it('leaves no work and no pending request behind when the source or split is refused', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const created = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'm', kind: 'text', format: 'markdown', content: { text: '# 一\n甲' } }] })
+      const nodeId = created.idMap.m
+      const refused = [
+        [{ requestId: 'refused-revision', name: 'x', source: { kind: 'manuscript', spaceId, nodeId, revision: 9 } }, 'writing.manuscript_not_found'],
+        [{ requestId: 'refused-space', name: 'x', source: { kind: 'manuscript', spaceId: 'space_missing', nodeId, revision: 1 } }, 'space.missing_id'],
+        [{ requestId: 'refused-split', name: 'x', source: { kind: 'file', fileName: 'a.md', body: '# 一\n甲' }, split: { level: 1, chapters: [{ index: 3, title: 'x' }] } }, 'writing.split_invalid'],
+      ] as const
+      for (const [params, why] of refused) {
+        // A retry repeats the refusal rather than finding a half-made work
+        for (let attempt = 0; attempt < 2; attempt++) await expect(c.call('writing.createWork', params), why).rejects.toMatchObject(reason(why))
+      }
+      expect((await c.call('space.list')).spaces.filter((space: { kind: string }) => space.kind === 'work')).toEqual([])
+      const appDb = openAppDb(join(dir, 'app.db'))
+      try {
+        expect(appDb.select().from(appSchema.idempotencyKeys).all().filter(row => row.requestId.startsWith('refused-') || row.requestId.startsWith('writing-work-'))).toEqual([])
+      } finally { appDb.$client.close() }
+    } finally { c.close() }
+  })
+
+  it('admits only text and chapter methods in a work, and keeps works out of packages and series', async () => {
+    const c = await ui()
+    try {
+      const work = await openWork(c, { source: { kind: 'file', fileName: 'a.md', body: 'text' } })
+      for (const [method, params] of [
+        ['generation.submit', { requestId: rid(), nodeId: 'node_x', kind: 'image', prompt: 'x' }],
+        ['canvas.undo', { requestId: rid() }],
+        ['canvas.revertOperation', { requestId: rid(), operationId: 'op' }],
+        ['writing.split', { requestId: rid(), nodeId: work.chapterIds[0], expectedRevision: 1, chapters: [{ from: 0, to: 1, name: 'x', episode: 1 }] }],
+        ['timeline.validate', { slotId: 'slot_x', expectedRevision: 1 }],
+      ] as const) await expect(c.call(method, params), method).rejects.toMatchObject({ code: 'forbidden', ...reason('writing.space_kind_refused') })
+      await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'i', kind: 'image' }] })).rejects.toMatchObject(reason('writing.work_text_only'))
+      await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.delete', nodeId: work.chapterIds[0] }] })).rejects.toMatchObject(reason('writing.chapter_use_delete'))
+      for (const method of ['space.exportPreview', 'space.exportPackage']) {
+        await expect(c.call(method, { spaceId: work.workId, targetDir: dir, includeHistory: false }), method).rejects.toMatchObject(reason('writing.work_unsupported'))
+      }
+      await expect(c.call('space.setSeries', { requestId: rid(), spaceId: work.workId, series: { name: 'S' } })).rejects.toMatchObject(reason('writing.work_unsupported'))
+      await expect(c.call('space.create', { requestId: rid(), name: 'W', kind: 'work', series: { name: 'S' } })).rejects.toMatchObject(reason('writing.work_unsupported'))
+      expect(() => studiod.spaces.assertProjectSpace(work.workId)).toThrow(expect.objectContaining({ code: 'forbidden' }))
+      expect(() => studiod.spaces.assertProjectSpace('space_missing')).toThrow(expect.objectContaining({ code: 'not_found' }))
+      // Back in a project, chapter methods are refused and ordinary package export still works
+      await c.call('events.subscribe', { spaceId })
+      await expect(c.call('writing.chapterCreate', { requestId: rid(), title: 'x', beforeNodeId: null })).rejects.toMatchObject(reason('writing.space_kind_refused'))
+      expect(await c.call('space.exportPreview', { spaceId, targetDir: dir, includeHistory: false })).toHaveProperty('warnings')
+      expect(await c.call('writing.outline', {})).toEqual({ kind: 'attached', works: [] })
+    } finally { c.close() }
+  })
+
+  it('runs chapter methods with events, replay and revision conflicts', async () => {
+    const c = await ui()
+    try {
+      const work = await openWork(c, { source: { kind: 'empty' } })
+      expect(work.chapterIds).toEqual([])
+      const a = await c.call('writing.chapterCreate', { requestId: 'ch-a', title: 'A'.repeat(150), beforeNodeId: null })
+      expect(await c.call('writing.chapterCreate', { requestId: 'ch-a', title: 'A'.repeat(150), beforeNodeId: null })).toEqual(a)
+      const b = await c.call('writing.chapterCreate', { requestId: rid(), title: 'B', beforeNodeId: a.nodeId })
+      expect(b.chapter.position).toBe(0)
+      const seq = (await c.call('events.subscribe', { spaceId: work.workId })).seq
+      await c.call('writing.chapterMove', { requestId: rid(), nodeId: b.nodeId, beforeNodeId: null })
+      await until(() => c.notifications.some(n => (n.params.seq ?? 0) > seq))
+      const moved = c.notifications.filter(n => (n.params.seq ?? 0) > seq).map(n => n.params.type)
+      expect(moved).not.toContain('node.updated')
+      expect(moved).toContain('chapter.updated')
+      const updated = await c.call('writing.chapterUpdate', { requestId: rid(), nodeId: a.nodeId, expectedRevision: 1, status: 'final', targetWords: 2000 })
+      await expect(c.call('writing.chapterUpdate', { requestId: rid(), nodeId: a.nodeId, expectedRevision: 1, status: 'draft' })).rejects.toMatchObject({ code: 'revision_conflict' })
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: a.slotId, expectedRevision: 1, body: 'one two' }] })
+      const published = await c.call('writing.chapterPublish', { requestId: rid(), nodeId: a.nodeId, expectedRevision: updated.chapter.revision, marker: { revision: 2, title: 'A' } })
+      expect(published.chapter.published).toMatchObject({ revision: 2, title: 'A' })
+      expect(await c.call('writing.outline', {})).toMatchObject({ kind: 'work', chapters: [{ nodeId: a.nodeId, position: 0, words: 2, status: 'final' }, { nodeId: b.nodeId, position: 1 }], documents: [] })
+      await c.call('writing.chapterDelete', { requestId: rid(), nodeId: a.nodeId })
+      expect((await c.call('writing.outline', {})).chapters).toMatchObject([{ nodeId: b.nodeId, position: 0 }])
+    } finally { c.close() }
+  })
+
+  it('lets a work Agent draft and propose, but never write a chapter or see project tools', async () => {
+    const c = await ui()
+    try {
+      const work = await openWork(c, { source: { kind: 'file', fileName: 'a.md', body: '清晨有雾。' } })
+      const chapterSlot = (await c.call('canvas.get', { nodeIds: [work.chapterIds[0]] })).nodes[0].slots[0].slotId
+      const session = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Help', refs: [] })
+      await until(() => dispatched.length === 1)
+      const a = await agent(dispatched[0]!.token)
+      try {
+        const methods = (await a.call('capabilities.list')).capabilities.map((item: { method: string }) => item.method)
+        expect(methods).toContain('writing.outline')
+        expect(methods).not.toContain('generation.submit')
+        expect(methods).not.toContain('timeline.validate')
+        await expect(a.call('capabilities.describe', { method: 'generation.submit' })).rejects.toMatchObject(reason('runtime.capability_not_found'))
+        await expect(a.call('generation.submit', { requestId: rid(), nodeId: 'node_x', kind: 'image', prompt: 'x' })).rejects.toMatchObject(reason('writing.space_kind_refused'))
+        expect((await a.call('writing.outline', {})).chapters).toHaveLength(1)
+        await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: chapterSlot, expectedRevision: 1, body: 'x' }] })).rejects.toMatchObject(reason('writing.chapter_proposal_only'))
+        await expect(a.call('text.requestDelete', { requestId: rid(), nodeId: work.chapterIds[0], expectedRevision: 1 })).rejects.toMatchObject(reason('writing.chapter_proposal_only'))
+        const proposal = await a.call('text.propose', { requestId: rid(), slotId: chapterSlot, baseRevision: 1, summary: 'Clarify', edits: [{ find: '有雾', replace: '起雾' }] })
+        await c.call('text.proposal.resolve', { requestId: rid(), slotId: chapterSlot, action: 'accept', edits: [{ proposalId: proposal.proposalId, editId: proposal.edits[0].editId }], expectedRevision: 1, body: '清晨起雾。' })
+        // A working document is the Agent's to write until the author makes it a chapter
+        const draft = await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'd', kind: 'text', purpose: 'artifact', content: { text: 'draft' } }] })
+        const draftNode = (await c.call('canvas.get', { nodeIds: [draft.idMap.d] })).nodes[0]
+        expect(draftNode.purpose).toBe('working')
+        await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: draftNode.slots[0].slotId, expectedRevision: 1, body: 'draft two' }] })
+        await c.call('writing.chapterPromote', { requestId: rid(), nodeId: draft.idMap.d, beforeNodeId: null })
+        await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: draftNode.slots[0].slotId, expectedRevision: 2, body: 'draft three' }] })).rejects.toMatchObject(reason('writing.chapter_proposal_only'))
+      } finally { a.close() }
+    } finally { c.close() }
+  })
+})
+
+describe('RFC 0059 pinned adaptation', () => {
+  const reason = (r: string) => ({ rpc: { data: { reason: r } } })
+  const pinIndex = () => {
+    const appDb = openAppDb(join(dir, 'app.db'))
+    try { return appDb.select().from(appSchema.workPinIndex).all() } finally { appDb.$client.close() }
+  }
+  /** A one-chapter work; edit() writes a new chapter revision as the author and returns to the project. */
+  async function makeWork(c: Awaited<ReturnType<typeof ui>>, body = '甲乙丙。丁戊。丁戊。', name = '小说') {
+    const work = await c.call('writing.createWork', { requestId: rid(), name, source: { kind: 'file', fileName: 'a.md', body } })
+    const chapterId: string = work.chapterIds[0]
+    await c.call('events.subscribe', { spaceId: work.workId })
+    const slotId: string = (await c.call('canvas.get', { nodeIds: [chapterId] })).nodes[0].slots[0].slotId
+    let revision = 1
+    const edit = async (text: string, back = spaceId) => {
+      await c.call('events.subscribe', { spaceId: work.workId })
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId, expectedRevision: revision++, body: text }] })
+      await c.call('events.subscribe', { spaceId: back })
+    }
+    await c.call('events.subscribe', { spaceId })
+    return { workId: work.workId as string, chapterId, edit }
+  }
+  async function projectAgent(c: Awaited<ReturnType<typeof ui>>) {
+    const session = await c.call('session.create', { requestId: rid() })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Adapt', refs: [] })
+    await until(() => dispatched.length === 1)
+    return agent(dispatched[0]!.token)
+  }
+
+  it('pins only into an attached project, and a retry replays the receipt without opening the work', async () => {
+    const c = await ui()
+    try {
+      const w = await makeWork(c)
+      const params = { requestId: 'pin-1', workId: w.workId, chapterId: w.chapterId, revision: 1 }
+      await expect(c.call('writing.pinChapter', params)).rejects.toMatchObject(reason('writing.work_not_attached'))
+      await expect(c.call('writing.attach', { projectSpaceId: w.workId, workId: spaceId })).rejects.toMatchObject(reason('writing.attach_kinds'))
+      await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+      await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+      await expect(c.call('writing.pinChapter', { ...params, requestId: rid(), chapterId: 'node_missing' })).rejects.toMatchObject(reason('writing.chapter_missing'))
+      await expect(c.call('writing.pinChapter', { ...params, requestId: rid(), revision: 9 })).rejects.toMatchObject(reason('writing.revision_missing'))
+      const first = await c.call('writing.pinChapter', params)
+      expect(first.sourceRevision).toBe(1)
+      const [copy] = (await c.call('canvas.get', { nodeIds: [first.nodeId] })).nodes
+      expect(copy).toMatchObject({ kind: 'text', purpose: 'artifact', source: { workId: w.workId, chapterId: w.chapterId, revision: 1 }, slots: [{ revision: 1, content: { body: '甲乙丙。丁戊。丁戊。' } }] })
+      expect(pinIndex()).toMatchObject([{ projectSpaceId: spaceId, nodeId: first.nodeId, workSpaceId: w.workId, chapterId: w.chapterId, chapterRevision: 1 }])
+
+      // Crash after the project commit and before the index; then the work is detached and deleted
+      const appDb = openAppDb(join(dir, 'app.db'))
+      try { appDb.delete(appSchema.workPinIndex).run() } finally { appDb.$client.close() }
+      await c.call('writing.detach', { projectSpaceId: spaceId, workId: w.workId })
+      await c.call('space.delete', { requestId: rid(), spaceId: w.workId })
+      const get = vi.spyOn(studiod.spaces, 'get')
+      expect(await c.call('writing.pinChapter', params)).toEqual(first)
+      expect(get.mock.calls.filter(([id]) => id === w.workId)).toEqual([])
+      get.mockRestore()
+      expect(pinIndex()).toMatchObject([{ nodeId: first.nodeId, chapterRevision: 1 }])
+      await expect(c.call('writing.pinChapter', { ...params, revision: 2 })).rejects.toMatchObject({ code: 'idempotency_conflict' })
+      await expect(c.call('writing.pinChapter', { ...params, requestId: rid() })).rejects.toMatchObject(reason('writing.work_not_attached'))
+      expect((await c.call('writing.sourceStatus', {})).copies).toEqual([expect.objectContaining({ nodeId: first.nodeId, state: 'work_unavailable', latestRevision: null })])
+    } finally { c.close() }
+  })
+
+  it('lets an Agent outline and pin an attached work, never write a copy, and deletion approval clears the index at once', async () => {
+    const c = await ui()
+    try {
+      await c.call('events.subscribe', { spaceId })
+      const w = await makeWork(c)
+      const a = await projectAgent(c)
+      try {
+        expect(await a.call('writing.outline', {})).toEqual({ kind: 'attached', works: [] })
+        await expect(a.call('writing.outline', { workId: w.workId })).rejects.toMatchObject(reason('writing.work_not_attached'))
+        await expect(a.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId })).rejects.toMatchObject(reason('writing.work_not_attached'))
+        await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+        expect(await a.call('writing.outline', {})).toEqual({ kind: 'attached', works: [{ workId: w.workId, name: '小说' }] })
+        await w.edit('甲乙丙。新的一句。')
+        // Without a revision the pin binds the chapter as it is at the commit, and says which revision that was
+        const pinned = await a.call('writing.pinChapter', { requestId: 'agent-pin', workId: w.workId, chapterId: w.chapterId })
+        expect(pinned.sourceRevision).toBe(2)
+        await expect(a.call('writing.pinChapter', { requestId: rid(), spaceId, workId: w.workId, chapterId: w.chapterId })).rejects.toMatchObject(reason('runtime.agent_project_forbidden'))
+        expect(await a.call('writing.outline', { workId: w.workId })).toMatchObject({ kind: 'attachedWork', name: '小说', chapters: [{ nodeId: w.chapterId, revision: 2, copies: [{ nodeId: pinned.nodeId, sourceRevision: 2 }] }] })
+        await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: pinned.slotId, expectedRevision: 1, body: 'x' }] })).rejects.toMatchObject(reason('writing.source_copy_immutable'))
+        await expect(a.call('text.propose', { requestId: rid(), slotId: pinned.slotId, baseRevision: 1, summary: 'x', edits: [{ find: '甲', replace: '乙' }] })).rejects.toMatchObject(reason('writing.source_copy_immutable'))
+        await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: pinned.slotId, expectedRevision: 1, body: 'x' }] })).rejects.toMatchObject(reason('writing.source_copy_immutable'))
+        expect(pinIndex().map(row => row.nodeId)).toEqual([pinned.nodeId])
+
+        // An Agent asks to delete the copy; the author approves; nothing is reopened
+        const request = await a.call('text.requestDelete', { requestId: rid(), nodeId: pinned.nodeId, expectedRevision: 1 })
+        expect(await c.call('session.respondApproval', { requestId: rid(), approvalId: request.approvalId, decision: 'allow_once' })).toEqual({ status: 'approved' })
+        expect(pinIndex()).toEqual([])
+        expect((await c.call('writing.sourceStatus', {})).copies).toEqual([])
+        await c.call('events.subscribe', { spaceId: w.workId })
+        expect(await c.call('writing.adaptations', { chapterId: w.chapterId })).toEqual({ copies: [] })
+        // Undoing the deletion as the author brings the copy back, indexed again
+        await c.call('events.subscribe', { spaceId })
+        await c.call('canvas.undo', { requestId: rid() })
+        expect(pinIndex().map(row => row.nodeId)).toEqual([pinned.nodeId])
+        await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.delete', nodeId: pinned.nodeId }] })
+        expect(pinIndex()).toEqual([])
+      } finally { a.close() }
+    } finally { c.close() }
+  })
+
+  it('lets two projects adapt one chapter independently and tells open projects when it changes', async () => {
+    const c = await ui()
+    try {
+      const other = studiod.spaces.create('第二个项目').spaceId
+      const w = await makeWork(c)
+      for (const project of [spaceId, other]) await c.call('writing.attach', { projectSpaceId: project, workId: w.workId })
+      const p1 = await c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 1 })
+      // From a work page, the UI names the target project
+      const p2a = await c.call('writing.pinChapter', { requestId: rid(), spaceId: other, workId: w.workId, chapterId: w.chapterId, revision: 1 })
+      const before = c.notifications.length
+      await w.edit('第二版。')
+      await until(() => c.notifications.slice(before).some(n => n.method === 'writing.workChanged'))
+      expect(c.notifications.slice(before).filter(n => n.method === 'writing.workChanged').map(n => n.params)).toEqual([{ workId: w.workId, chapterId: w.chapterId, revision: 2 }])
+      const p2b = await c.call('writing.pinChapter', { requestId: rid(), spaceId: other, workId: w.workId, chapterId: w.chapterId, revision: 2, placeNear: p2a.nodeId })
+      expect(p2b.nodeId).not.toBe(p2a.nodeId)
+      expect((await c.call('writing.sourceStatus', {})).copies).toEqual([expect.objectContaining({ nodeId: p1.nodeId, sourceRevision: 1, latestRevision: 2, state: 'newer' })])
+      expect((await c.call('writing.sourceStatus', { spaceId: other })).copies.map((copy: { sourceRevision: number; state: string }) => [copy.sourceRevision, copy.state]).sort()).toEqual([[1, 'newer'], [2, 'current']])
+      await c.call('events.subscribe', { spaceId: w.workId })
+      const listed = (await c.call('writing.adaptations', { chapterId: w.chapterId })).copies
+      expect(listed.map((copy: { projectSpaceId: string; nodeId: string; sourceRevision: number }) => [copy.projectSpaceId, copy.nodeId, copy.sourceRevision]).sort())
+        .toEqual([[spaceId, p1.nodeId, 1], [other, p2a.nodeId, 1], [other, p2b.nodeId, 2]].sort())
+      expect(JSON.stringify(c.notifications.filter(n => n.method === 'writing.workChanged'))).not.toContain('第二版')
+    } finally { c.close() }
+  })
+
+  it('tells open projects once when a pinned chapter is deleted, without reopening the work', async () => {
+    const c = await ui()
+    try {
+      const w = await makeWork(c)
+      await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+      const pinned = await c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 1 })
+      await c.call('events.subscribe', { spaceId: w.workId })
+      const before = c.notifications.length
+      await c.call('writing.chapterDelete', { requestId: rid(), nodeId: w.chapterId })
+      await until(() => c.notifications.slice(before).some(n => n.method === 'writing.workChanged'))
+      expect(c.notifications.slice(before).filter(n => n.method === 'writing.workChanged').map(n => n.params)).toEqual([{ workId: w.workId, chapterId: w.chapterId, revision: null }])
+      await c.call('events.subscribe', { spaceId })
+      expect((await c.call('writing.sourceStatus', {})).copies).toEqual([expect.objectContaining({ nodeId: pinned.nodeId, state: 'chapter_deleted', latestRevision: null })])
+    } finally { c.close() }
+  })
+
+  it('compares quotes against newer text, refreshes into a new copy and rebinds only unique shots', async () => {
+    const c = await ui()
+    try {
+      const w = await makeWork(c, '甲乙丙。丁戊。己庚。')
+      await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+      const old = await c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 1 })
+      await w.edit('甲乙丙。丁戊。丁戊。')
+      const script = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 's', kind: 'script' }] })
+      const scriptNode = (await c.call('canvas.get', { nodeIds: [script.idMap.s] })).nodes[0]
+      const scriptSlot = scriptNode.slots.find((slot: { slotKey: string }) => slot.slotKey === 'main')
+      const shot = (tempId: string, quote: string) => ({ kind: 'shot.insert', tempId, afterShotId: null, shot: { description: quote, framePrompt: `prompt ${quote}`, source: { nodeId: old.nodeId, quote } } })
+      await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'script.patch', slotId: scriptSlot.slotId, ops: [shot('a', '甲乙丙'), shot('b', '丁戊'), shot('c', '己庚')] }] })
+      const read = async () => (await c.call('canvas.get', { nodeIds: [scriptNode.nodeId] })).nodes[0].slots.find((slot: { slotKey: string }) => slot.slotKey === 'main')
+      const doc = (await read()).content.doc
+      const byQuote = (quote: string) => doc.shots.find((item: { source: { quote: string } }) => item.source.quote === quote)
+
+      const compared = await c.call('writing.compare', { nodeId: old.nodeId })
+      expect(compared.pinned).toEqual({ revision: 1, body: '甲乙丙。丁戊。己庚。' })
+      expect(compared.newer).toEqual({ revision: 2, body: '甲乙丙。丁戊。丁戊。' })
+      expect(Object.fromEntries(compared.shots.map((item: { quote: string; status: string }) => [item.quote, item.status]))).toEqual({ 甲乙丙: 'unique', 丁戊: 'ambiguous', 己庚: 'missing' })
+      await expect(c.call('writing.compare', { nodeId: scriptNode.nodeId })).rejects.toMatchObject(reason('writing.source_copy_required'))
+
+      // Refresh: a new immutable copy beside the old one; shots stay on the old copy
+      const fresh = await c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 2, placeNear: old.nodeId })
+      expect((await read()).content.doc.shots.every((item: { source: { nodeId: string } }) => item.source.nodeId === old.nodeId)).toBe(true)
+
+      // One non-unique shot refuses the whole rebind and writes nothing
+      const revision = (await read()).revision
+      const rebind = (quotes: string[], requestId = rid()) => c.call('writing.rebind', { requestId, fromNodeId: old.nodeId, toNodeId: fresh.nodeId,
+        shots: quotes.map(quote => ({ scriptNodeId: scriptNode.nodeId, shotId: byQuote(quote).id })), expectedRevisions: { [scriptNode.nodeId]: revision } })
+      await expect(rebind(['甲乙丙', '丁戊'])).rejects.toMatchObject(reason('writing.rebind_not_unique'))
+      expect((await read()).revision).toBe(revision)
+      const result = await rebind(['甲乙丙'], 'rebind-1')
+      expect(await rebind(['甲乙丙'], 'rebind-1')).toEqual(result)
+      expect(result).toEqual({ rebound: 1, scriptRevisions: { [scriptNode.nodeId]: revision + 1 } })
+      const after = (await read()).content.doc
+      const moved = after.shots.find((item: { id: string }) => item.id === byQuote('甲乙丙').id)
+      const { rev: _rev, source: movedSource, ...rest } = moved
+      const { rev: _oldRev, source: _oldSource, ...unchanged } = byQuote('甲乙丙')
+      expect(movedSource).toEqual({ nodeId: fresh.nodeId, quote: '甲乙丙' })
+      // Only the source moved: the prompt and its state are identical
+      expect(rest).toEqual(unchanged)
+      expect(after.shots.filter((item: { id: string }) => item.id !== moved.id)).toEqual(doc.shots.filter((item: { id: string }) => item.id !== moved.id))
+      await expect(c.call('writing.rebind', { requestId: rid(), fromNodeId: old.nodeId, toNodeId: scriptNode.nodeId, shots: [{ scriptNodeId: scriptNode.nodeId, shotId: moved.id }], expectedRevisions: {} })).rejects.toMatchObject(reason('writing.rebind_mismatch'))
+      // A rebind is an ordinary undoable batch
+      await c.call('canvas.undo', { requestId: rid() })
+      expect((await read()).content.doc.shots.find((item: { id: string }) => item.id === moved.id).source.nodeId).toBe(old.nodeId)
+    } finally { c.close() }
+  })
+
+  it('carries provenance through a package without granting any access to the work', async () => {
+    const c = await ui()
+    try {
+      const w = await makeWork(c)
+      await c.call('writing.attach', { projectSpaceId: spaceId, workId: w.workId })
+      const pinned = await c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 1 })
+      const out = join(dir, 'packages')
+      mkdirSync(out, { recursive: true })
+      const exported = await c.call('space.exportPackage', { spaceId, targetDir: out })
+      const imported = await c.call('space.importPackage', { requestId: rid(), path: exported.path })
+      const host = studiod.spaces.get(imported.spaceId)!
+      const copy = host.db.select().from(s.nodes).where(eq(s.nodes.id, pinned.nodeId)).get()!
+      expect(copy).toMatchObject({ sourceWorkId: w.workId, sourceChapterId: w.chapterId, sourceRevision: 1 })
+      // Indexed, but the imported project is not attached: no read of the work on its behalf
+      expect(pinIndex().filter(row => row.projectSpaceId === imported.spaceId)).toMatchObject([{ nodeId: pinned.nodeId, workSpaceId: w.workId }])
+      expect((await c.call('writing.sourceStatus', { spaceId: imported.spaceId })).copies).toEqual([expect.objectContaining({ nodeId: pinned.nodeId, state: 'not_attached', latestRevision: null })])
+      await c.call('events.subscribe', { spaceId: imported.spaceId })
+      await expect(c.call('writing.outline', { workId: w.workId })).rejects.toMatchObject(reason('writing.work_not_attached'))
+      await expect(c.call('writing.compare', { nodeId: pinned.nodeId })).rejects.toMatchObject(reason('writing.work_not_attached'))
+      await expect(c.call('writing.pinChapter', { requestId: rid(), workId: w.workId, chapterId: w.chapterId, revision: 1 })).rejects.toMatchObject(reason('writing.work_not_attached'))
+      expect(await c.call('writing.outline', {})).toEqual({ kind: 'attached', works: [] })
+      const copySlot = host.db.select().from(s.slots).where(eq(s.slots.nodeId, pinned.nodeId)).get()!.id
+      await expect(c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: copySlot, expectedRevision: 1, body: 'x' }] })).rejects.toMatchObject(reason('writing.source_copy_immutable'))
+    } finally { c.close() }
   })
 })

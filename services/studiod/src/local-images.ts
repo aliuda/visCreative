@@ -16,9 +16,9 @@ import type { SpaceHost } from './space-host'
  * working directory. The UI gets an opaque handle, never a path in a URL, and every use re-checks the grant: the
  * recorded path must still be on the transcript and resolve to the same file, and a root grant must still contain it.
  */
-type Host = Pick<SpaceHost, 'rootPath' | 'workDir' | 'db'>
+type Host = Pick<SpaceHost, 'rootPath' | 'workDir' | 'db'> & { inspectDir?: string }
 // recorded: the viewed path the grant comes from, or null for a file inside the session's roots
-type Entry = { sessionId: string; path: string; recorded: string | null; expiresAt: number }
+type Entry = { kind: 'session' | 'evidence'; sessionId: string; path: string; recorded: string | null; expiresAt: number; dev: bigint; ino: bigint; size: bigint }
 type Store = { handles: Map<string, Entry>; byFile: Map<string, string> }
 
 const TTL_MS = 12 * 60 * 60 * 1000
@@ -122,6 +122,19 @@ function readChecked(file: { path: string; stat: BigIntStats }): Uint8Array | nu
   } finally { closeSync(fd) }
 }
 
+function evidenceFile(host: Host, input: string): { path: string; stat: BigIntStats } | null {
+  if (!host.inspectDir) return null
+  let canonical: string
+  try { canonical = realpathSync.native(input) } catch { return null }
+  let root: string
+  try { root = realpathSync.native(host.inspectDir) } catch { return null }
+  if (!inside(canonical, root)) return null
+  let stat: BigIntStats | undefined
+  try { stat = statSync(canonical, { bigint: true, throwIfNoEntry: false }) } catch { return null }
+  if (!stat?.isFile() || stat.size === 0n || stat.size > BigInt(LOCAL_IMAGE_LIMITS.bytes)) return null
+  return { path: canonical, stat }
+}
+
 function sniffFile(path: string): LocalImageMime | null {
   let fd: number
   try { fd = openSync(path, 'r') } catch { return null }
@@ -138,7 +151,7 @@ function storeOf(host: Host): Store {
   return store
 }
 
-const entryKey = (entry: Pick<Entry, 'sessionId' | 'path' | 'recorded'>) => `${entry.sessionId}\n${entry.recorded ?? ''}\n${entry.path}`
+const entryKey = (entry: Pick<Entry, 'kind' | 'sessionId' | 'path' | 'recorded'>) => `${entry.kind}\n${entry.sessionId}\n${entry.recorded ?? ''}\n${entry.path}`
 
 /** Handles for unregistered images this session may show (viewed by its Agent, or inside its roots), in input order. */
 export function issueLocalImages(host: Host, sessionId: string, paths: readonly string[], registered: readonly (ResolvedAssetPath | null)[], now = Date.now()): (LocalImageRef | null)[] {
@@ -149,14 +162,14 @@ export function issueLocalImages(host: Host, sessionId: string, paths: readonly 
     if (registered[index]) return null
     const file = grantedFile(input, grant)
     if (!file || !sniffFile(file.path)) return null
-    const key = entryKey({ sessionId, ...file })
+    const key = entryKey({ kind: 'session', sessionId, ...file })
     let handle = store.byFile.get(key)
     if (!handle || !store.handles.has(handle)) {
       handle = randomBytes(18).toString('base64url')
       store.byFile.set(key, handle)
     } else store.handles.delete(handle)
     // Map order doubles as recency, so the oldest handles go first when the store is full
-    store.handles.set(handle, { sessionId, path: file.path, recorded: file.recorded, expiresAt: now + TTL_MS })
+    store.handles.set(handle, { kind: 'session', sessionId, path: file.path, recorded: file.recorded, expiresAt: now + TTL_MS, dev: file.stat.dev, ino: file.stat.ino, size: file.stat.size })
     while (store.handles.size > MAX_HANDLES) {
       const [oldest, entry] = store.handles.entries().next().value!
       store.handles.delete(oldest)
@@ -170,29 +183,54 @@ export function issueLocalImages(host: Host, sessionId: string, paths: readonly 
  * Re-check a handle: unexpired, still granted (its recorded path is still on the session's transcript, or the file is
  * still inside the session's roots), resolving to the same canonical file, a regular file within the cap.
  */
-function lookup(host: Host, handle: string, now: number): { path: string; stat: BigIntStats } {
+function lookup(host: Host, handle: string, now: number, mode: 'localImage' | 'import'): { path: string; stat: BigIntStats } {
   const store = storeOf(host)
   const entry = store.handles.get(handle)
   if (!entry || entry.expiresAt <= now) {
     if (entry) { store.handles.delete(handle); store.byFile.delete(entryKey(entry)) }
     throw notFound()
   }
-  const file = entry.recorded
+  if (entry.kind === 'evidence' && mode !== 'localImage') throw notFound()
+  const file = entry.kind === 'evidence'
+    ? evidenceFile(host, entry.path)
+    : entry.recorded
     ? grantedFile(entry.recorded, { roots: { lexical: [], canonical: [] }, viewed: viewedKeys(host, entry.sessionId) })
     : grantedFile(entry.path, { roots: roots(host, entry.sessionId), viewed: new Set() })
-  if (!file || file.path !== entry.path) throw notFound()
+  if (!file || file.path !== entry.path || file.stat.dev !== entry.dev || file.stat.ino !== entry.ino || file.stat.size !== entry.size) throw notFound()
   entry.expiresAt = now + TTL_MS
   return file
 }
 
 export function localImage(host: Host, p: MethodParams<'asset.localImage'>, now = Date.now()): MethodResult<'asset.localImage'> {
-  const file = lookup(host, p.handle, now)
+  const file = lookup(host, p.handle, now, 'localImage')
   return { path: file.path, size: Number(file.stat.size), dev: String(file.stat.dev), ino: String(file.stat.ino) }
+}
+
+/** Issue UI-only handles for rendered review artifacts. They are independent from every session grant. */
+export function issueEvidenceImages(host: Host, files: readonly { path: string; mime: LocalImageMime; atMs: number[] }[], now = Date.now()): { handle: string; mime: LocalImageMime; atMs: number[] }[] {
+  const store = storeOf(host)
+  return files.map(file => {
+    const checked = evidenceFile(host, file.path)
+    if (!checked) throw notFound()
+    const key = entryKey({ kind: 'evidence', sessionId: '', path: checked.path, recorded: null })
+    let handle = store.byFile.get(key)
+    if (!handle || !store.handles.has(handle)) {
+      handle = randomBytes(18).toString('base64url')
+      store.byFile.set(key, handle)
+    } else store.handles.delete(handle)
+    store.handles.set(handle, { kind: 'evidence', sessionId: '', path: checked.path, recorded: null, expiresAt: now + TTL_MS, dev: checked.stat.dev, ino: checked.stat.ino, size: checked.stat.size })
+    while (store.handles.size > MAX_HANDLES) {
+      const [oldest, entry] = store.handles.entries().next().value!
+      store.handles.delete(oldest)
+      store.byFile.delete(entryKey(entry))
+    }
+    return { handle, mime: file.mime, atMs: file.atMs }
+  })
 }
 
 /** Import the snapshot that passed the checks, so a file swapped after the check cannot be registered instead. */
 export async function importLocalImage(host: Host & Parameters<typeof importAsset>[0], media: MediaTools, p: MethodParams<'asset.importLocal'>, now = Date.now()): Promise<MethodResult<'asset.importLocal'>> {
-  const file = lookup(host, p.handle, now)
+  const file = lookup(host, p.handle, now, 'import')
   const bytes = readChecked(file)
   const mime = bytes && sniffImageMime(bytes)
   if (!bytes || !mime) throw notFound()

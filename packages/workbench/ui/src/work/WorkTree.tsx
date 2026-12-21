@@ -24,6 +24,8 @@ export type WorkTreeProps = {
   /** Collapse and search state stored by the parent; when omitted, the component stores its own */
   view?: WorkTreeView
   onViewChange?: (view: WorkTreeView) => void
+  /** A work has no board, so its empty panel speaks of sessions rather than work items */
+  empty?: 'items' | 'sessions'
 }
 
 export type WorkTreeView = { query: string; doneOpen: boolean; expandedChildren: ReadonlySet<string> }
@@ -145,7 +147,7 @@ export function WorkTree(p: WorkTreeProps) {
         </div>
       })}
       {done.length ? <div className="vis-work-done-group"><button type="button" className="vis-work-fold" aria-expanded={doneOpen || searching} onClick={() => setDoneOpen(!doneOpen)}>{t.doneItemsCount(format.number(done.length))} <span aria-hidden="true" className={doneOpen || searching ? 'is-open' : undefined}><SessionIcon kind="chevron" /></span></button>{doneOpen || searching ? <div role="list" aria-label={t.doneItems}>{done.map(item => card(item, p.items.find(parent => parent.workItemId === item.parentId)?.title))}</div> : null}</div> : null}
-      {!sorted.some(matches) ? <p className="vis-work-tree-empty">{p.loading ? t.loadingItems : searching ? t.noMatchingItems : t.noItems}</p> : null}
+      {!sorted.some(matches) ? <p className="vis-work-tree-empty">{p.loading ? t.loadingItems : searching ? t.noMatchingItems : p.empty === 'sessions' ? t.noSessions : t.noItems}</p> : null}
     </div>
   </section>
 }

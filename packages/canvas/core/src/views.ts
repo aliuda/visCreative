@@ -196,6 +196,7 @@ function nodeView(n: typeof s.nodes.$inferSelect, inputs?: string[]): Omit<NodeV
   return { nodeId: n.id, kind: n.kind, x: n.x, y: n.y, w: n.w, h: n.h, z: n.z, layoutRevision: n.layoutRevision,
     title: n.title, category: n.category, purpose: n.purpose, format: n.format, shot: n.shot, exportOf: n.exportOf, frameId: n.frameId, ...(n.kind === 'frame' && n.frame ? { frame: n.frame } : {}),
     ...(inputs?.length ? { inputs } : {}), ...(n.generation !== null ? { generation: n.generation } : {}),
+    ...(n.sourceWorkId !== null && n.sourceChapterId !== null && n.sourceRevision !== null ? { source: { workId: n.sourceWorkId, chapterId: n.sourceChapterId, revision: n.sourceRevision } } : {}),
   }
 }
 

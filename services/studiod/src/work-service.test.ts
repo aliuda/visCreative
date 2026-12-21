@@ -27,7 +27,7 @@ beforeEach(() => {
     { id: 'careful', label: 'Careful', isDefault: true, efforts: [{ id: 'high', label: 'High' }], defaultEffort: 'high', serviceTiers: [{ id: 'fast', label: 'Fast' }] },
     { id: 'quick', label: 'Quick', isDefault: false, efforts: [{ id: 'low', label: 'Low' }], defaultEffort: 'low', serviceTiers: [] },
   ])
-  canvas = createCanvasService({ db, now: () => ++clock })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => ++clock })
   work = createWorkService({ db, spaceId: 'space_test', rootPath: dir, sessions: { stop, notifyWorkActivated }, generation: { cancel }, runtime: { agentOptions }, now: () => ++clock,
     slots: { reserve(_spaceId, id) { if (occupied.has(id)) return true; if (occupied.size >= limit) return false; occupied.add(id); return true }, release(_spaceId, id) { occupied.delete(id) } },
   })
@@ -504,7 +504,7 @@ describe('Work messages and review', () => {
     const committed = work.changes({ workItemId: item.workItemId })
     expect(work.get({ workItemId: item.workItemId }).item.changeCount).toBe(1)
     expect(() => db.transaction(t => {
-      applyOps(t, { kind: 'agent', sessionId: actor.sessionId }, { requestId: 'rollback-drawing', ops: [{ op: 'node.create', tempId: 'second', kind: 'text', x: 300, y: 0, w: 200, h: 100 }] }, ++clock)
+      applyOps(t, { spaceKind: 'project', actor: { kind: 'agent', sessionId: actor.sessionId } }, { requestId: 'rollback-drawing', ops: [{ op: 'node.create', tempId: 'second', kind: 'text', x: 300, y: 0, w: 200, h: 100 }] }, ++clock)
       expect(work.get({ workItemId: item.workItemId }).item.changeCount).toBe(2)
       expect(work.changes({ workItemId: item.workItemId }).changes).toHaveLength(2)
       throw new Error('Rollback')

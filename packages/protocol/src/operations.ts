@@ -127,6 +127,60 @@ const ProcessParams = z.object({
   }
 })
 
+/**
+ * What a media task can be. LocalOperation stays the media.process input (Agent-visible); RFC 0058 1.4 adds the UI-only
+ * editable timeline export, which has its own method and never appears in that schema.
+ */
+export const MediaTaskOperation = z.enum([...LocalOperation.options, 'timeline.exportInterchange'])
+export type MediaTaskOperation = z.infer<typeof MediaTaskOperation>
+
+// RFC 0058 1.4: editable interchange export. OTIO first; FCPXML stays behind its Final Cut Pro sign-off.
+export const InterchangeFormat = z.enum(['otio', 'fcpxml'])
+export type InterchangeFormat = z.infer<typeof InterchangeFormat>
+export const TimelineInterchangeParams = z.strictObject({
+  requestId: RequestId,
+  nodeId: Id,
+  slotId: Id,
+  // The pinned revision; later edits do not conflict
+  expectedRevision: Revision,
+  format: InterchangeFormat,
+  // An existing absolute folder outside the app data and project directories (from fs.pickDirectory); the bundle is a new folder inside it
+  targetDir: z.string().min(1).max(1024),
+  // Copy pinned media into the bundle with relative references; off references the library files by absolute URL (OTIO only)
+  copyMedia: z.boolean().default(true),
+  // A draft render of the same revision beside the document, for conform checks
+  referenceRender: z.boolean().default(false),
+  // Language of translation-report.md
+  locale: z.enum(['zh', 'en']),
+})
+export type TimelineInterchangeParams = z.infer<typeof TimelineInterchangeParams>
+export const InterchangeOutput = z.strictObject({
+  // Absolute final folder
+  bundleDir: z.string(),
+  // Bundle-relative, sorted; includes reference-render.mp4 or .m4a when one was made
+  files: z.array(z.string()),
+  summary: z.strictObject({
+    format: InterchangeFormat,
+    rate: z.strictObject({ num: z.int().positive(), den: z.int().positive() }),
+    durationFrames: z.int().nonnegative(),
+    clips: z.int().nonnegative(),
+    transitions: z.int().nonnegative(),
+    lost: z.int().nonnegative(),
+    approximated: z.int().nonnegative(),
+    warnings: z.int().nonnegative(),
+    maxAudioDriftMs: z.number().nonnegative(),
+  }),
+  // What did not carry over, grouped by code and labelled in the request locale (as in translation-report.md), most
+  // severe first; at most eight groups, so the result stays short and the report keeps the full list
+  issues: z.array(z.strictObject({
+    severity: z.enum(['lost', 'approximated', 'warning']),
+    code: z.string().min(1).max(64),
+    label: z.string().min(1).max(200),
+    count: z.int().positive(),
+  })).max(8).optional(),
+})
+export type InterchangeOutput = z.infer<typeof InterchangeOutput>
+
 export const MediaTaskStatus = z.enum(['queued', 'running', 'succeeded', 'failed'])
 export type MediaTaskStatus = z.infer<typeof MediaTaskStatus>
 
@@ -135,7 +189,7 @@ export const MediaTaskView = z.object({
   // Absent for user tasks and legacy events; UI stop confirmation follows session ownership.
   sessionId: Id.optional(),
   status: MediaTaskStatus,
-  operation: LocalOperation,
+  operation: MediaTaskOperation,
   nodeId: Id,
   slotId: Id,
   createdAt: z.number(),
@@ -154,7 +208,9 @@ export const MediaTaskView = z.object({
   range: TimelineExportRange.optional(),
   // timeline.export only, when the task was submitted with options: what Retry resubmits after the editor reopens
   exportOptions: TimelineExportParams.optional(),
-})
+  // timeline.exportInterchange only, once it succeeded: the bundle folder, its files and the report counts
+  interchange: InterchangeOutput.optional(),
+}).refine(task => !task.interchange || task.operation === 'timeline.exportInterchange', { message: 'interchange belongs to timeline.exportInterchange tasks', path: ['interchange'] })
 export type MediaTaskView = z.infer<typeof MediaTaskView>
 
 // #44 Part B: speech transcription of a node's audio, or a video's soundtrack, with word timing. Times are source
@@ -297,6 +353,8 @@ export const media = {
   },
   cancel: { params: z.strictObject({ taskId: Id }), result: MediaTaskView },
   dismiss: { params: z.strictObject({ taskId: Id }), result: MediaTaskView },
+  // RFC 0058 1.4: UI-only; registered in methods.ts as timeline.exportInterchange
+  exportInterchange: { params: TimelineInterchangeParams, result: MediaTaskView },
   exportDownload: {
     params: z.strictObject({ taskId: Id }),
     result: z.object({ path: z.string(), filename: z.string(), mime: z.literal('video/quicktime'), byteSize: z.int().nonnegative() }),

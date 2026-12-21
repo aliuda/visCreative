@@ -8,7 +8,7 @@ let db: SpaceDb
 let canvas: CanvasService
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   db.insert(s.sessions).values({ id: agent.sessionId, agentKind: 'codex', title: 'Editor assistant', createdAt: 1 }).run()
 })
 afterEach(() => db.$client.close())

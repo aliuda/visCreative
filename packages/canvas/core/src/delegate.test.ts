@@ -18,7 +18,7 @@ let request = 0
 beforeEach(() => {
   clock = start
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => clock })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => clock })
 })
 afterEach(() => db.$client.close())
 
@@ -641,7 +641,7 @@ describe('delegated timeline export output (C019 C3b)', () => {
       if (overrides.operation !== 'none') {
         insertOperation(tx, { id: operationId, actor: overrides.operation === 'user' ? { kind: 'user', userId: ALICE } : { kind: 'agent', delegate: { userId: ALICE, grantId } }, description: 'timeline.export' }, clock)
       }
-      return applyOps(tx, { kind: 'user' }, {
+      return applyOps(tx, { spaceKind: 'project', actor: { kind: 'user' } }, {
         requestId: operationId, description: 'timeline.export',
         ops: overrides.ops ?? [{ op: 'node.create', tempId: 'output', kind: 'video', inputNodeIds: [timeline], content: { assetVersionId: version } }],
       }, clock, { ...(overrides.exportOf === false ? {} : { exportOf: { timelineNodeId: timeline, timelineRevision: 1 } }), delegatedExport: { operationId, nodeId, grantId } })

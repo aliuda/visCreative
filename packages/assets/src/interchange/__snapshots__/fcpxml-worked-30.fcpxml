@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.11">
+  <resources>
+    <format id="r1" frameDuration="1/30s" width="1920" height="1080"/>
+    <format id="r2" frameDuration="1/30s" width="1920" height="1080"/>
+    <asset id="r3" name="A.mp4" start="3600s" duration="5s" format="r2" hasVideo="1" videoSources="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <media-rep kind="original-media" src="file:///exports/Opening%20cut%20r1/media/A.mp4"/>
+    </asset>
+    <asset id="r4" name="B.mp4" start="0s" duration="5s" format="r2" hasVideo="1" videoSources="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <media-rep kind="original-media" src="file:///exports/Opening%20cut%20r1/media/B.mp4"/>
+    </asset>
+    <effect id="r5" name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"/>
+    <effect id="r6" name="Audio Crossfade" uid="FFAudioTransition"/>
+  </resources>
+  <library>
+    <event name="visCreative">
+      <project name="Opening cut">
+        <sequence format="r1" duration="105/30s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+          <spine>
+            <asset-clip ref="r3" name="A.mp4" offset="0s" start="3600s" duration="52/30s" tcFormat="NDF"/>
+            <transition name="Cross Dissolve" offset="45/30s" duration="15/30s">
+              <filter-video ref="r5" name="Cross Dissolve"/>
+              <filter-audio ref="r6" name="Audio Crossfade"/>
+            </transition>
+            <asset-clip ref="r4" name="B.mp4" offset="52/30s" start="7/30s" duration="53/30s">
+              <timeMap>
+                <timept time="0s" value="1s" interp="linear"/>
+                <timept time="2s" value="4s" interp="linear"/>
+              </timeMap>
+              <marker start="79/20s" duration="1/30s" value="End"/>
+            </asset-clip>
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>

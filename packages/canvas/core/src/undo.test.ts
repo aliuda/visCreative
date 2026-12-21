@@ -16,7 +16,7 @@ let dir: string | undefined
 
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => now })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
   db.insert(s.sessions).values({ id: agent.sessionId, agentKind: 'codex', title: '', createdAt: now }).run()
 })
 afterEach(() => {
@@ -340,14 +340,14 @@ describe('Canvas undo and redo', () => {
     const file = join(dir, 'space.db')
     db.$client.close()
     db = openSpaceDb(file)
-    canvas = createCanvasService({ db, now: () => now })
+    canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
     const nodeId = apply(create('n', '初稿')).idMap.n!
     const slotId = main(nodeId).slotId
     apply({ op: 'slot.setText', slotId, body: '定稿', expectedRevision: 1 })
     const reopen = () => {
       db.$client.close()
       db = openSpaceDb(file)
-      canvas = createCanvasService({ db, now: () => now })
+      canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
     }
     reopen()
     const params = { requestId: rid() }

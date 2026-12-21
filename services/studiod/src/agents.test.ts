@@ -36,7 +36,7 @@ describe('Agent registration', () => {
         return { ...runtime(ctx), agentOptions: async () => [] }
       },
     })))
-    const host = openSpaceHost('boundaries', dir, { runtimes, providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
+    const host = openSpaceHost('boundaries', dir, { kind: 'project', runtimes, providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
     try {
       const home = join(dir, 'home')
       for (const [kind, sandbox] of [['codex', codexSandbox], ['deepseek', deepseekSandbox]] as const) {

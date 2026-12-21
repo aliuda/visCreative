@@ -39,7 +39,7 @@ async function version(host: SpaceHost, path: string, kind: 'audio' | 'video' | 
 
 function fixture(media?: MediaTools) {
   const dir = mkdtempSync(join(tmpdir(), 'vis previews \u6d4b\u8bd5-'))
-  const host = openSpaceHost('preview-space', dir, { runtimes: {}, providers: [], defaults, ...(media ? { media } : {}) }, join(dir, 'user project'))
+  const host = openSpaceHost('preview-space', dir, { kind: 'project', runtimes: {}, providers: [], defaults, ...(media ? { media } : {}) }, join(dir, 'user project'))
   cleanups.push(async () => { await host.close(); rmSync(dir, { recursive: true, force: true }) })
   return { dir, host, cacheDir: join(dir, 'cache', 'previews') }
 }

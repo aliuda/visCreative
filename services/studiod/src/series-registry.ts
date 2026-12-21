@@ -48,7 +48,8 @@ export function createSeriesRegistry(deps: {
   }
   function membership(spaceId: string): SpaceSeries | null {
     const space = db.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
-    if (!space?.seriesId || space.episode === null) return null
+    // Works never join a series (RFC 0059 §1.6), whatever a row says
+    if (!space?.seriesId || space.episode === null || space.kind === 'work') return null
     const series = row(space.seriesId)
     return { seriesId: series.id, name: series.name, episode: space.episode }
   }
@@ -118,6 +119,7 @@ export function createSeriesRegistry(deps: {
       if (!plan) plan = db.transaction(tx => {
         const space = tx.select().from(a.spaces).where(and(eq(a.spaces.id, params.spaceId), isNull(a.spaces.deletedAt))).get()
         if (!space) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+        if (space.kind === 'work') throw VisError.of('forbidden', 'writing.work_unsupported', { spaceId: space.id }, 'A work cannot join a series')
         const seriesId = params.series ? target(tx, params.series) : null
         const number = seriesId ? episode(tx, seriesId, params.episode ?? (seriesId === space.seriesId ? space.episode ?? undefined : undefined), space.id) : null
         tx.update(a.spaces).set({ seriesId, episode: number, seriesDetachPending: space.seriesDetachPending || space.seriesId !== seriesId }).where(eq(a.spaces.id, space.id)).run()

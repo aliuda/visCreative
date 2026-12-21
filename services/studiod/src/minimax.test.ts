@@ -36,7 +36,7 @@ it('passes space tokens, probe location and registered credential boundaries thr
     socketPath: join(dir, 'run', 'vis.sock'), dataDir: dir, env: { HOME: join(dir, 'home'), PATH: '' },
     mcodePath: '/fake/mcode', visMcp: { command: '/fake/vis', args: ['mcp'] },
   }) }])
-  const host = openSpaceHost('minimax-factory', dir, { runtimes: agents, providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
+  const host = openSpaceHost('minimax-factory', dir, { kind: 'project', runtimes: agents, providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
   try {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ db: host.db, requestApproval: expect.any(Function) }), expect.objectContaining({
       dataDir: dir, probeDir: join(dir, 'probes', minimax.minimaxDescriptor.kind), mcodePath: '/fake/mcode',
@@ -64,7 +64,7 @@ it('discovers and dispatches a scripted MiniMax turn through a registered space 
       return server
     },
   })
-  const host = openSpaceHost('minimax-turn', dir, { runtimes: registerAgents([{ descriptor: minimax.minimaxDescriptor, runtime: factory }]), providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
+  const host = openSpaceHost('minimax-turn', dir, { kind: 'project', runtimes: registerAgents([{ descriptor: minimax.minimaxDescriptor, runtime: factory }]), providers: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
   try {
     const { sessionId } = host.sessions.create({ requestId: 'create-minimax', agentKind: 'minimax-code' })
     host.sessions.sendMessage({ requestId: 'send-minimax', sessionId, text: 'Inspect the canvas', refs: [] })

@@ -9,6 +9,7 @@ import {
 } from '@vis/protocol'
 import { and, asc, eq, gt, inArray, isNull, lt, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { applyOps } from './apply'
+import type { SpaceRole } from './roles'
 import type { Rect } from './placement'
 import type { UndoStep } from './undo'
 import { agentLane } from './write'
@@ -153,7 +154,7 @@ function placedRects(tx: DelegateTx, run: (tx: SpaceTx) => MethodResult<'canvas.
  * Runs one canvas_edit as the delegate (RFC §6.2 Layer C). Must run inside the host's write transaction, under the
  * host's namespaced request ID; every throw rolls the batch back with no event pumped.
  */
-export function applyDelegateEdit(tx: DelegateTx, delegate: Delegate, input: DelegateEditInput, now: number, opts: { maxEditNodes?: number } = {}): MethodResult<'canvas.apply'> {
+export function applyDelegateEdit(tx: DelegateTx, role: SpaceRole, delegate: Delegate, input: DelegateEditInput, now: number, opts: { maxEditNodes?: number } = {}): MethodResult<'canvas.apply'> {
   if (!MCP_GRANT_ID_RE.test(delegate.grantId)) throw VisError.of('invalid_params', 'canvas.invalid_grant_id', {}, 'grantId is not a grant ID')
   // Layers A and B again: the host may have parsed already, but nothing reaches applyOps unchecked
   const parsed = parseMcpCanvasEdit({ ...(input.description !== undefined ? { description: input.description } : {}), ops: input.ops })
@@ -205,7 +206,7 @@ export function applyDelegateEdit(tx: DelegateTx, delegate: Delegate, input: Del
 
   // 5. Bounded affected set before applying, then the change record and the same rows after
   const canvasOps: CanvasOp[] = ops
-  const run = (target: SpaceTx) => applyOps(target, { kind: 'agent', delegate }, { requestId: input.requestId, ...(input.description !== undefined ? { description: input.description } : {}), ops: canvasOps }, now)
+  const run = (target: SpaceTx) => applyOps(target, { ...role, actor: { kind: 'agent', delegate } }, { requestId: input.requestId, ...(input.description !== undefined ? { description: input.description } : {}), ops: canvasOps }, now)
   const rects = creates.length ? placedRects(tx, run) : []
   const captured = captureAffected(tx, {
     nodeIds: [...new Set([...[...owned.values()].map(slot => slot.nodeId), ...inputIds])],

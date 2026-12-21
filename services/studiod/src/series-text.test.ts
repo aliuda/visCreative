@@ -11,7 +11,7 @@ it('reads a closed episode without migrating, writing or starting its runtime', 
   const file = join(dir, 'space.db')
   try {
     const db = openSpaceDb(file)
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const result = canvas.apply({ kind: 'user' }, { requestId: 'seed', ops: [{ op: 'node.create', tempId: 'chapter', kind: 'text', content: { text: '林舟回家。' } }] })
     db.$client.close()
     const before = statSync(file)

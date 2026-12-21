@@ -1,6 +1,6 @@
 import { ChapterOutline } from './ChapterOutline'
 import { manuscriptMarkdown, markdownProtected } from './markdown'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap } from '@codemirror/view'
@@ -25,7 +25,11 @@ import type { WritingHost } from './types'
 // Locking must stop search replacements too, and those check readOnly rather than editability.
 const lockedState = (locked: boolean) => [EditorView.editable.of(!locked), EditorState.readOnly.of(locked)]
 
-export function WritingEditor({ host }: { host: WritingHost }) {
+/**
+ * `headerMeta` and `headerActions` let an embedded host fold its own bar into the header: meta after the title,
+ * actions before the editor's own buttons.
+ */
+export function WritingEditor({ host, headerMeta, headerActions }: { host: WritingHost; headerMeta?: ReactNode; headerActions?: ReactNode }) {
   const m = useMessages(writingMessages)
   const f = useFormat()
   const { locale } = useLocale()
@@ -47,7 +51,8 @@ export function WritingEditor({ host }: { host: WritingHost }) {
   const [reviewing, setReviewing] = useState(false)
   const [reviewPosition, setReviewPosition] = useState(-1)
   const edits = useMemo(() => reviewEdits(host.proposals ?? []), [host.proposals])
-  const locked = draft.conflict || draft.pendingReview || reviewing
+  const readOnly = !!host.readOnly
+  const locked = draft.conflict || draft.pendingReview || reviewing || readOnly
   const [position, setPosition] = useState(0)
   const [measured, setMeasured] = useState(draft.body)
   const [importing, setImporting] = useState(false)
@@ -109,6 +114,11 @@ export function WritingEditor({ host }: { host: WritingHost }) {
     if (editor && editor.state.doc.toString() !== draft.body) editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: draft.body } })
   }, [draft.body])
   useEffect(() => { view.current?.dispatch({ effects: editable.reconfigure(lockedState(locked)) }) }, [locked, editable, draft.generation])
+  const bindFlush = host.bindFlush
+  useEffect(() => {
+    bindFlush?.(() => latest.current.flush())
+    return () => bindFlush?.(null)
+  }, [bindFlush])
   useEffect(() => {
     const leave = (event: BeforeUnloadEvent) => { if (latest.current.state !== 'saved') { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', leave)
@@ -214,24 +224,28 @@ export function WritingEditor({ host }: { host: WritingHost }) {
     } catch (cause) { setError(cause) }
     finally { setBusy(false) }
   }
-  return <section className="vis-writing-editor" role="dialog" aria-modal="true" aria-label={m.title} onKeyDown={event => {
+  return <section className={`vis-writing-editor${host.embedded ? ' is-embedded' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', 'aria-modal': true })} aria-label={m.title} onKeyDown={event => {
     event.stopPropagation()
-    containDialogFocus(event)
+    if (!host.embedded) containDialogFocus(event)
     // Escape during composition cancels the candidate; it must not close the page.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key !== 'Escape' || importing || showHistory || splitting || actionRequest) return
-    event.preventDefault()
-    if (view.current && searchPanelOpen(view.current.state)) closeFind()
-    else void close()
+    if (view.current && searchPanelOpen(view.current.state)) { event.preventDefault(); closeFind() }
+    else if (!host.embedded) { event.preventDefault(); void close() }
   }}>
-    <header className="vis-writing-header"><button aria-label={m.close} disabled={busy || locked} onClick={() => void close()}><CloseIcon /></button>
-      <div><span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span><h1>{host.node.title ?? m.manuscript}</h1></div>
+    <header className="vis-writing-header">{host.embedded ? null : <button aria-label={m.close} disabled={busy || (locked && !readOnly)} onClick={() => void close()}><CloseIcon /></button>}
+      {/* Embedded, the page around it already says where the author is */}
+      <div>{host.embedded ? null : <span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span>}<h1>{host.node.title ?? m.manuscript}</h1></div>
+      {headerMeta}
       <span className={`vis-writing-save is-${draft.state}`} role="status"><i aria-hidden="true" />{draft.state === 'saved' ? m.saved : draft.state === 'unsaved' ? m.unsaved : draft.state === 'conflict' ? '' : m.saving}</span>
       {draft.error ? <button onClick={() => void draft.flush().catch(setError)}>{m.retry}</button> : null}
+      {headerActions}
       {host.upload ? <button disabled={locked} onClick={() => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }}>{m.import}</button> : null}
       {host.split ? <button disabled={locked || !chapters.length} onClick={() => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }}>{m.split}</button> : null}
+      {host.turnIntoWork ? <button disabled={locked || busy} onClick={() => { void draft.flush().then(saved => { if (saved) host.turnIntoWork?.(latest.current.body, latest.current.revision) }).catch(setError) }}>{m.turnIntoWork}</button> : null}
       <button aria-pressed={showHistory} onClick={() => { setShowHistory(!showHistory); setChosen(null); if (!showHistory) void loadHistory() }}>{m.history}</button>
     </header>
+    {host.readOnly ? <div className="vis-writing-review-bar" role="note"><span>{host.readOnly.reason}</span>{host.readOnly.action ? <button onClick={host.readOnly.action.run}>{host.readOnly.action.label}</button> : null}</div> : null}
     {edits.length > 0 && <div className="vis-writing-review-bar"><span>{m.reviewCount(f.number(edits.length))}</span>
       <button className="is-primary" disabled={locked || !edits.some(item => item.edit.status === 'pending' && textEditAnchor(draft.body, item.edit))} onClick={() => void resolve('accept', edits)}>{m.acceptAll}</button>
       <button disabled={locked} onClick={() => void resolve('reject', edits)}>{m.rejectAll}</button>
@@ -246,14 +260,14 @@ export function WritingEditor({ host }: { host: WritingHost }) {
       <button onClick={() => { void navigator.clipboard.writeText(draft.body).then(() => setCopied(true)).catch(setError) }}>{copied ? m.copied : m.copyDraft}</button>
       {draft.latest ? <details className="vis-writing-theirs"><summary>{m.showTheirs}</summary><pre>{draft.latest.body}</pre></details> : null}</div>}
     {error || draft.error ? <p className="vis-writing-error" role="alert">{describeError(error ?? draft.error, locale)}</p> : null}
-    <div className="vis-writing-layout"><ChapterOutline chapters={chapters} current={current?.from} label={m.outline} empty={m.noChapters} render={chapter => <div key={chapter.from} className="vis-writing-chapter"><button aria-current={current?.from === chapter.from ? 'location' : undefined} style={{ paddingInlineStart: 14 + (chapter.level - 1) * 12 }} onClick={() => {
+    <div className="vis-writing-layout">{host.embedded ? null : <ChapterOutline chapters={chapters} current={current?.from} label={m.outline} empty={m.noChapters} render={chapter => <div key={chapter.from} className="vis-writing-chapter"><button aria-current={current?.from === chapter.from ? 'location' : undefined} style={{ paddingInlineStart: 14 + (chapter.level - 1) * 12 }} onClick={() => {
         const editor = view.current
         if (!editor) return
         const from = Math.min(chapter.from, editor.state.doc.length)
         editor.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 28 }) }); editor.focus()
-      }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details> : null}</div>} />
+      }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details> : null}</div>} />}
     <main className="vis-writing-main">
-      {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} />}
+      {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} canvasActions={!host.embedded} />}
       <SourceMarkers editor={editorView} body={draft.body} shots={host.shots ?? []} open={openSource} />
       <div ref={mount} className="vis-writing-codemirror" />
       {findDom && editorView && createPortal(<FindPanel view={editorView} replacing={replacing} setReplacing={setReplacing} locked={locked} close={closeFind} replaceAll={replaceAllMatches} />, findDom)}</main>
@@ -269,7 +283,10 @@ export function WritingEditor({ host }: { host: WritingHost }) {
         }}>{m.restore}</button></>}
       </aside>}
     </div>
-    <footer className="vis-writing-footer"><span>{current?.title ?? m.preamble}</span><span>{m.chapterWords(f.number(chapterWords))}</span><span>{m.documentWords(f.number(words))}</span></footer>
+    {/* Embedded, the document is one chapter: its own headings are sections, and text before them needs no name */}
+    {host.embedded
+      ? <footer className="vis-writing-footer"><span>{chapters.length ? current?.title ?? '' : ''}</span>{chapters.length && chapterWords !== words ? <span>{m.sectionWords(f.number(chapterWords))}</span> : null}<span>{m.words(f.number(words))}</span></footer>
+      : <footer className="vis-writing-footer"><span>{current?.title ?? m.preamble}</span><span>{m.chapterWords(f.number(chapterWords))}</span><span>{m.documentWords(f.number(words))}</span></footer>}
     {actionRequest && <div className="vis-writing-import-backdrop" onKeyDown={event => { event.stopPropagation(); containDialogFocus(event); if (event.key === 'Escape' && !sending) { event.preventDefault(); setActionRequest(null); view.current?.focus() } }}>
       <section role="dialog" aria-modal="true" aria-label={m[actionRequest.action]} className="vis-writing-import vis-writing-action-dialog">
         <h2>{m[actionRequest.action]}</h2>

@@ -12,7 +12,7 @@
 - **Symptom:** with host users, Alice undoes creating a node after Bob moved, retitled or rewired it, or placed a node in her frame; the undo succeeds and Bob's work disappears with the node.
 - **Cause:** a presence step only restores `deletedAt`. With one shared stack Bob's later edit sat above Alice's entry and had to be undone first; with per-user stacks nothing stands between them, and the node-presence and slot-revision checks do not see layout, meta, inputs, generation settings or frame membership.
 - **Instead:** for entries owned by a host user, record every non-slot field of the node at the time of the write (and a frame's member ids) and refuse with `canvas.history_conflict` when any differs. Layout steps also guard `frameId`, because moving a node back can pull it out of a frame someone else placed over it. Local `null`-user entries keep today's behavior.
-- **Found in:** [RFC 0053 §2](../rfc/0053-collaboration-contract.md), `packages/canvas/core/src/undo.ts` and `collaboration-undo.test.ts`.
+- **Found in:** [RFC 0053 搂2](../rfc/0053-collaboration-contract.md), `packages/canvas/core/src/undo.ts` and `collaboration-undo.test.ts`.
 
 ## A stripped SQLite copy still holds the deleted rows until it is vacuumed
 
@@ -26,7 +26,7 @@
 - **Symptom:** after a delegated agent's node is reverted and the revert is undone, Bob adds a prompt slot to the restored node or wires a new node to it; redoing the revert deletes the node, and Bob's prompt and input edge go with it. The same happens when a person undoes creating a frame after someone attached a new child to it.
 - **Cause:** the history checks compared only what the entry itself recorded (slot revisions, node fields). A slot, consumer or frame member that appeared later was not in the record, so nothing noticed it.
 - **Instead:** a step that removes a node records which slots and consumers it had (`createdSlots`, `createdRefs` in the inverse JSON, no schema change) and frame membership; `checkHistoryEntry` refuses with `canvas.history_conflict` and `reason: 'slots' | 'references' | 'members'` when anything new depends on the node. A member counts as recorded when an earlier step in the same entry restores it (a `frameId` step, or a layout step whose record shows the node in this frame), so Organize and frame undo keep working; entries written before the fields existed skip only the slot comparison.
-- **Found in:** RFC C019 §6.3 (the delegated-agent lane), `packages/canvas/core/src/undo.ts` and `delegate.test.ts`.
+- **Found in:** RFC C019 搂6.3 (the delegated-agent lane), `packages/canvas/core/src/undo.ts` and `delegate.test.ts`.
 
 ## Keep host-only actors out of the exported `Actor`
 
@@ -61,4 +61,45 @@
 - **Symptom:** registering a grant's timeline export in the human order (asset version, then `applyOps`) fails with a `FOREIGN KEY` error. With the order fixed, the exporting grant could then overwrite its own output through `canvas_edit`.
 - **Cause:** `registerVersion` appends an `asset.versionAdded` event that names its operation, so the operation row has to exist first. The output node's removal goes to the grant's lane so an editor can revert it, and `isWritableBy` treats any slot whose last write is in a grant's lane as that grant's.
 - **Instead:** insert the agent operation first and pass it to `registerVersion`. Then call `applyOps` with the internal `delegatedExport` option, which reuses that operation and the fixed node ID, skips the person's Undo and records only the node removal in the lane. `slotOwnership` reports `exportOutput` for any node with `exportOf`, and every delegate write to it is refused with `cloud.content_protected` before the lane check.
-- **Found in:** RFC C019 C3b §4.4, `packages/hosting/src/timeline.ts`, `packages/canvas/core/src/apply.ts`, `delegate.ts`, `timeline-mcp.test.ts` and `delegate.test.ts`.
+- **Found in:** RFC C019 C3b 搂4.4, `packages/hosting/src/timeline.ts`, `packages/canvas/core/src/apply.ts`, `delegate.ts`, `timeline-mcp.test.ts` and `delegate.test.ts`.
+
+## A column inside a drizzle `sql` select field is not qualified
+
+- **Symptom:** the 1.3 author-cut guard never fired. `timelineReviewState` returned null for a timeline the author had created, so Agent writes to the author's cut went through.
+- **Cause:** in `` select({ x: sql`(SELECT 鈥?FROM slot_revisions r WHERE r.slot_id = ${s.slots.id})` }) `` drizzle renders the column as a bare `"id"`. Inside the subquery that name binds to `slot_revisions.id`, not to the outer slot, so the count and the user-revision check never match.
+- **Instead:** bind a known value as a parameter (`r.slot_id = ${slotId}`), or write the qualified name in the SQL text. Cover such queries with a test that expects a positive result, not only the empty case.
+- **Found in:** [RFC 0058 Phase 1.3](../rfc/0058-timeline-editor-roadmap.md#phase-13-implementation), `packages/canvas/core/src/timeline-review.ts`, `timeline-review.test.ts`.
+## A unique index on an order column fails in the middle of a reorder
+
+- **Symptom:** moving a chapter fails with `UNIQUE constraint failed: chapters.position` although the final order is a valid permutation.
+- **Cause:** SQLite checks a unique index row by row, and rewriting positions to `0..n-1` one `UPDATE` at a time passes through states where two rows share a position.
+- **Instead:** keep the order column under a plain index and make density an invariant of the one writer (`writeOrder` rewrites every position in one transaction and announces only the rows that moved). Read the order with a tiebreak on the node ID.
+- **Found in:** [RFC 0059 slice 1A](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1a-implementation-2026-12-20), `packages/storage/src/schema/space.ts` and `packages/canvas/core/src/chapters.ts`.
+
+## A required role context finds every caller that never said what space it writes
+
+- **Symptom:** after adding the space-kind guard, a previz test that used to pass is refused with `writing.work_text_only`.
+- **Cause:** the guard fails closed: a role without `spaceKind: 'project'` is treated as a work. The test's fake space host had no `kind`.
+- **Instead:** keep the guard fail-closed and fix the fixture; give fakes the same required fields as the real `SpaceHost`. Do not default a missing kind to `project` to make a test pass.
+- **Found in:** [RFC 0059 slice 1A](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1a-implementation-2026-12-20), `packages/canvas/core/src/roles.ts` and `services/studiod/src/previz-blockout.test.ts`.
+
+## Guard an immutable node at the revision primitive, not at each route
+
+- **Symptom:** a source copy refused `slot.setText` in `canvas.apply`, but undo, redo, proposal resolution and Agent revert could still write its text.
+- **Cause:** those routes do not go through `applyOps`; they call `writeSlotRevision` directly from `undo.ts` and the studiod services.
+- **Instead:** refuse in `writeSlotRevision` whenever the node has provenance, at every revision including 0, inside the caller's transaction; write the copy's text first and set its provenance last in the same transaction. A check limited to `currentRevision > 0` let an imported copy with an empty slot be written at revision 0. Deleting a copy stays allowed, and package import refuses a copy without its text revision. Keep route-level checks only where they give an earlier, clearer refusal, such as `text.propose`.
+- **Found in:** [RFC 0059 slice 1B](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1b-implementation-2026-12-20), `packages/canvas/core/src/write.ts` and `source-copies.test.ts`.
+
+## Revert only reads a delegated Agent's lane
+
+- **Symptom:** a test expecting `revertOperation` to refuse an edit got no refusal and no change.
+- **Cause:** `revertOperation` looks up undo entries in a delegated Agent's lane (`actor_user_id LIKE 'mcp:%'`, RFC C019); an author's entry is not revertable there at all.
+- **Instead:** to test the revert route, file the entry in an `mcp:` lane first, as `source-copies.test.ts` does.
+- **Found in:** [RFC 0059 slice 1B](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1b-implementation-2026-12-20), `packages/canvas/core/src/undo.ts`.
+
+## A restored space database must not reuse work item IDs
+
+- **Symptom:** restoring a work backup next to the original succeeded, but the next studiod start failed with `UNIQUE constraint failed` on `work_slots`.
+- **Cause:** work item IDs are unique per space database, but they also key the global `work_slots` table in `app.db`. A byte-for-byte copy of a space carries the original's IDs into a second space.
+- **Instead:** when a space database is copied in as a new space, give its work items new IDs (with foreign keys off, then `foreign_key_check`), updating `work_items.parent_id`, `sessions.work_item_id` and `work_messages.work_item_id`, and reset runtime state (turns, agent instances, queues, resume IDs, work directories).
+- **Found in:** [RFC 0059 slice 1C](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1c-implementation-2026-12-20), `services/studiod/src/writing-backup.ts`.

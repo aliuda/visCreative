@@ -6,12 +6,12 @@ import { createTextDeletionService, refreshTextDeletionApprovals } from './text-
 it('expires deletion approvals without deleting text and never treats session grants or auto mode as authorization', () => {
   const db = openSpaceDb(':memory:')
   let at = 1000
-  const deletion = createTextDeletionService(db, () => at)
+  const deletion = createTextDeletionService(db, { spaceKind: 'project' }, () => at)
   try {
     db.insert(s.sessions).values({ id: 'session', title: 'Writer', agentKind: 'codex', approvalMode: 'auto', createdAt: 1 }).run()
     db.insert(s.messages).values({ id: 'message', sessionId: 'session', text: 'Request', deliveryState: 'delivered', createdAt: 1 }).run()
     db.insert(s.turns).values({ id: 'turn', sessionId: 'session', messageId: 'message', status: 'running' }).run()
-    const canvas = createCanvasService({ db, onChanged: tx => refreshTextDeletionApprovals(tx, at) })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' }, onChanged: tx => refreshTextDeletionApprovals(tx, at) })
     const nodeId = canvas.apply({ kind: 'user' }, { requestId: 'seed', ops: [{ op: 'node.create', tempId: 'book', kind: 'text', content: { text: 'Author prose' } }] }).idMap.book!
     const requested = deletion.request({ requestId: 'request', nodeId, expectedRevision: 1 }, 'session', 'turn')
     expect(requested.status).toBe('pending')

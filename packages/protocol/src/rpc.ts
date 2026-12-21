@@ -55,6 +55,11 @@ export const ErrorData = z.object({
   reason: z.union([CloudReason, z.string().regex(/^(?!cloud\.)[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/)]).optional(),
   hint: z.string().optional(),
   params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  // 0058 1.3 timeline.review_required: each refused op of the batch (at most 20), so an Agent knows what to propose instead
+  refused: z.array(z.strictObject({
+    index: z.int().nonnegative(), op: z.string(), nodeId: Id.optional(), slotId: Id.optional(), revision: Revision.optional(),
+    reason: z.enum(['author_edited', 'history_missing']),
+  })).max(20).optional(),
 }).refine(data => !data.reason?.startsWith('cloud.') || !data.params || CloudErrorParams.safeParse(data.params).success, 'Invalid cloud error parameters')
 export type ErrorData = z.infer<typeof ErrorData>
 

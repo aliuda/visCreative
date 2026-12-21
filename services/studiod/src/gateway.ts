@@ -4,21 +4,24 @@ import type { MediaTools } from '@vis/assets'
 import { appendNotice, getGuide } from '@vis/workbench-core'
 import { VisError } from '@vis/domain'
 import { readActiveJobViews } from '@vis/generation'
-import { readNodes, validateTimelineRequest } from '@vis/canvas-core'
+
+import { assertAgentTimelineWrites, guardWorkOps, readNodes, readWorkDocs, validateTimelineRequest } from '@vis/canvas-core'
+
 import { assertRunBudgetLeft, chargeRunRead, recordHistorySearch, requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import {
-  type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, type MethodName, type MethodParams, type MethodResult,
+  type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
   type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod,
 } from '@vis/protocol'
-import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, workspaceMigrationBoundary } from '@vis/storage'
+import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
 import { resolveAssetPaths } from './asset-paths'
 import { importLocalImage, issueLocalImages, localImage } from './local-images'
 import { createDirectoryPicker, listProjectSkills, reveal, validateDirectory } from './filesystem'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { statSync } from 'node:fs'
 import type { ProviderManager } from './providers'
@@ -33,6 +36,10 @@ import { databaseVersion } from './database-version'
 import { builtinFontPath, listFonts } from './fonts'
 import { previewWritingFile } from './writing'
 import { splitWriting } from './writing-split'
+import { chapterCall, createWork, outline } from './writing-work'
+import { createWritingPins } from './writing-pins'
+import { createWritingExportRegistry, createWritingExports } from './writing-exports'
+import { createWorkBackups } from './writing-backup'
 import { assertAgentPrevizWrites } from './previz-permissions'
 import { assertAgentSceneWrites, stampUserSceneWrites } from './scene-permissions'
 import { extractBlockout } from './previz-blockout'
@@ -40,6 +47,7 @@ import { exportProjectPackage } from './project-package'
 import { scanProjectForExport } from './project-package-privacy'
 import type { SnapshotActor } from './timeline-snapshots'
 import type { CloudAccount } from './cloud-account'
+import { getTimelineProposal, listTimelineAgentEdits, listTimelineProposals, proposeTimeline, resolveTimelineProposal, revertTimelineAgentEdit, timelineReviewImages } from './timeline-proposals'
 
 // JSON-RPC 2.0 reserved error codes
 const PARSE_ERROR = -32700
@@ -73,6 +81,10 @@ export type GatewayDeps = {
   /** Fallback event polling interval; events are also pushed immediately after each request. */
   eventPollMs?: number
   now?: () => number
+  /** RFC 0059 1C: where writing exports are staged and rolling work backups kept; without it those methods are unavailable */
+  dataDir?: string
+  /** Rolling work backups; on by default when dataDir is set */
+  rollingBackups?: { intervalMs?: number; keep?: number } | false
 }
 
 export interface Gateway {
@@ -131,6 +143,30 @@ export function createGateway(deps: GatewayDeps): Gateway {
   let retryDelay = 0
   let lastFailure: string | undefined
   let lastPoll: { connections: number; app: string | undefined; day: string; hosts: Map<SpaceHost, string | undefined> } | undefined
+  // RFC 0059 1B: attachments, pins and the pin index. A chapter change reaches every UI connection, metadata only
+  const pins = createWritingPins({ appDb: deps.appDb, spaces: deps.spaces, now, notify: event => {
+    for (const conn of conns) {
+      if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'writing.workChanged', params: event })
+    }
+  } })
+
+  // RFC 0059 1C: staged one-time exports and work backups, both under the data directory
+  const workName = (workId: string) => deps.spaces.list().find(space => space.spaceId === workId)?.name ?? 'Work'
+  const exportRegistry = deps.dataDir ? createWritingExportRegistry({ dataDir: deps.dataDir, now }) : undefined
+  const writingExports = exportRegistry ? createWritingExports({ registry: exportRegistry, workName, now }) : undefined
+  const backups = deps.dataDir ? createWorkBackups({ appDb: deps.appDb, spaces: deps.spaces, dataDir: deps.dataDir, now,
+    ...(deps.rollingBackups ? deps.rollingBackups : {}) }) : undefined
+  exportRegistry?.start()
+  // A permanently purged work takes its rolling snapshots with it
+  const stopPurgeHook = backups ? deps.spaces.onPurge?.(spaceId => backups.remove(spaceId)) : undefined
+  if (backups) {
+    backups.cleanupStaging()
+    if (deps.rollingBackups !== false) backups.start()
+  }
+  const needData = <T>(service: T | undefined): T => {
+    if (!service) throw VisError.of('unavailable', 'writing.export_unavailable', {}, 'Exports and backups are unavailable in this runtime')
+    return service
+  }
 
   function pollChanged() {
     const app = databaseVersion(deps.appDb)
@@ -173,6 +209,21 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return result
   }
 
+  // RFC 0058 1.3: a review render belongs to the UI connection that asked. Closing the connection cancels its share, so
+  // an abandoned review cannot hold the project's render slot; another caller of the same render keeps it running.
+  const reviewOwners = new WeakMap<ConnState, { owner: string; hosts: Set<SpaceHost> }>()
+  function reviewOwner(ctx: Ctx): string {
+    let entry = reviewOwners.get(ctx.conn)
+    if (!entry) reviewOwners.set(ctx.conn, entry = { owner: `ui-review-${randomUUID()}`, hosts: new Set() })
+    if (!entry.hosts.has(ctx.host)) {
+      entry.hosts.add(ctx.host)
+      const { owner } = entry
+      const host = ctx.host
+      ctx.conn.lifetime.signal.addEventListener('abort', () => host.flights.cancelSession(owner), { once: true })
+    }
+    return entry.owner
+  }
+
   function recordAgentActivity(conn: ConnState) {
     if (conn.caller !== 'agent') return
     const host = hostFor(conn)
@@ -206,7 +257,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -275,7 +326,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       agentTurn(ctx)
       return ctx.host.sessions.setTitle(ctx.conn.agent!.sessionId, p)
     },
-    'session.sendMessage': (p, { host }) => host.sessions.sendMessage(p),
+    'session.sendMessage': ({ spaceId: _spaceId, ...p }, { host }) => host.sessions.sendMessage(p),
     'session.stop': (p, { host }) => host.sessions.stop(p),
     'session.sendNow': (p, { host }) => host.sessions.sendNow(p),
     'session.respondApproval': (p, { host }) => host.workDeletion.respond(p) ?? host.textDeletion.respond(p) ?? host.sessions.respondApproval(p),
@@ -319,7 +370,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (p.ops.some(op => op.op === 'node.setPrompt')) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method: 'node.setPrompt', caller: ctx.caller }, 'Only the author can create or restore a prompt through node.setPrompt')
       if (p.ops.some(op => op.op === 'previz.set' || op.op === 'node.delete')) assertAgentPrevizWrites(readNodes(ctx.host.db), p.ops)
       const sceneOps = p.ops.some(op => op.op === 'scene.set' || (op.op === 'node.create' && op.kind === 'scene') || op.op === 'node.delete')
-      if (sceneOps) return ctx.host.canvas.apply({ kind: 'agent', sessionId: ctx.conn.agent!.sessionId }, p, tx => {
+      const actor = { kind: 'agent' as const, sessionId: ctx.conn.agent!.sessionId }
+      // RFC 0059: in a work the role guard answers first, so a refused chapter write names the chapter rule
+      const roleGuard = (tx: SpaceTx) => { guardWorkOps(tx, { spaceKind: ctx.host.kind, actor }, p.ops) }
+      if (sceneOps) return ctx.host.canvas.apply(actor, p, tx => {
+        roleGuard(tx)
         const nodes = readNodes(tx)
         const writesScene = p.ops.some(op => op.op === 'scene.set' || (op.op === 'node.create' && op.kind === 'scene') || (op.op === 'node.delete' && nodes.some(node => node.kind === 'scene' && node.nodeId === op.nodeId)))
         if (writesScene) requireAgentWriteSession(tx, ctx.conn.agent!.sessionId)
@@ -327,13 +382,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
         assertAgentMediaPurpose(tx, ops)
         assertAgentLayout(tx, ops)
         assertAgentTextWrites(tx, ops)
+        assertAgentTimelineWrites(tx, ops)
         return childTextOps(tx, ctx.conn.agent!.sessionId, ops)
       })
       return ctx.host.db.transaction(tx => {
-        return ctx.host.canvas.apply({ kind: 'agent', sessionId: ctx.conn.agent!.sessionId }, { ...p, ops: childTextOps(tx, ctx.conn.agent!.sessionId, p.ops) }, applyTx => {
+        return ctx.host.canvas.apply(actor, { ...p, ops: childTextOps(tx, ctx.conn.agent!.sessionId, p.ops) }, applyTx => {
+          roleGuard(applyTx)
           assertAgentMediaPurpose(applyTx, p.ops)
           assertAgentLayout(applyTx, p.ops)
           assertAgentTextWrites(applyTx, p.ops)
+          assertAgentTimelineWrites(applyTx, p.ops)
         })
       }, { behavior: 'immediate' })
     },
@@ -459,7 +517,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         budget: { usedItems: budget.usedItems, usedChars: budget.usedChars, maxItems: budget.maxItems, maxChars: budget.maxChars } }
     },
     'canvas.redo': (p, { host }) => host.canvas.redo(p),
-    // MCP agent lanes exist only on hosted projects (RFC C019 §7.4); a local project has nothing to list or revert
+  // RFC 0059 implementation detail.
     'canvas.revertOperation': () => ({ nothing: true }),
     'canvas.agentOperations': () => ({ items: [] }),
     'canvas.get': (p, ctx) => {
@@ -554,8 +612,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
         // blobPath refuses a malformed hash, which can only mean the file is not there
         blobExists: hash => { try { return isFile(ctx.host.assets.blobPath(hash)) } catch { return false } },
         builtinFontExists: id => isFile(builtinFontPath(id)),
-      }))
+      }, ctx.caller))
     },
+    'timeline.propose': (p, ctx) => { agentTurn(ctx); return proposeTimeline(ctx.host, ctx.conn.agent!.sessionId, p) },
+    'timeline.proposal.list': (p, ctx) => listTimelineProposals(ctx.host, p),
+    'timeline.proposal.get': (p, ctx) => getTimelineProposal(ctx.host, p),
+    'timeline.proposal.resolve': (p, ctx) => resolveTimelineProposal(ctx.host, p),
+    'timeline.agentEdits': (p, ctx) => listTimelineAgentEdits(ctx.host, p),
+    'timeline.revertAgentEdit': (p, ctx) => revertTimelineAgentEdit(ctx.host, p),
+    'timeline.reviewImages': (p, ctx) => timelineReviewImages(ctx.host, p, { owner: reviewOwner(ctx), signal: ctx.conn.lifetime.signal }),
     'font.list': (_p, ctx) => {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return listFonts(ctx.host.db)
@@ -566,6 +631,33 @@ export function createGateway(deps: GatewayDeps): Gateway {
       finally { spacesChanged(); seriesChanged(deps.spaces.series.membership(host.spaceId)?.seriesId) }
     },
     'writing.importPreview': p => previewWritingFile(p.path),
+    'writing.chapterCreate': (p, { host }) => chapterCall(host, 'writing.chapterCreate', p),
+    'writing.chapterPromote': (p, { host }) => chapterCall(host, 'writing.chapterPromote', p),
+    'writing.chapterUpdate': (p, { host }) => chapterCall(host, 'writing.chapterUpdate', p),
+    'writing.chapterMove': (p, { host }) => chapterCall(host, 'writing.chapterMove', p),
+    'writing.chapterPublish': (p, { host }) => chapterCall(host, 'writing.chapterPublish', p),
+    'writing.chapterDelete': (p, { host }) => chapterCall(host, 'writing.chapterDelete', p),
+    'writing.outline': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return outline(ctx.host, p, pins)
+    },
+    // An Agent pins only from an active turn in a linked, live session; replay is answered before the work is read
+    'writing.pinChapter': (p, ctx) => {
+      if (ctx.caller !== 'agent') return pins.pinChapter(ctx.host, { spaceKind: ctx.host.kind, actor: { kind: 'user' } }, p)
+      agentTurn(ctx)
+      const sessionId = ctx.conn.agent!.sessionId
+      requireAgentWriteSession(ctx.host.db, sessionId)
+      return pins.pinChapter(ctx.host, { spaceKind: ctx.host.kind, actor: { kind: 'agent', sessionId } }, p)
+    },
+    'writing.sourceStatus': (_p, { host }) => pins.sourceStatus(host),
+    'writing.compare': (p, { host }) => pins.compare(host, p),
+    'writing.rebind': (p, { host }) => pins.rebind(host, p),
+    'writing.adaptations': (p, { host }) => pins.adaptations(host, p),
+    'writing.export': (p, { host }) => needData(writingExports).exportChapters(host, p),
+    'writing.printView': (p, { host }) => needData(writingExports).printView(host, p),
+    'writing.exportDownload': (p, { host }) => needData(exportRegistry).resolve(host.spaceId, p.exportId, p.consume),
+    'writing.backupExport': (p, { host }) => needData(backups).backupExport(host, p),
+    'writing.backupList': (_p, { host }) => needData(backups).backupList(host),
     'asset.import': (p, { host }) => importAsset(host, deps.media, p),
     'asset.importFile': (p, ctx) => {
       agentTurn(ctx)
@@ -584,10 +676,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'media.cancel': (p, { host }) => host.mediaTasks.cancel(p.taskId),
     'media.dismiss': (p, { host }) => host.mediaTasks.dismiss(p.taskId),
     'media.exportDownload': (p, { host }) => host.mediaTasks.exportDownload(p.taskId),
-    'media.get': (p, ctx) => {
-      if (ctx.caller === 'agent') agentTurn(ctx)
-      return ctx.host.mediaTasks.get(p)
+    'media.get': async (p, ctx) => {
+      if (ctx.caller !== 'agent') return ctx.host.mediaTasks.get(p)
+      agentTurn(ctx)
+      // RFC 0058 1.4: editable exports name folders on the author's disk and are UI-only; to an Agent they do not exist,
+      // with the error an unknown task ID gets. The first read never waits, and a hidden task never reaches the
+      // Agent's waitMs, so neither the answer nor its timing tells a hidden task from an unknown one.
+      const current = await ctx.host.mediaTasks.get({ taskId: p.taskId })
+      if (current.operation === 'timeline.exportInterchange') throw VisError.of('not_found', 'media.task_not_found', {}, 'Local media task does not exist')
+      return p.waitMs ? ctx.host.mediaTasks.get(p) : current
     },
+    // UI-only (methods.ts). The bundle stays out of the app data and project folders.
+    'timeline.exportInterchange': (p, ctx) => ctx.host.mediaTasks.exportInterchange({ ...p, roots: [deps.spaces.dataDir, ctx.host.rootPath] }),
     'script.batch.plan': (p, ctx) => {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.scriptBatches.plan(p)
@@ -626,9 +726,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
       agentTurn(ctx)
       return getGuide(p.topic)
     },
-    'capabilities.list': (_, { caller }) => ({ capabilities: listCapabilities(caller) }),
-    'capabilities.describe': (p, { caller }) => {
-      const found = describeCapability(p.method, caller)
+    // RFC 0059: what a caller may reach depends on the kind of its space, so a work's Agent never sees project tools
+    'capabilities.list': (_, { caller, conn }) => ({ capabilities: listCapabilities(caller, hostKindOf(conn)) }),
+    'capabilities.describe': (p, { caller, conn }) => {
+      const found = describeCapability(p.method, caller, hostKindOf(conn))
       if (!found) throw VisError.of('not_found', 'runtime.capability_not_found', { method: p.method }, `Capability ${p.method} is unavailable`)
       return found
     },
@@ -689,6 +790,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { caller: 'agent', agent: { spaceId, instanceId: instance.id, sessionId: instance.sessionId } }
   }
 
+  /** The kind of space a call runs against: an Agent's own space, or the UI's requested or subscribed one. */
+  function hostKindOf(conn: ConnState, params?: unknown): SpaceKind | undefined {
+    const requested = conn.caller === 'ui' && params && typeof params === 'object' && 'spaceId' in params && typeof params.spaceId === 'string' ? params.spaceId : undefined
+    const spaceId = conn.caller === 'agent' ? conn.agent!.spaceId : requested ?? conn.subscription?.spaceId
+    return spaceId ? deps.spaces.kindOf(spaceId) : undefined
+  }
+
   function hostFor(conn: ConnState, requestedSpaceId?: string): SpaceHost {
     const spaceId = conn.caller === 'agent' ? conn.agent!.spaceId : requestedSpaceId ?? conn.subscription?.spaceId
     if (!spaceId) throw VisError.of('busy', 'runtime.no_space', {}, 'No space is open: call events.subscribe first')
@@ -713,7 +821,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return { reset: false as const }
       }
       conn.subscription = { spaceId: params.spaceId, cursor: seq }
-      const snapshot = { nodes: readNodes(tx), sessions: host.sessions.list({}).sessions, activeJobs: readActiveJobViews(tx), activeMediaTasks: readActiveMediaTasks(tx), activeScriptBatches: host.scriptBatches.list({ activeOnly: true }).batches, workItems: host.work.list({}).items }
+      const sessions = host.sessions.list({}).sessions
+      const workItems = host.work.list({}).items
+  // RFC 0059 implementation detail.
+      if (host.kind === 'project') pins.reconcile(host.spaceId)
+  // RFC 0059 implementation detail.
+      const snapshot = host.kind === 'work'
+        ? { nodes: [], work: { docs: readWorkDocs(tx) }, sessions, activeJobs: [], activeMediaTasks: [], activeScriptBatches: [], workItems }
+        : { nodes: readNodes(tx), sessions, activeJobs: readActiveJobViews(tx), activeMediaTasks: readActiveMediaTasks(tx), activeScriptBatches: host.scriptBatches.list({ activeOnly: true }).batches, workItems }
       return { reset: true as const, snapshot, seq }
     })
   }
@@ -883,7 +998,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
     lastInbox = serializedInbox
     lastSlots = serializedSlots
-    for (const host of deps.spaces.opened()) { host.workDeletion.expire(); flushWorkCards(host) }
+    for (const host of deps.spaces.opened()) { host.workDeletion.expire(); flushWorkCards(host); pins.scan(host) }
     for (const conn of conns) {
       const sub = conn.subscription
       if (!sub || conn.phase !== 'ready') continue
@@ -932,8 +1047,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const spec = METHODS[method]
     if (!(spec.callers as readonly Caller[]).includes(caller)) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method, caller }, `${method} cannot be called by ${caller}`)
     if (conn.shutdownOnly && method !== 'runtime.shutdown') throw VisError.of('unavailable', 'runtime.protocol_incompatible', {}, 'Incompatible protocol version; only shutting down the current studiod is allowed')
+    // RFC 0059 admission, fail closed: a method not admitted in this kind of space never reaches its handler
+    const scope = methodScope(method)
+    if (scope.kind === 'space') {
+      const kind = hostKindOf(conn, params)
+      if (kind && !scope.spaceKinds.includes(kind)) throw VisError.of('forbidden', 'writing.space_kind_refused', { method, kind }, `${method} is not available in a ${kind}`)
+    }
     if (caller === 'agent') {
-      if (['work.', 'canvas.', 'media.', 'timeline.', 'entity.', 'memory.', 'history.', 'habit.'].some(prefix => method.startsWith(prefix)) && params && typeof params === 'object' && 'spaceId' in params) {
+      if (['work.', 'canvas.', 'media.', 'timeline.', 'entity.', 'memory.', 'history.', 'habit.', 'writing.', 'session.'].some(prefix => method.startsWith(prefix)) && params && typeof params === 'object' && 'spaceId' in params) {
         throw VisError.of('forbidden', 'runtime.agent_project_forbidden', {}, 'Agents cannot specify other projects')
       }
       if (method === 'work.list' && params && typeof params === 'object' && 'scope' in params && params.scope === 'all') {
@@ -957,8 +1078,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
       const message = topics.size ? `${detail}. ${[...topics].map(topic => `See guide "${topic}".`).join(' ')}` : detail
       // The one cross-field rule of timeline.inspect has its own reason, so the UI and the agent can say what to fix.
-      const sourceIssue = method === 'timeline.inspect' && parsed.error.issues.find(issue => issue.code === 'custom' && issue.message.startsWith('timeline.inspect_source:'))
-      if (sourceIssue) throw VisError.of('invalid_params', 'timeline.inspect_source', {}, sourceIssue.message.slice('timeline.inspect_source: '.length))
+      const sourceIssue = (method === 'timeline.inspect' || method === 'timeline.reviewImages') && parsed.error.issues.find(issue => issue.code === 'custom' && issue.message.startsWith(`${method === 'timeline.inspect' ? 'timeline.inspect_source' : 'timeline.review_images_source'}:`))
+      if (sourceIssue) {
+        const reason = method === 'timeline.inspect' ? 'timeline.inspect_source' : 'timeline.review_images_source'
+        throw VisError.of('invalid_params', reason, {}, sourceIssue.message.slice(reason.length + 2))
+      }
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)
     }
     const p = parsed.data as never
@@ -1065,6 +1189,17 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return result
       }
       case 'series.list': return deps.spaces.series.list()
+      case 'writing.createWork': {
+        try { return createWork(deps.appDb, deps.spaces, p) }
+        finally { spacesChanged() }
+      }
+      case 'writing.backupRestore': {
+        try { return await needData(backups).backupRestore(p) }
+        finally { spacesChanged() }
+      }
+      case 'writing.attach': return pins.attach(p)
+      case 'writing.detach': return pins.detach(p)
+      case 'writing.adaptTargets': return pins.adaptTargets(p)
       case 'series.create': {
         const result = deps.spaces.series.create(p)
         seriesChanged(result.seriesId)
@@ -1095,6 +1230,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case 'space.exportPreview':
       case 'space.exportPackage': {
         const params = p as MethodParams<'space.exportPackage'>
+        deps.spaces.assertProjectSpace(params.spaceId)
         const project = deps.spaces.list().find(space => space.spaceId === params.spaceId)
         const host = project ? deps.spaces.get(params.spaceId) : undefined
         if (!project || !host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
@@ -1103,6 +1239,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
       case 'space.importPackage': {
         const result = await deps.spaces.importPackage(p)
+        // Packages carry copies but never attachments: index the copies, grant nothing
+        pins.imported(result.spaceId)
         spacesChanged()
         return result
       }
@@ -1133,6 +1271,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const params = p as MethodParams<'fs.reveal'>
         const host = params.spaceId ? deps.spaces.get(params.spaceId) : hostFor(conn)
         if (!host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+        if (params.mediaTaskId) {
+          // RFC 0058 1.4: only the folder a succeeded editable export of this project recorded, opened inside
+          const task = await host.mediaTasks.get({ taskId: params.mediaTaskId })
+          if (task.operation !== 'timeline.exportInterchange') throw VisError.of('not_found', 'media.task_not_found', {}, 'Local media task does not exist')
+          if (task.status !== 'succeeded' || !task.interchange) throw VisError.of('invalid_params', 'interchange.not_finished', {}, 'The editable export has not finished')
+          const bundleDir = task.interchange.bundleDir
+          if (!statSync(bundleDir, { throwIfNoEntry: false })?.isDirectory()) throw VisError.of('not_found', 'interchange.folder_missing', {}, 'The export folder no longer exists')
+          return reveal(bundleDir, { open: true })
+        }
         const path = params.workItemId ? host.work.get({ workItemId: params.workItemId }).item.workDir : params.sessionId ? host.workDir(params.sessionId) : join(host.rootPath, params.skills ? 'skills' : 'assets')
         if (params.workItemId && !statSync(path, { throwIfNoEntry: false })?.isDirectory()) throw VisError.of('not_found', 'work.directory_not_found', {}, 'Working directory does not exist')
         return reveal(path)
@@ -1216,9 +1363,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (method === 'work.list' && (p as MethodParams<'work.list'>).scope === 'all') {
           return { items: deps.spaces.list().flatMap(space => deps.spaces.get(space.spaceId)!.work.list(p).items.map(item => ({ ...item, spaceName: space.name }))) }
         }
-        const host = hostFor(conn, caller === 'ui' && (method.startsWith('work.') || method === 'entity.list') ? (p as { spaceId?: string }).spaceId : undefined)
+  // RFC 0059 implementation detail.
+        const crossProject = method.startsWith('work.') || method === 'entity.list' || method === 'writing.pinChapter' || method === 'writing.sourceStatus' || method === 'session.sendMessage'
+        const host = hostFor(conn, caller === 'ui' && crossProject ? (p as { spaceId?: string }).spaceId : undefined)
         seedWorkCards(host)
-        return (handlers[method] as Handler<typeof method>)(p, { conn, caller, host })
+        // Copies created or deleted by any path are reindexed, and chapter changes announced, before the reply
+        try { return await (handlers[method] as Handler<typeof method>)(p, { conn, caller, host }) }
+        finally { try { pins.scan(host) } catch (error) { console.error('[gateway] Pin index scan failed', error instanceof Error ? error.message : 'unknown error') } }
       }
     }
   }
@@ -1286,11 +1437,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (conn.subscription?.spaceId === spaceId) conn.peer.send({ jsonrpc: '2.0', method: 'taskId' in event ? 'events.mediaProgress' : 'events.transient', params: event })
       }
     },
-    close() {
+    async close() {
       closed = true
       unsubscribeCloud?.()
       clearInterval(timer)
       for (const conn of [...conns]) close(conn)
+      exportRegistry?.close()
+      stopPurgeHook?.()
+      await backups?.close()
       return directoryPicker.waitForIdle()
     },
   }

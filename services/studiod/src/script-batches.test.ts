@@ -238,7 +238,7 @@ beforeEach(() => {
   shotIds = content.type === 'script' ? content.doc.shots.map(shot => shot.id) : []
 })
 function open() {
-  return openSpaceHost('space_batch', dir, { providers: [provider], defaults, runtimes: {}, now: () => clock, suspended: true, pollIntervalMs: 1, media })
+  return openSpaceHost('space_batch', dir, { kind: 'project', providers: [provider], defaults, runtimes: {}, now: () => clock, suspended: true, pollIntervalMs: 1, media })
 }
 afterEach(async () => {
   await host.close()

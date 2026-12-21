@@ -666,6 +666,27 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Instead:** move focus to a stable field before the control disables, here the replace field. A panel rendered by React through CodeMirror's `createPanel` also has to focus its own input on mount, because it renders after CodeMirror's `mount()` hook.
 - **Found in:** [RFC 0059 Phase 0](../rfc/0059-long-form-writing-roadmap.md#phase-0-implementation-2026-12-19), `search.tsx` and `writing-input.e2e.ts`.
 
+## A closing event for a deleted document is not a gap
+
+- **Symptom:** a gap check that flags any event for an unknown node makes the client resubscribe for a full snapshot after every chapter deletion.
+- **Cause:** the client treats an event for a document it has never seen as missed history. Chapter deletion emits `node.deleted` and then `chapter.updated` with `chapter: null` for the same node, which the reducer had already removed.
+- **Instead:** count only a `slot.revised` or a `chapter.updated` that carries live metadata for an unknown node as a gap (`workGap` in `store.ts`), and test the closing event explicitly.
+- **Found in:** [RFC 0059 slice 1A](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1a-implementation-2026-12-20), `apps/web/src/client/store.ts` and `work-docs.test.ts`.
+
+## Sibling elements must not share a key
+
+- **Symptom:** the work page stacked one more "Adapted in" bar above the editor each time a chapter opened or saved, with no warning in the browser console.
+- **Cause:** the bar and the editor sat in the same JSX children list and were both keyed by the chapter's node ID. React treats explicit keys in a children list as list keys, and duplicate keys leave earlier elements in the DOM. The production build prints no duplicate-key warning.
+- **Instead:** prefix keys that reuse an ID when siblings share the same parent (`adaptations-${nodeId}`), and have the e2e check that the bar appears once after chapter switches.
+- **Found in:** [RFC 0059 slice 1C](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1c-implementation-2026-12-20), `apps/web/src/client/WorkPage.tsx` and `apps/web/e2e/writing-works-phase1.e2e.ts`.
+
+## Choosing a wrapper by state remounts what it wraps
+
+- **Symptom (avoided):** folding a chapter's adaptations into the editor header needed a wrapper around `WritingEditor` for chapters only. Rendering the wrapper for a chapter and the bare editor for a working document would remount the editor the moment the open document became a chapter, dropping an unsaved draft.
+- **Cause:** React keeps state only while the element type at a position stays the same. `cond ? <Wrapper><Editor/></Wrapper> : <Editor/>` swaps the type, so the subtree is thrown away even with an identical key.
+- **Instead:** render one component in both cases and let it decide what to add (`ChapterEditor` takes `chapter: … | null`; the hook returns nothing for a document).
+- **Found in:** [RFC 0059 slice 1C](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1c-implementation-2026-12-20), `apps/web/src/client/WorkPage.tsx`.
+
 ## Ctrl+End does not move the caret on macOS, and a list must not swallow Cmd+Down
 
 - **Symptom:** a composer render test passed on Linux and Windows but failed on macOS: after `Control+End` the @ list still belonged to the first line.

@@ -26,12 +26,19 @@ import { ProjectDeleteDialog } from './ProjectDelete'
 import { ExportProjectDialog, ImportProjectDialog } from './ProjectPackage'
 import { CloudDownloadButton, CloudDownloadEntry, CloudTransferEntry } from './cloud-transfer-entry'
 import { withScriptDecorations, type ScriptRequestRecord } from './script-actions'
-import { WritingEditorMount, CanvasWritingImport } from './writing-editor'
+import { WritingEditorMount, CanvasWritingImport, uploadWriting } from './writing-editor'
+import { AttachWorkDialog, SourceCompareDialog, useSourceStatus } from './source-copies'
+import { sourceMessages } from './source-messages'
+import { WorkCreateDialog, workMessages, type WorkManuscript } from '@vis/writing-ui'
+import { WorkPage } from './WorkPage'
+import { BackupFileInput, uploadWorkBackup } from './work-export'
+import { workExportMessages } from './work-export-messages'
+import { docsRefIndex } from './work-docs'
 import '@vis/writing-ui/writing.css'
 import { PrevizEditorMount } from './previz-editor'
 import { SceneEditorMount, type ScenePanelTarget } from './scene-editor'
 import '@vis/previz-ui/previz.css'
-import { TimelineEditor } from '@vis/timeline-ui'
+import { TimelineEditor, type TimelineReviewRequest } from '@vis/timeline-ui'
 import '@vis/timeline-ui/timeline.css'
 import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
 // RFC 0027: library shell, media and settings hosts, and per-project panel preferences.
@@ -40,7 +47,8 @@ import '@vis/library-ui/library.css'
 import { libraryCanvasDrop, libraryHost } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
 import { createSeriesProjectHost } from './series-project-host'
-import type { ProjectSeriesInput } from '@vis/workbench-ui'
+import type { ProjectSeriesInput, TimelineReviewCardHost } from '@vis/workbench-ui'
+import { useTimelineReview } from './timeline-review'
 import type { CloudCanvasTicket } from '@vis/protocol'
 import { DESKTOP_HOST } from './cloud-capabilities'
 import { kindLabels, refLabel } from './node-labels'
@@ -126,10 +134,15 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const [writingQuote, setWritingQuote] = useState<string>()
   const [scriptShot, setScriptShot] = useState<{ nodeId: string; shotId: string; seq: number }>()
   const [writingId, setWritingId] = useState<string | null>(null)
+  // RFC 0059: the New work dialog, empty or from a file; Turn into a work opens it with a manuscript
+  const [newWork, setNewWork] = useState<{ manuscript?: WorkManuscript } | null>(null)
+  const wm = useMessages(workMessages)
   const [writingImportAt, setWritingImportAt] = useState<{ x: number; y: number } | null>(null)
   const [previzId, setPrevizId] = useState<string | null>(null)
   const [sceneRequest, setSceneRequest] = useState<{ nodeId: string; viewId?: string; target?: ScenePanelTarget; proposalId?: string } | null>(null)
   const [timelineId, setTimelineId] = useState<string | null>(null)
+  // RFC 0058 1.3: the session card opens the editor straight into a proposal review or Undo Agent edit
+  const [timelineReviewRequest, setTimelineReviewRequest] = useState<TimelineReviewRequest>()
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key === ',') { event.preventDefault(); setSettingsOpen(true) }
@@ -147,6 +160,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const running = [...view.state.jobs.values()].filter(j => !['succeeded', 'failed', 'unknown', 'cancelled'].includes(j.status)).length
   const sessions = useMemo(() => [...view.state.sessions.values()].filter(session => !session.workItemId || !view.work.deletedIds.has(session.workItemId)).sort((a, b) => a.createdAt - b.createdAt), [view.state.sessions, view.work.deletedIds])
   const spaceId = view.space?.spaceId
+  const isWork = view.space?.kind === 'work'
   const generationSettings = useMemo(() => ({ catalog: providers, spaceId: spaceId ?? '', onManage: (section?: 'hosting') => {
     setSettingsSection(section)
     setSettingsOpen(true)
@@ -350,6 +364,15 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const [selection] = useState(createSelectionStore)
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; seq: number } | { nodeIds: string[]; seq: number }>()
   const timelineUpload = useRef<HTMLInputElement>(null)
+  // RFC 0059 1C: the Works shelf restores a picked backup as a new work and opens it
+  const backupPicker = useRef<HTMLInputElement>(null)
+  const backupCopy = useMessages(workExportMessages)
+  const restoreWork = useCallback(async (file: File) => {
+    const restored = await uploadWorkBackup(conn.token, file, `work-backup-${crypto.randomUUID()}`)
+    await conn.refreshProjects()
+    notify({ kind: 'info', text: backupCopy.restored(restored.name) })
+    await selectLocalProject(restored.spaceId)
+  }, [conn, notify, backupCopy, selectLocalProject])
   const timelineReturnFocus = useRef<string | null>(null)
   const closeWriting = useCallback(() => { setWritingId(null); requestAnimationFrame(() => { document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(timelineReturnFocus.current ?? '')}"]`)?.focus({ preventScroll: true }) }) }, [])
   const closeWritingImport = useCallback(() => setWritingImportAt(null), [])
@@ -374,6 +397,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }, [conn, sceneRequest])
   const closeTimeline = useCallback(() => {
     setTimelineId(null)
+    setTimelineReviewRequest(undefined)
     requestAnimationFrame(() => {
       const target = [...document.querySelectorAll<HTMLElement>('.react-flow__node')].find(element => element.getAttribute('data-id') === timelineReturnFocus.current)
       target?.focus({ preventScroll: true })
@@ -397,6 +421,30 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     },
     open: (proposal: SceneProposal) => setSceneRequest({ nodeId: proposal.nodeId, proposalId: proposal.proposalId }),
   }), [conn, spaceId, locale, scenes.update, scenes.byId])
+  const timelineReview = useTimelineReview(conn, view.space?.spaceId, view.ready)
+  const timelineReviewCardHost = useMemo<TimelineReviewCardHost>(() => {
+    const open = (nodeId: string, request: { proposalId: string } | { operationId: string }) => {
+      timelineReturnFocus.current = nodeId
+      setTimelineReviewRequest(previous => ({ ...request, seq: (previous?.seq ?? 0) + 1 }))
+      setTimelineId(nodeId)
+    }
+    return {
+      proposals: sessionId => timelineReview.bySession.proposals.get(sessionId) ?? [],
+      edits: sessionId => timelineReview.bySession.edits.get(sessionId) ?? [],
+      nodeTitle: nodeId => conn.getView().state.nodes.get(nodeId)?.title ?? undefined,
+      slotRevision: slotId => {
+        for (const node of conn.getView().state.nodes.values()) {
+          const slot = node.slots.find(slot => slot.slotId === slotId)
+          if (slot) return slot.revision
+        }
+        return undefined
+      },
+      images: timelineReview.images,
+      reject: async proposalId => { await conn.rpc.call('timeline.proposal.resolve', { requestId: `timeline-review-${crypto.randomUUID()}`, proposalId, action: 'reject' }) },
+      review: proposal => open(proposal.nodeId, { proposalId: proposal.id }),
+      undo: edit => open(edit.nodeId, { operationId: edit.operationId }),
+    }
+  }, [conn, timelineReview.bySession, timelineReview.images])
   const writing = useWritingProposals(conn, view.space?.spaceId, view.ready)
   const writingNode = writingId ? view.state.nodes.get(writingId) : undefined
   const previzNode = previzId ? view.state.nodes.get(previzId) : undefined
@@ -539,6 +587,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     importWriting: at => setWritingImportAt(at),
     openTimeline: nodeId => {
       timelineReturnFocus.current = nodeId
+      setTimelineReviewRequest(undefined)
       setTimelineId(nodeId)
     },
     record: record => setScriptRequests(previous => [...previous.slice(-199), record]),
@@ -551,10 +600,33 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const timelineTask = useMemo(() => [...view.state.mediaTasks.values()]
     .filter(task => task.nodeId === timelineId && task.operation === 'timeline.export')
     .sort((a, b) => b.createdAt - a.createdAt)[0], [view.state.mediaTasks, timelineId])
+  // RFC 0058 1.4: the newest editable export, so its progress reaches the open export dialog
+  const timelineInterchangeTask = useMemo(() => [...view.state.mediaTasks.values()]
+    .filter(task => task.nodeId === timelineId && task.operation === 'timeline.exportInterchange')
+    .sort((a, b) => b.createdAt - a.createdAt)[0], [view.state.mediaTasks, timelineId])
   const timelineNodes = useTimelineEditorNodes(timelineNode, nodes)
   const timelineWriter = timelineNode?.slots.find(slot => slot.slotKey === 'main')?.writer
+  const sourceStatus = useSourceStatus(conn, spaceId, view.ready && !isWork && !cloudCanvas, nodes)
+  const [sourceDialog, setSourceDialog] = useState<{ kind: 'compare' | 'attach'; nodeId: string } | null>(null)
+  useEffect(() => { setSourceDialog(null) }, [spaceId])
+  const srcM = useMessages(sourceMessages)
+  // RFC 0059: a copy is edited in its work, on the chapter it came from
+  const openSourceWork = useCallback((nodeId: string) => {
+    const source = conn.getView().state.nodes.get(nodeId)?.source
+    if (!source) return
+    try { localStorage.setItem(`vis.work.open.${source.workId}`, source.chapterId) } catch { /* The work opens on its first chapter instead */ }
+    void selectLocalProject(source.workId).catch(error => notify({ kind: 'error', text: describeError(error, locale) }))
+  }, [conn, selectLocalProject, notify, locale])
+  const onSourceCopy = useCallback((nodeId: string, action: 'compare' | 'attach' | 'openWork') => {
+    if (action === 'openWork') openSourceWork(nodeId)
+    else setSourceDialog({ kind: action, nodeId })
+  }, [openSourceWork])
   const writingDecorations = useMemo(() => {
     const result = new Map(scriptDecorations)
+    for (const copy of sourceStatus.copies.values()) {
+      const previous = result.get(copy.nodeId) ?? { running: 0, problems: [] }
+      result.set(copy.nodeId, { ...previous, sourceCopy: { state: copy.state, latestRevision: copy.latestRevision } })
+    }
     for (const proposal of writing.proposals) {
       const previous = result.get(proposal.nodeId) ?? { running: 0, problems: [] }
       result.set(proposal.nodeId, { ...previous, writingEdits: (previous.writingEdits ?? 0) + proposal.edits.filter(edit => edit.status === 'pending' || edit.status === 'stale').length })
@@ -565,14 +637,14 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     }
     if (scriptShot) result.set(scriptShot.nodeId, { ...(result.get(scriptShot.nodeId) ?? { running: 0, problems: [] }), scriptShot })
     return result
-  }, [scriptDecorations, writing.proposals, scriptShot, scenes.proposals])
+  }, [scriptDecorations, writing.proposals, scriptShot, scenes.proposals, sourceStatus.copies])
   const timelineWriterTitle = timelineWriter?.actor === 'agent' && timelineWriter.sessionId ? view.state.sessions.get(timelineWriter.sessionId)?.title : undefined
   const timelineHost = useMemo(() => timelineNode && view.ready ? timelineEditorHost({
-    conn, node: timelineNode, nodes: timelineNodes, actions, locale,
+    conn, node: timelineNode, nodes: timelineNodes, actions, locale, reviewRequest: timelineReviewRequest,
     close: closeTimeline,
     focus: nodeId => { timelineReturnFocus.current = nodeId; setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })) },
     upload: () => timelineUpload.current?.click(),
-  }) : null, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, view.ready, spaceId, timelineTask, timelineWriterTitle])
+  }) : null, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, view.ready, spaceId, timelineTask, timelineInterchangeTask, timelineWriterTitle, timelineReviewRequest])
   // A2: keep library host identity stable across unrelated canvas and session renders.
   const [libraryPreference, setLibraryPreference] = useState({ projectId: '', open: false, tab: 'media' as LibraryTab })
   const [libraryEntityId, setLibraryEntityId] = useState<string>()
@@ -634,8 +706,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const refChips: RefChip[] = refs.map(nodeId => ({ nodeId }))
   // @ reference candidates: selected canvas nodes first, then canvas order; frames are organizational containers and cannot be references
   // Selected nodes are marked and moved first by SelectedMentions, so a selection change does not rebuild this list
-  const mentionNodes: MentionNode[] = useMemo(() => [...view.state.nodes.values()].filter(node => node.kind !== 'frame')
-    .map(node => mentionNode(node, view.state.nodes, false, m)), [view.state.nodes, m])
+  const workRefs = useMemo(() => view.state.docs ? docsRefIndex(view.state.docs, view.state.bodies, { emptyText: m.emptyText, chapter: wm.chapterKind, document: wm.documentKind }, words => wm.words(format.number(words))) : null,
+    [view.state.docs, view.state.bodies, m, wm, format])
+  const mentionNodes: MentionNode[] = useMemo(() => workRefs ? workRefs.mentions : [...view.state.nodes.values()].filter(node => node.kind !== 'frame')
+    .map(node => mentionNode(node, view.state.nodes, false, m)), [workRefs, view.state.nodes, m])
   // Node views carry no filenames, so the @ list asks the library: filenames of used assets by node, and a capped page of
   // assets on no node. Without a query, derived assets (extracted frames) stay hidden as in the library panel.
   const searchMentionAssets = useCallback(async (query: string): Promise<MentionAssets> => {
@@ -652,6 +726,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     return { names, assets }
   }, [conn])
   const resolveRef = (nodeId: string): RefPreview => {
+    if (workRefs) return workRefs.resolve(nodeId)
     const node = view.state.nodes.get(nodeId)
     const preview = nodeRefPreview(node, assetUrl, m, nodes, locale)
     const content = node?.slots.find(slot => slot.slotKey === 'main')?.content
@@ -699,7 +774,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const onSend = async (text: string) => {
     if (!openSessionId) return
     const sentAttachmentIds = attachments.attachments.map(item => item.id)
-    const sent = refs.filter(id => view.state.nodes.has(id))
+    const sent = refs.filter(id => workRefs ? workRefs.has(id) : view.state.nodes.has(id))
     try {
       await conn.rpc.call('session.sendMessage', { requestId: rid(), sessionId: openSessionId, text, refs: [...sent.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' as const })), ...attachments.refs], skills: selectedSkills.map(skill => skill.name) })
       attachments.clear(sentAttachmentIds)
@@ -734,6 +809,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           onDeleteProject={id => { void planProjectDelete(id) }}
           onExportProject={openExport}
           onImportProject={() => setPackageDialog({ kind: 'import' })}
+          {...(cloudCanvas ? {} : { onCreateWork: () => setNewWork({}), onRestoreWork: () => backupPicker.current?.click() })}
           onPickDirectory={onPickDirectory}
           onRevealProject={() => { if (spaceId) void revealDirectory({ spaceId }) }}
         />
@@ -743,11 +819,11 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
         {work.inboxButton}
         {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
-        {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
+        {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space && !isWork ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
           onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
         {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
           onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
-        {view.ready && !cloudCanvas ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
+        {view.ready && !cloudCanvas && !isWork ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
         {deco.unanchored.problems.length
           ? (
             <span className="app-error">
@@ -766,6 +842,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {cloudCanvas ? <CloudCanvasWorkspace key={cloudCanvas.projectId} conn={cloudCanvas.conn} host={DESKTOP_HOST} uploadClient={cloudUploads} notify={notify} nodeLabel={node => refLabel(node, currentMessages.current)} onReconnect={reconnectCloud} reconnecting={cloudState.busy} onReturnLocal={closeCloudCanvas}
           signedIn={cloudSignedIn} {...(cloud ? { onSignIn: () => { void cloud.signIn() } } : {})}
           signIn={cloud && (cloudState.signIn || cloudState.pollStatus === 'denied' || cloudState.pollStatus === 'expired') ? <CloudAccountPanel connection={cloud} /> : undefined} /> : <>
+        {isWork ? view.ready
+          ? <WorkPage key={spaceId} conn={conn} view={view} proposals={writing.proposals} updateProposals={writing.update} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})}
+            items={work.tree.items} queuePositions={work.tree.queuePositions ?? {}} release={work.release} openProject={spaceId => { void selectLocalProject(spaceId).catch(error => notify({ kind: 'error', text: describeError(error, locale) })) }} />
+          : <div className="app-workspace"><div className="app-loading">{viewError ?? m.loading}</div></div> : <>
         <div className="app-workspace" data-canvas-surface>
         {work.statusDropBar}
         <div className="app-view-switch" data-canvas-obstacle="top">{work.tabs}</div>
@@ -774,7 +854,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             <>
               <div className="app-canvas" style={{ display: work.mainView === 'canvas' ? 'flex' : 'none', flex: 1, minWidth: 0 }}>
               <GenerationSettingsContext.Provider value={generationSettings}>
-              <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
+              <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onSourceCopy={onSourceCopy} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
                 organizeProposals={organizeSuggestions.pending} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
                 renderScriptSettingPicker={renderScriptSettingPicker}
                 collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
@@ -787,15 +867,16 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         </div>
         {collaboration.panel}
         </>}
+        </>}
         {cloud && cloudSignedIn && teamOpen ? <aside className="app-team-panel">
           <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
         </aside> : null}
-        {!cloudCanvas && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })} memoryFocus={memoryFocus}
+        {!cloudCanvas && !isWork && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })} memoryFocus={memoryFocus}
           settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
           renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null}
-        {cloudCanvas ? null : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
+        {cloudCanvas ? null : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
-          workTree={work.tree}
+          workTree={isWork ? { ...work.tree, empty: 'sessions' } : work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
           projects={view.projects}
           projectsDir={view.projectsDir}
@@ -876,8 +957,28 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       </main>
       {previzNode && view.ready ? <GenerationSettingsContext.Provider value={generationSettings}><PrevizEditorMount key={previzNode.nodeId} conn={conn} node={previzNode} initialPanelId={previzPanelId} nodes={nodes} close={closePreviz} openScene={(nodeId, viewId, panelId) => { setPrevizId(null); setSceneRequest({ nodeId, viewId, target: { nodeId: previzNode.nodeId, panelId } }) }} render={() => { setPrevizId(null); actions.onPrevizDraft?.(previzNode.nodeId, pm.renderDraft) }} /></GenerationSettingsContext.Provider> : null}
       {sceneNode && view.ready ? <SceneEditorMount key={sceneNode.nodeId} conn={conn} node={sceneNode} nodes={nodes} initialViewId={sceneRequest?.viewId} initialTarget={sceneRequest?.target} initialProposalId={sceneRequest?.proposalId} proposals={sceneEditorProposals} updateProposals={scenes.update} close={closeScene} /> : null}
-      {writingNode && writingNode.format !== 'code' && view.ready ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { setWritingId(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update} /> : null}
+      {writingNode && writingNode.format !== 'code' && view.ready ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { setWritingId(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update}
+        {...(writingNode.source
+          ? { readOnly: { reason: srcM.readOnly(String(writingNode.source.revision)), ...(sourceStatus.copies.get(writingNode.nodeId)?.state === 'current' || sourceStatus.copies.get(writingNode.nodeId)?.state === 'newer' ? { action: { label: srcM.editInWork, run: () => { const id = writingNode.nodeId; closeWriting(); openSourceWork(id) } } } : {}) } }
+          : { turnIntoWork: (body: string, revision: number) => { if (spaceId) setNewWork({ manuscript: { name: writingNode.title ?? '', body, spaceId, nodeId: writingNode.nodeId, revision } }) } })} /> : null}
+      {sourceDialog?.kind === 'compare' && view.ready && view.state.nodes.get(sourceDialog.nodeId)?.source ? <SourceCompareDialog key={sourceDialog.nodeId} conn={conn} copy={view.state.nodes.get(sourceDialog.nodeId)!} statuses={sourceStatus.copies} nodes={view.state.nodes}
+        close={() => { setSourceDialog(null); sourceStatus.refresh() }} focus={nodeId => { sourceStatus.refresh(); setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })) }} /> : null}
+      {sourceDialog?.kind === 'attach' && view.ready && view.space && view.state.nodes.get(sourceDialog.nodeId)?.source ? (() => {
+        const workId = view.state.nodes.get(sourceDialog.nodeId)!.source!.workId
+        return <AttachWorkDialog conn={conn} workId={workId} workName={view.projects.find(project => project.spaceId === workId)?.name ?? workId} project={{ spaceId: view.space.spaceId, name: view.space.name }}
+          close={() => setSourceDialog(null)} attached={() => { setSourceDialog(null); sourceStatus.refresh() }} />
+      })() : null}
+      {newWork ? <WorkCreateDialog manuscript={newWork.manuscript} close={() => setNewWork(null)} host={{
+        upload: file => uploadWriting(conn, file),
+        async create(params) {
+          const result = await conn.rpc.call('writing.createWork', params)
+          setWritingId(null)
+          await conn.refreshProjects()
+          await selectLocalProject(result.workId)
+        },
+      }} /> : null}
       {writingImportAt && view.ready ? <CanvasWritingImport key={spaceId} conn={conn} at={writingImportAt} close={closeWritingImport} created={nodeId => { setWritingImportAt(null); setWritingQuote(undefined); setWritingId(nodeId); timelineReturnFocus.current = nodeId; setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })) }} /> : null}
+      <BackupFileInput ref={backupPicker} pick={file => { void restoreWork(file).catch(fail(() => backupCopy.restoreFile)) }} />
       {timelineHost ? <TimelineEditor key={timelineHost.node.nodeId} host={timelineHost} /> : null}
       <input ref={timelineUpload} type="file" accept="image/*,video/*,audio/*" multiple hidden onChange={event => {
         const files = [...(event.currentTarget.files ?? [])]

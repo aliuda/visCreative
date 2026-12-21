@@ -13,7 +13,7 @@ let request = 0
 
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => now })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
   db.insert(s.sessions).values({ id: agent.sessionId, agentKind: 'codex', title: '', createdAt: now }).run()
 })
 afterEach(() => db.$client.close())

@@ -139,3 +139,83 @@
 .vis-writing-codemirror .cm-editor .cm-searchMatch { background: color-mix(in srgb, var(--vis-warn) 28%, transparent); border-radius: 2px; }
 .vis-writing-codemirror .cm-editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--vis-accent) 30%, transparent); box-shadow: 0 0 0 1px var(--vis-accent); }
 @media (max-width: 800px) { .vis-writing-find-inner { width: 100%; padding-inline: 40px 12px; } .vis-writing-editor .vis-writing-find-expand { inset-inline-start: 8px; } .vis-writing-find-status { min-width: 0; } }
+
+/* RFC 0059 work page: the chapter list reads like a book's contents, at the manuscript's reading size */
+.vis-writing-editor.is-embedded { position: relative; inset: auto; z-index: auto; flex: 1; min-width: 0; min-height: 0; }
+.vis-work-chapters { width: 280px; flex: none; display: flex; flex-direction: column; gap: 6px; padding: 22px 14px 18px; overflow: auto; border-right: 1px solid var(--vis-panel-border); background: var(--vis-panel); color: var(--vis-text); font: 14px/1.5 var(--vis-font, sans-serif); }
+.vis-work-chapters * { box-sizing: border-box; }
+.vis-work-chapters header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 0 6px 8px; }
+.vis-work-chapters h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.vis-work-chapters header span, .vis-work-empty { color: var(--vis-text-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.vis-work-empty { margin: 4px 6px 8px; }
+.vis-work-chapters ol, .vis-work-chapters ul { list-style: none; margin: 0; padding: 0; }
+.vis-work-chapters button, .vis-work-chapters select, .vis-work-chapters input { font: inherit; color: var(--vis-text); }
+.vis-work-chapters button { border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-panel); padding: 5px 9px; cursor: pointer; }
+.vis-work-chapters button:focus-visible, .vis-work-chapters summary:focus-visible, .vis-work-grip:focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 1px; }
+.vis-work-chapters button:disabled { opacity: .45; cursor: default; }
+.vis-work-chapter, .vis-work-document { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: start; gap: 2px; border-radius: var(--vis-radius-sm); }
+.vis-work-document { grid-template-columns: minmax(0, 1fr) auto; }
+.vis-work-chapter.is-dragging { opacity: .4; }
+.vis-work-chapter.is-drop-before::before, .vis-work-drop-end.is-drop-before::before { content: ''; position: absolute; inset-inline: 8px 0; top: -2px; height: 2px; border-radius: 1px; background: var(--vis-accent); }
+.vis-work-drop-end { position: relative; height: 14px; }
+.vis-work-grip { padding-top: 11px; color: var(--vis-text-faint); cursor: grab; opacity: 0; }
+.vis-work-grip svg { width: 10px; height: 14px; fill: currentColor; display: block; }
+.vis-work-chapter:hover .vis-work-grip, .vis-work-chapter:focus-within .vis-work-grip { opacity: 1; }
+.vis-work-chapters .vis-work-chapter-open { display: grid; gap: 2px; min-width: 0; padding: 7px 8px; text-align: start; border-color: transparent; background: transparent; }
+.vis-work-chapters .vis-work-chapter-open:hover { background: var(--vis-node); }
+.vis-work-chapters .vis-work-chapter-open[aria-current=page] { background: var(--vis-accent-soft, var(--vis-node)); }
+.vis-work-chapter-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.45; }
+.vis-work-chapter-meta { display: flex; align-items: center; gap: 8px; color: var(--vis-text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.vis-work-status.is-revising { color: var(--vis-warn); }
+.vis-work-status.is-final { color: var(--vis-ok); }
+/* Published: a filled dot; edited since published: the same dot hollowed, so the change reads without colour */
+.vis-work-published { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--vis-accent); }
+.vis-work-published.is-edited { background: transparent; box-shadow: inset 0 0 0 1.5px var(--vis-accent); }
+.vis-work-progress { display: block; height: 2px; margin-top: 4px; border-radius: 1px; background: var(--vis-panel-border); overflow: hidden; }
+.vis-work-progress span { display: block; height: 100%; background: var(--vis-accent); }
+.vis-work-menu { position: relative; }
+.vis-work-menu summary { list-style: none; padding: 7px 6px; color: var(--vis-text-dim); cursor: pointer; border-radius: var(--vis-radius-sm); opacity: 0; }
+.vis-work-menu summary::-webkit-details-marker { display: none; }
+/* The open chapter keeps its menu in sight, so its actions are found without hovering */
+.vis-work-chapter:has(.vis-work-chapter-open[aria-current=page]) .vis-work-menu summary { opacity: .65; }
+.vis-work-chapter:hover .vis-work-menu summary, .vis-work-menu summary:focus-visible, .vis-work-menu[open] summary { opacity: 1; }
+.vis-work-menu > div { position: absolute; z-index: 20; inset-inline-end: 0; top: 100%; display: grid; gap: 2px; min-width: 210px; padding: 6px; border: 1px solid var(--vis-panel-border); border-radius: 8px; background: var(--vis-panel); box-shadow: var(--vis-shadow); font-size: 12px; }
+.vis-work-menu > div button { text-align: start; border-color: transparent; background: transparent; }
+.vis-work-menu > div button:hover { background: var(--vis-node); }
+.vis-work-menu label { display: grid; gap: 3px; padding: 4px 9px; color: var(--vis-text-dim); }
+.vis-work-chapters select, .vis-work-chapters input, .vis-work-create input:not([type=radio]):not([type=checkbox]), .vis-work-create select { min-width: 0; padding: 5px 7px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-bg); color: var(--vis-text); font: inherit; }
+.vis-work-chapters .is-danger { color: var(--vis-danger); }
+.vis-work-inline { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px 16px; font-size: 12px; }
+.vis-work-inline p { flex-basis: 100%; margin: 0; color: var(--vis-text-dim); }
+.vis-work-inline input { flex: 1 1 120px; }
+.vis-work-chapters .is-primary, .vis-work-create .is-primary { background: var(--vis-accent); border-color: var(--vis-accent); color: var(--vis-on-accent); }
+.vis-work-chapters .vis-work-add { margin: 4px 6px 0; border-style: dashed; background: transparent; color: var(--vis-text-dim); }
+.vis-work-chapters .vis-work-add:hover { color: var(--vis-text); border-color: var(--vis-accent); }
+/* Whole-work actions stay at the foot of the rail however long the list grows */
+.vis-work-rail-actions { position: sticky; bottom: -18px; display: flex; flex-wrap: wrap; gap: 6px; margin: auto -14px -18px; padding: 10px 20px 14px; border-top: 1px solid var(--vis-panel-border); background: var(--vis-panel); }
+.vis-work-chapters .vis-work-rail-actions button { padding: 3px 10px; font-size: 12px; }
+.vis-work-documents-heading { margin-top: 20px !important; padding: 12px 6px 4px; border-top: 1px solid var(--vis-panel-border); }
+.vis-work-chapters .vis-work-promote { align-self: center; padding: 3px 7px; font-size: 11px; opacity: 0; }
+.vis-work-document:hover .vis-work-promote, .vis-work-promote:focus-visible { opacity: 1; }
+.vis-work-error { margin: 0 6px; color: var(--vis-danger); font-size: 12px; }
+.vis-work-create { width: min(720px, 94vw); }
+.vis-work-create form { display: grid; gap: 16px; margin-top: 18px; }
+.vis-work-field { display: grid; gap: 6px; color: var(--vis-text-dim); font-size: 12px; }
+.vis-work-source { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; padding: 0; border: 0; color: var(--vis-text-dim); font-size: 13px; }
+.vis-work-source legend { padding: 0 0 6px; font-size: 12px; }
+.vis-work-source label { display: flex; align-items: center; gap: 6px; color: var(--vis-text); }
+.vis-work-split { border-top: 1px solid var(--vis-panel-border); padding-top: 14px; }
+.vis-work-split-head { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.vis-work-split-head h3 { margin: 0 auto 0 0 !important; font-size: 14px; }
+.vis-work-split-head label { display: flex; align-items: center; gap: 8px; color: var(--vis-text-dim); font-size: 12px; }
+.vis-work-split-head > span { color: var(--vis-text-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.vis-work-split-rows { max-height: 46vh; overflow: auto; margin: 12px 0 0; padding: 0; list-style: none; counter-reset: chapter; }
+.vis-work-split-rows li { display: grid; grid-template-columns: auto minmax(0, 1fr) 7em; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--vis-panel-border); }
+.vis-work-split-rows li > span { color: var(--vis-text-dim); font-size: 12px; text-align: end; font-variant-numeric: tabular-nums; }
+.vis-work-split-rows small { grid-column: 2 / -1; color: var(--vis-warn); font-size: 11px; }
+.vis-work-hint { margin: 8px 0 0; font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .vis-work-chapter, .vis-work-grip, .vis-work-menu summary, .vis-work-promote { transition: opacity .12s ease, background-color .12s ease; }
+}
+@media (max-width: 800px) { .vis-work-chapters { width: 210px; } }
+@media (hover: none) { .vis-work-grip, .vis-work-menu summary, .vis-work-chapters .vis-work-promote { opacity: 1; } }

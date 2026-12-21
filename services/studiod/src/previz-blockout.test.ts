@@ -17,8 +17,8 @@ it('clears scene provenance when a video extraction replaces the panel blockout'
   const db = openSpaceDb(':memory:')
   cleanup.push(() => { db.$client.close(); rmSync(dir, { recursive: true, force: true }) })
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
-  const host = { db, assets } as SpaceHost
-  const apply = (ops: CanvasOp[]) => db.transaction(tx => applyOps(tx, { kind: 'user' }, { requestId: crypto.randomUUID(), ops }, Date.now()))
+  const host = { db, assets, kind: 'project' } as SpaceHost
+  const apply = (ops: CanvasOp[]) => db.transaction(tx => applyOps(tx, { spaceKind: 'project', actor: { kind: 'user' } }, { requestId: crypto.randomUUID(), ops }, Date.now()))
   const image = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('old image')), kind: 'image', mime: 'image/png', origin: 'import' }).assetVersionId
   const video = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('video')), kind: 'video', mime: 'video/mp4', origin: 'import', durationMs: 1000 }).assetVersionId
   apply([{ op: 'node.create', tempId: 'previz', kind: 'previz' }])

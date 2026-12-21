@@ -286,3 +286,59 @@ describe('timeline draft conflicts (RFC 0053)', () => {
     controller.dispose()
   })
 })
+
+describe('timeline draft review guard (RFC 0058 1.3)', () => {
+  it('discards unsaved edits without saving them, even when a save is in flight', async () => {
+    const h = host()
+    let release!: () => void
+    h.commit = vi.fn(() => new Promise<'ok'>(resolve => { release = () => resolve('ok') }))
+    const controller = createTimelineDraft(h)
+    controller.getSnapshot().edit(doc('Saving'), { immediate: true })
+    controller.getSnapshot().edit(doc('Unsaved'))
+    const discarded = controller.getSnapshot().discard()
+    release()
+    await discarded
+    await settle()
+    // The acknowledged save stays; the edit typed after it is dropped and never sent
+    expect(h.commit).toHaveBeenCalledExactlyOnceWith(doc('Saving'), 1)
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Saving'), baseRevision: 2, saveState: 'saved', canUndo: false, conflict: null })
+    controller.dispose()
+  })
+
+  it('discards into the newer revision a conflict found', async () => {
+    const h = host()
+    const controller = createTimelineDraft(h)
+    controller.getSnapshot().edit(doc('Mine'))
+    controller.updateHost({ ...h, node: node(doc('Theirs'), 2) })
+    expect(controller.getSnapshot().saveState).toBe('conflict')
+    await controller.getSnapshot().discard()
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Theirs'), baseRevision: 2, saveState: 'saved', conflict: null })
+    controller.dispose()
+  })
+
+  it('adopts an author-confirmed server write as a clean load, before or after it arrives', async () => {
+    const h = host()
+    const controller = createTimelineDraft(h)
+    controller.getSnapshot().edit(doc('Mine'), { immediate: true })
+    await settle()
+    expect(controller.getSnapshot()).toMatchObject({ baseRevision: 2, saveState: 'saved', canUndo: true })
+    // Without adopt, a remote revision after the author's own edit is a conflict
+    controller.getSnapshot().adopt(3)
+    controller.updateHost({ ...h, node: node(doc('Accepted'), 3) })
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Accepted'), baseRevision: 3, saveState: 'saved', conflict: null, canUndo: false })
+    controller.updateHost({ ...h, node: node(doc('Reverted'), 4) })
+    controller.getSnapshot().adopt(4)
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Reverted'), baseRevision: 4, saveState: 'saved', conflict: null })
+    controller.dispose()
+  })
+
+  it('still reports a conflict when the author edited while the review write was running', async () => {
+    const h = host()
+    const controller = createTimelineDraft(h)
+    controller.getSnapshot().adopt(2)
+    controller.getSnapshot().edit(doc('Typed meanwhile'))
+    controller.updateHost({ ...h, node: node(doc('Accepted'), 2) })
+    expect(controller.getSnapshot()).toMatchObject({ doc: doc('Typed meanwhile'), saveState: 'conflict' })
+    controller.dispose()
+  })
+})

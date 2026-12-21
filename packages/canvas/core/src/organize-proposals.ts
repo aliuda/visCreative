@@ -3,6 +3,7 @@ import { ulid, VisError } from '@vis/domain'
 import { ORGANIZE_PROPOSAL_LIMITS, type MethodParams, type MethodResult, type OrganizeProposal, type OrganizeProposalStatus } from '@vis/protocol'
 import { and, appendEvent, asc, desc, eq, runIdempotent, sql, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { applyOrganize, assertOrganizePlan } from './organize'
+import type { SpaceRole } from './roles'
 import { readNodes } from './views'
 
 type Row = typeof s.organizeProposals.$inferSelect
@@ -28,7 +29,7 @@ function close(tx: SpaceTx, row: Row, status: OrganizeProposalStatus, at: number
   return { proposal: view(updated), eventSeq }
 }
 
-export function createOrganizeProposalService(deps: { db: SpaceDb; now?: () => number; onChanged?: (tx: SpaceTx) => void }) {
+export function createOrganizeProposalService(deps: { db: SpaceDb; role: SpaceRole; now?: () => number; onChanged?: (tx: SpaceTx) => void }) {
   const { db } = deps
   const now = deps.now ?? Date.now
   return {
@@ -65,7 +66,7 @@ export function createOrganizeProposalService(deps: { db: SpaceDb; now?: () => n
         const plan = planOrganize({ nodes: readNodes(tx), mode: row.mode, columns: row.columns, nodeIds: row.nodeIds ?? undefined,
           removeEmptyFrames: params.removeEmptyFrames, titles: params.titles })
         if (plan.insufficientSelection || !plan.ops.length) return close(tx, row, 'stale', at)
-        const result = applyOrganize(tx, params, plan, at)
+        const result = applyOrganize(tx, deps.role, params, plan, at)
         deps.onChanged?.(tx)
         const resolved = close(tx, row, 'applied', at, result.operationId)
         return { ...resolved, operationId: result.operationId, changed: result.changed }

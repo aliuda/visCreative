@@ -21,4 +21,12 @@ export type WritingHost = {
   upload?(file: File): Promise<WritingImportPreview>
   lastWriter?(): string | undefined
   onClose(): void
+  /** RFC 0059: the work page embeds the editor as a region, with no close button and no heading outline beside it */
+  embedded?: boolean
+  /** Receives the draft flush while mounted, so switching chapters can save first and hold on a conflict */
+  bindFlush?(flush: (() => Promise<boolean>) | null): void
+  /** RFC 0059: a pinned source copy reads only; the reason and an optional way to the editable original show above the text */
+  readOnly?: { reason: string; action?: { label: string; run(): void } } | undefined
+  /** Turn into a work: offered with the saved body and its revision, after a flush */
+  turnIntoWork?(body: string, revision: number): void
 }

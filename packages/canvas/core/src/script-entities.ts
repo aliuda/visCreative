@@ -4,6 +4,7 @@ import type { EntityRef, ScriptAsset, ScriptDoc } from '@vis/protocol'
 import { and, currentSeq, eq, isNull, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import type { ScriptEntityAliases } from './script'
 import { writeSlotRevision } from './write'
+import type { SpaceRole } from './roles'
 
 export function imageNodeRef(tx: SpaceTx, nodeId: string): EntityRef | undefined {
   const node = tx.select().from(s.nodes).where(and(eq(s.nodes.id, nodeId), isNull(s.nodes.deletedAt))).get()
@@ -15,7 +16,7 @@ export function imageNodeRef(tx: SpaceTx, nodeId: string): EntityRef | undefined
 }
 
 /** The port is called within the entity transaction so invalidation and settings cannot diverge. */
-export function markScriptEntitiesChanged(tx: SpaceTx, entityIds: string[], now = Date.now(), exceptSlotId?: string) {
+export function markScriptEntitiesChanged(tx: SpaceTx, role: SpaceRole, entityIds: string[], now = Date.now(), exceptSlotId?: string) {
   const changes = entityIds.map(id => entityRow(tx, id, true))
   let operationId: string | undefined
   for (const script of currentScripts(tx)) {
@@ -39,12 +40,12 @@ export function markScriptEntitiesChanged(tx: SpaceTx, entityIds: string[], now 
       operationId = newId('operation', now)
       tx.insert(s.operations).values({ id: operationId, actorKind: 'system', description: 'Refresh script settings', createdAt: now }).run()
     }
-    writeSlotRevision(tx, script.slot.id, script.slot.currentRevision, { script: projectScriptEntities(tx, doc) }, operationId, now)
+    writeSlotRevision(tx, role, script.slot.id, script.slot.currentRevision, { script: projectScriptEntities(tx, doc) }, operationId, now)
   }
 }
 
-export function scriptEntityAliases(tx: SpaceTx, slotId: string, now: number): ScriptEntityAliases {
-  const changed = (tx: SpaceTx, ids: string[]) => markScriptEntitiesChanged(tx, ids, now, slotId)
+export function scriptEntityAliases(tx: SpaceTx, role: SpaceRole, slotId: string, now: number): ScriptEntityAliases {
+  const changed = (tx: SpaceTx, ids: string[]) => markScriptEntitiesChanged(tx, role, ids, now, slotId)
   const assetProjection = (id: string): ScriptAsset => projectScriptEntities(tx, { version: 1, rev: 0, assets: [], shots: [], castIds: [id], styleId: null }).assets[0]!
   const styleAlias = (text: string) => {
     const old = tx.select().from(s.entities).where(and(eq(s.entities.kind, 'style'), isNull(s.entities.deletedAt))).all().find(row => row.description === text)
@@ -107,12 +108,12 @@ export function scriptEntityAliases(tx: SpaceTx, slotId: string, now: number): S
 }
 
 /** Restoring a script restores its rows and selections, while shared settings retain their latest state. */
-export function restoreScriptCast(tx: SpaceTx, source: ScriptDoc, slotId: string, now: number) {
+export function restoreScriptCast(tx: SpaceTx, role: SpaceRole, source: ScriptDoc, slotId: string, now: number) {
   const doc = structuredClone(source)
   if (!doc.castIds) doc.castIds = doc.assets.map(asset => asset.id)
   const live = new Set(tx.select({ id: s.entities.id }).from(s.entities).where(isNull(s.entities.deletedAt)).all().map(row => row.id))
   doc.castIds = doc.castIds.filter(id => live.has(id))
-  if (doc.styleId === undefined) scriptEntityAliases(tx, slotId, now).document(doc, { style: doc.style ?? null })
+  if (doc.styleId === undefined) scriptEntityAliases(tx, role, slotId, now).document(doc, { style: doc.style ?? null })
   else if (doc.styleId && !live.has(doc.styleId)) doc.styleId = null
   const projected = projectScriptEntities(tx, doc)
   for (const shot of projected.shots) {
@@ -130,7 +131,7 @@ export function restoreScriptCast(tx: SpaceTx, source: ScriptDoc, slotId: string
 }
 
 /** Migrate current heads including deleted nodes, so undo can restore an editable script. */
-export function migrateScriptEntities(db: SpaceDb, now = Date.now()) {
+export function migrateScriptEntities(db: SpaceDb, role: SpaceRole, now = Date.now()) {
   return db.transaction(tx => {
     const result = { migrated: 0, skippedRefs: [] as { entityId: string; assetVersionId: string }[] }
     if (tx.select().from(s.contractMigrations).where(eq(s.contractMigrations.id, '0026-entities')).get()) return result
@@ -158,11 +159,11 @@ export function migrateScriptEntities(db: SpaceDb, now = Date.now()) {
       }
       doc.castIds = doc.assets.map(asset => asset.id)
       doc.styleId = null
-      scriptEntityAliases(tx, script.slot.id, now).document(doc, { style: doc.style ?? null })
+      scriptEntityAliases(tx, role, script.slot.id, now).document(doc, { style: doc.style ?? null })
       doc.rev++
       const operationId = newId('operation', now)
       tx.insert(s.operations).values({ id: operationId, actorKind: 'system', description: 'Migrate script settings', createdAt: now }).run()
-      const revision = writeSlotRevision(tx, script.slot.id, script.slot.currentRevision, { script: projectScriptEntities(tx, doc) }, operationId, now)
+      const revision = writeSlotRevision(tx, role, script.slot.id, script.slot.currentRevision, { script: projectScriptEntities(tx, doc) }, operationId, now)
       // Presence undo checks the head revision; the migration preserves the content's meaning.
       for (const entry of tx.select().from(s.undoEntries).all()) {
         const inverse = entry.inverse as { steps: { kind: string; nodeId: string }[]; slots: Record<string, number> }

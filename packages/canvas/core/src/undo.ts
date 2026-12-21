@@ -5,6 +5,8 @@ import { appendNodeUpdates, readNodes } from './views'
 import { detachFrame, writeFrameMembershipBatch, writeFramePositions, type FrameMembership, type FramePosition } from './frames'
 import { AGENT_LANE_PREFIX, hostUserId, insertOperation, writeSlotRevision, type SlotContentWrite } from './write'
 import { restoreScriptCast } from './script-entities'
+import { removeChapterRow } from './chapters'
+import type { SpaceRole } from './roles'
 import { writeLayoutBatch, type LayoutStep } from './layouts'
 
 type MembershipState = Pick<typeof s.nodes.$inferSelect, 'frameId' | 'x' | 'y' | 'w' | 'h'>
@@ -21,14 +23,14 @@ export type UndoStep =
 /**
  * fields: values of the node fields the entry would restore, recorded only for entries owned by a host user.
  * With per-user stacks another user's later edit no longer sits above this entry, so undo must refuse instead of overwriting it.
- * createdSlots / createdRefs (C019 §7.3): for every node a step would remove, its live slot IDs and the live nodes using it
+
  * as an input when the entry was recorded. Records written before them lack both, and skip only the slot comparison.
  * refRevisions: each such consumer's layoutRevision then. A recorded reference counts as the entry's own only while its
  * consumer is untouched, because detaching and reattaching the same input leaves an identical edge behind.
  * layoutFrames: the frame each node with a layout step sat in when recorded, the only evidence that a layout step
  * restores membership of that frame (a position alone proves nothing about which frame the node was in).
  */
-type History = {
+export type History = {
   steps: UndoStep[]; nodes: Record<string, boolean>; slots: Record<string, number>; memberships?: Record<string, MembershipState>; fields?: Record<string, Record<string, unknown>>
   createdSlots?: Record<string, string[]>; createdRefs?: Record<string, string[]>; refRevisions?: Record<string, number>
   layoutFrames?: Record<string, string | null>
@@ -169,7 +171,7 @@ export function recordUndo(tx: SpaceTx, operationId: string, steps: UndoStep[], 
 }
 
 /**
- * C019 §7.1: a delegated agent's entry goes to its grant's lane (`mcp:<grantId>`) only. Lanes never hold undone entries,
+
  * so nothing is truncated; the entry is field-guarded like a host user's, because people keep editing around it. Every
  * delegate write trims its own lane and sweeps expired entries of every lane, so neither the 1,000-entry cap nor the
  * 8-day age depends on what other writers do in between. Both are bounded deletes; hosts also sweep on close.
@@ -205,7 +207,7 @@ export function sweepStaleLanes(tx: SpaceTx, now: number): number {
 
 /**
  * Every check runs before any mutation, for undo, redo and revert alike. Besides revisions and fields, each step that
- * removes a node needs (C019 §7.3): the node's live slots as recorded; no live node using it as an input unless this
+
  * entry removes or disconnects that consumer, or recorded it and the consumer is untouched since; and, for a frame,
  * every live member removed by an earlier step of this entry, or restored by one while the record shows it in this
  * frame. A slot, reference or child someone added since would otherwise vanish with the node.
@@ -269,7 +271,7 @@ export function checkHistoryEntry(tx: SpaceTx, history: History): void {
 type Restored = { slotId: string; from: number; to: number }
 
 /** Applies checked steps as operationId and returns their opposite (in application order) and the slot revisions it rewrote. */
-function applyHistorySteps(tx: SpaceTx, history: History, operationId: string, now: number): { opposite: UndoStep[]; restored: Restored[] } {
+function applyHistorySteps(tx: SpaceTx, role: SpaceRole, history: History, operationId: string, now: number): { opposite: UndoStep[]; restored: Restored[] } {
   const conflict = () => historyConflict('changed')
   const opposite: UndoStep[] = []
   const restored: Restored[] = []
@@ -310,6 +312,8 @@ function applyHistorySteps(tx: SpaceTx, history: History, operationId: string, n
           const detached = detachFrame(tx, node.id, operationId, now, true)
           opposite.push(...detached.map(member => ({ kind: 'frameId' as const, ...member })))
         }
+        // RFC 0059: undoing the creation of what is now a chapter takes it out of the chapter order, as chapter deletion does
+        if (step.deleted && role.spaceKind === 'work') removeChapterRow(tx, node.id, operationId, now)
         tx.update(s.nodes).set({ deletedAt: step.deleted ? now : null }).where(eq(s.nodes.id, node.id)).run()
         tx.update(s.slots).set({ deletedAt: step.deleted ? now : null }).where(eq(s.slots.nodeId, node.id)).run()
         appendEvent(tx, { type: step.deleted ? 'node.deleted' : 'node.created', entityType: 'node', entityId: node.id,
@@ -329,9 +333,9 @@ function applyHistorySteps(tx: SpaceTx, history: History, operationId: string, n
       case 'slot': {
         const previous = previousSlot(tx, step.slotId)
         opposite.push(previous)
-        const content = 'script' in step.content ? { script: restoreScriptCast(tx, step.content.script, step.slotId, now) } : step.content
+        const content = 'script' in step.content ? { script: restoreScriptCast(tx, role, step.content.script, step.slotId, now) } : step.content
         // Replay restores recorded content only; adopting a cover here would change settings and scripts no entry records
-        const revision = writeSlotRevision(tx, step.slotId, previous.revision, content, operationId, now, { adoptEntityImage: false })
+        const revision = writeSlotRevision(tx, role, step.slotId, previous.revision, content, operationId, now, { adoptEntityImage: false })
         restored.push({ slotId: step.slotId, from: step.revision, to: revision })
         break
       }
@@ -386,7 +390,7 @@ function migrateRevisionConditions(tx: SpaceTx, restored: Restored[], exceptId: 
 }
 
 /** userId is the calling host user, never a request parameter; null is the local single-author stack. */
-export function changeHistory(tx: SpaceTx, direction: 'undo' | 'redo', operationId: string, now: number, caller: string | null = null): MethodResult<'canvas.undo'> {
+export function changeHistory(tx: SpaceTx, role: SpaceRole, direction: 'undo' | 'redo', operationId: string, now: number, caller: string | null = null): MethodResult<'canvas.undo'> {
   const userId = hostUserId(caller ?? undefined)
   const entry = tx.select().from(s.undoEntries).where(and(eq(s.undoEntries.state, direction === 'undo' ? 'done' : 'undone'), sameUser(userId)))
     .orderBy(direction === 'undo' ? desc(s.undoEntries.seq) : asc(s.undoEntries.seq)).get()
@@ -395,8 +399,12 @@ export function changeHistory(tx: SpaceTx, direction: 'undo' | 'redo', operation
   checkHistoryEntry(tx, history)
   const original = tx.select().from(s.operations).where(eq(s.operations.id, entry.operationId)).get()!
   const description = `${direction === 'undo' ? '撤销' : '重做'}：${original.description ?? '画布操作'}`
+
   insertOperation(tx, { id: operationId, actor: { kind: 'user', ...(userId !== null ? { userId } : {}) }, description }, now)
-  const { opposite, restored } = applyHistorySteps(tx, history, operationId, now)
+  const { opposite, restored } = applyHistorySteps(tx, role, history, operationId, now)
+  const revert = tx.select({ seq: s.events.seq }).from(s.events)
+    .where(and(eq(s.events.type, 'timeline.agentEditReverted'), eq(s.events.operationId, entry.operationId))).get()
+  if (revert) appendEvent(tx, { type: 'canvas.historyApplied', entityType: 'operation', entityId: entry.operationId, payload: { direction }, operationId }, now)
   migrateRevisionConditions(tx, restored, entry.id)
   tx.update(s.undoEntries).set({ state: direction === 'undo' ? 'undone' : 'done', inverse: historyOf(tx, opposite.reverse(), userId !== null) }).where(eq(s.undoEntries.id, entry.id)).run()
   return { operationId, description }
@@ -405,11 +413,11 @@ export function changeHistory(tx: SpaceTx, direction: 'undo' | 'redo', operation
 const agentEntry = (operationId: string) => and(eq(s.undoEntries.id, operationId), inAgentLane, eq(s.undoEntries.state, 'done'))
 
 /**
- * C019 §7.3: an editor reverts one delegated-agent operation. Already reverted, pruned or lost to a racing editor is
+
  * nothing. The revert is the editor's own operation and lands on the editor's Undo stack; the lane entry then goes, so
  * the grant no longer owns that content.
  */
-export function revertOperation(tx: SpaceTx, params: MethodParams<'canvas.revertOperation'>, now: number, caller: string | null = null): MethodResult<'canvas.revertOperation'> {
+export function revertOperation(tx: SpaceTx, role: SpaceRole, params: MethodParams<'canvas.revertOperation'>, now: number, caller: string | null = null): MethodResult<'canvas.revertOperation'> {
   const userId = hostUserId(caller ?? undefined)
   const entry = tx.select().from(s.undoEntries).where(agentEntry(params.operationId)).get()
   if (!entry) return { nothing: true }
@@ -417,8 +425,9 @@ export function revertOperation(tx: SpaceTx, params: MethodParams<'canvas.revert
   checkHistoryEntry(tx, history)
   const original = tx.select().from(s.operations).where(eq(s.operations.id, entry.operationId)).get()!
   const description = `撤回 Agent 修改：${original.description ?? '画布操作'}`
+
   insertOperation(tx, { id: params.requestId, actor: { kind: 'user', ...(userId !== null ? { userId } : {}) }, description }, now)
-  const { opposite, restored } = applyHistorySteps(tx, history, params.requestId, now)
+  const { opposite, restored } = applyHistorySteps(tx, role, history, params.requestId, now)
   tx.delete(s.undoEntries).where(eq(s.undoEntries.id, entry.id)).run()
   migrateRevisionConditions(tx, restored, entry.id)
   tx.delete(s.undoEntries).where(and(eq(s.undoEntries.state, 'undone'), sameUser(userId))).run()

@@ -271,6 +271,12 @@ describe('Windows file interaction (fake commands)', () => {
     expect(run).toHaveBeenLastCalledWith('explorer.exe', [`/select,${path}`])
     await reveal('/tmp/file', { platform: 'darwin', run })
     expect(run).toHaveBeenLastCalledWith('open', ['/tmp/file'])
+    // An export folder opens with its contents shown; explorer.exe reports exit code 1 even then
+    const exitOne = vi.fn().mockRejectedValue(Object.assign(new Error('Command failed'), { code: 1 }))
+    expect(await reveal('C:\\Exports\\Cut r1', { open: true, platform: 'win32', run: exitOne })).toEqual({ ok: true, path: 'C:\\Exports\\Cut r1', revealed: true })
+    expect(exitOne).toHaveBeenLastCalledWith('explorer.exe', ['C:\\Exports\\Cut r1'])
+    await expect(reveal('/tmp/x', { open: true, platform: 'darwin', run: exitOne })).rejects.toThrow('Command failed')
+    expect(await reveal('/tmp/x', { open: true, platform: 'linux', run: exitOne })).toEqual({ ok: true, path: '/tmp/x', revealed: false })
   })
 })
 

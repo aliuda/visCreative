@@ -6,7 +6,8 @@ import { writingMessages } from './messages'
 
 export type WritingAction = 'rewrite' | 'continue' | 'expand' | 'ask' | 'shots' | 'extract'
 
-export function SelectionActions({ editor, selection, hasSession, sending, action }: { editor: EditorView | null; selection: SelectionRange; hasSession: boolean; sending: boolean; action(action: WritingAction, selection: SelectionRange): void }) {
+/** canvasActions: Break into shots and extraction write a project canvas, so a work (RFC 0059) leaves them out */
+export function SelectionActions({ editor, selection, hasSession, sending, action, canvasActions = true }: { editor: EditorView | null; selection: SelectionRange; hasSession: boolean; sending: boolean; action(action: WritingAction, selection: SelectionRange): void; canvasActions?: boolean }) {
   const m = useMessages(writingMessages)
   const bar = useRef<HTMLDivElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -42,7 +43,7 @@ export function SelectionActions({ editor, selection, hasSession, sending, actio
     <div ref={bar} className="vis-writing-selection" role="toolbar" aria-label={m.selectionActions} style={{ left: placed?.bar.left ?? 0, top: placed?.bar.top ?? 0, visibility: placed ? 'visible' : 'hidden' }}>
       {hasSession ? <>
         {(['rewrite', 'continue', 'expand', 'ask'] as const).map(name => <button key={name} disabled={sending} onMouseDown={event => event.preventDefault()} onClick={() => choose(name)}>{m[name]}</button>)}
-        <button ref={moreButton} aria-expanded={more} aria-haspopup="menu" disabled={sending} onMouseDown={event => event.preventDefault()} onClick={() => setMore(!more)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setMore(true) } }}>{m.moreActions}<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
+        {canvasActions ? <button ref={moreButton} aria-expanded={more} aria-haspopup="menu" disabled={sending} onMouseDown={event => event.preventDefault()} onClick={() => setMore(!more)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setMore(true) } }}>{m.moreActions}<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button> : null}
       </> : <span>{m.noSession}</span>}
     </div>
     {more && <div ref={menu} role="menu" aria-label={m.moreActions} className="vis-writing-selection-menu" style={{ left: placed?.menu?.left ?? 0, top: placed?.menu?.top ?? 0, visibility: placed?.menu ? 'visible' : 'hidden' }} onKeyDown={event => {

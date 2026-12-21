@@ -11,7 +11,7 @@ let request = 0
 
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => now })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
 })
 afterEach(() => db.$client.close())
 

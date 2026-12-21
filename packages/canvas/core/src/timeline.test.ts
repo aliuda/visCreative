@@ -31,7 +31,7 @@ const rejectDoc = (id: string, doc: TimelineDoc, reason: string) => rejects([
 beforeEach(() => {
   serial = 0
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: 'Editor', createdAt: 1 }).run()
 })
 afterEach(() => db.$client.close())
@@ -175,7 +175,7 @@ it('rejects foreign and missing asset versions and foreign or missing source nod
       doc.tracks[0]!.clips[0]!.source.assetVersionId = assetVersionId
       rejectDoc(id, doc, 'source_missing')
     }
-    const foreignCanvas = createCanvasService({ db: other })
+    const foreignCanvas = createCanvasService({ db: other, role: { spaceKind: 'project' } })
     const foreignNode = foreignCanvas.apply(user, { requestId: 'foreign', ops: [{ op: 'node.create', tempId: 'n', kind: 'video' }] }).idMap.n!
     for (const nodeId of ['missing', foreignNode]) {
       const doc = document(id)

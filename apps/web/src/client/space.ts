@@ -2,11 +2,11 @@ import { describeError, messagesFor, type Locale } from '@vis/ui-kit'
 import { shellMessages } from './messages'
 import type { ProviderCatalog } from '@vis/canvas-ui'
 import { CloudKey, parseCloudCanvasWebSocketUrl, PROTOCOL_VERSION, runtime } from '@vis/protocol'
-import type { CommentChanged, People, JobView, PresenceChanged, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
+import type { CommentChanged, People, JobView, PresenceChanged, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceKind, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
 import { transcriptGenerationJobIds } from '@vis/workbench-ui'
 import { useSyncExternalStore } from 'react'
 import { type ConnectionStatus, connectRpc, RpcError, type RpcClient } from './rpc'
-import { applyEvent, applyMediaProgress, dismissJobs, dismissMediaTask, recordMediaTask, emptyState, fromSnapshot, normalizeSession, type SpaceState } from './store'
+import { applyEvent, applyMediaProgress, cacheBody, dismissJobs, dismissMediaTask, recordMediaTask, emptyState, fromSnapshot, normalizeSession, workGap, type SpaceState } from './store'
 import { appendDelta, emptyTranscripts, mergePage, setMessageState, type TranscriptState, upsertItem } from './transcripts'
 import { migrateGenerationSettings } from './generationSettings'
 import { effectiveOf, parseHostChanged, type EffectiveCapabilities, type HostInfo } from './collaboration'
@@ -50,7 +50,8 @@ export type SpaceView = {
   work: WorkState
 }
 
-export type ProjectSummary = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries }
+/** kind is absent only on a cloud project, which is always a canvas project */
+export type ProjectSummary = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries; kind?: SpaceKind }
 
 /**
  * RFC 0055: one cloud project opened with a one-time UI ticket. The ticket travels only inside runtime.hello, never in
@@ -107,6 +108,8 @@ export type SpaceConnection = {
   /** Reads full slot history on demand; refresh forces a reread after revision conflicts */
   loadHistory(slotId: string, refresh?: boolean): Promise<void>
   refreshNodes(nodeIds: string[]): Promise<void>
+  /** RFC 0059: reads a work document's full view into the body cache, unless the cached revision is current */
+  loadBody(nodeId: string, refresh?: boolean): Promise<void>
   /** Dismisses terminal-job notices (on this page only) */
   dismissJobs(jobIds: string[]): void
   recordMediaTask(task: MediaTaskView): void
@@ -161,6 +164,8 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   let workInboxRead = 0
   let workSlotsRead = 0
   let subscription = Promise.resolve()
+  // A work that missed events resubscribes without a cursor, so the host sends a fresh snapshot
+  let resetNext = false
   const set = (patch: Partial<SpaceView>) => {
     view = { ...view, ...patch }
     for (const l of listeners) l()
@@ -279,7 +284,9 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         set({ space })
         resetCollaboration()
       }
-      const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(view.ready ? { afterSeq: view.state.seq } : {}) })
+      const cursor = view.ready && !resetNext
+      resetNext = false
+      const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(cursor ? { afterSeq: view.state.seq } : {}) })
       if (epoch !== projectEpoch) return
       // The remembered project is a local one; a cloud project is never reopened from it.
       if (!cloud) try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
@@ -289,7 +296,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         transcriptLoads.clear()
         historyLoads.clear()
         transcriptJobLoads.clear()
-        set({ state: fromSnapshot(r.snapshot, r.seq!), talk: emptyTranscripts(), work: fromWorkSnapshot(r.snapshot, r.seq!, view.work), ready: true, error: null })
+        set({ state: fromSnapshot(r.snapshot, r.seq!, view.state), talk: emptyTranscripts(), work: fromWorkSnapshot(r.snapshot, r.seq!, view.work), ready: true, error: null })
         if (!cloud && !migratedProjects.has(space.spaceId) && migrationEpochs.get(space.spaceId) !== epoch) {
           const spaceId = space.spaceId
           migrationEpochs.set(spaceId, epoch)
@@ -340,6 +347,12 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
 
   function onEvent(e: SpaceEvent) {
     if (!view.ready) return
+    if (workGap(view.state, e)) {
+      if (resetNext) return
+      resetNext = true
+      void subscribe().catch(error => set({ error: { kind: 'request', error } }))
+      return
+    }
     const state = applyEvent(view.state, e)
     if (state === view.state) return
     let talk = view.talk
@@ -480,6 +493,20 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     }
     if (changed) set({ talk: { ...view.talk, jobs } })
     await Promise.all(requests)
+  }
+
+  async function loadBody(nodeId: string, refresh = false) {
+    const epoch = projectEpoch
+    const cached = view.state.bodies.get(nodeId)
+    const revision = view.state.docs?.get(nodeId)?.revision
+    if (!refresh && cached && cached.slots.find(slot => slot.slotKey === 'main')?.revision === revision) return
+    const { nodes } = await rpc.call<{ nodes: NodeView[] }>('canvas.get', { nodeIds: [nodeId] })
+    const fresh = nodes[0]
+    if (epoch !== projectEpoch || !fresh || !view.state.docs?.has(nodeId)) return
+    // An event that landed during the read is newer than the read; keep it
+    const current = view.state.bodies.get(nodeId)?.slots.find(slot => slot.slotKey === 'main')?.revision ?? 0
+    if (current > (fresh.slots.find(slot => slot.slotKey === 'main')?.revision ?? 0)) return
+    set({ state: { ...view.state, bodies: cacheBody(view.state.bodies, fresh) } })
   }
 
   // The store reaches rpc lazily: the socket is created below, and its first callbacks may need the store.
@@ -676,8 +703,10 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     closeTranscript,
     loadTranscriptJobs,
     loadHistory,
+    loadBody,
     async refreshNodes(nodeIds) {
       if (!nodeIds.length) return
+      if (view.state.docs) { await Promise.all(nodeIds.map(nodeId => loadBody(nodeId, true))); return }
       const epoch = projectEpoch
       const result = await rpc.call<{ nodes: NodeView[] }>('canvas.get', { nodeIds })
       if (epoch !== projectEpoch) return

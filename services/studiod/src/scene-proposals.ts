@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { applyOps, validateScene } from '@vis/canvas-core'
+import { applyOps, validateScene, type SpaceRole } from '@vis/canvas-core'
 import { ulid, VisError } from '@vis/domain'
 import { SceneDoc, type MethodParams, type SceneChange, type SceneChangeInput, type SceneProposal } from '@vis/protocol'
 import { and, asc, eq, isNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
@@ -29,7 +29,7 @@ function applyChanges(current: SceneDoc, changes: readonly SceneChangeInput[]): 
   return parsed.data
 }
 
-export function createSceneProposalService(db: SpaceDb, now = Date.now) {
+export function createSceneProposalService(db: SpaceDb, role: SpaceRole, now = Date.now) {
   return {
     propose(params: MethodParams<'scene.propose'>, sessionId: string, authorize?: (tx: SpaceTx) => void) {
       return runIdempotent(db, { requestId: params.requestId, method: 'scene.propose', params: { ...params, sessionId } }, tx => {
@@ -90,7 +90,7 @@ export function createSceneProposalService(db: SpaceDb, now = Date.now) {
         const updated = ordered.map(row => save(tx, row, row.changes.map(change => ids.has(`${row.id}/${change.changeId}`) ? { ...change, status: params.action === 'accept' ? 'accepted' : 'rejected' } : change)))
         if (params.action === 'accept') {
           const next = stampUserScene(source.doc, applyChanges(source.doc, selected))
-          applyOps(tx, { kind: 'user' }, { requestId: params.requestId, ops: [{ op: 'scene.set', slotId: params.slotId, expectedRevision: params.expectedRevision, doc: next }] }, now())
+          applyOps(tx, { ...role, actor: { kind: 'user' } }, { requestId: params.requestId, ops: [{ op: 'scene.set', slotId: params.slotId, expectedRevision: params.expectedRevision, doc: next }] }, now())
         }
         const refreshed = refreshReviews(tx, now())
         for (const row of updated) if (!refreshed.has(row.id)) changed(tx, row, now())

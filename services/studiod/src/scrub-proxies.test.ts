@@ -37,7 +37,7 @@ describe.skipIf(!ffmpegAvailable)('scrub proxies', () => {
   }).assetVersionId
 
   beforeAll(async () => {
-    host = openSpaceHost('scrub-space', join(root, 'space'), { runtimes: {}, providers: [], defaults }, join(root, 'project'))
+    host = openSpaceHost('scrub-space', join(root, 'space'), { kind: 'project', runtimes: {}, providers: [], defaults }, join(root, 'project'))
     slow = await register(make('slow.mp4', 150))
     long = await register(make('long.mp4', 150, 30))
     fast = await register(make('fast.mp4', 15))

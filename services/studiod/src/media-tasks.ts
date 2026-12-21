@@ -1,16 +1,17 @@
-import { readMediaTask, taskExportRange } from '@vis/hosting'
+import { cleanupInterchange, interchangeDisplayNames, interchangeKeys, planBundle, readMediaTask, resolveInterchangeTarget, runInterchange, stagingName, taskExportRange, type InterchangeTaskKeys, type InterchangeTools } from '@vis/hosting'
 export { readMediaTask } from '@vis/hosting'
 import { refreshReviews } from './reviews'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { copyFile, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedia, type StagedBlob } from '@vis/assets'
-import { applyOps, readNodes, type Actor } from '@vis/canvas-core'
+import { applyOps, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
-import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, type TimelineExportRange } from '@vis/protocol'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, type TimelineExportRange } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNotNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { findInstanceTurn } from './auth'
-import { exportTimeline, type TimelineExportTools } from './timeline-export'
+import { exportTimeline } from './timeline-export'
+import { builtinFontPath } from './fonts'
 
 type Task = typeof s.mediaTasks.$inferSelect
 
@@ -95,7 +96,7 @@ export function hasActiveMediaTasks(tx: SpaceTx): boolean {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).limit(1).get() !== undefined
 }
 
-export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; exportDir?: string; media?: MediaTools; timeline?: TimelineExportTools; now?: () => number; timeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void }) {
+export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void }) {
   const { db, assets } = deps
   const media = deps.media ?? createFfmpegMedia()
   const now = deps.now ?? Date.now
@@ -115,10 +116,10 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     if (task.operation !== 'video.exportMov') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'This action requires a MOV export task')
     return task
   }
-  /** The author can stop a delivery file or a timeline render; other local operations are short and run to completion. */
+  /** The author can stop a delivery file, a timeline render or an editable timeline export; other local operations are short and run to completion. */
   function cancellableTask(taskId: string) {
     const task = readMediaTask(db, taskId)
-    if (task.operation !== 'video.exportMov' && task.operation !== 'timeline.export') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Only MOV and timeline exports can be cancelled')
+    if (task.operation !== 'video.exportMov' && task.operation !== 'timeline.export' && task.operation !== 'timeline.exportInterchange') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Only MOV and timeline exports can be cancelled')
     return task
   }
   function removeExport(taskId: string) {
@@ -199,7 +200,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       try { authorize(tx, task.sessionId) } catch { throw cancelled() }
     }
     // Exports are pinned to history and survive edits or deletion of the timeline node.
-    if (task.operation === 'timeline.export' || task.operation === 'video.exportMov') return
+    if (task.operation === 'timeline.export' || task.operation === 'video.exportMov' || task.operation === 'timeline.exportInterchange') return
     const node = tx.select().from(s.nodes).where(eq(s.nodes.id, task.nodeId)).get()
     const slot = tx.select().from(s.slots).where(eq(s.slots.id, task.slotId)).get()
     if (LOCAL_OPERATION_OUTPUT[task.operation] === 'replace' &&
@@ -237,6 +238,19 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
           deps.onProgress?.({ taskId, progress: value })
         },
       }
+      if (task.operation === 'timeline.exportInterchange') {
+        // RFC 0058 1.4: the bundle is the output; nothing is registered and the canvas never changes
+        const result = await runInterchange(db, assets, task, { ...options, onClaim: finalDir => storeKeys(taskId, { finalDir }) }, { builtinFontPath, ...deps.timeline })
+        db.transaction(tx => {
+          const saved = tx.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()!
+          // A cancel that lands after the bundle committed leaves the task as cancelled; the complete bundle stays
+          if (saved.status !== 'running') return
+          tx.update(s.mediaTasks).set({ status: 'succeeded', progress: 1, params: { ...saved.params, output: result }, updatedAt: now() }).where(eq(s.mediaTasks.id, taskId)).run()
+          emit(tx, taskId)
+        }, { behavior: 'immediate' })
+        notify(taskId)
+        return
+      }
       if (task.operation === 'timeline.export') {
         output = await exportTimeline(db, assets, task, options, deps.timeline)
       } else {
@@ -273,7 +287,8 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         controller.signal.throwIfAborted()
         const current = assertCurrent(tx, task)
         const operationId = newId('operation', now())
-        const replacing = LOCAL_OPERATION_OUTPUT[task.operation] === 'replace'
+        // Editable exports returned above, so this task is a media.process operation
+        const replacing = LOCAL_OPERATION_OUTPUT[task.operation as LocalOperation] === 'replace'
         const assetVersionIds = output!.outputs.map((item, i) => assets.registerVersion(tx, {
           staged: staged[i]!, kind: item.kind, mime: item.mime, origin: 'derived',
           ...(replacing && current ? { assetId: current.asset.assetId } : {}),
@@ -292,7 +307,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
             content: { assetVersionId: assetVersionIds[i]! },
           }))
         const actor: Actor = task.sessionId ? { kind: 'agent', sessionId: task.sessionId } : { kind: 'user' }
-        const applied = applyOps(tx, actor, { requestId: operationId, description: task.operation, ops }, now(),
+        const applied = applyOps(tx, { ...(deps.role ?? PROJECT_ROLE), actor }, { requestId: operationId, description: task.operation, ops }, now(),
           task.operation === 'timeline.export' ? { exportOf: exportOfTask(task) } : undefined)
         refreshReviews(tx, now())
         tx.update(s.mediaTasks).set({
@@ -315,6 +330,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       for (const blob of staged) assets.discardStaged(db, blob)
       await output?.dispose()
       const saved = db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()
+      if (saved?.operation === 'timeline.exportInterchange' && saved.status !== 'succeeded') cleanupInterchange(taskId, interchangeKeys(saved.params))
       if (saved?.operation === 'video.exportMov' && saved.status !== 'succeeded') {
         const path = exportPath(taskId)
         if (path) await rm(path, { force: true })
@@ -322,8 +338,23 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     }
   }
 
-  // Recovery happens when each project opens, before any of its new tasks can enter the global queue.
-  for (const task of readActiveMediaTasks(db)) fail(task.taskId, { code: 'media.interrupted', message: 'Local media processing was interrupted by a restart' })
+  // Recovery happens when each project opens, before any of its new tasks can enter the global queue. An interrupted
+  // editable export also loses its own staging folder and any bundle folder still marked incomplete (RFC 0058 1.4).
+  for (const task of readActiveMediaTasks(db)) {
+    fail(task.taskId, { code: 'media.interrupted', message: 'Local media processing was interrupted by a restart' })
+    if (task.operation === 'timeline.exportInterchange') {
+      try { cleanupInterchange(task.taskId, interchangeKeys(db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, task.taskId)).get()?.params)) }
+      catch (error) { console.warn(`[media] interchange cleanup failed task=${task.taskId}: ${(error as Error).message}`) }
+    }
+  }
+
+  /** Merge server-owned keys into a task's params, beside the request params */
+  function storeKeys(taskId: string, keys: Partial<InterchangeTaskKeys>) {
+    db.transaction(tx => {
+      const saved = tx.select({ params: s.mediaTasks.params }).from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()!
+      tx.update(s.mediaTasks).set({ params: { ...saved.params, ...keys }, updatedAt: now() }).where(eq(s.mediaTasks.id, taskId)).run()
+    }, { behavior: 'immediate' })
+  }
 
   async function get({ taskId, waitMs }: MethodParams<'media.get'>): Promise<MediaTaskView> {
     const deadline = Date.now() + Math.min(waitMs ?? 0, MEDIA_MAX_WAIT_MS)
@@ -443,6 +474,42 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         void limiter.enqueue(() => runTask(taskId)).finally(() => { inflightByTask.delete(taskId) })
       }
       return get({ taskId, ...(p.waitMs ? { waitMs: p.waitMs } : {}) })
+    },
+    /**
+     * RFC 0058 1.4: enqueue an editable timeline export of a pinned revision. The target is checked and every bundle
+     * name planned here, before any file exists; roots are the app data and project folders the bundle must stay out of.
+     */
+    async exportInterchange(p: MethodParams<'timeline.exportInterchange'> & { roots: readonly string[] }): Promise<MediaTaskView> {
+      if (stopped) throw VisError.of('unavailable', 'media.interrupted', {}, 'Local media processing is stopping')
+      // FCPXML (1.4B) references media by absolute URL only, so it always points at the copies inside the bundle
+      if (p.format === 'fcpxml' && !p.copyMedia) throw VisError.of('invalid_params', 'interchange.copy_required', { format: p.format }, 'FCPXML export needs copied media')
+      const { roots, ...request } = p
+      const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'timeline.exportInterchange', params: request }, tx => {
+        const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
+        if (slot.content.type !== 'timeline') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Timeline export requires a timeline document slot')
+        if (slot.revision !== p.expectedRevision) throw VisError.of('revision_conflict', 'media.revision_conflict', {}, 'The source slot changed; read it before retrying')
+        const doc = slot.content.doc
+        if (![...doc.tracks, ...(doc.textTracks ?? [])].some(track => track.clips.length)) throw VisError.of('invalid_params', 'timeline.empty', {}, 'The timeline has no clips to export')
+        const canonicalTargetDir = resolveInterchangeTarget(p.targetDir, roots)
+        const taskId = `media_${ulid(now())}`
+        const name = node.title?.trim() || 'Timeline'
+        const plan = planBundle({ canonicalTarget: canonicalTargetDir, taskId, timelineName: name, revision: p.expectedRevision,
+          media: [...interchangeDisplayNames(tx, doc, assets).values()], textTracks: (doc.textTracks ?? []).filter(track => track.clips.length).map(track => track.name ?? ''), format: p.format })
+        const keys: InterchangeTaskKeys = { format: p.format, copyMedia: p.copyMedia, referenceRender: p.referenceRender, locale: p.locale, name, canonicalTargetDir,
+          stagingDir: join(canonicalTargetDir, stagingName(taskId)), plan }
+        tx.insert(s.mediaTasks).values({
+          id: taskId, requestId: p.requestId, status: 'queued', operation: 'timeline.exportInterchange', nodeId: p.nodeId, slotId: p.slotId,
+          expectedRevision: p.expectedRevision, sourceLayoutRevision: node.layoutRevision, sourceAssetVersionId: null,
+          sessionId: null, params: { ...keys, targetDir: p.targetDir }, createdAt: now(), updatedAt: now(),
+        }).run()
+        emit(tx, taskId)
+        return { taskId }
+      }, now)
+      if (readMediaTask(db, taskId).status === 'queued' && !inflightByTask.has(taskId)) {
+        inflightByTask.add(taskId)
+        void limiter.enqueue(() => runTask(taskId)).finally(() => { inflightByTask.delete(taskId) })
+      }
+      return get({ taskId })
     },
     soundSource,
     async analyze(p: MethodParams<'media.analyze'>) {

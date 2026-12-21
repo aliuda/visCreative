@@ -1,6 +1,6 @@
 // app.db schema; see docs/rfc/0002-sqlite-storage.md.
 import { sql } from 'drizzle-orm'
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 export const series = sqliteTable('series', {
   id: text('id').primaryKey(),
@@ -22,6 +22,8 @@ export const spaces = sqliteTable('spaces', {
   episode: integer('episode'),
   // Membership changes are recovered on the next open without starting closed projects.
   seriesDetachPending: integer('series_detach_pending', { mode: 'boolean' }).notNull().default(false),
+  // RFC 0059: written once at creation; existing rows are canvas projects
+  kind: text('kind', { enum: ['project', 'work'] }).notNull().default('project'),
 }, t => [uniqueIndex('spaces_live_series_episode').on(t.seriesId, t.episode).where(sql`${t.deletedAt} IS NULL AND ${t.seriesId} IS NOT NULL`)])
 
 export const idempotencyKeys = sqliteTable('idempotency_keys', {
@@ -129,3 +131,27 @@ export const workingHabitEvents = sqliteTable('working_habit_events', {
   payload: text('payload', { mode: 'json' }).notNull(),
   createdAt: integer('created_at').notNull(),
 })
+
+/**
+ * RFC 0059 slice 1B: a project may adapt a work while this row exists. Imported provenance on a node never grants
+ * access by itself; every work read on a project's behalf joins this table. Kinds are checked by the service.
+ */
+export const workAttachments = sqliteTable('work_attachments', {
+  projectSpaceId: text('project_space_id').notNull().references(() => spaces.id, { onDelete: 'cascade' }),
+  workSpaceId: text('work_space_id').notNull().references(() => spaces.id, { onDelete: 'cascade' }),
+  createdAt: integer('created_at').notNull(),
+}, t => [primaryKey({ columns: [t.projectSpaceId, t.workSpaceId] }), index('work_attachments_work_idx').on(t.workSpaceId)])
+
+/**
+ * Where each chapter is adapted, so a work can list its adaptations without opening every project. The project's own
+ * node is authoritative; this index is repaired from it and readers drop rows whose node is gone.
+ */
+export const workPinIndex = sqliteTable('work_pin_index', {
+  projectSpaceId: text('project_space_id').notNull().references(() => spaces.id, { onDelete: 'cascade' }),
+  nodeId: text('node_id').notNull(),
+  // No foreign key: an imported copy may name a work this machine never had
+  workSpaceId: text('work_space_id').notNull(),
+  chapterId: text('chapter_id').notNull(),
+  chapterRevision: integer('chapter_revision').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, t => [primaryKey({ columns: [t.projectSpaceId, t.nodeId] }), index('work_pin_index_chapter_idx').on(t.workSpaceId, t.chapterId)])

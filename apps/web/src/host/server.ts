@@ -5,7 +5,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import type { AddressInfo } from 'node:net'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { CloudErrorEnvelope, LOCAL_IMAGE_LIMITS, WRITING_LIMITS, RequestId, sniffImageMime, type AssetVersionView, type ErrorData } from '@vis/protocol'
+import { BACKUP_LIMITS, CloudErrorEnvelope, LOCAL_IMAGE_LIMITS, WRITING_LIMITS, RequestId, sniffImageMime, type AssetVersionView, type ErrorData } from '@vis/protocol'
 import { WebSocketServer } from 'ws'
 import { HOST_ID_PREFIX, LinkError, openStudiodLink, type StudiodLink } from './studiod-link'
 import { builtinFontFile } from './fonts'
@@ -139,6 +139,39 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
         'Content-Disposition': `attachment; filename="${file.filename.replace(/[^a-zA-Z0-9_.-]/g, '_')}"`,
         'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "sandbox; default-src 'none'",
+        ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
+      })
+      if (req.method === 'HEAD') return res.end()
+      await pipeline(createReadStream(file.path, range ?? {}), res).catch(() => {})
+      return
+    }
+    // RFC 0059 1C: chapter exports and the print view. One-time IDs bound to their work; a GET without a range uses one of
+    // the three downloads, HEAD and range requests do not
+    const writingExport = url.pathname.match(/^\/writing-exports\/([^/]+)\/([^/]+)$/)
+    if (writingExport) {
+      if (!tokenOk(url)) return sendError(res, 403, 'forbidden', 'Invalid token', { reason: 'host.invalid_token' })
+      if (req.headers.origin && req.headers.origin !== origin()) return sendError(res, 403, 'forbidden', 'Origin mismatch', { reason: 'host.origin_mismatch' })
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, 'invalid_params', 'Only GET is supported', { reason: 'host.method_not_allowed', params: { method: 'GET' } })
+      let file
+      try {
+        const consume = req.method === 'GET' && !req.headers.range
+        file = await (await service(decodeURIComponent(writingExport[1]!))).call('writing.exportDownload', { exportId: decodeURIComponent(writingExport[2]!), consume })
+      } catch (error) {
+        if (error instanceof LinkError && (error.code === 'not_found' || error.code === 'forbidden')) return sendError(res, 404, 'not_found', 'This export has expired; export again', { reason: 'writing.export_expired' })
+        if (error instanceof URIError || (error instanceof LinkError && error.code === 'invalid_params')) return sendError(res, 404, 'not_found', 'This export has expired; export again', { reason: 'writing.export_expired' })
+        throw error
+      }
+      const info = await stat(file.path).catch(() => undefined)
+      if (!info?.isFile()) return sendError(res, 404, 'not_found', 'This export has expired; export again', { reason: 'writing.export_expired' })
+      const range = parseRange(req.headers.range, info.size)
+      if (range === 'invalid') { res.writeHead(416, { 'Content-Range': `bytes */${info.size}` }); return res.end() }
+      const inline = file.disposition === 'inline'
+      res.writeHead(range ? 206 : 200, {
+        'Content-Type': file.mime, 'Content-Length': range ? range.end - range.start + 1 : info.size,
+        'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', file.fileName),
+        'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        // The print view is shown, so its own inline styles apply; nothing else may run or load
+        'Content-Security-Policy': inline ? "default-src 'none'; style-src 'unsafe-inline'" : "sandbox; default-src 'none'",
         ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
       })
       if (req.method === 'HEAD') return res.end()
@@ -359,6 +392,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
   }
 
   async function upload(req: IncomingMessage, res: ServerResponse, url: URL) {
+    if (url.searchParams.get('kind') === 'work-backup') return uploadWorkBackup(req, res, url)
     const spaceId = url.searchParams.get('space')
     const name = basename(url.searchParams.get('name') ?? '')
     if (!spaceId || !name) return sendError(res, 400, 'invalid_params', 'space and name are required', { reason: 'upload.missing_fields' })
@@ -407,6 +441,41 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
       throw error
     }
     sendJson(res, 200, view)
+  }
+
+  /**
+   * RFC 0059 1C: a backup file picked in the browser restores as a new work. A restore belongs to no project, so it goes
+   * over the global link; studiod copies the file into the new work, and the temporary copy goes before the answer.
+   */
+  async function uploadWorkBackup(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const requestId = url.searchParams.get('requestId') ?? ''
+    if (!RequestId.safeParse(requestId).success) return sendError(res, 400, 'invalid_params', 'A valid requestId is required', { reason: 'upload.invalid_identity' })
+    const limit = Math.min(maxUpload, BACKUP_LIMITS.maxBytes)
+    const tooLarge = () => sendError(res, 413, 'invalid_params', 'File too large', { reason: 'upload.too_large', params: { maxBytes: limit } })
+    if (Number(req.headers['content-length'] ?? 0) > limit) return tooLarge()
+    const dir = await makeTempDir('vis-web-backup-')
+    let summary: unknown
+    try {
+      try {
+        // The client name is never used on disk: studiod reads the manifest, not the name
+        const file = join(dir, 'restore.visworkbackup')
+        let received = 0
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length
+          if (received > limit) req.destroy(new Error('File too large'))
+        })
+        try { await pipeline(req, createWriteStream(file)) }
+        catch { return received > limit ? tooLarge() : sendError(res, 400, 'invalid_params', 'Upload interrupted', { reason: 'upload.interrupted' }) }
+        summary = await (await seriesService()).call('writing.backupRestore', { requestId, path: file })
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    } catch (error) {
+      if (error instanceof LinkError && (error.code === 'invalid_params' || error.code === 'not_found')) return sendError(res, 400, error.code, error.message, error.data)
+      if (error instanceof LinkError && error.code === 'forbidden') return sendError(res, 403, error.code, error.message, error.data)
+      throw error
+    }
+    sendJson(res, 200, summary)
   }
 
   /**
@@ -561,6 +630,13 @@ function checkClientMessage(line: string): { id: unknown; message: string } | nu
 }
 
 /** Supports only one range: bytes=a-b, bytes=a-, or bytes=-n */
+/** An ASCII fallback for old clients plus the exact UTF-8 name (RFC 6266), so CJK chapter titles survive the download. */
+export function contentDisposition(kind: 'attachment' | 'inline', fileName: string): string {
+  const ascii = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\%;]/g, '_') || 'download'
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encoded}`
+}
+
 export function parseRange(header: string | undefined, size: number): { start: number; end: number } | 'invalid' | null {
   if (!header) return null
   const m = header.match(/^bytes=(\d*)-(\d*)$/)
