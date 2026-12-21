@@ -131,13 +131,15 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     await page.getByText('Opening', { exact: true }).waitFor()
     // Nodes show before React Flow's opening fitView lands: it waits for their measured sizes and then pans through
     // d3-zoom. Wait until the viewport has left the identity transform (these cards never fit at the origin) and held
-    // still for two frames, so no test measures or clicks a layout that is about to move.
-    await expect.poll(() => page.evaluate(async () => {
-      const read = () => { const element = document.querySelector('.react-flow__viewport'); return element ? getComputedStyle(element).transform : '' }
-      const before = read()
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      return before !== '' && before !== 'none' && before !== 'matrix(1, 0, 0, 1, 0, 0)' && before === read()
-    })).toBe(true)
+    // still across two poll ticks, so no test measures or clicks a layout that is about to move. Each tick reads
+    // synchronously: awaiting requestAnimationFrame inside the poll stalls on a loaded runner and blows its budget.
+    let last = ''
+    await expect.poll(async () => {
+      const now = await page.evaluate(() => { const element = document.querySelector('.react-flow__viewport'); return element ? getComputedStyle(element).transform : '' })
+      const settled = now !== '' && now !== 'none' && now !== 'matrix(1, 0, 0, 1, 0, 0)' && now === last
+      last = now
+      return settled
+    }, { timeout: 10_000, interval: 50 }).toBe(true)
   }
   const comments = () => page.getByRole('complementary', { name: 'Comments' })
 

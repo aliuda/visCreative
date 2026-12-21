@@ -677,5 +677,5 @@ Wait for the exact text within the thread's accessible article and verify that t
 
 - **Symptom:** `collaboration-render.test.ts` failed on a macOS runner: a name tag was 236px from the top where the ring under it was at 111px, and in another run a ring sat 360px to the right of its node.
 - **Cause:** React Flow shows nodes before the opening `fitView` lands (it waits for measured sizes, then pans through d3-zoom). Waiting for a node's text is not enough, and two `boundingBox()` calls are two round trips: the fit (`translate(360px, 150px)` in this harness) landed between them. The overlay itself is not at fault: it sits in `ViewportPortal`, inside the same transformed element as the nodes.
-- **Instead:** after mounting, wait until the viewport transform has left the identity and held for two frames, and read every pair of rectangles you compare in one `page.evaluate`.
+- **Instead:** after mounting, wait until the viewport transform has left the identity and held across two poll ticks (read synchronously; awaiting `requestAnimationFrame` inside `expect.poll` overran its 1s default on a loaded Windows runner), and read every pair of rectangles you compare in one `page.evaluate`.
 - **Found in:** `apps/web/src/client/collaboration-render.test.ts` (`mount`, `rects`), 2026-12-20.
