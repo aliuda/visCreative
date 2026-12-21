@@ -27,6 +27,10 @@ export type ProjectSwitcherProps = {
   /** RFC 0054: open the export dialog for a project, or the import dialog. */
   onExportProject?(spaceId: string): void
   onImportProject?(): void
+  /** RFC 0059: opens the New work dialog; without it the menu shows no Works tab */
+  onCreateWork?(): void
+  /** RFC 0059 1C: restore a backup file as a new work, from the Works shelf */
+  onRestoreWork?(): void
   onPickDirectory: DirectoryPicker
   onRevealProject(): void
 }
@@ -50,10 +54,14 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
   const [projectError, setProjectError] = useState<unknown>(null)
   const [seriesDialog, setSeriesDialog] = useState<{ project: ProjectOption; action: 'join' | 'leave' | 'episode' | 'delete' } | null>(null)
   const menu = useRef<HTMLDivElement>(null)
+  const isWork = (item: ProjectOption) => item.kind === 'work'
+  const [shelf, setShelf] = useState<'projects' | 'works'>('projects')
   const createButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!menuOpen) return
     setProjectMenu(null)
+    // The menu opens on the shelf that holds the current space
+    setShelf(p.projects.find(item => item.spaceId === p.projectId)?.kind === 'work' ? 'works' : 'projects')
     // Start on the current project, never on a series heading's delete action.
     const items = menu.current
     const start = items?.querySelector<HTMLButtonElement>('button[aria-current=true]') ?? items?.querySelector<HTMLButtonElement>('.vis-project-menu-choice > button') ?? items?.querySelector<HTMLButtonElement>('button')
@@ -69,7 +77,9 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
   const currentName = p.activeCloudProject
     ? <><span className="vis-cloud-chip"><CloudGlyph />{m.cloudChip}</span> {p.activeCloudProject.name}</>
     : project?.name
-  const groups = groupProjects(p.projects)
+  // Works never join a series or travel as packages, so the Projects shelf and its series groups hold projects only
+  const groups = groupProjects(p.projects.filter(item => !isWork(item)))
+  const works = p.projects.filter(isWork)
   const seriesAction = (project: ProjectOption, action: 'join' | 'leave' | 'episode' | 'delete') => {
     setMenuOpen(false); setSeriesDialog({ project, action })
   }
@@ -84,12 +94,12 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
       }}>⋯</button> : null}
     </div>
     {projectMenu === item.spaceId ? <div role="menu" aria-label={m.projectActions(item.name)} className="vis-project-actions"><hr />
-      {p.seriesHost ? item.series ? <>
+      {p.seriesHost && !isWork(item) ? item.series ? <>
         <button type="button" role="menuitem" onClick={() => seriesAction(item, 'episode')}>{seriesCopy.changeEpisode}</button>
         <button type="button" role="menuitem" onClick={() => seriesAction(item, 'leave')}>{seriesCopy.leave}</button>
       </> : <button type="button" role="menuitem" onClick={() => seriesAction(item, 'join')}>{seriesCopy.join}</button> : null}
-      {p.onExportProject ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onExportProject?.(item.spaceId) }}>{m.exportProject}</button> : null}
-      {p.onDeleteProject ? <button type="button" role="menuitem" className="vis-project-delete" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onDeleteProject?.(item.spaceId) }}>{m.deleteProject}</button> : null}
+      {p.onExportProject && !isWork(item) ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onExportProject?.(item.spaceId) }}>{m.exportProject}</button> : null}
+      {p.onDeleteProject ? <button type="button" role="menuitem" className="vis-project-delete" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onDeleteProject?.(item.spaceId) }}>{isWork(item) ? m.deleteWork : m.deleteProject}</button> : null}
     </div> : null}
   </div>
   return <>
@@ -109,6 +119,12 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
         if (event.key === 'Escape') { event.preventDefault(); setMenuOpen(false); createButton.current?.focus(); return }
         moveMenuFocus(event)
       }}>
+        {p.onCreateWork ? <div role="tablist" aria-label={m.shelf} className="vis-project-shelf">{(['projects', 'works'] as const).map(value => <button key={value} type="button" role="tab" aria-selected={shelf === value} onClick={() => setShelf(value)}>{value === 'projects' ? m.projectsTab : m.worksTab}</button>)}</div> : null}
+        {p.onCreateWork && shelf === 'works' ? <>
+          {works.length ? works.map(projectRow) : <p className="vis-project-empty">{m.noWorks}</p>}
+          <button role="menuitem" className="vis-project-create" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onCreateWork?.() }}>{m.createWork}</button>
+          {p.onRestoreWork ? <button role="menuitem" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onRestoreWork?.() }}>{m.restoreWork}</button> : null}
+        </> : <>
         {p.cloud ? <CloudLocalHeading connection={p.cloud} /> : null}
         {groups.series.map(group => <div key={group.seriesId} role="group" aria-label={group.name} className="vis-project-series-group">
           <div className="vis-project-series-heading"><strong>{group.name}</strong><small>{seriesCopy.episodeCount(format.number(group.projects.length))}</small>
@@ -116,10 +132,11 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
           </div>{group.projects.map(projectRow)}
         </div>)}
         {groups.standalone.map(projectRow)}
-        {project ? <button role="menuitem" onClick={() => { setMenuOpen(false); p.onRevealProject() }}>{m.openAssets}</button> : null}
+        {project && !isWork(project) ? <button role="menuitem" onClick={() => { setMenuOpen(false); p.onRevealProject() }}>{m.openAssets}</button> : null}
         <button role="menuitem" className="vis-project-create" onClick={() => { setMenuOpen(false); setDialog('project') }}>{m.createProject}</button>
         {p.onImportProject ? <button role="menuitem" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onImportProject?.() }}>{m.importProject}</button> : null}
         {p.cloud ? <><CloudProjectList connection={p.cloud} activeId={p.activeCloudProject?.id} onSelect={() => { setMenuOpen(false); createButton.current?.focus() }} /><CloudAccountPanel connection={p.cloud} /></> : null}
+        </>}
       </div> : null}
     </div>
     {projectError ? <div role="alert" className="vis-dialog-error">{describeError(projectError, locale)}</div> : null}

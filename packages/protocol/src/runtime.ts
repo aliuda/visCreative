@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { Id, RequestId } from './common'
+import { Id, RequestId, SpaceKind } from './common'
 import { Episode, SeriesTarget, SpaceSeries } from './series'
 import { HelloCapabilities, People, UserId } from './collaboration'
 
@@ -83,7 +83,7 @@ export const guide = {
 /** Longest project name in UTF-16 code units; an imported copy's " (n)" suffix stays within it so its package re-imports (RFC 0054). */
 export const PROJECT_NAME_MAX = 200
 
-export const SpaceSummary = z.object({ spaceId: Id, name: z.string(), rootPath: z.string(), createdAt: z.int(), series: SpaceSeries.optional(), skippedSkills: z.array(z.string()).optional() })
+export const SpaceSummary = z.object({ spaceId: Id, name: z.string(), rootPath: z.string(), createdAt: z.int(), kind: SpaceKind, series: SpaceSeries.optional(), skippedSkills: z.array(z.string()).optional() })
 export type SpaceSummary = z.infer<typeof SpaceSummary>
 
 export const space = {
@@ -113,7 +113,8 @@ export const space = {
   },
   create: {
     // series / episode (0027 step c): create the project as an episode; episode defaults to the next free number
-    params: z.object({ requestId: RequestId, name: z.string().trim().min(1).max(PROJECT_NAME_MAX), rootPath: z.string().min(1).optional(), series: SeriesTarget.optional(), episode: Episode.optional() }),
+    // RFC 0059: kind 'work' creates a long-form work; a work never joins a series
+    params: z.object({ requestId: RequestId, name: z.string().trim().min(1).max(PROJECT_NAME_MAX), rootPath: z.string().min(1).optional(), kind: SpaceKind.default('project'), series: SeriesTarget.optional(), episode: Episode.optional() }),
     result: SpaceSummary,
   },
   list: {
@@ -121,6 +122,8 @@ export const space = {
     result: z.object({ spaces: z.array(SpaceSummary), projectsDir: z.string() }),
   },
 } as const
+/** space.create as callers send it: kind may be omitted and means a project. */
+export type SpaceCreateInput = z.input<typeof space.create.params>
 
 export const SkillOrigin = z.object({ skillId: Id, version: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/) })
 export const SkillCopyState = SkillOrigin.extend({ currentHash: z.string().regex(/^[a-f0-9]{64}$/), edited: z.boolean(), newer: z.boolean(), missing: z.boolean() })
@@ -143,9 +146,13 @@ export const fs = {
     result: z.object({ skills: z.array(SkillView) }),
   },
   reveal: {
-    params: z.object({ spaceId: Id.optional(), sessionId: Id.optional(), workItemId: Id.optional(), skills: z.literal(true).optional().describe('打开项目 skills 目录（0017）') })
-      .refine(p => p.workItemId ? !p.sessionId : [p.spaceId, p.sessionId].filter(Boolean).length === 1, 'Exactly one target must be specified')
-      .refine(p => !p.skills || (!p.sessionId && !p.workItemId), 'skills can only be specified with a project'),
+    params: z.object({
+      spaceId: Id.optional(), sessionId: Id.optional(), workItemId: Id.optional(), skills: z.literal(true).optional().describe('打开项目 skills 目录（0017）'),
+      // RFC 0058 1.4: the folder of a succeeded editable export, resolved from the task on the server, never a client path
+      mediaTaskId: Id.optional(),
+    })
+      .refine(p => p.mediaTaskId ? !p.sessionId && !p.workItemId : p.workItemId ? !p.sessionId : [p.spaceId, p.sessionId].filter(Boolean).length === 1, 'Exactly one target must be specified')
+      .refine(p => !p.skills || (!p.sessionId && !p.workItemId && !p.mediaTaskId), 'skills can only be specified with a project'),
     result: z.object({ ok: z.literal(true), path: z.string(), revealed: z.boolean() }),
   },
 } as const

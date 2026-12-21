@@ -5,6 +5,7 @@ import {
 } from '@vis/protocol'
 import { and, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { DURATION_SLACK_MS, patchTimelineDoc, TRACK_SOURCES, type PatchSource } from './timeline-patch'
+import { timelineReviewState } from './timeline-review'
 
 const shortId = () => ulid().slice(-12)
 
@@ -301,7 +302,7 @@ function summaryOf(doc: TimelineDoc): MethodResult<'timeline.validate'>['summary
 }
 
 /** timeline.validate: runs every check the write and the export would run, without writing or rendering. */
-export function validateTimelineRequest(tx: SpaceTx, params: MethodParams<'timeline.validate'>, probe: TimelineFileProbe = {}): MethodResult<'timeline.validate'> {
+export function validateTimelineRequest(tx: SpaceTx, params: MethodParams<'timeline.validate'>, probe: TimelineFileProbe = {}, caller: 'ui' | 'agent' = 'ui'): MethodResult<'timeline.validate'> {
   let revision: number | undefined
   let timelineNodeId: string | undefined
   let current: TimelineDoc | undefined
@@ -353,12 +354,14 @@ export function validateTimelineRequest(tx: SpaceTx, params: MethodParams<'timel
     ...warnings.map(finding => issueOf(finding, 'warning', 'export', doc, touched)),
   ]
   const writable = write.length === 0
+  const reviewRequired = caller === 'agent' && params.slotId !== undefined ? timelineReviewState(tx, params.slotId) ?? undefined : undefined
   return {
     valid: writable && errors.length === 0,
-    writable,
+    writable: writable && reviewRequired === undefined,
     ...(revision !== undefined ? { revision } : {}),
     issues: issues.slice(0, TIMELINE_PATCH_LIMITS.issues),
     summary: summaryOf(doc),
     ...(params.returnDoc && writable ? { doc } : {}),
+    ...(reviewRequired ? { reviewRequired } : {}),
   }
 }

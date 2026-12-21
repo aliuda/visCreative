@@ -89,12 +89,10 @@ describe.skipIf(!ready).each(['codex', 'deepseek'] as const)('Timeline transform
     execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=lime:size=80x40', '-frames:v', '1', '-y', image], { windowsHide: true })
     const videoAsset = (await admin.call('asset.import', { requestId: rid(), path: video })).assetVersionId
     const imageAsset = (await admin.call('asset.import', { requestId: rid(), path: image })).assetVersionId
-    const { idMap } = await admin.call('canvas.apply', { requestId: rid(), ops: [
+    await admin.call('canvas.apply', { requestId: rid(), ops: [
       { op: 'node.create', tempId: 'source', kind: 'video', title: 'Transform source', content: { assetVersionId: videoAsset } },
       { op: 'node.create', tempId: 'overlay', kind: 'image', title: 'Transform overlay', content: { assetVersionId: imageAsset } },
     ] })
-    const created = await admin.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'cut', kind: 'timeline', title: 'Agent cut', content: { timelineFrom: [idMap.source] } }] })
-    const timelineId = created.idMap.cut
     const { item } = await admin.call('work.create', { requestId: rid(), title: `${agentKind} transforms`, chat: { agentKind } })
     const sessionId = item.sessions[0]!.sessionId
     await admin.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Write the clip transform acceptance fixture.', refs: [] })
@@ -106,7 +104,8 @@ describe.skipIf(!ready).each(['codex', 'deepseek'] as const)('Timeline transform
     expect(failures.map(entry => entry.payload.text).join('\n')).toContain('crop keys must keep one aspect ratio')
     expect(failures.map(entry => entry.payload.text).join('\n')).toContain('Too big: expected array to have <=32 items')
     for (const failure of failures) expect(failure.payload.text).toContain('See guide \\"timeline\\"')
-    const timeline = (await nodes()).find(node => node.nodeId === timelineId)!
+    // The fake Agent creates its own timeline, so its direct writes need no review (RFC 0058 1.3)
+    const timeline = (await nodes()).find(node => node.kind === 'timeline' && node.title === 'Agent cut')!
     const slot = timeline.slots.find(slot => slot.slotKey === 'main')!
     if (slot.content.type !== 'timeline') throw new Error('Expected timeline content')
     const doc: TimelineDoc = slot.content.doc

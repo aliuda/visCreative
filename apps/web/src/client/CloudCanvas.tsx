@@ -296,6 +296,8 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
     // The collaboration host's export runner ignores options and has no cancel; the editor then offers neither.
     delete host.exportOptions
     delete host.cancelExport
+    // RFC 0058 1.4: an editable export writes a folder on the machine running studiod; a shared project has none
+    delete host.interchange
     return host
   }, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, focus, uploadsAllowed, caps.timelineExport, view.ready, view.state.mediaTasks])
   const previzNode = previzRequest && editable ? view.state.nodes.get(previzRequest.nodeId) : undefined

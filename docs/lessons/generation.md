@@ -191,3 +191,10 @@ A symmetric preview left a red cast halfway through a red-to-blue white fade. FF
 - **Cause:** ffprobe prints `pts_time` in seconds with microsecond precision; parsed as doubles, `4.4 - 3.3` is `1.1000000000000005`.
 - **Instead:** round each timestamp to whole microseconds before subtracting, and compare against the threshold in the same units (`classifyScrub`).
 - **Found in:** [RFC 0024 scrub proxies](../rfc/0024-timeline-editing.md#amendment-scrub-proxies-edit-perf-phase-2-2026-12-19), `packages/assets/src/scrub-proxy.ts` and `scrub-proxy.test.ts`, 2026-12-19.
+
+## Interchange frames must replay the render's fold, not its rounding alone
+
+- **Symptom:** an OTIO cut lands a frame away from the rendered cut, or an overlay starts one frame early, even though each boundary is rounded to the nearest frame.
+- **Cause:** the renderer does not round every boundary the same way. Main-track clips advance by whole frame spans and a transition re-anchors at the next clip's rounded start, overlays start at `ceil`, and the program length is `ceil`. A source that runs out inside a transition handle is held on its last frame.
+- **Instead:** take every frame from the shared helpers in `packages/assets/src/frame-grid.ts` and replay the same fold in the mapping. Compare the mapping with `planTimelineRender` output (xfade offsets, overlay first frames) at the NTSC rates, and report a held tail instead of shortening the clip.
+- **Found in:** [RFC 0058 Phase 1.4](../rfc/0058-timeline-editor-roadmap.md#phase-14-implementation), `packages/assets/src/interchange/ir.ts` and `interchange.test.ts`.

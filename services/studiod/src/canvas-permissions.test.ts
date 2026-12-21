@@ -17,7 +17,7 @@ it('follows the protocol classifier when another canvas kind becomes media', () 
 })
 
 it('reads existing node state once for a batch with many metadata operations', () => {
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const created = canvas.apply({ kind: 'user' }, { requestId: 'seed', ops: [
     { op: 'node.create', tempId: 'text', kind: 'text' },
     { op: 'node.create', tempId: 'script', kind: 'script' },
@@ -33,7 +33,7 @@ it('reads existing node state once for a batch with many metadata operations', (
 })
 
 function layoutFixture() {
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   db.insert(s.sessions).values({ id: 'agent', agentKind: 'codex', title: '', createdAt: 1 }).run()
   const created = canvas.apply({ kind: 'user' }, { requestId: 'seed', ops: [
     { op: 'frame.create', tempId: 'frame', title: 'Results', x: 0, y: 0, w: 800, h: 900 },

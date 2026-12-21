@@ -39,7 +39,9 @@ async function transforms(turnId) {
     const node = nodes.find(node => node.title === title)
     return { nodeId: node.nodeId, assetVersionId: node.slots.find(slot => slot.slotKey === 'main').content.assetVersionId }
   }
-  const timeline = nodes.find(node => node.kind === 'timeline')
+  // The Agent's own timeline: one the author created or edited takes Agent changes only as proposals (RFC 0058 1.3)
+  const created = await tool(turnId, 'canvas_apply', { ops: [{ op: 'node.create', tempId: 'cut', kind: 'timeline', title: 'Agent cut', content: { timelineFrom: [source('Transform source').nodeId] } }] })
+  const timeline = (await tool(turnId, 'canvas_get', { nodeIds: [created.idMap.cut] })).nodes[0]
   const slot = timeline.slots.find(slot => slot.slotKey === 'main')
   const key = (t, value) => ({ t, value, ease: 'linear' })
   const doc = { version: 1, output: { width: 320, height: 180, fps: 10 }, tracks: [

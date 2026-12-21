@@ -35,11 +35,11 @@ async function fixture(options: { timeline?: TimelineExportTools; timeoutMs?: nu
   const dir = mkdtempSync(join(tmpdir(), 'vis-export-task-'))
   const db = openSpaceDb(':memory:')
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const source = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('fake video source')), kind: 'video', mime: 'video/mp4', origin: 'import', width: 320, height: 240, durationMs: 1000 })
   const doc = document(track([clip(source.assetVersionId)]))
   insertOperation(db, { id: 'seed', actor: user }, 1)
-  const node = createNodeWithSlot(db, { kind: 'timeline', x: 0, y: 0, w: 320, h: 200, title: 'Rough cut', content: { timeline: doc } }, 'seed', 1)
+  const node = createNodeWithSlot(db, { spaceKind: 'project' }, { kind: 'timeline', x: 0, y: 0, w: 320, h: 200, title: 'Rough cut', content: { timeline: doc } }, 'seed', 1)
   const pending: { doc: TimelineDoc; progress(value: number): void; complete(): void; disposed: ReturnType<typeof vi.fn> }[] = []
   const render: typeof renderTimeline = vi.fn(async (submitted, _sources, opts) => await new Promise<RenderedTimeline>((resolve, reject) => {
     const path = join(dir, `output-${pending.length}.mp4`)
@@ -57,7 +57,7 @@ async function fixture(options: { timeline?: TimelineExportTools; timeoutMs?: nu
     })
   }))
   const detectEncoder = vi.fn(async () => encoder)
-  const service = createMediaTaskService({ db, assets, scheduler: new MediaScheduler(), ...options, timeline: { render, detectEncoder, ...options.timeline } })
+  const service = createMediaTaskService({ db, assets, role: { spaceKind: 'project' }, scheduler: new MediaScheduler(), ...options, timeline: { render, detectEncoder, ...options.timeline } })
   const params = { requestId: 'export', operation: 'timeline.export' as const, params: {}, nodeId: node.nodeId, slotId: node.slotId, expectedRevision: 1 }
   cleanups.push(async () => {
     await service.stop()
@@ -66,7 +66,7 @@ async function fixture(options: { timeline?: TimelineExportTools; timeoutMs?: nu
   })
   function revise(next: TimelineDoc) {
     const current = db.select().from(s.slots).where(eq(s.slots.id, node.slotId)).get()!
-    writeSlotRevision(db, node.slotId, current.currentRevision, { timeline: next }, 'seed', 2)
+    writeSlotRevision(db, { spaceKind: 'project' }, node.slotId, current.currentRevision, { timeline: next }, 'seed', 2)
   }
   return { dir, db, assets, canvas, source, doc, node, pending, render, detectEncoder, service, params, revise }
 }
@@ -110,7 +110,7 @@ it('rejects stale revisions, empty documents, and non-timeline slots before enqu
   await expect(f.service.process(user, { ...f.params, expectedRevision: 2 })).rejects.toMatchObject({ code: 'revision_conflict', details: { reason: 'media.revision_conflict' } })
   f.revise(document())
   await expect(f.service.process(user, { ...f.params, expectedRevision: 2 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'timeline.empty' } })
-  const image = createNodeWithSlot(f.db, { kind: 'text', x: 400, y: 0, w: 200, h: 100, content: { text: 'Content' } }, 'seed', 1)
+  const image = createNodeWithSlot(f.db, { spaceKind: 'project' }, { kind: 'text', x: 400, y: 0, w: 200, h: 100, content: { text: 'Content' } }, 'seed', 1)
   await expect(f.service.process(user, { ...f.params, nodeId: image.nodeId, slotId: image.slotId })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.kind_mismatch' } })
   expect(f.db.select().from(s.mediaTasks).all()).toEqual([])
 })
@@ -283,7 +283,7 @@ it('recovers queued and running timeline exports as interrupted without renderin
   const row = f.db.select().from(s.mediaTasks).get()!
   f.db.update(s.mediaTasks).set({ status: 'running', error: null }).where(eq(s.mediaTasks.id, task.taskId)).run()
   f.db.insert(s.mediaTasks).values({ ...row, id: 'queued', requestId: 'queued', status: 'queued', error: null }).run()
-  const recovered = createMediaTaskService({ db: f.db, assets: f.assets })
+  const recovered = createMediaTaskService({ db: f.db, assets: f.assets, role: { spaceKind: 'project' } })
   try {
     expect(f.db.select().from(s.mediaTasks).all().map(task => task.error?.code)).toEqual(['media.interrupted', 'media.interrupted'])
     expect(f.render).toHaveBeenCalledTimes(1)

@@ -28,8 +28,8 @@ const error = (reason: string) => expect.objectContaining({ details: expect.obje
 beforeEach(() => {
   db = openSpaceDb(':memory:')
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: 'Builder', createdAt: 1 }).run()
-  canvas = createCanvasService({ db, onChanged: tx => { refreshReviews(tx, 1) } })
-  service = createSceneProposalService(db)
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, onChanged: tx => { refreshReviews(tx, 1) } })
+  service = createSceneProposalService(db, { spaceKind: 'project' })
   const created = canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'stage', kind: 'scene' }] })
   nodeId = created.idMap.stage!
   slotId = slot().slotId
@@ -254,13 +254,13 @@ it('uses joined node IDs in lists and one known node ID for multi-proposal resol
 it('refreshes all review mechanisms on scene accept and emits one scene event per affected row', () => {
   const textId = canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'book', kind: 'text', content: { text: 'Original sentence' } }] }).idMap.book!
   const textSlot = canvas.get({ nodeIds: [textId] }).nodes[0]!.slots[0]!
-  const textService = createTextProposalService(db)
+  const textService = createTextProposalService(db, { spaceKind: 'project' })
   const textProposal = textService.propose({ requestId: rid(), slotId: textSlot.slotId, baseRevision: 1, summary: 'Rewrite', edits: [{ find: 'Original', replace: 'Revised' }] }, 'session')
   db.insert(s.transcriptEntries).values({ sessionId: 'session', itemId: 'expired', revision: 1, createdSeq: 1, kind: 'approval', createdAt: 1, updatedAt: 1,
     payload: { approvalId: 'expired', kind: 'text_delete', summary: 'Delete', detail: '', status: 'pending', textDelete: { nodeId: textId, slotId: textSlot.slotId, revision: 1, title: 'Book', expiresAt: 0 } } }).run()
   const proposal = propose([update(), update('chair')])
   // Seed missed historical refreshes so acceptance must both update and stale the same proposal row.
-  db.transaction(tx => applyOps(tx, { kind: 'user' }, { requestId: rid(), ops: [
+  db.transaction(tx => applyOps(tx, { spaceKind: 'project', actor: { kind: 'user' } }, { requestId: rid(), ops: [
     { op: 'slot.setText', slotId: textSlot.slotId, expectedRevision: 1, body: 'Different sentence' },
     { op: 'scene.set', slotId, expectedRevision: slot().revision, doc: { ...doc(), objects: doc().objects.map(item => item.id === 'chair' ? { ...item, name: 'Already changed' } : item) } },
   ] }, 1))

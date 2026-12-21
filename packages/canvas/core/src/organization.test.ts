@@ -9,7 +9,7 @@ const agent = { kind: 'agent', sessionId: 'agent' } as const
 beforeEach(() => {
   db = openSpaceDb(':memory:')
   db.insert(s.sessions).values({ id: 'agent', agentKind: 'codex', title: '', createdAt: 1 }).run()
-  canvas = createCanvasService({ db, now: () => 1 })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => 1 })
 })
 
 it('Existing data retains default metadata; creation and partial updates support undo and redo and publish full views', () => {

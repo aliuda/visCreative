@@ -50,6 +50,8 @@ export function createSpaceLifecycle(deps: {
   close(spaceId: string): Promise<void>
   drain(): void
   restoreSeries?(spaceId: string): SpaceSeries | null
+  /** Permanent purge: remove data kept for the space outside its own directory (RFC 0059 rolling backups) */
+  purged?(spaceId: string): Promise<void>
 }) {
   const { db, now } = deps
   const unavailable = new Set<string>()
@@ -233,7 +235,7 @@ export function createSpaceLifecycle(deps: {
         }
         return db.transaction(tx => {
           const membership = deps.restoreSeries?.(project.id)
-          const result = { spaceId: project.id, name: project.name, rootPath: project.rootPath, createdAt: project.createdAt,
+          const result = { spaceId: project.id, name: project.name, rootPath: project.rootPath, createdAt: project.createdAt, kind: project.kind,
             ...(membership ? { series: membership } : {}) }
           tx.update(a.spaces).set({ deletedAt: null }).where(eq(a.spaces.id, project.id)).run()
           save('space.restore', params, result)
@@ -277,6 +279,7 @@ export function createSpaceLifecycle(deps: {
             project = { ...project, rootPath: movedProjectDir }
           }
           await rm(data, { recursive: true, force: true })
+          await deps.purged?.(project.id)
           if (params.deleteProjectDir) await rm(project.rootPath, { recursive: true, force: true })
           const result = { spaceId: project.id, projectDirDeleted: params.deleteProjectDir ?? false, ...(movedProjectDir ? { movedProjectDir } : {}) }
           db.transaction(tx => {

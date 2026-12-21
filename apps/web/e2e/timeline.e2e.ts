@@ -222,7 +222,13 @@ describe.skipIf(!ready)('Timeline canvas and fake Agent', () => {
     await expect.poll(() => card('Rough cut').getByRole('group', { name: 'Latest export', exact: true }).evaluate(element => element.querySelector('video')?.currentSrc ?? '')).toContain(exportedContent.assetVersionId)
     await expect.poll(() => page.getByLabel(new RegExp(`connection.*${timeline.nodeId}.*${exported.nodeId}`)).count()).toBe(1)
     await screenshot('exported')
+    // The author made this cut, so the Agent's edit arrives as a proposal; accepting it is the author's write (RFC 0058 1.3)
+    const before = main((await nodes()).find(node => node.nodeId === timeline.nodeId)!).revision
     await scenario('timeline-edit')
+    expect(main((await nodes()).find(node => node.nodeId === timeline.nodeId)!).revision).toBe(before)
+    expect(await card('Rough cut').getByText('Out of date', { exact: true }).count()).toBe(0)
+    const [proposal] = (await admin.call('timeline.proposal.list', { slotId: main(timeline).slotId, open: true })).proposals
+    await admin.call('timeline.proposal.resolve', { requestId: crypto.randomUUID(), proposalId: proposal.id, action: 'accept', expectedRevision: before })
     await card('Rough cut').getByText('Out of date', { exact: true }).waitFor()
     await screenshot('out-of-date')
     expect(errors).toEqual([])

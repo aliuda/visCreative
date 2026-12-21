@@ -197,6 +197,12 @@ async function timelineScenario(turnId, scenario) {
   const video = doc.tracks.find(track => track.kind === 'video')
   if (scenario === 'timeline-edit') {
     if (video) video.clips.pop()
+    // The guide's loop (RFC 0058 1.3): an author's cut takes the same doc as a proposal instead of a direct write
+    const checked = await workTool('timeline_validate', { slotId: slot.slotId, expectedRevision: slot.revision, doc })
+    if (checked.reviewRequired) {
+      const { proposalId } = await workTool('timeline_propose', { slotId: slot.slotId, baseRevision: slot.revision, summary: 'Drop the last shot', doc })
+      return replyNow(turnId, `Completed timeline-edit ${timeline.nodeId} as ${proposalId}`)
+    }
     await workTool('canvas_apply', { ops: [{ op: 'timeline.set', slotId: slot.slotId, expectedRevision: slot.revision, doc }] })
     return replyNow(turnId, `Completed timeline-edit ${timeline.nodeId}`)
   }

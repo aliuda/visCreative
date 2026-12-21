@@ -35,7 +35,7 @@ const snapshot = (id: string) => ({ revision: main(id).revision, revisions: revi
 beforeEach(() => {
   serial = 0
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: 'Editor', createdAt: 1 }).run()
 })
 afterEach(() => db.$client.close())

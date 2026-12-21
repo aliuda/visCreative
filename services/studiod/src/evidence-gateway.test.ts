@@ -1,9 +1,9 @@
 // RFC 0058 1.1/1.2 through the real gateway: callers, turns, the delivery recheck, the notice and shutdown order.
 // The picture runner and the source probe are stubbed; everything else (host, flights, cache, sessions) is real.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { newId } from '@vis/domain'
 import { createMockProvider } from '@vis/generation'
@@ -11,14 +11,20 @@ import { PROTOCOL_VERSION } from '@vis/protocol'
 import { and, eq, spaceSchema as s } from '@vis/storage'
 import type { DispatchInput } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
+import * as filesystem from './filesystem'
 import { inspectFrames } from './inspect-picture'
 import type { AgentRuntimeFactory } from './space-host'
 import { startStudiod, type Studiod } from './studiod'
 
+// Tests hold the source probe to keep an export running
+const probeGate = vi.hoisted(() => ({ wait: Promise.resolve() as Promise<void> }))
 vi.mock('./inspect-picture', () => ({ inspectFrames: vi.fn(), inspectSheet: vi.fn() }))
 vi.mock('@vis/assets', async original => ({
   ...await original<typeof import('@vis/assets')>(),
-  probeTimelineSource: async () => ({ video: { codec: 'h264', width: 64, height: 48, pixelFormat: 'yuv420p', frameRate: '30/1', timeBase: '1/15360' } }),
+  probeTimelineSource: async () => {
+    await probeGate.wait
+    return { video: { codec: 'h264', width: 64, height: 48, pixelFormat: 'yuv420p', frameRate: '30/1', timeBase: '1/15360' } }
+  },
 }))
 const frames = vi.mocked(inspectFrames)
 
@@ -214,4 +220,92 @@ it('routes beats and transcripts to their runners after authorizing the sound so
       await expect(a!.a.call('media.analyze', { operation, nodeId: source, slotId: sourceSlot, assetVersionId: 'version_other' })).rejects.toMatchObject({ code: 'not_found' })
     }
   } finally { c.close(); a!.a.close() }
+})
+
+it('keeps editable timeline exports UI-only: Agents cannot start one and see its task as unknown (RFC 0058 1.4)', async () => {
+  const { c, nodeId, slotId, agents: [a] } = await setup()
+  const target = mkdtempSync(join(tmpdir(), 'vis-evidence-export-'))
+  try {
+    const request = { requestId: rid(), nodeId, slotId, expectedRevision: 1, format: 'otio', targetDir: target, copyMedia: true, referenceRender: false, locale: 'en' }
+    await expect(a!.a.call('timeline.exportInterchange', request)).rejects.toMatchObject({ code: 'forbidden' })
+    // The project and data folders are refused before a task exists
+    await expect(c.call('timeline.exportInterchange', { ...request, targetDir: dir })).rejects.toMatchObject({ code: 'invalid_params', reason: 'interchange.target_inside_app' })
+    const task = await c.call('timeline.exportInterchange', request)
+    expect(task).toMatchObject({ operation: 'timeline.exportInterchange' })
+    const done = await c.call('media.get', { taskId: task.taskId, waitMs: 10_000 })
+    expect(done.status, JSON.stringify(done.error)).toBe('succeeded')
+    // The bundle lands in the canonical target (macOS /var symlink, Windows 8.3 short names resolved)
+    expect(dirname(done.interchange.bundleDir)).toBe(realpathSync.native(target))
+    // Exactly the error an unknown task ID gets, with or without a wait
+    const unknown = await a!.a.call('media.get', { taskId: 'media_unknown' }).catch((error: unknown) => error)
+    for (const waitMs of [undefined, 5000]) {
+      const hidden = await a!.a.call('media.get', { taskId: task.taskId, ...(waitMs ? { waitMs } : {}) }).catch((error: unknown) => error)
+      expect(hidden).toMatchObject({ code: 'not_found', reason: 'media.task_not_found' })
+      expect({ ...(hidden as object), message: (hidden as Error).message }).toEqual({ ...(unknown as object), message: (unknown as Error).message })
+    }
+  } finally {
+    c.close(); a!.a.close()
+    rmSync(target, { recursive: true, force: true })
+  }
+})
+
+it('answers an Agent waiting on a running editable export at once, as for an unknown task (RFC 0058 1.4)', async () => {
+  const { c, nodeId, slotId, agents: [a] } = await setup()
+  const target = mkdtempSync(join(tmpdir(), 'vis-evidence-export-'))
+  let release!: () => void
+  probeGate.wait = new Promise<void>(resolve => { release = resolve })
+  try {
+    const task = await c.call('timeline.exportInterchange', { requestId: rid(), nodeId, slotId, expectedRevision: 1, format: 'otio', targetDir: target, copyMedia: true, referenceRender: false, locale: 'en' })
+    expect((await c.call('media.get', { taskId: task.taskId })).status).toBe('running')
+    const started = Date.now()
+    const hidden = await a!.a.call('media.get', { taskId: task.taskId, waitMs: 5000 }).catch((error: unknown) => error)
+    expect(hidden).toMatchObject({ code: 'not_found', reason: 'media.task_not_found' })
+    // Neither the task's end nor the wait: the hidden task never reaches the Agent's waitMs
+    expect(Date.now() - started).toBeLessThan(500)
+    expect((await c.call('media.get', { taskId: task.taskId })).status).toBe('running')
+    release()
+    expect((await c.call('media.get', { taskId: task.taskId, waitMs: 10_000 })).status).toBe('succeeded')
+  } finally {
+    release?.()
+    probeGate.wait = Promise.resolve()
+    c.close(); a!.a.close()
+    rmSync(target, { recursive: true, force: true })
+  }
+})
+
+it('opens the folder of a succeeded editable export by task ID only, for the author (RFC 0058 1.4)', async () => {
+  const { c, host, nodeId, slotId, agents: [a] } = await setup()
+  const target = mkdtempSync(join(tmpdir(), 'vis-evidence-export-'))
+  const reveal = vi.spyOn(filesystem, 'reveal').mockImplementation(async path => ({ ok: true, path, revealed: false }))
+  let release!: () => void
+  probeGate.wait = new Promise<void>(resolve => { release = resolve })
+  try {
+    const task = await c.call('timeline.exportInterchange', { requestId: rid(), nodeId, slotId, expectedRevision: 1, format: 'otio', targetDir: target, copyMedia: true, referenceRender: false, locale: 'en' })
+    await expect(c.call('fs.reveal', { mediaTaskId: task.taskId })).rejects.toMatchObject({ code: 'invalid_params', reason: 'interchange.not_finished' })
+    release()
+    const done = await c.call('media.get', { taskId: task.taskId, waitMs: 10_000 })
+    expect(done.status, JSON.stringify(done.error)).toBe('succeeded')
+    expect(await c.call('fs.reveal', { mediaTaskId: task.taskId })).toEqual({ ok: true, path: done.interchange.bundleDir, revealed: false })
+    expect(await c.call('fs.reveal', { spaceId, mediaTaskId: task.taskId })).toMatchObject({ path: done.interchange.bundleDir })
+    expect(reveal).toHaveBeenLastCalledWith(done.interchange.bundleDir, { open: true })
+    // Agents cannot call it at all
+    await expect(a!.a.call('fs.reveal', { mediaTaskId: task.taskId })).rejects.toMatchObject({ code: 'forbidden' })
+    // Other media tasks and unknown IDs name no folder
+    host.db.insert(s.mediaTasks).values({
+      id: 'media_render', requestId: 'render', status: 'failed', operation: 'timeline.export', nodeId, slotId, expectedRevision: 1, sourceLayoutRevision: 1,
+      sourceAssetVersionId: null, sessionId: null, params: {}, createdAt: 1, updatedAt: 1,
+    }).run()
+    await expect(c.call('fs.reveal', { mediaTaskId: 'media_render' })).rejects.toMatchObject({ code: 'not_found', reason: 'media.task_not_found' })
+    await expect(c.call('fs.reveal', { mediaTaskId: 'media_unknown' })).rejects.toMatchObject({ code: 'not_found' })
+    // A folder the author moved away is reported, not opened
+    rmSync(done.interchange.bundleDir, { recursive: true, force: true })
+    await expect(c.call('fs.reveal', { mediaTaskId: task.taskId })).rejects.toMatchObject({ code: 'not_found', reason: 'interchange.folder_missing' })
+    expect(reveal).toHaveBeenCalledTimes(2)
+  } finally {
+    release?.()
+    probeGate.wait = Promise.resolve()
+    reveal.mockRestore()
+    c.close(); a!.a.close()
+    rmSync(target, { recursive: true, force: true })
+  }
 })

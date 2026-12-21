@@ -1,1 +1,1 @@
-export { exportProjectPackage, importProjectPackage, copyBounded, packageError, PackageRefused, safeDirectoryName, PACKAGE_BOOKKEEPING_TABLES, PACKAGE_LOCAL_TABLES, type ExportOptions, type ImportOptions } from '@vis/hosting'
+export { exportProjectPackage, importProjectPackage, copyBounded, packageError, PackageRefused, safeDirectoryName, snapshotSpaceDb, uniquePath, verifyWorkBackupDb, PACKAGE_BOOKKEEPING_TABLES, PACKAGE_LOCAL_TABLES, type ExportOptions, type ImportOptions } from '@vis/hosting'

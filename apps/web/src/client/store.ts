@@ -1,7 +1,7 @@
 import { describeError, messagesFor, type Locale } from '@vis/ui-kit'
 import { shellMessages } from './messages'
 import type { JobProblem, NodeDecoration } from '@vis/canvas-ui'
-import type { BatchView, BindingStatus, JobView, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SlotView, SpaceEvent, SpaceSnapshot } from '@vis/protocol'
+import { workDocFromNode, writingUnits, writingWordCount, type BatchView, type BindingStatus, type ChapterMeta, type JobView, type MediaTaskProgress, type MediaTaskView, type NodeView, type SessionSummary, type SlotVersionView, type SlotView, type SpaceEvent, type SpaceSnapshot, type WorkDocView } from '@vis/protocol'
 
 export type SpaceState = {
   /** Last applied event sequence; used as afterSeq on reconnect */
@@ -16,9 +16,18 @@ export type SpaceState = {
   delivered: Map<string, number>
   /** Full slot histories read on this page; invalidated by slot revisions */
   histories: Map<string, SlotVersionView[]>
+  /** RFC 0059: a work's body-free index of its text documents; absent in a project, whose nodes carry everything */
+  docs?: Map<string, WorkDocView>
+  /**
+   * RFC 0059: full views of the last few documents read in a work, oldest first. A body here is always a real revision,
+   * never a placeholder the editor could save over a chapter.
+   */
+  bodies: Map<string, NodeView>
 }
 
-export const emptyState = (): SpaceState => ({ seq: 0, nodes: new Map(), sessions: new Map(), jobs: new Map(), mediaTasks: new Map(), scriptBatches: new Map(), delivered: new Map(), histories: new Map() })
+export const BODY_CACHE = 8
+
+export const emptyState = (): SpaceState => ({ seq: 0, nodes: new Map(), sessions: new Map(), jobs: new Map(), mediaTasks: new Map(), scriptBatches: new Map(), delivered: new Map(), histories: new Map(), bodies: new Map() })
 
 export function applyMediaProgress(state: SpaceState, event: MediaTaskProgress): SpaceState {
   const task = state.mediaTasks.get(event.taskId)
@@ -32,8 +41,13 @@ export function normalizeSession(session: SessionSummary): SessionSummary {
   return { ...session, agentConfig: { ...{ model: null, effort: null, serviceTier: null }, ...session.agentConfig }, queuedMessageCount: session.queuedMessageCount ?? 0 }
 }
 
-export function fromSnapshot(snapshot: SpaceSnapshot, seq: number): SpaceState {
+/** A reset snapshot; in a work, cached bodies survive only while their revision is still current. */
+export function fromSnapshot(snapshot: SpaceSnapshot, seq: number, previous?: SpaceState): SpaceState {
+  const docs = snapshot.work ? new Map(snapshot.work.docs.map(doc => [doc.nodeId, doc])) : undefined
+  const bodies = new Map([...(previous?.bodies ?? [])].filter(([nodeId, node]) => docs?.get(nodeId)?.revision === mainSlot(node)?.revision))
   return {
+    ...(docs ? { docs } : {}),
+    bodies,
     seq,
     nodes: new Map(snapshot.nodes.map(n => [n.nodeId, n])),
     sessions: new Map(snapshot.sessions.map(s => [s.sessionId, normalizeSession(s)])),
@@ -45,11 +59,78 @@ export function fromSnapshot(snapshot: SpaceSnapshot, seq: number): SpaceState {
   }
 }
 
+const mainSlot = (node: NodeView) => node.slots.find(slot => slot.slotKey === 'main')
+
+/** Keeps the newest BODY_CACHE views; touching a node makes it the newest. */
+export function cacheBody(bodies: ReadonlyMap<string, NodeView>, node: NodeView): Map<string, NodeView> {
+  const next = new Map(bodies)
+  next.delete(node.nodeId)
+  next.set(node.nodeId, node)
+  for (const nodeId of next.keys()) {
+    if (next.size <= BODY_CACHE) break
+    next.delete(nodeId)
+  }
+  return next
+}
+
+/**
+ * In a work the canvas events keep the docs index and the body cache instead of nodes (RFC 0059 §1.5). A revision or
+ * chapter change for a document the client never heard of means it missed events; the caller resubscribes for a reset.
+ */
+export function workGap(state: SpaceState, e: SpaceEvent): boolean {
+  if (!state.docs || e.seq <= state.seq) return false
+  const p = e.payload as { nodeId?: string; chapter?: ChapterMeta | null }
+  if (!p.nodeId || state.docs.has(p.nodeId)) return false
+  return e.type === 'slot.revised' || (e.type === 'chapter.updated' && !!p.chapter)
+}
+
+function applyWorkEvent(state: SpaceState, next: SpaceState, docs: Map<string, WorkDocView>, e: SpaceEvent): boolean {
+  const p = e.payload as any
+  switch (e.type) {
+    case 'node.created':
+    case 'node.updated': {
+      const node = p as NodeView
+      const doc = workDocFromNode(node, docs.get(node.nodeId)?.chapter ?? null)
+      next.docs = new Map(docs)
+      if (doc) { next.docs.set(node.nodeId, doc); next.bodies = cacheBody(state.bodies, node) }
+      else next.docs.delete(node.nodeId)
+      return true
+    }
+    case 'node.deleted':
+      next.docs = new Map(docs)
+      next.docs.delete(p.nodeId)
+      next.bodies = new Map(state.bodies)
+      next.bodies.delete(p.nodeId)
+      return true
+    case 'slot.revised': {
+      const slot = p.slot as SlotView | undefined
+      const doc = docs.get(p.nodeId)
+      if (!slot || !doc) return true
+      const body = slot.content.type === 'text' ? slot.content.body : ''
+      const { writer: _writer, ...rest } = doc
+      next.docs = new Map(docs).set(doc.nodeId, { ...rest, revision: slot.revision, words: writingWordCount(body), units: writingUnits(body), ...(slot.writer ? { writer: slot.writer } : {}) })
+      const cached = state.bodies.get(doc.nodeId)
+      if (cached) next.bodies = new Map(state.bodies).set(doc.nodeId, { ...cached, slots: cached.slots.map(s => (s.slotId === slot.slotId ? slot : s)) })
+      next.histories = new Map(state.histories)
+      next.histories.delete(slot.slotId)
+      return true
+    }
+    case 'chapter.updated': {
+      const doc = docs.get(p.nodeId)
+      if (doc) next.docs = new Map(docs).set(doc.nodeId, { ...doc, chapter: p.chapter as ChapterMeta | null })
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 /** Applies one persistent event by seq; duplicate or stale events return the old state unchanged */
 export function applyEvent(state: SpaceState, e: SpaceEvent): SpaceState {
   if (e.seq <= state.seq) return state
   const next: SpaceState = { ...state, seq: e.seq }
   const p = e.payload as any
+  if (state.docs && applyWorkEvent(state, next, state.docs, e)) return next
   switch (e.type) {
     case 'node.created':
     case 'node.updated':

@@ -87,6 +87,8 @@ export type CanvasActions = ScriptActions & {
   onPrevizDraft?(nodeId: string, text: string): void
   onPrevizExtract?(nodeId: string, assetVersionId: string, fillDurations?: boolean): Promise<void>
   onOpenWriting?(nodeId: string, quote?: string): void
+  /** RFC 0059: a pinned source copy's strip; without it the card shows its provenance only */
+  onSourceCopy?(nodeId: string, action: 'compare' | 'attach' | 'openWork'): void
   onImportWriting?(at: { x: number; y: number }): void
   onCreatePreviz?(at: { x: number; y: number }): Promise<string>
   onCreateScene?(at: { x: number; y: number }): Promise<string>
@@ -177,6 +179,8 @@ export type NodeDecoration = {
   scriptShot?: { shotId: string; seq: number }
   sceneProposals?: number
   writingEdits?: number
+  /** RFC 0059: where a pinned source copy stands against its work, from writing.sourceStatus */
+  sourceCopy?: { state: 'current' | 'newer' | 'chapter_deleted' | 'not_attached' | 'work_unavailable'; latestRevision: number | null }
   /** Number of active jobs targeting this node (or placing new results beside it) */
   running: number
   activeJobs?: JobView[]
@@ -1710,10 +1714,12 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
   const long = !code && body.length >= WRITING_LIMITS.longText
   const words = useMemo(() => code ? 0 : writingWordCount(body), [body, code])
   const opening = useMemo(() => markdownOpening(body), [body])
+  const source = data.view.source
 
   return (
     <NodeFrame id={id} data={data} selected={selected}>
       <div className="vis-text-card-content">
+        {source ? <SourceCopyStrip id={id} revision={source.revision} status={data.deco?.sourceCopy} /> : null}
         {/* The bar is where people grab the card, so only its button opts out of dragging. */}
         {!code && actions.onOpenWriting ? <div className="vis-writing-card-bar"><span>{m.writingWords(f.number(words))}{data.deco?.writingEdits ? ` · ${m.writingReviewCount(f.number(data.deco.writingEdits))}` : ''}</span><button className="nodrag nopan" onClick={() => actions.onOpenWriting?.(id)}>{m.openWriting}</button></div> : null}
         {code ? <CodeRender nodeId={id} revision={slot?.revision ?? 0} edited={Boolean(draft && draft.text !== body)} actions={actions} commit={commit} /> : null}
@@ -1748,6 +1754,7 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
               onDoubleClick={e => {
                 if (!slot) return
                 e.stopPropagation()
+                if (source) { actions.onOpenWriting?.(id); return }
                 if (long && actions.onOpenWriting) actions.onOpenWriting(id)
                 else setDraft({ text: body, baseRevision: slot.revision })
               }}
@@ -1759,6 +1766,28 @@ const TextNode = memo(function TextNode({ id, data, selected }: NodeProps<VisNod
     </NodeFrame>
   )
 })
+
+function SourceCopyStrip({ id, revision, status }: { id: string; revision: number; status: NodeDecoration['sourceCopy'] }) {
+  const m = useMessages(messages)
+  const f = useFormat()
+  const actions = useCanvasActions()
+  const act = actions.onSourceCopy
+  const note = !status ? null
+    : status.state === 'newer' && status.latestRevision !== null ? m.sourceNewer(f.number(revision), f.number(status.latestRevision))
+    : status.state === 'not_attached' ? m.sourceNotAttached
+    : status.state === 'work_unavailable' ? m.sourceUnavailable
+    : status.state === 'chapter_deleted' ? m.sourceChapterDeleted
+    : null
+  const button = (action: 'compare' | 'attach' | 'openWork', label: string) => act ? <button className="nodrag nopan" onClick={() => act(id, action)}>{label}</button> : null
+  return (
+    <div className={`vis-source-copy-strip${status?.state === 'newer' ? ' is-newer' : ''}`}>
+      <span>{m.sourceCopy(f.number(revision))}{note ? <strong>{note}</strong> : null}</span>
+      {status?.state === 'newer' ? button('compare', m.sourceCompare) : null}
+      {status?.state === 'not_attached' ? button('attach', m.sourceAttach) : null}
+      {status && (status.state === 'current' || status.state === 'newer') ? button('openWork', m.sourceOpenWork) : null}
+    </div>
+  )
+}
 
 const TextDisplay = memo(function TextDisplay({ body, title }: { body: string; title?: string | null | undefined }) {
   const low = useStore(textDetailSelector)

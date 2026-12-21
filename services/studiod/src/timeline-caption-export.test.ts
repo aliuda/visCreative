@@ -38,7 +38,7 @@ function fixture(doc: TimelineDoc) {
   mkdirSync(fontDir)
   vi.stubEnv('VIS_FONTS_DIR', fontDir)
   insertOperation(db, { id: 'seed', actor: { kind: 'user' } }, 1)
-  const node = createNodeWithSlot(db, { kind: 'timeline', x: 0, y: 0, w: 320, h: 200, content: { timeline: doc } }, 'seed', 1)
+  const node = createNodeWithSlot(db, { spaceKind: 'project' }, { kind: 'timeline', x: 0, y: 0, w: 320, h: 200, content: { timeline: doc } }, 'seed', 1)
   const render = vi.fn<typeof renderTimeline>(async () => ({ path: join(dir, 'result.mp4'), kind: 'video', mime: 'video/mp4', durationMs: 1000, width: 1920, height: 1080, mode: 'encode', dispose: async () => {} }))
   const encoder = { name: 'libx264', args: [], hardware: false }
   const detectEncoder = vi.fn(async () => encoder)

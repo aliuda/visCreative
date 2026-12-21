@@ -28,6 +28,11 @@ import { sameDocument } from './model/edit'
 import { snapshotIssueSummary, viewOnlyDraft } from './model/snapshots'
 import { IssueLines, SnapshotsPanel, useSnapshotList } from './SnapshotsPanel'
 import { snapshotMessages } from './snapshot-messages'
+import { ReviewBanner, ReviewDialog, ReviewNoticeBar, ReviewPanel, useReviewFlow, useReviewList } from './ReviewPanel'
+import { reviewMessages } from './review-messages'
+import { InterchangeDialog } from './InterchangeDialog'
+import { interchangeMessages } from './interchange-messages'
+import { interchangeEnded, interchangeFormats, interchangeOutcome } from './model/interchange'
 import './timeline.css'
 
 /** What the snapshot bar says after a save, a restore or a refusal; errors keep their own description */
@@ -55,8 +60,12 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const [snapshotsOpen, setSnapshotsOpen] = useState(false)
   const [compare, setCompare] = useState<{ view: TimelineSnapshotView; side: 'a' | 'b' } | null>(null)
   const [snapshotNotice, setSnapshotNotice] = useState<SnapshotNotice | null>(null)
-  const viewingB = compare?.side === 'b'
-  const comparedDoc = viewingB ? compare.view.doc : undefined
+  // RFC 0058 1.3: an Agent proposal is compared the same way, as a read-only B next to the author's draft A
+  const reviewList = useReviewList(host)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const proposalReview = useReviewFlow({ host, draft, list: reviewList, onCompare: () => { select([]); editCrop(null); setCompare(null); setSnapshotsOpen(false) } })
+  const viewingB = compare?.side === 'b' || proposalReview.compare?.side === 'b'
+  const comparedDoc = compare?.side === 'b' ? compare.view.doc : proposalReview.compare?.side === 'b' ? proposalReview.compare.doc : undefined
   const shown = useMemo(() => comparedDoc ? viewOnlyDraft(draft, comparedDoc) : draft, [draft, comparedDoc])
   const picturePreview = useRef<PicturePreview>(null)
   const previewPicture = useCallback<PicturePreview>(sample => picturePreview.current?.(sample), [])
@@ -84,16 +93,24 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const holdFollow = useCallback(() => { followHold.current = true }, [])
   const m = useMessages(timelineShellMessages)
   const sm = useMessages(snapshotMessages)
+  const rm = useMessages(reviewMessages)
+  const im = useMessages(interchangeMessages)
   const format = useFormat()
   const { locale } = useLocale()
   const root = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const exportToggle = useRef<HTMLButtonElement>(null)
   const snapshotsToggle = useRef<HTMLButtonElement>(null)
+  const reviewToggle = useRef<HTMLButtonElement>(null)
   const [title, setTitle] = useState(host.node.title ?? m.timeline)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [interchangeOpen, setInterchangeOpen] = useState(false)
+  // RFC 0058 1.4: an editable export finished while its dialog was closed: the toast names it and the dialog reopens
+  // on its result until the author has seen it
+  const [interchangeFollow, setInterchangeFollow] = useState<string | null>(null)
+  const [interchangeToast, setInterchangeToast] = useState<string | null>(null)
   const [split, setSplit] = useState(() => {
     try {
       const saved = Number(localStorage.getItem('vis.timeline.split'))
@@ -153,6 +170,36 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       }
     }
   }, [tracked])
+  const interchangeTasks = host.interchange?.tasks ?? []
+  const latestInterchange = interchangeTasks[0]
+  const interchangeRunning = latestInterchange?.status === 'queued' || latestInterchange?.status === 'running'
+  // Only a transition seen here counts; an export that had already finished when the editor opened stays quiet
+  const previousInterchange = useRef(latestInterchange && { taskId: latestInterchange.taskId, status: latestInterchange.status })
+  useEffect(() => {
+    const previous = previousInterchange.current
+    previousInterchange.current = latestInterchange && { taskId: latestInterchange.taskId, status: latestInterchange.status }
+    // With the dialog open the author sees the end there
+    if (!latestInterchange || interchangeOpen || !interchangeEnded(previous, latestInterchange)) return
+    setInterchangeToast(latestInterchange.taskId)
+    setInterchangeFollow(latestInterchange.taskId)
+  }, [latestInterchange?.taskId, latestInterchange?.status, interchangeOpen])
+  const openInterchange = (follow?: string) => {
+    setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false)
+    if (follow) setInterchangeFollow(follow)
+    setInterchangeToast(null)
+    setInterchangeOpen(true)
+  }
+  const closeInterchange = () => { setInterchangeOpen(false); setInterchangeFollow(null) }
+  // A toast that goes away without opening the dialog leaves nothing to follow
+  const dismissInterchangeToast = () => { setInterchangeToast(null); setInterchangeFollow(null) }
+  const revealInterchange = async (taskId: string) => {
+    const reveal = latest.current.host.interchange?.reveal
+    let revealed = false
+    try { revealed = !!reveal && await reveal(taskId) } catch { revealed = false }
+    // Where no file manager opens, the result in the dialog has the path to copy
+    if (revealed) dismissInterchangeToast()
+    else openInterchange(taskId)
+  }
   useEffect(() => setTitle(host.node.title ?? m.timeline), [host.node.title, m.timeline])
   useEffect(() => {
     // A drag, trim, marquee or scrub holds a pointer; follow waits for the release and then looks once
@@ -217,6 +264,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       const view = await snapshots.get(snapshotId)
       select([])
       editCrop(null)
+      proposalReview.exit()
       setCompare({ view, side: 'b' })
       setSnapshotsOpen(false)
     } catch (cause) { setSnapshotNotice({ kind: 'error', error: cause }) }
@@ -289,6 +337,11 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     }
     finally { setExporting(false); setSubmittedTask(null) }
   }
+  /** Saves the draft for an editable export; the committed revision, or undefined when the editor shows why not */
+  const prepareInterchange = useCallback(async () => {
+    setError(null)
+    try { return await afterFlush() ? latest.current.draft.baseRevision : undefined } catch (cause) { setError(cause); return undefined }
+  }, [afterFlush])
   const activeTask = tracked?.status === 'queued' || tracked?.status === 'running' ? tracked : undefined
   const busy = exporting || !!activeTask
   // While this editor's own export runs, Cancel stops exactly that task; reopened during the author's export, that one.
@@ -303,8 +356,13 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   }
   useEffect(() => {
     if (!root.current?.contains(document.activeElement)) closeButton.current?.focus()
-  }, [busy, draft.conflict, menuOpen, outputOpen, exportMenu, snapshotsOpen, viewingB])
+  }, [busy, draft.conflict, menuOpen, outputOpen, exportMenu, snapshotsOpen, reviewOpen, proposalReview.step, viewingB, interchangeOpen])
   const exported = latestExport(host.nodes, host.node.nodeId)
+  const interchangeAvailable = [...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) && !draft.conflict && !viewingB
+  // Named for OTIO while it is the only format; neutral once the dialog offers a choice
+  const interchangeLabel = interchangeFormats().length > 1 ? im.menuItemAny : im.menuItem
+  const interchangeToastTask = interchangeToast ? interchangeTasks.find(task => task.taskId === interchangeToast) : undefined
+  const interchangeToastOutcome = interchangeOutcome(interchangeToastTask)
   // The toast names what was just exported, an In/Out excerpt included; the menu keeps the whole-timeline export
   const finished = tracked?.status === 'succeeded' ? host.nodes.find(node => node.nodeId === tracked.nodeIds?.[0]) : undefined
   const justExported = finished ?? latestExport(host.nodes, host.node.nodeId, { excerpts: true })
@@ -346,6 +404,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     // The open export options take Escape wherever focus is (often their own toggle), so it never closes the editor.
     if (event.key === 'Escape' && exportMenu && !event.nativeEvent.isComposing) { event.preventDefault(); setExportMenu(false); exportToggle.current?.focus(); return }
     if (event.key === 'Escape' && snapshotsOpen && !event.nativeEvent.isComposing) { event.preventDefault(); setSnapshotsOpen(false); snapshotsToggle.current?.focus(); return }
+    if (event.key === 'Escape' && reviewOpen && !event.nativeEvent.isComposing) { event.preventDefault(); setReviewOpen(false); reviewToggle.current?.focus(); return }
     if (event.defaultPrevented || event.nativeEvent.isComposing) return
     if (event.key === 'Escape' && cropId) { event.preventDefault(); editCrop(null); return }
     if (event.key === 'Escape' && document.fullscreenElement) {
@@ -375,6 +434,10 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     } else if (event.key === 'Escape' && compare && !selection.length) {
       event.preventDefault()
       exitCompare()
+    } else if (event.key === 'Escape' && proposalReview.compare && !selection.length) {
+      event.preventDefault()
+      if (proposalReview.compare.side === 'b') select([])
+      proposalReview.exit()
     } else if (event.key === 'Escape' && !selection.length) {
       event.preventDefault()
       void close()
@@ -391,7 +454,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       </div>
       <span className={`vis-tl-save is-${draft.saveState}`} role="status"><i />{m[draft.saveState]}</span>
       {host.snapshots ? <div className="vis-tl-snapshots-anchor">
-        <button ref={snapshotsToggle} className="vis-tl-snapshots-toggle" title={sm.snapshotsTitle} aria-haspopup="dialog" aria-expanded={snapshotsOpen} onClick={() => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(!snapshotsOpen) }}>
+        <button ref={snapshotsToggle} className="vis-tl-snapshots-toggle" title={sm.snapshotsTitle} aria-haspopup="dialog" aria-expanded={snapshotsOpen} onClick={() => { setMenuOpen(false); setExportMenu(false); setReviewOpen(false); setSnapshotsOpen(!snapshotsOpen) }}>
           {sm.snapshots}{snapshotList.snapshots.length ? <span className="vis-tl-snapshots-badge" aria-hidden="true">{format.number(snapshotList.snapshots.length)}</span> : null}
         </button>
         {snapshotsOpen ? <SnapshotsPanel snapshots={host.snapshots} list={snapshotList} current={draft.doc} comparingId={compare?.view.snapshotId}
@@ -400,13 +463,25 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
           onSaved={name => setSnapshotNotice({ kind: 'saved', name })}
           onClose={() => { setSnapshotsOpen(false); snapshotsToggle.current?.focus() }} /> : null}
       </div> : null}
+      {host.review ? <div className="vis-tl-snapshots-anchor">
+        <button ref={reviewToggle} className="vis-tl-snapshots-toggle" title={rm.reviewTitle} aria-haspopup="dialog" aria-expanded={reviewOpen} onClick={() => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(!reviewOpen) }}>
+          {rm.review}{reviewList.proposals.length ? <span className="vis-tl-snapshots-badge is-attention" aria-hidden="true">{format.number(reviewList.proposals.length)}</span> : null}
+        </button>
+        {reviewOpen ? <ReviewPanel review={host.review} list={reviewList} flow={proposalReview} onClose={() => { setReviewOpen(false); reviewToggle.current?.focus() }} /> : null}
+      </div> : null}
       <div className="vis-tl-more">
-        <button className="vis-icon-button" aria-label={m.more} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}><PlayerIcon kind="more" /></button>
+        <button className="vis-icon-button" aria-label={m.more} aria-expanded={menuOpen} onClick={() => { setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false); setMenuOpen(!menuOpen) }}><PlayerIcon kind="more" /></button>
         {menuOpen ? <div className="vis-popover" role="menu">
           <button role="menuitem" disabled={!exported} onClick={() => { if (exported) host.download(exported); setMenuOpen(false) }}>{m.download}</button>
           <button role="menuitem" disabled={!exported} onClick={() => { if (exported) void navigate(exported.nodeId) }}>{m.showOnCanvas}</button>
+          {/* The editable export lives under Export options; a host without them keeps it here */}
+          {host.interchange && !host.exportOptions ? <button role="menuitem" disabled={!interchangeAvailable}
+            onClick={() => openInterchange()}>{interchangeLabel}</button> : null}
         </div> : null}
       </div>
+      {interchangeRunning && !interchangeOpen ? <button className="vis-tl-interchange-running" onClick={() => openInterchange()}>
+        <progress max={1} value={latestInterchange.progress ?? 0} aria-hidden="true" />{im.backgroundRunning(format.number(Math.round((latestInterchange.progress ?? 0) * 100)))}
+      </button> : null}
       {busy ? <>
         <span className="vis-tl-export-progress" role="status"><progress max={1} value={tracked?.progress ?? 0} />{m.exporting(format.number(Math.round((tracked?.progress ?? 0) * 100)))}</span>
         {/* Enabled once the task exists; before that the request is still being flushed and submitted */}
@@ -418,7 +493,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
           </button> : null}
           <button className="is-primary" disabled={![...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) || !!draft.conflict || viewingB} onClick={() => void runExport()}>{rangeExport ? m.exportFull : m.export}</button>
           {host.exportOptions ? <>
-            <button ref={exportToggle} className="is-primary vis-tl-export-toggle" aria-label={m.exportOptions} aria-haspopup="dialog" aria-expanded={exportMenu} disabled={viewingB} onClick={() => setExportMenu(!exportMenu)}><PlayerIcon kind="chevron" /></button>
+            <button ref={exportToggle} className="is-primary vis-tl-export-toggle" aria-label={m.exportOptions} aria-haspopup="dialog" aria-expanded={exportMenu} disabled={viewingB} onClick={() => { setMenuOpen(false); setSnapshotsOpen(false); setReviewOpen(false); setExportMenu(!exportMenu) }}><PlayerIcon kind="chevron" /></button>
             {exportMenu ? <div className="vis-popover vis-tl-export-popover" role="dialog" aria-label={m.exportOptions} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setExportMenu(false); exportToggle.current?.focus() } }}>
               <fieldset><legend>{m.exportFormat}</legend>
                 <label><input type="radio" name="vis-tl-export-format" checked={!audioOnly} onChange={() => setAudioOnly(false)} />{m.exportVideo}</label>
@@ -429,6 +504,10 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
                   {level === 'draft' ? m.qualityDraft : level === 'standard' ? m.qualityStandard : m.qualityHigh}</label>)}
                 {audioOnly ? <p className="vis-tl-export-hint">{m.qualityAudioHint}</p> : null}
               </fieldset>
+              {host.interchange ? <>
+                <hr className="vis-tl-export-divider" />
+                <button className="vis-tl-export-interchange" disabled={!interchangeAvailable} onClick={() => openInterchange()}>{interchangeLabel}</button>
+              </> : null}
             </div> : null}
           </> : null}
         </div> : null}
@@ -453,6 +532,8 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
         <button onClick={exitCompare}>{sm.exitCompare}</button>
       </span>
     </div> : null}
+    {proposalReview.compare ? <ReviewBanner flow={proposalReview} compare={proposalReview.compare} /> : null}
+    {proposalReview.notice ? <ReviewNoticeBar notice={proposalReview.notice} onDismiss={proposalReview.dismiss} /> : null}
     {snapshotNotice ? <div className={`vis-tl-snapshot-notice${snapshotNotice.kind === 'saved' || snapshotNotice.kind === 'restored' || snapshotNotice.kind === 'identical' ? '' : ' is-error'}`}
       role={snapshotNotice.kind === 'saved' || snapshotNotice.kind === 'restored' || snapshotNotice.kind === 'identical' ? 'status' : 'alert'}>
       {snapshotNotice.kind === 'blocked' ? <><span>{sm.restoreBlocked}</span><IssueLines issues={snapshotIssueSummary(snapshotNotice.view.issues)} /></> :
@@ -485,5 +566,13 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       {toast === 'done' ? <button disabled={!justExported} onClick={() => { if (justExported) void navigate(justExported.nodeId) }}>{m.showOnCanvas}</button> : toast === 'failed' && host.export ? <button onClick={() => void runExport(retry.range, retry.options ?? {})}>{m.retry}</button> : null}
       <button aria-label={m.dismiss} onClick={() => setToast(null)}>×</button>
     </div> : null}
+    {interchangeToastTask && !toast ? <div className="vis-tl-toast" role={interchangeToastTask.status === 'succeeded' ? 'status' : 'alert'}>
+      <span>{interchangeToastTask.status === 'succeeded' ? im.backgroundDone : im.backgroundFailed(describeError(interchangeToastOutcome?.kind === 'failed' ? interchangeToastOutcome.error : null, locale))}</span>
+      {interchangeToastTask.status === 'succeeded' && host.interchange?.reveal ? <button onClick={() => void revealInterchange(interchangeToastTask.taskId)}>{im.openFolder}</button> : null}
+      <button onClick={() => openInterchange(interchangeToastTask.taskId)}>{im.viewResult}</button>
+      <button aria-label={m.dismiss} onClick={dismissInterchangeToast}>×</button>
+    </div> : null}
+    <ReviewDialog flow={proposalReview} />
+    {interchangeOpen && host.interchange ? <InterchangeDialog host={host.interchange} prepare={prepareInterchange} onClose={closeInterchange} followTaskId={interchangeFollow ?? undefined} /> : null}
   </div></TransformEditorContext>
 })

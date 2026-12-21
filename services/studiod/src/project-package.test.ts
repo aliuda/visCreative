@@ -22,7 +22,7 @@ async function fixture() {
   const dir = temp('vis-package-src-')
   const db = openSpaceDb(join(dir, 'space.db'))
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const at = 1_800_000_000_000
   db.insert(s.workItems).values({ id: 'work-1', title: 'Root', workDir: join(dir, 'work'), createdBy: { kind: 'user' }, statusChangedAt: at, createdAt: at }).run()
   db.insert(s.sessions).values({ id: 'session-1', agentKind: 'codex', title: 'Writer', workItemId: 'work-1', workDir: join(dir, 'work'), createdAt: at }).run()
@@ -220,7 +220,7 @@ describe('project packages (RFC 0054)', () => {
       expect(rows(imported.db, 'timeline_snapshots')).toBe(0)
       // The canvas keeps working on the rebuilt project: the next edit follows the current revision.
       const textSlot = readNodes(imported.db, [f.ids.text])[0]!.slots.find(slot => slot.slotKey === 'main')!
-      createCanvasService({ db: imported.db }).apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'slot.setText', slotId: textSlot.slotId, body: 'after import', expectedRevision: textSlot.revision }] })
+      createCanvasService({ db: imported.db, role: { spaceKind: 'project' } }).apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'slot.setText', slotId: textSlot.slotId, body: 'after import', expectedRevision: textSlot.revision }] })
       expect(readNodes(imported.db, [f.ids.text])[0]!.slots.find(slot => slot.slotKey === 'main')!.content).toEqual({ type: 'text', body: 'after import' })
     } finally { close(f.db, imported.db) }
   })
@@ -294,6 +294,8 @@ describe('untrusted package refusals (RFC 0054)', () => {
     ['a changed column definition', { db: (db: ReturnType<typeof openSqliteFile>) => db.exec('ALTER TABLE nodes ADD COLUMN extra text') }, 'schema'],
     ['a row in an excluded table', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`INSERT INTO idempotency_keys (request_id, method, fingerprint, created_at) VALUES ('r', 'm', 'f', 1)`).run() }, 'local_rows:idempotency_keys'],
     ['a session row', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`INSERT INTO sessions (id, agent_kind, title, created_at) VALUES ('s', 'codex', 't', 1)`).run() }, 'local_rows:sessions'],
+    // RFC 0059: chapters belong to works, which never package
+    ['a chapter row', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`INSERT INTO chapters (node_id, position, updated_at) SELECT id, 0, 1 FROM nodes WHERE kind = 'text' LIMIT 1`).run() }, 'local_rows:chapters'],
     ['an invalid timeline document', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE slot_revisions SET timeline_doc = '{"version":1,"tracks":[{"bogus":true}]}' WHERE timeline_doc IS NOT NULL`).run() }, 'rows:slot_revisions.timeline_doc'],
     ['an invalid script document', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE slot_revisions SET script_doc = '{"version":2}' WHERE script_doc IS NOT NULL`).run() }, 'rows:slot_revisions.script_doc'],
     ['an invalid scene document', { db: (db: ReturnType<typeof openSqliteFile>) => db.prepare(`UPDATE slot_revisions SET scene_doc = '{"version":1,"objects":"nope"}' WHERE scene_doc IS NOT NULL`).run() }, 'rows:slot_revisions.scene_doc'],

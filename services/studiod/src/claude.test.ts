@@ -34,7 +34,7 @@ describe('Claude child session configuration', () => {
         }) as unknown as Query
       },
     })
-    const host = openSpaceHost('claude-child', dir, { runtimes: { claude: factory }, providers: [], defaults })
+    const host = openSpaceHost('claude-child', dir, { kind: 'project', runtimes: { claude: factory }, providers: [], defaults })
     try {
       expect(listAgents({ claude: factory })[0]!.capabilities).toMatchObject({ models: true, effort: true })
       const { models } = await host.work.agentOptions({ agentKind: 'claude' })
@@ -73,7 +73,7 @@ it('does not cache a failed Claude catalog across configuration retries or block
     { value: 'sonnet', displayName: 'Sonnet', description: 'Test Sonnet', supportsEffort: true, supportedEffortLevels: ['high'] },
   ])
   const turns: Options[] = []
-  const host = openSpaceHost('claude-catalog-retry', dir, {
+  const host = openSpaceHost('claude-catalog-retry', dir, { kind: 'project',
     runtimes: { claude: claudeRuntime({
       socketPath: 'unused', cliBinDir: dir, dataDir: join(dir, 'data'), visMcp: { command: process.execPath, args: ['vis.mjs', 'mcp'] }, env: { HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'config') }, model: 'sonnet',
       query: ({ prompt, options }) => {

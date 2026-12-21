@@ -54,10 +54,10 @@ export function createMcpProtocolServer(provider: McpToolProvider): McpServer {
   }
 }
 
-export function toolError(code: string, message: string, requestId?: unknown, conflicts?: unknown, data?: Pick<Partial<ErrorData>, 'reason' | 'params' | 'hint'>) {
+export function toolError(code: string, message: string, requestId?: unknown, conflicts?: unknown, data?: Pick<Partial<ErrorData>, 'reason' | 'params' | 'hint' | 'refused'>) {
   const error = { code, message, ...(conflicts !== undefined ? { conflicts } : {}),
     ...(data?.reason !== undefined ? { reason: data.reason } : {}), ...(data?.params !== undefined ? { params: data.params } : {}),
-    ...(data?.hint !== undefined ? { hint: data.hint } : {}) }
+    ...(data?.hint !== undefined ? { hint: data.hint } : {}), ...(data?.refused !== undefined ? { refused: data.refused } : {}) }
   return { content: [{ type: 'text', text: JSON.stringify({ error, ...(requestId === undefined ? {} : { requestId }) }) }], isError: true }
 }
 

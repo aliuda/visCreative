@@ -344,6 +344,22 @@ it('exposes timeline_validate and forwards timeline.patch errors with their op i
   expect(failed.error).toMatchObject({ code: 'invalid_params', reason: 'timeline.source_range', params: { opIndex: 1, opKind: 'clip.trim', clipId: 'c' } })
 })
 
+it('forwards the refused ops of timeline.review_required intact through MCP (0058 1.3)', async () => {
+  const refused = [
+    { index: 0, op: 'timeline.patch', slotId: 'slot_a', revision: 4, reason: 'author_edited' },
+    { index: 2, op: 'node.delete', nodeId: 'node_b', slotId: 'slot_b', revision: 1, reason: 'history_missing' },
+  ]
+  const fake = await studiod(r => r.method === 'canvas.apply'
+    ? { error: { code: -32000, message: 'This timeline has author edits', data: { code: 'forbidden', reason: 'timeline.review_required', params: { more: 0 }, refused } } }
+    : { result: {} })
+  const server = createMcpServer(fake.env)
+  cleanup.push(() => server.close())
+  const failed = await server.handle(call('canvas_apply', { ops: [{ op: 'node.delete', nodeId: 'node_b' }] })) as any
+  expect(failed.result.isError).toBe(true)
+  expect(textOf(failed).error).toMatchObject({ code: 'forbidden', reason: 'timeline.review_required', params: { more: 0 } })
+  expect(textOf(failed).error.refused).toEqual(refused)
+})
+
 it('the node.create example in validation errors is valid against the contract', () => {
   expect(METHODS['canvas.apply'].params.safeParse({ requestId: 'r', ops: [JSON.parse(NODE_CREATE_EXAMPLE)] }).success).toBe(true)
 })
@@ -369,7 +385,7 @@ it('script tools preserve row edits, shot links, and structured row conflict det
 it('resolves script and shot tempIds in created and updated links through MCP', async () => {
   const db = openSpaceDb(':memory:')
   cleanup.push(() => db.$client.close())
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const fake = await studiod(request => ({ result: request.method === 'canvas.apply'
     ? canvas.apply({ kind: 'user' }, request.params as Parameters<typeof canvas.apply>[1])
     : canvas.get(request.params as Parameters<typeof canvas.get>[0]) }))

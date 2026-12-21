@@ -212,11 +212,15 @@ describe.skipIf(!ready)('Timeline editor acceptance', () => {
     })).toBe(true)
     await screenshot('editor-video-two-audio-selected')
     await editor.getByText('Saved', { exact: true }).waitFor()
+    // The author edited this cut, so the Agent's edit arrives as a proposal (RFC 0058 1.3). Accepting it in another
+    // window is a remote author write: the edited draft here must not be overwritten in the background.
+    const live = main((await nodes()).find(node => node.nodeId === timeline.nodeId)!)
     await scenario('timeline-edit')
+    expect(main((await nodes()).find(node => node.nodeId === timeline.nodeId)!).revision).toBe(live.revision)
+    const [proposal] = (await admin.call('timeline.proposal.list', { slotId: live.slotId, open: true })).proposals
+    await admin.call('timeline.proposal.resolve', { requestId: crypto.randomUUID(), proposalId: proposal.id, action: 'accept', expectedRevision: live.revision })
     await editor.getByRole('button', { name: 'Load their version', exact: true }).waitFor()
-    expect(await editor.getByRole('alert').textContent()).toContain(`This timeline was changed by ${(await admin.call('session.list')).sessions.find(session => session.sessionId === worker.sessions[0]!.sessionId)!.title}.`)
-    await admin.call('session.rename', { requestId: crypto.randomUUID(), sessionId: worker.sessions[0]!.sessionId, title: 'Renamed timeline writer' })
-    await expect.poll(() => editor.getByRole('alert').textContent()).toContain('This timeline was changed by Renamed timeline writer.')
+    expect(await editor.getByRole('alert').textContent()).toContain('This timeline was changed elsewhere.')
     expect(await editor.getByRole('button', { name: 'Split', exact: true }).isDisabled()).toBe(true)
     await editor.getByRole('button', { name: 'Load their version', exact: true }).click()
     await expect.poll(() => clipButtons.count()).toBe(3)

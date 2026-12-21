@@ -11,7 +11,7 @@ let clock = 1_800_000_000_000
 
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => ++clock })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => ++clock })
 })
 
 function seedAsset(id: string, kind: MediaKind = 'image', dims: { width?: number; height?: number; durationMs?: number } = {}) {

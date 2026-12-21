@@ -31,7 +31,7 @@ beforeAll(async () => {
   try {
     const assets = createAssetStore({ blobsDir: join(root, 'source-blobs') })
     const { assetVersionId } = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('image')), kind: 'image', mime: 'image/png', origin: 'import' })
-    createCanvasService({ db }).apply({ kind: 'user', userId: 'original' }, { requestId: 'one', ops: [{ op: 'node.create', tempId: 'test', kind: 'image', content: { assetVersionId } }] })
+    createCanvasService({ db, role: { spaceKind: 'project' } }).apply({ kind: 'user', userId: 'original' }, { requestId: 'one', ops: [{ op: 'node.create', tempId: 'test', kind: 'image', content: { assetVersionId } }] })
     const result = await exportProjectPackage({ db, blobPath: assets.blobPath, targetDir: root, projectName: 'Film', includeHistory: true, productVersion: 'test' })
     base = result.path
     manifest = result.manifest
@@ -56,6 +56,9 @@ describe.each(policies)('package rebuild under $kind attribution', actor => {
     ['local_rows', "INSERT INTO idempotency_keys(request_id,method,fingerprint,created_at) VALUES ('req','method','digest',1)"],
     ['rows', 'UPDATE nodes SET deleted_at = 1'],
     ['references', "UPDATE asset_versions SET asset_id = 'absent'"],
+    // RFC 0059 1B: source provenance is all three columns or none, and only on a text node with a text main slot
+    ['partial source provenance', "UPDATE nodes SET source_work_id = 'space_work'"],
+    ['source provenance on a non-text node', "UPDATE nodes SET source_work_id = 'space_work', source_chapter_id = 'node_chapter', source_revision = 1"],
   ] as const
   it.each(dbCases)('checks %s on both input and rebuilt databases', async (_, sql) => {
     await rebuild()
@@ -66,6 +69,17 @@ describe.each(policies)('package rebuild under $kind attribution', actor => {
     changeDb(join(pkg, 'project.db'), sql)
     await expect(rebuild()).rejects.toThrow(PackageRefused)
     expect(existsSync(dbPath)).toBe(false)
+  })
+  it('refuses a source copy whose text slot has no revision, which G5 would leave empty forever (RFC 0059 1B)', async () => {
+    await rebuild()
+    const dbPath = join(dir, 'space.db')
+    const empty = (provenance: string) => "INSERT INTO nodes (id, kind, x, y, w, h, z, created_at" + (provenance ? ', source_work_id, source_chapter_id, source_revision' : '') + ") VALUES ('node_empty', 'text', 0, 0, 10, 10, 1, 1" + provenance + "); INSERT INTO slots (id, node_id, slot_key, content_type, current_revision) VALUES ('slot_empty', 'node_empty', 'main', 'text', 0)"
+    const opts = { expectedBlobs: manifest.blobs, actor }
+    // The same empty text node without provenance is an ordinary, valid row
+    changeDb(dbPath, empty(''))
+    expect(validateRebuiltProject(dbPath, opts).ok).toBe(true)
+    changeDb(dbPath, "UPDATE nodes SET source_work_id = 'space_work', source_chapter_id = 'node_chapter', source_revision = 1 WHERE id = 'node_empty'")
+    expect(() => validateRebuiltProject(dbPath, opts)).toThrow('nodes.source')
   })
   it.each(['missing db', 'missing blob', 'hash', 'traversal', 'manifest list', 'sidecar', 'link'])('refuses %s', async problem => {
     if (problem === 'missing db') rmSync(join(pkg, 'project.db'))
@@ -236,7 +250,7 @@ it('round-trips a 66 MiB UTF-8 text revision through Desktop package export and 
   const db = openSpaceDb(join(dir, 'source.db'))
   let archive: string
   try {
-    createCanvasService({ db }).apply({ kind: 'user' }, { requestId: 'create-text', ops: [
+    createCanvasService({ db, role: { spaceKind: 'project' } }).apply({ kind: 'user' }, { requestId: 'create-text', ops: [
       { op: 'node.create', tempId: 'wide', kind: 'text', content: { text: 'draft' } },
     ] })
     db.$client.prepare('UPDATE slot_revisions SET text_body = ?').run(String.fromCharCode(0x754c).repeat(units))
@@ -266,7 +280,7 @@ it('strips MCP agent lanes and delegate identity from a package and rebuilds wit
   const db = openSpaceDb(join(dir, 'delegate.db'))
   let archive: string
   try {
-    const canvas = createCanvasService({ db })
+    const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
     const delegate = { userId: 'owner', grantId: `mg_${'a'.repeat(26)}` }
     const { slotRevisions } = canvas.applyDelegate(delegate, { requestId: 'mcp-one', ops: [{ op: 'node.create', tempId: 'tmp-a', kind: 'text', x: 0, y: 0, content: { text: 'agent draft' } }] })
     canvas.applyDelegate(delegate, { requestId: 'mcp-two', ops: [{ op: 'slot.setText', slotId: Object.keys(slotRevisions)[0]!, body: 'agent rewrite', expectedRevision: 1 }] })

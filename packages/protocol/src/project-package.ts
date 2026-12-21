@@ -215,6 +215,8 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
     generation: nullableJson(NodeGeneration, PROJECT_PACKAGE_LIMITS.maxGenerationBytes), shot: nullableJson(ShotLink), export_of: nullableJson(ExportOf), frame: nullableJson(FrameView),
     frame_id: nullable(Id), category: nullable(text(200)), title: nullable(text(200)), purpose: z.enum(['artifact', 'working']),
     format: z.enum(['plain', 'markdown', 'code']), created_at: nat, deleted_at: mustBeNull,
+    // RFC 0059 1B: portable, read-only provenance of a source copy. It names a work but grants no access to one
+    source_work_id: nullable(Id), source_chapter_id: nullable(Id), source_revision: nullable(int.min(1)),
   },
   node_inputs: { node_id: Id, ordinal: nat, input_node_id: Id },
   slots: { id: Id, node_id: Id, slot_key: text(64).min(1), content_type: PACKAGE_CONTENT_TYPE, current_revision: nat, accepted_binding_id: localNull, deleted_at: mustBeNull },

@@ -7,6 +7,10 @@ Read the main slot's { type: 'timeline', doc } with canvas_get. Use canvas_apply
 
 Before writing, call timeline_validate (vis timeline validate) with { slotId, expectedRevision, ops } or { doc }. Set returnDoc to true to inspect the result. Check writable for write errors and valid for known export blockers too, including missing files or fonts. Warnings do not block either operation. This check never saves or renders. To commit a patch, send the same slotId, expectedRevision, ops and optional linkCaptions in one canvas_apply operation with op: 'timeline.patch'. The server applies 1–100 edits in order and writes one revision. A failed edit or invalid result aborts the whole batch. Check the error's zero-based opIndex and field path when available.
 
+## Verify and review
+
+Read the timeline and note its revision, then run timeline_validate with the same candidate and inspect it with timeline_inspect before committing. If writable, use canvas_apply. If the result has reviewRequired, submit the same doc or ops with timeline_propose and baseRevision equal to the revision. Do not poll or re-propose unchanged work. The author decides whether to accept it.
+
 ## Verify a cut
 
 Validate with returnDoc, then call timeline_inspect on the candidate doc before writing. Compare it with the saved { nodeId, slotId, revision } or a snapshotId. After an authorized edit, inspect the revision returned by canvas_apply at the same times. Inspection uses the export graph and creates no nodes.

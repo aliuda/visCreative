@@ -24,7 +24,7 @@ beforeEach(() => {
   clock = 1_800_000_000_000
   const now = () => clock
   db = openSpaceDb(join(dir, 'space.db'))
-  canvas = createCanvasService({ db, now })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now })
   generation = createGenerationService({
     db,
     assets: createAssetStore({ blobsDir: join(dir, 'blobs'), now }),

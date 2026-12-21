@@ -26,7 +26,7 @@ const view = (still: string | null): SceneView => ({
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'vis-scene-validation-'))
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
 })
 afterEach(() => { db.$client.close(); rmSync(dir, { recursive: true, force: true }) })

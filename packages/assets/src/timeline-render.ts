@@ -13,6 +13,7 @@ import { detectVideoEncoder, type EncoderRunner } from './encoders'
 import { makeTempDir } from './temp-dir'
 import { audioPolishActive, planAudioMix, trackDucking, type MixStream } from './timeline-audio-polish'
 import { encoderForQuality } from './encoder-quality'
+import { fpsValue, frameAt, frameSeconds, frameSpan, overlayFirstFrame, programFrames, resolveOutputGrid } from './frame-grid'
 
 // Keep the browser/container rounding allowance aligned with local media operations (0021).
 const DURATION_SLACK_MS = 50
@@ -53,6 +54,15 @@ export type ProbedStreams = {
   video?: { codec: string; width: number; height: number; pixelFormat: string; frameRate: string; timeBase: string; rotation?: number; hasAlpha?: boolean; frames?: number }
   audio?: { codec: string; sampleRate: number; channels: number; channelLayout: string; timeBase: string }
   probedDurationMs?: number
+  /**
+   * RFC 0058 1.4: frames is the stream's own count rather than an estimate: nb_frames is recorded and the average rate
+   * equals the nominal one (a mismatch suggests variable frame rate)
+   */
+  frameCountExact?: boolean
+  /** RFC 0058 1.4: every start timecode tag present, in precedence order: video stream, timecode track, container */
+  timecodes?: { from: 'video' | 'tmcd' | 'format'; raw: string }[]
+  /** The container's major brand (qt, isom, M4A…), a fallback for the interchange file extension */
+  majorBrand?: string
 }
 
 export type TimelinePlan = {
@@ -77,11 +87,6 @@ type Clip = TimelineDoc['tracks'][number]['clips'][number]
 
 function invalid(reason: string, message: string, details: Record<string, string | number> = {}): never {
   throw VisError.of('invalid_params', `timeline.${reason}`, details, message)
-}
-
-function fpsValue(rate: string) {
-  const [n, d = '1'] = rate.split('/')
-  return Number(n) / Number(d)
 }
 
 function duration(source: Source) {
@@ -319,10 +324,7 @@ export function frameTrim(range: TimelineExportRange, fps: number): string {
 // Each clip clones its last frame without limit and trim=end_frame cuts it to its exact count: a fixed pad ran out
 // when a low-rate source's last frame came early. concat estimates a one-frame input's duration as zero, so its
 // output gets fresh frame-numbered timestamps, rounded like settb's so overlays at 24 fps still meet the same frames.
-const frameAt = (ms: number, fps: number) => Math.round(ms * fps / 1000)
-const frameSpan = (startMs: number, endMs: number, fps: number) => Math.max(1, frameAt(endMs, fps) - frameAt(startMs, fps))
-// Millisecond-exact times print like seconds(); fractional frame rates keep microseconds
-const frameSeconds = (frames: number, fps: number) => (frames / fps).toFixed(6).replace(/0{1,3}$/, '')
+// frameAt, frameSpan and frameSeconds live in frame-grid.ts, shared with the interchange mapper (RFC 0058 1.4).
 /** Options of one export (timeline.export params); omitted fields keep the original video export. */
 export type TimelineRenderOptions = { audioOnly?: boolean | undefined; quality?: TimelineExportQuality | undefined }
 
@@ -395,9 +397,7 @@ function compileTimeline(input: TimelineDoc, sources: Sources, opts: { encoder?:
   const blackBase = !audioOnly && !videoTrack && (overlays.length > 0 || visibleTextTracks(doc).length > 0)
   const visualOutput = !!videoTrack || blackBase
   const fallback = blackBase ? FALLBACK_OUTPUT : undefined
-  const fps = doc.output?.fps ?? fallback?.fps ?? (first?.kind === 'image' ? 30 : visual ? fpsValue(visual.frameRate) : undefined)
-  const width = doc.output?.width ?? fallback?.width ?? (visual ? Math.floor(visual.width / 2) * 2 : undefined)
-  const height = doc.output?.height ?? fallback?.height ?? (visual ? Math.floor(visual.height / 2) * 2 : undefined)
+  const { fps, width, height } = resolveOutputGrid(doc, sources, { audioOnly })
   if (visualOutput && (!width || !height || !fps || !Number.isFinite(fps))) invalid('output_invalid', 'Cannot determine the output size or frame rate')
   if (pictureOnly && !visualOutput) invalid('no_picture', 'The timeline has no picture to inspect')
   const base = { output: visualOutput ? 'video' as const : 'audio' as const, ext: visualOutput ? 'mp4' as const : 'm4a' as const, durationMs: outputMs, ...(visualOutput ? { width: width!, height: height!, fps: fps! } : {}) }
@@ -497,7 +497,7 @@ function compileTimeline(input: TimelineDoc, sources: Sources, opts: { encoder?:
       const visual = source.video!
       const animated = animatedOverlay(clip)
       const length = clipDurationMs(clip)
-      const firstFrame = Math.ceil(clip.startMs * fps! / 1000)
+      const firstFrame = overlayFirstFrame(clip.startMs, fps!)
       const speed = clip.speed ?? 1
       const opening = source.kind === 'image'
         ? ['loop=loop=-1:size=1:start=0', `fps=${fps}`, 'settb=AVTB', `trim=duration=${seconds(length)}`]
@@ -612,14 +612,14 @@ function compileTimeline(input: TimelineDoc, sources: Sources, opts: { encoder?:
  * says, because that count is exactly what can come out one short.
  */
 function frameSink(sink: Extract<TimelineInspectSink, { kind: 'frames' }>, durationMs: number, fps: number, frameRate: string) {
-  const programFrames = Math.ceil(durationMs * fps / 1000 - 1e-6)
+  const program = programFrames(durationMs, fps)
   const wanted = [...new Set(sink.frames)].sort((a, b) => a - b)
   if (!wanted.length || wanted.length > INSPECT_MAX_FRAMES) invalid('inspect_frames', `Select between 1 and ${INSPECT_MAX_FRAMES} frames`)
-  if (wanted.some(frame => !Number.isInteger(frame) || frame < 0 || frame >= programFrames)) invalid('range_outside', 'A selected frame lies outside the timeline')
+  if (wanted.some(frame => !Number.isInteger(frame) || frame < 0 || frame >= program)) invalid('range_outside', 'A selected frame lies outside the timeline')
   if (!Number.isInteger(sink.maxSide) || sink.maxSide < 2) invalid('inspect_frames', 'The frame size bound must be an integer of at least 2')
   const last = wanted.at(-1)!
   const window = Math.ceil(fps)
-  const tailFrom = last >= programFrames - window - 1 ? Math.max(0, last - window) : undefined
+  const tailFrom = last >= program - window - 1 ? Math.max(0, last - window) : undefined
   const terms = [...wanted.filter(frame => tailFrom === undefined || frame < tailFrom).map(frame => `eq(n\\,${frame})`), ...(tailFrom !== undefined ? [`gte(n\\,${tailFrom})`] : [])]
   const [num, den = '1'] = frameRate.split('/')
   const bound = `${sink.maxSide}`
@@ -635,17 +635,25 @@ export async function probeTimelineSource(path: string, opts: { ffprobePath?: st
   if (opts.signal?.aborted) throw abortError(opts.signal)
   try {
     const { stdout } = await captureTool('ffprobe', ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], probeAccess(path, !!opts.spawn), opts.spawn, opts.signal)
-    type Stream = AlphaStream & { codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; nb_frames?: string; time_base?: string; sample_rate?: string; channels?: number; channel_layout?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[] }
-    const info = JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string } }
+    type Stream = AlphaStream & { codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; nb_frames?: string; time_base?: string; sample_rate?: string; channels?: number; channel_layout?: string; duration?: string; disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[]; codec_tag_string?: string; tags?: { timecode?: string } }
+    const info = JSON.parse(stdout) as { streams?: Stream[]; format?: { duration?: string; tags?: { timecode?: string; major_brand?: string } } }
     const v = info.streams?.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic)
     const a = info.streams?.find(stream => stream.codec_type === 'audio')
     const rotation = v?.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? 0
     const swapped = Math.abs(rotation % 180) === 90
+    // -show_streams and -show_format already print every tags object, so no second probe is needed for timecode
+    const tmcd = info.streams?.find(stream => stream.codec_tag_string === 'tmcd' && stream.tags?.timecode !== undefined)
+    const timecodes = ([['video', v?.tags?.timecode], ['tmcd', tmcd?.tags?.timecode], ['format', info.format?.tags?.timecode]] as const)
+      .filter((entry): entry is readonly ['video' | 'tmcd' | 'format', string] => typeof entry[1] === 'string' && entry[1].trim() !== '')
+      .map(([from, raw]) => ({ from, raw }))
     const durations = [v?.duration, a?.duration, info.format?.duration].map(value => Number(value) * 1000).filter(value => Number.isFinite(value) && value > 0)
     return {
       ...(v ? { video: { codec: v.codec_name ?? '', width: (swapped ? v.height : v.width) ?? 0, height: (swapped ? v.width : v.height) ?? 0, pixelFormat: v.pix_fmt ?? '', hasAlpha: streamHasAlpha(v), frameRate: fpsValue(v.avg_frame_rate ?? '') > 0 ? v.avg_frame_rate! : v.r_frame_rate ?? '', timeBase: v.time_base ?? '', ...(rotation ? { rotation } : {}), ...(v.nb_frames !== undefined && /^\d+$/.test(v.nb_frames) ? { frames: Number(v.nb_frames) } : {}) } } : {}),
       ...(a ? { audio: { codec: a.codec_name ?? '', sampleRate: Number(a.sample_rate), channels: a.channels ?? 0, channelLayout: a.channel_layout ?? '', timeBase: a.time_base ?? '' } } : {}),
       ...(durations.length ? { probedDurationMs: durations[0]! } : {}),
+      ...(v?.nb_frames !== undefined && /^\d+$/.test(v.nb_frames) && v.avg_frame_rate === v.r_frame_rate ? { frameCountExact: true } : {}),
+      ...(timecodes.length ? { timecodes } : {}),
+      ...(info.format?.tags?.major_brand ? { majorBrand: info.format.tags.major_brand.trim() } : {}),
     }
   } catch (error) {
     if (opts.signal?.aborted) throw abortError(opts.signal)
@@ -754,6 +762,8 @@ export async function renderTimeline(doc: TimelineDoc, sources: ReadonlyMap<stri
   ffprobePath?: string
   signal?: AbortSignal
   onProgress?: (progress: number) => void
+  /** RFC 0058 1.4: reuse probe results the caller already holds (prepareTimelineRender), so no source is probed twice */
+  probe?: typeof probeTimelineSource
 }): Promise<RenderedTimeline> {
   const signal = opts.signal ?? new AbortController().signal
   const { ffmpeg, parsed, probed, paths } = await prepareTimelineRender(doc, sources, { ...opts, signal })

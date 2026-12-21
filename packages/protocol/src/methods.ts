@@ -18,10 +18,10 @@ import { agents } from './agents'
 import { work } from './work'
 import { previz } from './previz'
 import { timelineSnapshot } from './timeline-snapshots'
-import { writing, text, seriesText } from './writing'
+import { writing, writingWork, writingExport, text, seriesText } from './writing'
 import { scene } from './scene'
 import { timeline } from './timeline-patch'
-import { timelineInspect } from './timeline-inspect'
+import { timelineInspect, timelineReviewImages } from './timeline-inspect'
 import { comment, presence, review } from './collaboration'
 import { projectPackage } from './project-package'
 import { transfer } from './transfer'
@@ -86,6 +86,40 @@ const CORE_METHODS = {
   'series.textRead': { ...seriesText.read, callers: agent, command: ['series', 'text', 'read'], summary: 'Read a manuscript from another project in the same series', description: 'Read-only. Projects outside this series, working documents and code are refused.' },
   'writing.split': { ...writing.split, callers: ui, summary: '按章节拆分为系列分集', description: '逐章创建项目并复制正文。requestId 固定本轮章节快照和选择，重试跳过已成功章节并返回逐章结果。原稿始终保留。' },
   'writing.importPreview': { ...writing.importPreview, callers: ui, summary: '预览文稿导入，不修改画布' },
+  'writing.createWork': { ...writingWork.createWork, callers: ui, summary: '新建作品：空白、导入文件或由文稿生成', description: 'requestId 让重试返回同一部作品。由文稿生成时只读取指定版本，原文稿不变。' },
+  'writing.chapterCreate': { ...writingWork.chapterCreate, callers: ui, summary: '在作品中新建章节' },
+  'writing.chapterPromote': { ...writingWork.chapterPromote, callers: ui, summary: '把工作文档设为章节' },
+  'writing.chapterUpdate': { ...writingWork.chapterUpdate, callers: ui, summary: '修改章节标题、状态或目标字数' },
+  'writing.chapterMove': { ...writingWork.chapterMove, callers: ui, summary: '调整章节顺序' },
+  'writing.chapterPublish': { ...writingWork.chapterPublish, callers: ui, summary: '标记或清除章节的发布版本' },
+  'writing.chapterDelete': { ...writingWork.chapterDelete, callers: ui, summary: '删除章节' },
+  'writing.outline': {
+    ...writingWork.outline,
+    callers: both,
+    command: ['writing', 'outline'],
+    summary: 'Read the chapter outline of this work: chapters in order with titles, status, word counts and publish markers, plus working documents',
+    description: 'Read-only and body-free. Read a chapter or document body with canvas.get({ nodeIds }). Chapters accept only text.propose from Agents; write drafts and notes as working documents. In a project: without workId, lists the works the author attached to this project; with an attached workId, lists its chapters and the source copies of each in this project.',
+  },
+  'writing.attach': { ...writingWork.attach, callers: ui, summary: '把作品挂接到项目，项目才能改编它' },
+  'writing.detach': { ...writingWork.detach, callers: ui, summary: '取消作品与项目的挂接，已有原文副本保留' },
+  'writing.pinChapter': {
+    ...writingWork.pinChapter,
+    callers: both,
+    command: ['writing', 'pin', 'chapter'],
+    summary: 'Pin one revision of a chapter of an attached work into this project as a source copy',
+    description: 'Creates an immutable text node holding the chapter text (a source copy) and returns its nodeId and the pinned revision. Without revision, pins the current revision of the chapter. Retrying the same requestId returns the same copy. Only works the author attached to this project; write shots with source.nodeId set to the copy. The text of a copy never changes: to adapt newer text, pin again.',
+  },
+  'writing.sourceStatus': { ...writingWork.sourceStatus, callers: ui, summary: '列出本项目的原文副本及作品中是否有更新' },
+  'writing.compare': { ...writingWork.compare, callers: ui, summary: '比较原文副本与作品中较新的章节文本，并检查分镜引文' },
+  'writing.rebind': { ...writingWork.rebind, callers: ui, summary: '把分镜的原文关联移到同一章节的较新副本' },
+  'writing.adaptations': { ...writingWork.adaptations, callers: ui, summary: '列出章节在各项目中的改编副本' },
+  'writing.adaptTargets': { ...writingWork.adaptTargets, callers: ui, summary: '读取目标项目的会话和剧本，供“拆成分镜到…”选择' },
+  'writing.export': { ...writingExport.export, callers: ui, summary: '导出章节为 Markdown、DOCX、PDF 或纯文本', description: '按章节顺序导出。文件格式返回一次性下载编号，15 分钟内有效。' },
+  'writing.printView': { ...writingExport.printView, callers: ui, summary: '生成可在浏览器中打印的章节页面' },
+  'writing.exportDownload': { ...writingExport.exportDownload, callers: ui, summary: '读取已生成的章节导出文件' },
+  'writing.backupExport': { ...writingExport.backupExport, callers: ui, summary: '把作品备份为一个文件', description: '写入作者选择的目录，不覆盖已有文件。requestId 让重试返回同一个备份。' },
+  'writing.backupList': { ...writingExport.backupList, callers: ui, summary: '列出作品的自动本地备份' },
+  'writing.backupRestore': { ...writingExport.backupRestore, callers: ui, summary: '从备份文件恢复为一部新作品', description: '总是新建作品，从不覆盖已有作品。' },
   'agents.list': { ...agents.list, callers: ui, summary: '列出已注册的 Agent 及其可用状态' },
   'session.create': { ...session.create, callers: ui, summary: '创建会话' },
   'session.list': { ...session.list, callers: ui, summary: '列出会话' },
@@ -239,7 +273,9 @@ const CORE_METHODS = {
     summary: 'Process node media locally: crop, split, trim, extract frames or audio, change speed, or export a timeline',
     description: 'Processes the asset in a node’s current slot locally with ffmpeg, without generation services or charges. image.crop, video.trim, audio.trim and audio.speed write a new version of the same node. image.gridSplit, video.frame, video.extractAudio and audio.split create nodes beside the source with input edges to it, leaving the source unchanged. timeline.export creates a video node from a timeline, or an audio node if it has only audio tracks. It exports the version identified by expectedRevision; later timeline edits cause no conflict. The new node’s exportOf records the source timeline and revision, plus the range for a partial export, which never counts as the export of the whole revision. Prefer this method for cropping, trimming and splitting instead of submitting generation jobs. Requires expectedRevision: read before writing. The revision is checked again at writeback; intervening node edits fail with revision_conflict. Returns a task, directly as succeeded if completed within waitMs; otherwise poll media.get. Each task is limited to 30 minutes. Requires requestId; identical retries return the same task. video.exportMov is UI-only, produces a temporary download without canvas changes, and is forbidden to Agents. Operation params: image.crop {x, y, w, h} in integer source pixels; image.gridSplit {rows, cols}, each 2–3; video.trim and audio.trim {startMs, endMs}; video.frame {atMs}; video.extractAudio {}; audio.split {pointsMs}, 1–20 strictly increasing cut points in milliseconds; audio.speed {rate}, one of 0.5, 0.75, 1.25, 1.5, 1.75, 2; timeline.export {range?: {startMs, endMs}, audioOnly?, quality?}, all optional, and {} keeps the default video export of the whole timeline. The optional range exports only that window of the timeline in integer milliseconds (startMs < endMs <= the timeline duration, else timeline.range_outside) and the result starts at 0. audioOnly: true writes an M4A audio node with the timeline’s mixed sound even when it has pictures (a timeline without sound gives a silent track). quality is draft, standard (default) or high and only changes video encoding: draft is faster and smaller, high is larger. Both combine with range. Timeline export requires ffmpeg 7 or newer; a recognized older release fails the task with error.code media.ffmpeg_version_unsupported and a message naming the found version and requirement. Unrecognized build versions are allowed to run.',
   },
-  'media.cancel': { ...media.cancel, callers: ui, summary: '取消本机 MOV 导出或时间线导出', description: 'Cancels a queued or running MOV export or timeline export and stops ffmpeg. Idempotent: a task that already finished is returned unchanged. A cancelled task fails with error.code media.cancelled and writes nothing to the canvas.' },
+  'media.cancel': { ...media.cancel, callers: ui, summary: '取消本机 MOV 导出、时间线导出或可编辑时间线导出', description: 'Cancels a queued or running MOV export, timeline export or editable timeline export and stops ffmpeg. Idempotent: a task that already finished is returned unchanged. A cancelled task fails with error.code media.cancelled and writes nothing to the canvas.' },
+  // RFC 0058 1.4: writes an OTIO (later FCPXML) bundle into a folder the author picks; never visible to Agents
+  'timeline.exportInterchange': { ...media.exportInterchange, callers: ui, summary: '导出可编辑时间线（OTIO / FCPXML）' },
   'media.dismiss': { ...media.dismiss, callers: ui, summary: '关闭本机 MOV 导出并移除文件' },
   'media.exportDownload': { ...media.exportDownload, callers: ui, summary: '读取已完成的本机 MOV 导出文件' },
   'media.get': {
@@ -299,6 +335,13 @@ const CORE_METHODS = {
     summary: 'Dry-run a timeline document or patch without writing or rendering',
     description: 'This read-only check never runs ffmpeg. Pass doc for a full timeline.set candidate or slotId and ops for a timeline.patch preview. Include expectedRevision to detect stale edits (timeline.revision_conflict). Use the same linkCaptions setting for both calls. The response includes valid, writable, issues, the current slot revision when available and a summary of duration and clip counts for a parsed document. Each issue carries severity, stage (write or export), code, message and where available a path, zero-based opIndex, clipId and trackId. Write errors block saving. Export errors include missing local files or fonts and zero duration. Warnings such as a deleted source node with a pinned version block neither. returnDoc: true includes the writable document with provisional generated IDs. Stream and filter availability still require export.',
   },
+  'timeline.propose': { ...timeline.propose, callers: agent, summary: 'Propose a whole timeline candidate for the author to review', description: 'Read the timeline guide first. Use when timeline_validate reports reviewRequired. Pass the same doc or ops you validated and the slot current revision as baseRevision. A newer proposal from this session replaces its pending proposal. Proposals never change the timeline. The author decides whether to accept it.' },
+  'timeline.proposal.list': { ...timeline.proposalList, callers: ui, summary: '列出剪辑审阅提案' },
+  'timeline.proposal.get': { ...timeline.proposalGet, callers: ui, summary: '读取剪辑审阅提案' },
+  'timeline.proposal.resolve': { ...timeline.proposalResolve, callers: ui, summary: '接受或拒绝剪辑提案' },
+  'timeline.agentEdits': { ...timeline.agentEdits, callers: ui, summary: '列出 Agent 剪辑修改' },
+  'timeline.revertAgentEdit': { ...timeline.revertAgentEdit, callers: ui, summary: '撤销 Agent 剪辑修改' },
+  'timeline.reviewImages': { ...timelineReviewImages, callers: ui, summary: '渲染剪辑审阅图片' },
   'font.list': {
     ...font.list,
     callers: both,

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { Id, Revision } from './common'
 import { TextClip, TimelineClip, TimelineDoc, TimelineOutput, TimelineTrack, TimelineTransition } from './timeline'
+import { RequestId } from './common'
 
 // 0024f: granular, atomic timeline edits (canvas.apply timeline.patch) and a render-free dry run (timeline.validate).
 // Purely additive next to timeline.set: the stored TimelineDoc and its slot revisions keep their shape.
@@ -9,6 +10,7 @@ export const TIMELINE_PATCH_LIMITS = {
   opsPerPatch: 100,
   issues: 100,
 } as const
+export const TIMELINE_PROPOSAL_LIMITS = { pendingPerTimeline: 20, resolvedKeptPerTimeline: 20, summaryChars: 500 } as const
 
 const clip = TimelineClip.shape
 const text = TextClip.shape
@@ -150,6 +152,27 @@ export const TimelineSummary = z.object({
 })
 export type TimelineSummary = z.infer<typeof TimelineSummary>
 
+// RFC 0058 1.3: what the author reviews. stale is derived (pending with baseRevision behind the slot), never stored.
+export const TimelineProposalView = z.object({
+  id: Id, slotId: Id, nodeId: Id, sessionId: Id.nullable(), baseRevision: Revision, summary: z.string(),
+  status: z.enum(['pending', 'stale', 'accepted', 'rejected', 'superseded']),
+  createdAt: z.int(), resolvedAt: z.int().nullable(), operationId: Id.nullable(),
+})
+export type TimelineProposalView = z.infer<typeof TimelineProposalView>
+// One Agent operation on one timeline slot, with whether the author can undo it now and why not
+export const TimelineAgentEdit = z.object({
+  operationId: Id, sessionId: Id.nullable(), slotId: Id, nodeId: Id,
+  firstRevision: Revision, lastRevision: Revision, createdAt: z.int(),
+  revert: z.object({
+    status: z.enum(['available', 'overwrite', 'unavailable']),
+    reason: z.enum(['author_edited', 'history_missing', 'changed_since', 'already_reverted']).optional(),
+    // Revision-1 creation: undoing removes the Agent-created timeline node
+    removesTimeline: z.boolean(),
+    laterRevisions: z.int().nonnegative(),
+  }),
+})
+export type TimelineAgentEdit = z.infer<typeof TimelineAgentEdit>
+
 export const timeline = {
   validate: {
     // One object rather than a union so MCP clients see an object schema
@@ -181,6 +204,19 @@ export const timeline = {
       // Of the resulting document, when it parses
       summary: TimelineSummary.optional(),
       doc: TimelineDoc.optional(),
+      reviewRequired: z.enum(['author_edited', 'history_missing']).optional(),
     }),
   },
+  propose: {
+    params: z.object({ requestId: RequestId, slotId: z.string(), baseRevision: z.int().positive(), summary: z.string().min(1).max(TIMELINE_PROPOSAL_LIMITS.summaryChars), doc: TimelineDoc.optional(), ops: z.array(z.unknown()).optional(), linkCaptions: z.boolean().optional() }).superRefine((p, ctx) => {
+      if ((p.doc === undefined) === (p.ops === undefined)) ctx.addIssue({ code: 'custom', path: ['doc'], message: 'pass exactly one of doc or ops' })
+    }),
+    result: z.object({ proposalId: z.string(), baseRevision: z.int().positive(), supersededProposalId: z.string().optional(), issues: z.array(TimelineIssue).max(TIMELINE_PATCH_LIMITS.issues), summary: TimelineSummary }),
+  },
+  proposalList: { params: z.object({ slotId: z.string().optional(), sessionId: z.string().optional(), open: z.boolean().optional() }), result: z.object({ proposals: z.array(TimelineProposalView).max(200) }) },
+  // UI only: the candidate document for the editor's A/B compare, with the live slot revision it is compared against
+  proposalGet: { params: z.object({ proposalId: z.string() }), result: z.object({ proposal: TimelineProposalView, doc: TimelineDoc, currentRevision: Revision }) },
+  proposalResolve: { params: z.strictObject({ requestId: RequestId, proposalId: z.string(), action: z.enum(['accept', 'reject']), expectedRevision: z.int().positive().optional(), overwrite: z.literal(true).optional() }), result: z.object({ proposal: TimelineProposalView, revision: z.int().positive().optional() }) },
+  revertAgentEdit: { params: z.strictObject({ requestId: RequestId, slotId: z.string(), operationId: z.string(), expectedRevision: z.int().positive(), overwrite: z.literal(true).optional() }), result: z.object({ revision: z.int().positive().optional(), removedNodeId: z.string().optional() }) },
+  agentEdits: { params: z.object({ slotId: z.string().optional(), sessionId: z.string().optional() }), result: z.object({ edits: z.array(TimelineAgentEdit).max(50) }) },
 } as const

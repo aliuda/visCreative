@@ -234,6 +234,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   const closeDialog = () => setDialog(null)
   return {
     mainView, tree, selectedId,
+    /** RFC 0059 work page: Release is the existing recall, which stops the turn and frees the slot */
+    release: (item: WorkItemView) => mutate('recall', item),
     async reopenQueue(sessionId: string) {
       const item = currentItems.find(item => item.sessions.some(session => session.sessionId === sessionId))
       if (!item) throw new Error('Work item is unavailable')

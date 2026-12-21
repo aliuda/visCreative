@@ -11,7 +11,7 @@ const now = 1_800_000_000_000
 
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db, now: () => now })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => now })
 })
 
 const apply = (...ops: CanvasOp[]) => canvas.apply(user, { requestId: `inputs_${++request}`, ops })

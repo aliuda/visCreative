@@ -13,8 +13,8 @@ const rid = () => `request-${++serial}`
 const user = { kind: 'user' } as const
 beforeEach(() => {
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
-  settings = createEntityService({ db, onEntitiesChanged: (tx, ids) => markScriptEntitiesChanged(tx, ids) })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
+  settings = createEntityService({ db, onEntitiesChanged: (tx, ids) => markScriptEntitiesChanged(tx, { spaceKind: 'project' }, ids) })
 })
 afterEach(() => db.$client.close())
 function script(title = 'Episode') {
@@ -158,7 +158,7 @@ it('migrates duplicate legacy names and identical style text once, preserving id
   for (const [target, id] of [[first, 'hero-one'], [second, 'hero-two']] as const) {
     db.update(s.slotRevisions).set({ scriptDoc: legacy(id) }).where(eq(s.slotRevisions.slotId, target.slot().slotId)).run()
   }
-  migrateScriptEntities(db)
+  migrateScriptEntities(db, { spaceKind: 'project' })
   expect(first.doc()).toMatchObject({ castIds: ['hero-one'], assets: [{ id: 'hero-one', rev: 2, name: 'Hero' }] })
   expect(second.doc()).toMatchObject({ castIds: ['hero-two'], assets: [{ id: 'hero-two', name: 'Hero · Two' }] })
   expect(first.doc().styleId).toBe(second.doc().styleId)
@@ -167,7 +167,7 @@ it('migrates duplicate legacy names and identical style text once, preserving id
   expect(canvas.history({ slotId: first.slot().slotId, limit: 50, includeDeleted: false }).versions.at(-1)!.content).toEqual({ type: 'script', doc: legacy('hero-one') })
   const revisions = [first.slot().revision, second.slot().revision]
   const count = settings.list({ includeDeleted: false }).items.length
-  migrateScriptEntities(db)
+  migrateScriptEntities(db, { spaceKind: 'project' })
   expect([first.slot().revision, second.slot().revision]).toEqual(revisions)
   expect(settings.list({ includeDeleted: false }).items).toHaveLength(count)
 })
@@ -180,7 +180,7 @@ it('migrates untitled script styles with the specified fallback and preserves pe
   db.update(s.slotRevisions).set({ scriptDoc: {
     version: 1, rev: 1, style: 'Ink', assets: [{ id: 'legacy', rev: 1, kind: 'character', name: 'Hero', description: '', imageNodeId: pendingId }], shots: [],
   } }).where(eq(s.slotRevisions.slotId, target.slot().slotId)).run()
-  migrateScriptEntities(db)
+  migrateScriptEntities(db, { spaceKind: 'project' })
   expect(settings.get({ entityId: target.doc().styleId! }).name).toBe('脚本 1 风格')
   expect(target.doc().assets[0]!.imageNodeId).toBe(pendingId)
   expect(settings.get({ entityId: 'legacy' })).toMatchObject({ refs: [], members: [] })
@@ -277,7 +277,7 @@ it('migrates deleted script heads so undoing deletion leaves editable settings',
   const slotId = target.slot().slotId
   db.update(s.slotRevisions).set({ scriptDoc: { version: 1, rev: 0, assets: [{ id: 'legacy', rev: 1, kind: 'character', name: 'Hero', description: '' }], shots: [] } }).where(eq(s.slotRevisions.slotId, slotId)).run()
   canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.delete', nodeId: target.id }] })
-  migrateScriptEntities(db)
+  migrateScriptEntities(db, { spaceKind: 'project' })
   expect(canvas.undo({ requestId: rid() })).not.toHaveProperty('nothing', true)
   target.patch([{ kind: 'asset.update', assetId: 'legacy', rev: 1, fields: { description: 'Editable after restore' } }])
   expect(target.doc().assets[0]!.description).toBe('Editable after restore')
@@ -299,7 +299,7 @@ it('skips archived and missing legacy image versions and reports each migration 
     { id: 'legacy-archived', rev: 1, kind: 'character', name: 'Archived', description: '', imageNodeId: nodes.archived },
     { id: 'legacy-missing', rev: 1, kind: 'scene', name: 'Missing', description: '', imageNodeId: nodes.missing },
   ], shots: [] } }).where(eq(s.slotRevisions.slotId, target.slot().slotId)).run()
-  const result = migrateScriptEntities(db)
+  const result = migrateScriptEntities(db, { spaceKind: 'project' })
   expect(result).toMatchObject({ migrated: 1, skippedRefs: [
     { entityId: 'legacy-archived', assetVersionId: archived },
     { entityId: 'legacy-missing', assetVersionId: missing },

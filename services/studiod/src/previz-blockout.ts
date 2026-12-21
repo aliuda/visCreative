@@ -53,7 +53,7 @@ export async function extractBlockout(host: SpaceHost, media: MediaTools, p: Met
     const next = { ...current.doc, rev: current.doc.rev + 1, panels: current.doc.panels.map((panel, i) => ({ ...panel, rev: panel.rev + 1, blockout: extracted.frames[i]!.assetVersionId, sceneRef: null, ...(fill ? { durationSec: durations[i]! } : {}) })) }
     const ops: CanvasOp[] = [{ op: 'previz.set', slotId: p.slotId, expectedRevision: p.expectedRevision, doc: next }]
     const at = Date.now()
-    const applied = applyOps(tx, { kind: 'user' }, { requestId: p.requestId, ops }, at)
+    const applied = applyOps(tx, { spaceKind: host.kind, actor: { kind: 'user' } }, { requestId: p.requestId, ops }, at)
     refreshReviews(tx, at)
     return {
       revision: applied.slotRevisions[p.slotId]!,

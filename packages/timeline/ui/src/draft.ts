@@ -39,6 +39,10 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
   let pendingImmediate = false
   let captionLinkage = readLinkage(host.node.nodeId)
   let active = true
+  // RFC 0058 1.3: set while discard waits for a save in flight, so that save never chains the discarded edits after it
+  let discarding = false
+  // The revision of an author-confirmed server write the clean draft loads instead of treating as a conflict
+  let adopting: number | null = null
   // Refuses edits after caption linkage, so a linked caption can never move on a locked text track either.
   let guard: EditGuard | undefined
   const own = new Map<number, TimelineDoc>()
@@ -49,7 +53,7 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
   const newest = () => snapshot
   const cancelTimer = () => { clearTimeout(timer); timer = undefined }
   const publish = () => {
-    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, replace, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, undoDepth: undo.length, loadTheirs, keepMine, flush, captionLinkage, setCaptionLinkage, latest: newest }
+    snapshot = { doc, baseRevision, saveState, saveError, conflict, edit, replace, undo: undoEdit, redo: redoEdit, canUndo: undo.length > 0, canRedo: redo.length > 0, undoDepth: undo.length, loadTheirs, keepMine, flush, discard, adopt, captionLinkage, setCaptionLinkage, latest: newest }
     if (active) listeners.forEach(listener => listener())
   }
   const schedule = (delay: number) => {
@@ -65,7 +69,7 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
   }
 
   async function commit(): Promise<void> {
-    if (conflict) return
+    if (conflict || discarding) return
     if (inFlight) { pendingImmediate = true; return inFlight }
     if (equal(doc, saved)) {
       cancelTimer()
@@ -229,11 +233,46 @@ export function createTimelineDraft(initialHost: TimelineEditorHost) {
     if (saveError) throw saveError
   }
 
+  /** Starts from a clean copy of the given revision, as a fresh open would */
+  function load(next: TimelineDoc, revision: number) {
+    cancelTimer()
+    doc = saved = next
+    baseRevision = revision
+    undo = []
+    redo = []
+    edited = false
+    conflict = null
+    saveError = null
+    retry = 0
+    saveState = 'saved'
+    publish()
+  }
+  async function discard() {
+    discarding = true
+    cancelTimer()
+    try { while (inFlight) await inFlight } finally { discarding = false }
+    // An acknowledged save stays; a conflict or a newer remote revision is what the author now starts from.
+    if (conflict || latest.revision > baseRevision) load(latest.doc, latest.revision)
+    else load(saved, baseRevision)
+  }
+  /** Loads the adopted revision once it has arrived, while nothing local is pending; true when it did */
+  function settleAdopt(): boolean {
+    if (adopting === null || latest.revision < adopting || inFlight || !equal(doc, saved)) return false
+    adopting = null
+    load(latest.doc, latest.revision)
+    return true
+  }
+  function adopt(revision: number) {
+    adopting = Math.max(adopting ?? 0, revision)
+    settleAdopt()
+  }
+
   function updateHost(next: TimelineEditorHost) {
     host = next
     const incoming = committed(next)
     if (incoming.revision === latest.revision && equal(incoming.doc, latest.doc)) return
     latest = incoming
+    if (settleAdopt()) return
     if (incoming.revision < baseRevision) return
     const ownDoc = own.get(incoming.revision)
     if ((ownDoc && equal(ownDoc, incoming.doc)) || (sending && incoming.revision === baseRevision + 1 && equal(sending, incoming.doc))) {

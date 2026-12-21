@@ -22,7 +22,7 @@ const at = 1_800_000_000_000
 async function project() {
   const db = openSpaceDb(join(dir, 'source.db'))
   const assets = createAssetStore({ blobsDir: join(dir, 'source-blobs') })
-  const canvas = createCanvasService({ db })
+  const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const { idMap } = canvas.apply({ kind: 'user' }, { requestId: 'nodes', ops: [
     { op: 'node.create', tempId: 'kept', kind: 'text', content: { text: 'The lantern stays unlit.' } },
     { op: 'node.create', tempId: 'gone', kind: 'text', content: { text: 'Draft' } },

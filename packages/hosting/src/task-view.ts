@@ -1,4 +1,4 @@
-import { TimelineExportParams, TimelineExportRange, type MediaTaskView } from '@vis/protocol'
+import { InterchangeOutput, TimelineExportParams, TimelineExportRange, type MediaTaskView } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import { eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
 
@@ -10,6 +10,8 @@ export function readMediaTask(tx: SpaceTx, taskId: string): MediaTaskView {
   // The same for the author's export options; a grant's other keys (`origin`) read as none
   const { range: _range, ...rest } = task.params
   const options = task.operation === 'timeline.export' ? TimelineExportParams.safeParse(rest) : undefined
+  // RFC 0058 1.4: the bundle a finished editable export wrote; its target and staging keys never leave studiod
+  const interchange = task.operation === 'timeline.exportInterchange' ? InterchangeOutput.safeParse(task.params.output) : undefined
   return {
     taskId: task.id, ...(task.sessionId ? { sessionId: task.sessionId } : {}), status: task.status, operation: task.operation, nodeId: task.nodeId, slotId: task.slotId, createdAt: task.createdAt,
     ...(task.progress !== null ? { progress: task.progress } : {}),
@@ -20,5 +22,6 @@ export function readMediaTask(tx: SpaceTx, taskId: string): MediaTaskView {
     ...(task.error ? { error: task.error } : {}),
     ...(range?.success ? { range: range.data } : {}),
     ...(options?.success && Object.keys(options.data).length ? { exportOptions: options.data } : {}),
+    ...(interchange?.success ? { interchange: interchange.data } : {}),
   }
 }

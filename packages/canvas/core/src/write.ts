@@ -7,6 +7,7 @@ import { and, appendEvent, eq, inArray, isNull, max, spaceSchema as s, type Spac
 import { readNodes } from './views'
 import { frameIdAt } from './frames'
 import { emptyTimeline } from './timeline'
+import { assertAgentNotOnChapter, assertWorkContent, sourceCopyImmutable, workTextOnly, type SpaceRole } from './roles'
 
 // 0024: timeline documents are validated by the caller (timeline.set) before they reach the write path
 export type SlotContentWrite = { text: string } | { assetVersionId: string } | { script: ScriptDoc } | { timeline: TimelineDoc } | { previz: PrevizDoc } | { scene: SceneDoc } | { clear: true }
@@ -58,6 +59,7 @@ export function assertContentFits(contentType: NodeKind, content: SlotContentWri
 /** Write the next slot revision and return its number. The caller must check the version condition first */
 export function writeSlotRevision(
   tx: SpaceTx,
+  role: SpaceRole,
   slotId: string,
   currentRevision: number,
   content: SlotContentWrite,
@@ -69,6 +71,14 @@ export function writeSlotRevision(
   // The operation row is the single source of who wrote; copying it keeps revision attribution readable without a join.
   const operation = tx.select({ kind: s.operations.actorKind, userId: s.operations.actorUserId }).from(s.operations).where(eq(s.operations.id, operationId)).get()
   const actorUserId = operation?.userId ?? null
+  const target = tx.select({ nodeId: s.slots.nodeId, sourceWorkId: s.nodes.sourceWorkId }).from(s.slots).innerJoin(s.nodes, eq(s.nodes.id, s.slots.nodeId)).where(eq(s.slots.id, slotId)).get()!
+  if (role.spaceKind === 'work') {
+    assertWorkContent(role, content)
+    assertAgentNotOnChapter(tx, role, operation?.kind, target.nodeId)
+  }
+  // G5: every write to a node with provenance is refused, revision 0 included, so an imported copy whose slot has no
+  // revision cannot be filled in later. createNodeWithSlot writes a copy's text before it sets the provenance.
+  if (target.sourceWorkId !== null) sourceCopyImmutable(target.nodeId)
   tx.insert(s.slotRevisions)
     .values({
       slotId,
@@ -91,7 +101,7 @@ export function writeSlotRevision(
   if ('assetVersionId' in content && !delegated && opts.adoptEntityImage !== false) {
     const target = tx.select().from(s.slots).where(eq(s.slots.id, slotId)).get()!
     if (target.slotKey === 'main' && target.contentType === 'image') {
-      adoptPendingEntityImage(tx, target.nodeId, content.assetVersionId, now, (tx, ids) => markScriptEntitiesChanged(tx, ids, now))
+      adoptPendingEntityImage(tx, target.nodeId, content.assetVersionId, now, (tx, ids) => markScriptEntitiesChanged(tx, role, ids, now))
     }
   }
   if (opts.emitEvent === false) return revision
@@ -102,14 +112,19 @@ export function writeSlotRevision(
   return revision
 }
 
+/** Provenance of a source copy. Only createSourceCopy passes it (RFC 0059 slice 1B); no canvas op can express it. */
+export type SourceCopy = { workId: string; chapterId: string; revision: number }
+
 export function createNodeWithSlot(
   tx: SpaceTx,
-  input: { nodeId?: string; kind: NodeKind; x: number; y: number; w: number; h: number; content?: SlotContentWrite; prompt?: string; inputNodeIds?: string[]; generation?: NodeGeneration; title?: string | null; category?: string | null; purpose?: NodePurpose; format?: TextFormat; frameId?: string; shot?: ShotLink | null; exportOf?: ExportOf | null },
+  role: SpaceRole,
+  input: { nodeId?: string; kind: NodeKind; x: number; y: number; w: number; h: number; content?: SlotContentWrite; prompt?: string; inputNodeIds?: string[]; generation?: NodeGeneration; title?: string | null; category?: string | null; purpose?: NodePurpose; format?: TextFormat; frameId?: string; shot?: ShotLink | null; exportOf?: ExportOf | null; source?: SourceCopy },
   operationId: string,
   now: number,
 ): { nodeId: string; slotId: string; revision: number; promptSlotId?: string } {
   if (input.prompt !== undefined && input.kind === 'text') throw VisError.of('invalid_params', 'canvas.prompt_unsupported', {}, 'Only image, video, and audio nodes support prompts')
   if (input.content) assertContentFits(input.kind, input.content, tx)
+  if (role.spaceKind === 'work' && (input.kind !== 'text' || input.inputNodeIds?.length || input.generation || input.shot || input.exportOf || input.frameId)) workTextOnly('node.create')
   const topZ = tx.select({ z: max(s.nodes.z) }).from(s.nodes).where(isNull(s.nodes.deletedAt)).get()?.z ?? 0
   const nodeId = input.nodeId ?? newId('node')
   const slotId = newId('slot')
@@ -122,14 +137,16 @@ export function createNodeWithSlot(
   tx.insert(s.slots).values({ id: slotId, nodeId, slotKey: 'main', contentType: input.kind }).run()
   // Initial content is already included in the node.created payload; do not emit a separate slot.revised
   const content = input.content ?? (input.kind === 'script' ? { script: EMPTY_SCRIPT } : input.kind === 'timeline' ? { timeline: emptyTimeline() } : input.kind === 'previz' ? { previz: EMPTY_PREVIZ } : input.kind === 'scene' ? { scene: EMPTY_SCENE } : undefined)
-  const revision = content ? writeSlotRevision(tx, slotId, 0, content, operationId, now, { emitEvent: false }) : 0
+  const revision = content ? writeSlotRevision(tx, role, slotId, 0, content, operationId, now, { emitEvent: false }) : 0
   let promptSlotId: string | undefined
   if (input.prompt !== undefined || input.kind === 'script') {
     promptSlotId = newId('slot')
     tx.insert(s.slots).values({ id: promptSlotId, nodeId, slotKey: 'prompt', contentType: 'text' }).run()
-    writeSlotRevision(tx, promptSlotId, 0, { text: input.prompt ?? '' }, operationId, now, { emitEvent: false })
+    writeSlotRevision(tx, role, promptSlotId, 0, { text: input.prompt ?? '' }, operationId, now, { emitEvent: false })
   }
   if (input.inputNodeIds !== undefined) writeNodeInputs(tx, nodeId, input.inputNodeIds)
+  // Provenance comes last, in the same transaction: from here on G5 refuses every write of the text
+  if (input.source) tx.update(s.nodes).set({ sourceWorkId: input.source.workId, sourceChapterId: input.source.chapterId, sourceRevision: input.source.revision }).where(eq(s.nodes.id, nodeId)).run()
   const [view] = readNodes(tx, [nodeId])
   appendEvent(tx, { type: 'node.created', entityType: 'node', entityId: nodeId, payload: view, operationId }, now)
   return { nodeId, slotId, revision, ...(promptSlotId ? { promptSlotId } : {}) }

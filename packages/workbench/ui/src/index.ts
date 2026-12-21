@@ -31,6 +31,7 @@ export type { HabitDraftHost } from './HabitDraftCard'
 export { habitCategoryMessages } from './messages'
 
 export type { SceneProposalHost } from './SceneProposalCard'
+export type { TimelineReviewCardHost, TimelineReviewImages, TimelineReviewImageSource } from './TimelineReviewCard'
 export type { OrganizeProposalHost } from './OrganizeProposalCard'
 export type { MemoryProposalHost } from './MemoryProposalLine'
 export { CloudConnection, useCloudConnection, teamInboxVisible, teamUnreadCount, type CloudHost, type CloudConnectionState, type OpenProjectOutcome } from './cloud-connection'

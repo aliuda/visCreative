@@ -20,7 +20,7 @@ afterEach(async () => {
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'vis-analyze-beats-'))
   const defaults = { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } }
-  const host = openSpaceHost('beats', dir, { runtimes: {}, providers: [], defaults }, join(dir, 'project'))
+  const host = openSpaceHost('beats', dir, { kind: 'project', runtimes: {}, providers: [], defaults }, join(dir, 'project'))
   cleanup.push(async () => {
     await host.close()
     rmSync(dir, { recursive: true, force: true })

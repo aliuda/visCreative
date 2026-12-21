@@ -21,3 +21,7 @@ export type AssetKind = z.infer<typeof AssetKind>
 export function isMediaKind(kind: string): kind is MediaKind {
   return kind === 'image' || kind === 'video' || kind === 'audio'
 }
+
+// RFC 0059: a space is a canvas project or a long-form work. The kind is written once at creation and never changes.
+export const SpaceKind = z.enum(['project', 'work'])
+export type SpaceKind = z.infer<typeof SpaceKind>

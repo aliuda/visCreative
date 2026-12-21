@@ -1,4 +1,4 @@
-import { applyOps, insertOperation, readNodes, type Actor } from '@vis/canvas-core'
+import { applyOps, insertOperation, readNodes, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
 import type { AssetStore, MediaRunOptions, RegisterVersionInput, ToolSpawner } from '@vis/assets'
 import { AssetIdFormat, AssetVersionIdFormat, CloudReason, ExportRegistration, exportRangeFits, MCP_GRANT_ID_RE, mcpExportParams, NodeIdFormat, partialExportRange, TimelineExportRange, timelineDurationMs } from '@vis/protocol'
@@ -107,7 +107,8 @@ function checkDelegate(input: TimelineExportFinish & { delegate: TimelineExportD
   if (!valid) throw VisError.of('invalid_params', 'runtime.invalid_params', { detail: 'Invalid export descriptor' }, 'The delegated export descriptor is invalid')
 }
 
-export function finishTimelineExport({ db, assets }: Store, taskId: string, input: TimelineExportFinish) {
+// role: the hosted space's kind (RFC 0059), which the canvas write checks
+export function finishTimelineExport({ db, assets, role }: Store & { role: SpaceRole }, taskId: string, input: TimelineExportFinish) {
   const delegate = input.delegate
   if (delegate) checkDelegate({ ...input, delegate })
   return db.transaction(tx => {
@@ -133,7 +134,7 @@ export function finishTimelineExport({ db, assets }: Store, taskId: string, inpu
     // Issue #35: an excerpt records its window, so it never stands in for the whole revision's export
     const range = timelineExportOrigin(row.params) === 'mcp' ? undefined : taskExportRange(row.params)
     const exportOf = { timelineNodeId: row.nodeId, timelineRevision: row.expectedRevision, ...(range ? { range } : {}) }
-    const applied = applyOps(tx, input.actor ?? { kind: 'user' }, {
+    const applied = applyOps(tx, { ...role, actor: input.actor ?? { kind: 'user' } }, {
       requestId: operationId, description: 'timeline.export', ops: [{ op: 'node.create', tempId: 'output', kind: input.kind,
         inputNodeIds: timeline?.deletedAt === null ? [row.nodeId] : [], content: { assetVersionId },
         ...(timeline?.title ? { title: timeline.title + ' · r' + row.expectedRevision } : {}) }],

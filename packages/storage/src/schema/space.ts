@@ -1,7 +1,7 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
 import type { Transcript } from '@vis/protocol'
-import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, LocalOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
+import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
   check,
@@ -192,9 +192,33 @@ export const nodes = sqliteTable('nodes', {
   title: text('title'),
   purpose: text('purpose', { enum: ['artifact', 'working'] }).notNull().default('artifact'),
   format: text('format', { enum: ['plain', 'markdown', 'code'] }).notNull().default('plain'),
+  // RFC 0059 1B: a source copy of a work's chapter. All three null, or all three set on a text node; only the pin
+  // service writes them, and the copy's text never changes after it is pinned
+  sourceWorkId: text('source_work_id'),
+  sourceChapterId: text('source_chapter_id'),
+  sourceRevision: integer('source_revision'),
   createdAt: integer('created_at').notNull(),
   deletedAt: integer('deleted_at'),
-})
+}, t => [index('nodes_source_chapter').on(t.sourceWorkId, t.sourceChapterId).where(sql`${t.sourceWorkId} IS NOT NULL`)])
+
+/**
+ * RFC 0059: a chapter of a work is a text node with a row here; working documents have none. Positions are dense
+ * (0..n-1) and rewritten in the same transaction as any insert, move or delete. The row goes with the node's deletion,
+ * and undo of a node deletion brings back the node as a working document.
+ */
+export const chapters = sqliteTable('chapters', {
+  nodeId: text('node_id').primaryKey().references(() => nodes.id),
+  position: integer('position').notNull(),
+  status: text('status', { enum: ['draft', 'revising', 'final'] }).notNull().default('draft'),
+  targetWords: integer('target_words'),
+  // D1: the revision the author marked as published, with its title then; all null = never published
+  publishedRevision: integer('published_revision'),
+  publishedTitle: text('published_title'),
+  publishedAt: integer('published_at'),
+  revision: integer('revision').notNull().default(1),
+  updatedAt: integer('updated_at').notNull(),
+// Not unique: shifting positions in one UPDATE would trip a per-row unique check
+}, t => [index('chapters_position').on(t.position)])
 
 export const nodeInputs = sqliteTable(
   'node_inputs',
@@ -244,6 +268,8 @@ export const slotRevisions = sqliteTable(
     primaryKey({ columns: [t.slotId, t.revision] }),
     // Both null means "clear".
     check('slot_revisions_single_content', sql`${t.assetVersionId} IS NULL OR ${t.textBody} IS NULL`),
+    // RFC 0058 1.3: Agent timeline edits and their revert are looked up by operation
+    index('slot_revisions_operation').on(t.operationId),
   ],
 )
 
@@ -442,7 +468,8 @@ export const mediaTasks = sqliteTable('media_tasks', {
   id: text('id').primaryKey(),
   requestId: text('request_id').notNull().unique(),
   status: text('status', { enum: ['queued', 'running', 'succeeded', 'failed'] }).notNull(),
-  operation: text('operation').$type<LocalOperation>().notNull(),
+  // RFC 0058 1.4 widens the TypeScript type only; the column is text, so no migration
+  operation: text('operation').$type<MediaTaskOperation>().notNull(),
   nodeId: text('node_id').notNull(),
   slotId: text('slot_id').notNull(),
   expectedRevision: integer('expected_revision').notNull(),
@@ -632,6 +659,26 @@ export const sceneProposals = sqliteTable('scene_proposals', {
   status: text('status', { enum: ['open', 'resolved'] }).notNull(),
   createdAt: integer('created_at').notNull(),
 }, t => [index('scene_proposals_slot_status').on(t.slotId, t.status), index('scene_proposals_status_slot').on(t.status, t.slotId)])
+
+// -- Timeline proposals (RFC 0058 1.3) -------------------------------
+// Whole candidate documents an Agent proposes against baseRevision. Local only: stripped from packages like other proposals.
+// Stale is never stored: a pending row is stale while its base revision differs from the slot's current revision.
+export const timelineProposals = sqliteTable('timeline_proposals', {
+  id: text('id').primaryKey(),
+  slotId: text('slot_id').notNull().references(() => slots.id),
+  sessionId: text('session_id').notNull().references(() => sessions.id),
+  baseRevision: integer('base_revision').notNull(),
+  summary: text('summary').notNull(),
+  timelineDoc: text('timeline_doc', { mode: 'json' }).$type<TimelineDoc>().notNull(),
+  status: text('status', { enum: ['pending', 'accepted', 'rejected', 'superseded'] }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  resolvedAt: integer('resolved_at'),
+  // The author's accept operation; null otherwise
+  operationId: text('operation_id').references(() => operations.id),
+}, t => [
+  index('timeline_proposals_slot_status').on(t.slotId, t.status, t.createdAt),
+  index('timeline_proposals_session_status').on(t.sessionId, t.status),
+])
 
 // -- Canvas organize proposals (0052) -------------------------------
 // Request fingerprints and saved results live in idempotency_keys, as for scene proposals.

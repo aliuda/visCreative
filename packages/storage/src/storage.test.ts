@@ -80,6 +80,24 @@ describe('openSpaceDb', () => {
     db.$client.close()
   })
 
+  it('upgrades existing spaces to projects and keeps chapter rows tied to live nodes (RFC 0059)', () => {
+    const appDb = openAppDb(join(dir, 'app.db'))
+    appDb.insert(app.spaces).values({ id: 'space_1', name: 'p', dir: 'd', createdAt: now }).run()
+    appDb.insert(app.spaces).values({ id: 'space_2', name: 'w', dir: 'e', createdAt: now, kind: 'work' }).run()
+    expect(appDb.select({ id: app.spaces.id, kind: app.spaces.kind }).from(app.spaces).all()).toEqual([{ id: 'space_1', kind: 'project' }, { id: 'space_2', kind: 'work' }])
+    appDb.$client.close()
+
+    const older = join(dir, 'older.db')
+    openSpaceDbAtMigration(older, 41).$client.close()
+    const db = openSpaceDb(older)
+    try {
+      seed(db)
+      db.insert(s.chapters).values({ nodeId: 'node_1', position: 0, updatedAt: now }).run()
+      expect(db.select().from(s.chapters).get()).toMatchObject({ status: 'draft', targetWords: null, publishedRevision: null, revision: 1 })
+      expect(() => db.insert(s.chapters).values({ nodeId: 'node_missing', position: 1, updatedAt: now }).run()).toThrow(/FOREIGN KEY/)
+    } finally { db.$client.close() }
+  })
+
   it('upgrades a timeline-editor-era database with nullable video frame rates', () => {
     const migrations = join(dir, 'timeline-era-migrations')
     mkdirSync(join(migrations, 'meta'), { recursive: true })

@@ -8,6 +8,7 @@ import { deliverOutput, releasePlaceholders, reservePlaceholder } from './delive
 import { readNodes, readSlotHistory, readSnapshotNodes } from './views'
 import { planOrganize } from '@vis/canvas-layout'
 import { applyOrganize } from './organize'
+import type { SpaceRole } from './roles'
 
 export type HistoryCaller = { userId?: string | undefined }
 
@@ -34,26 +35,27 @@ export interface CanvasService extends Required<CanvasDeliveryPort<SpaceTx>> {
   history(params: MethodParams<'slot.history'>): MethodResult<'slot.history'>
 }
 
-export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onChanged?: (tx: SpaceTx) => void }): CanvasService {
-  const { db } = deps
+// role: the kind of space this service writes (RFC 0059), fixed for the life of the space
+export function createCanvasService(deps: { db: SpaceDb; role: SpaceRole; now?: () => number; onChanged?: (tx: SpaceTx) => void }): CanvasService {
+  const { db, role } = deps
   const now = deps.now ?? Date.now
   return {
     organize(params) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.organize', params }, tx => {
         const plan = planOrganize({ ...params, nodes: readNodes(tx) })
-        const result = applyOrganize(tx, params, plan, now())
+        const result = applyOrganize(tx, role, params, plan, now())
         deps.onChanged?.(tx)
         return result
       }, now)
     },
     undo(params, caller) {
-      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.undo', params }, tx => { const result = changeHistory(tx, 'undo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.undo', params }, tx => { const result = changeHistory(tx, role, 'undo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
     },
     redo(params, caller) {
-      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.redo', params }, tx => { const result = changeHistory(tx, 'redo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.redo', params }, tx => { const result = changeHistory(tx, role, 'redo', params.requestId, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
     },
     revertOperation(params, caller) {
-      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.revertOperation', params }, tx => { const result = revertOperation(tx, params, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.revertOperation', params }, tx => { const result = revertOperation(tx, role, params, now(), caller?.userId ?? null); deps.onChanged?.(tx); return result }, now)
     },
     agentOperations(params) {
       return db.transaction(tx => agentOperations(tx, params))
@@ -61,7 +63,7 @@ export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onC
     applyDelegate(delegate, input, opts) {
       // A method name of its own: even a colliding ID could never replay a person's canvas.apply result
       return runIdempotent(db, { requestId: input.requestId, method: 'cloud.canvas_edit', params: { grantId: delegate.grantId, description: input.description, ops: input.ops } }, tx => {
-        const result = applyDelegateEdit(tx, delegate, input, now(), opts)
+        const result = applyDelegateEdit(tx, role, delegate, input, now(), opts)
         deps.onChanged?.(tx)
         return result
       }, now)
@@ -69,7 +71,7 @@ export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onC
     apply(actor, params, prepare) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.apply', params }, tx => {
         const ops = prepare?.(tx)
-        const result = applyOps(tx, actor, ops ? { ...params, ops } : params, now())
+        const result = applyOps(tx, { ...role, actor }, ops ? { ...params, ops } : params, now())
         deps.onChanged?.(tx)
         return result
       }, now)
@@ -86,13 +88,13 @@ export function createCanvasService(deps: { db: SpaceDb; now?: () => number; onC
       return db.transaction(tx => readSlotHistory(tx, params))
     },
     deliverOutput(tx, input): DeliveryOutcome {
-      return deliverOutput(tx, input, now())
+      return deliverOutput(tx, role, input, now())
     },
     reservePlaceholder(tx, input) {
-      reservePlaceholder(tx, input, now())
+      reservePlaceholder(tx, role, input, now())
     },
     releasePlaceholders(tx, input) {
-      releasePlaceholders(tx, input, now())
+      releasePlaceholders(tx, role, input, now())
     },
   }
 }

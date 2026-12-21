@@ -1,13 +1,13 @@
 import { textDeletionApprovals as approvals, currentTextDeletion as current, updateTextDeletion as update, refreshReviews, refreshTextDeletionApprovals } from './reviews'
 export { refreshTextDeletionApprovals } from './reviews'
-import { applyOps } from '@vis/canvas-core'
+import { applyOps, isChapter, type SpaceRole } from '@vis/canvas-core'
 import { newId, VisError } from '@vis/domain'
 import { ApprovalPayload, type ApprovalDecision, type MethodParams } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, runIdempotent, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { readSessionSummary, upsertItem } from '@vis/workbench-core'
 
 const TTL_MS = 10 * 60_000
-export function createTextDeletionService(db: SpaceDb, now = Date.now) {
+export function createTextDeletionService(db: SpaceDb, role: SpaceRole, now = Date.now) {
   let timer: ReturnType<typeof setTimeout> | undefined
   function schedule() {
     clearTimeout(timer)
@@ -27,6 +27,8 @@ export function createTextDeletionService(db: SpaceDb, now = Date.now) {
         const slot = tx.select().from(s.slots).where(and(eq(s.slots.nodeId, params.nodeId), eq(s.slots.slotKey, 'main'), isNull(s.slots.deletedAt))).get()
         if (!node || node.kind !== 'text' || node.format === 'code' || !slot) throw VisError.of('invalid_params', 'writing.manuscript_required', {}, 'A live non-code manuscript is required')
         if (slot.currentRevision !== params.expectedRevision) throw VisError.of('revision_conflict', 'canvas.revision_conflict', {}, 'The manuscript revision changed; reread before requesting deletion')
+        // G3: a chapter leaves a work only through the author's own chapter deletion; approval would then refuse it anyway (G4)
+        if (role.spaceKind === 'work' && isChapter(tx, node.id)) throw VisError.of('forbidden', 'writing.chapter_proposal_only', { nodeId: node.id }, 'Chapters belong to the author; only they can delete one, from the chapter list')
         const at = now()
         const approvalId = newId('transcriptItem', at)
         const payload: ApprovalPayload = { approvalId, kind: 'text_delete', summary: node.title ?? node.id, detail: '', status: 'pending',
@@ -51,7 +53,7 @@ export function createTextDeletionService(db: SpaceDb, now = Date.now) {
         const status = !target || target.expiresAt <= now() || !current(tx, target) ? 'expired' as const : params.decision === 'deny' ? 'denied' as const : 'approved' as const
         update(tx, fresh, { ...payload, status, ...(status === 'expired' ? {} : { decision: params.decision as ApprovalDecision }) }, now())
         if (status === 'approved') {
-          applyOps(tx, { kind: 'user' }, { requestId: params.requestId, ops: [{ op: 'node.delete', nodeId: target!.nodeId }] }, now())
+          applyOps(tx, { ...role, actor: { kind: 'user' } }, { requestId: params.requestId, ops: [{ op: 'node.delete', nodeId: target!.nodeId }] }, now())
           refreshReviews(tx, now())
         }
         return { status }

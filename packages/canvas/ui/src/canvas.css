@@ -290,6 +290,13 @@ dialog.vis-shortcut-dialog { width: min(760px, 90vw); max-height: 85vh; overflow
 
 .vis-text-card-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
 .vis-text-card-content > .vis-writing-card-bar { flex: none; }
+.vis-source-copy-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 12px; border-bottom: 1px dashed var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px; }
+.vis-source-copy-strip > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.vis-source-copy-strip strong { font-weight: 500; color: var(--vis-text); }
+.vis-source-copy-strip.is-newer strong { color: var(--vis-accent); }
+.vis-source-copy-strip button { font: inherit; color: var(--vis-text); background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); padding: 3px 8px; cursor: pointer; }
+.vis-source-copy-strip button:hover { border-color: var(--vis-accent); }
+.vis-canvas-wrap.is-low-detail .vis-text-card-content > .vis-source-copy-strip { display: none; }
 .vis-organize-modes { display: flex; flex-wrap: wrap; gap: 16px; border: 0; padding: 0; margin: 12px 0 }
 .vis-organize-modes label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
 .vis-organize-modes small { flex-basis: 100%; color: var(--vis-text-dim) }

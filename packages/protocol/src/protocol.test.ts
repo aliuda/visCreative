@@ -402,6 +402,13 @@ describe('protocol', () => {
     const reveal = METHODS['fs.reveal'].params
     expect(reveal.safeParse({ spaceId: 's', skills: true }).success).toBe(true)
     expect(reveal.safeParse({ sessionId: 's', skills: true }).success).toBe(false)
+    expect(reveal.safeParse({ mediaTaskId: 'media_1' }).success).toBe(true)
+    expect(reveal.safeParse({ spaceId: 's', mediaTaskId: 'media_1' }).success).toBe(true)
+    expect(reveal.safeParse({ sessionId: 's', mediaTaskId: 'media_1' }).success).toBe(false)
+    expect(reveal.safeParse({ workItemId: 'w', mediaTaskId: 'media_1' }).success).toBe(false)
+    expect(reveal.safeParse({ spaceId: 's', skills: true, mediaTaskId: 'media_1' }).success).toBe(false)
+    // There is no path target: a client cannot name a folder to open
+    expect(reveal.safeParse({ path: '/tmp' }).success).toBe(false)
   })
 
   it('only UI can respond to approvals; decisions are strictly validated and session entry payloads are supported', () => {
@@ -772,6 +779,23 @@ describe('protocol', () => {
     // A timeline export's submitted options travel with its view; anything outside the export params is refused
     expect(MediaTaskView.parse({ ...task, operation: 'timeline.export', exportOptions: { audioOnly: true } }).exportOptions).toEqual({ audioOnly: true })
     expect(MediaTaskView.safeParse({ ...task, operation: 'timeline.export', exportOptions: { quality: 'ultra' } }).success).toBe(false)
+  })
+
+  it('RFC 0058 1.4: editable exports are a media task operation the Agent process schema never accepts', () => {
+    const method = METHODS['timeline.exportInterchange']
+    const request = { requestId: 'r', nodeId: 'n', slotId: 's', expectedRevision: 3, format: 'otio', targetDir: '/exports', locale: 'en' }
+    // Bundle options default to copied media without a reference render
+    expect(method.params.parse(request)).toMatchObject({ copyMedia: true, referenceRender: false })
+    expect(method.params.safeParse({ ...request, format: 'aaf' }).success).toBe(false)
+    expect(method.params.safeParse({ ...request, targetDir: '' }).success).toBe(false)
+    expect(method.params.safeParse({ ...request, extra: true }).success).toBe(false)
+    expect(METHODS['media.process'].params.safeParse({ requestId: 'r', operation: 'timeline.exportInterchange', nodeId: 'n', slotId: 's', expectedRevision: 1 }).success).toBe(false)
+    const task = { taskId: 'task', status: 'succeeded', operation: 'timeline.exportInterchange', nodeId: 'node', slotId: 'slot', createdAt: 1 }
+    const interchange = { bundleDir: '/exports/Cut r3', files: ['Cut.otio'], summary: { format: 'otio', rate: { num: 24000, den: 1001 }, durationFrames: 84, clips: 2, transitions: 1, lost: 0, approximated: 1, warnings: 0, maxAudioDriftMs: 3.5 } }
+    expect(MediaTaskView.parse({ ...task, interchange }).interchange).toEqual(interchange)
+    // Old operations keep parsing; the bundle result belongs to editable exports only
+    expect(MediaTaskView.parse({ ...task, operation: 'video.trim' }).operation).toBe('video.trim')
+    expect(MediaTaskView.safeParse({ ...task, operation: 'timeline.export', interchange }).success).toBe(false)
   })
 
   it('0016: node creation may omit position for the server to choose; categories are free text, purpose and format have constrained values', () => {

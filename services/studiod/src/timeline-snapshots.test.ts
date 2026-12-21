@@ -51,7 +51,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'vis-snapshots-'))
   db = openSpaceDb(join(dir, 'space.db'))
   clock = 1_000
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   snapshots = createTimelineSnapshotService(db, () => clock++)
 })
 afterEach(() => {

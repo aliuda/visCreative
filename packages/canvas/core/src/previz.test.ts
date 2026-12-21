@@ -6,7 +6,7 @@ import { createCanvasService, type CanvasService } from './service'
 let db: SpaceDb
 let canvas: CanvasService
 const apply = (ops: CanvasOp[]) => canvas.apply({ kind: 'user' }, { requestId: crypto.randomUUID(), ops })
-beforeEach(() => { db = openSpaceDb(':memory:'); canvas = createCanvasService({ db }) })
+beforeEach(() => { db = openSpaceDb(':memory:'); canvas = createCanvasService({ db, role: { spaceKind: 'project' } }) })
 afterEach(() => db.$client.close())
 const main = (id: string) => canvas.get({ nodeIds: [id] }).nodes[0]!.slots[0]!
 

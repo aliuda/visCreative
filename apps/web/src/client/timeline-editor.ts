@@ -1,12 +1,14 @@
 import { extensionPosition, type CanvasActions } from '@vis/canvas-ui'
 import type { CanvasOp, LibraryAsset, MediaPreview, MethodResult, NodeView } from '@vis/protocol'
-import type { LibraryAudioItem, LibraryAudioSource, TimelineEditorHost, TimelineExportRequest, TimelineSnapshotsHost } from '@vis/timeline-ui'
+import type { LibraryAudioItem, LibraryAudioSource, TimelineEditorHost, TimelineExportRequest, TimelineReviewRequest, TimelineSnapshotsHost } from '@vis/timeline-ui'
 import { messagesFor, type Locale } from '@vis/ui-kit'
 import { useMemo, useRef } from 'react'
 import type { SpaceConnection } from './space'
 import { mainWriterName } from './writers'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
+import { timelineReviewHost } from './timeline-review'
+import { timelineInterchangeHost } from './timeline-interchange'
 
 type AssetInfo = Awaited<ReturnType<TimelineEditorHost['assetInfo']>>
 const metadata = new WeakMap<SpaceConnection, Map<string, Promise<AssetInfo>>>()
@@ -209,6 +211,7 @@ export function timelineEditorHost(options: {
   close(): void
   focus(nodeId: string): void
   upload(): void
+  reviewRequest?: TimelineReviewRequest | undefined
 }): TimelineEditorHost {
   const { conn, node, nodes, actions, locale } = options
   const spaceId = conn.getView().space!.spaceId
@@ -392,6 +395,10 @@ export function timelineEditorHost(options: {
     },
     // A hosted project's relay does not serve snapshots yet, so the editor hides them there.
     ...(!hosted && timelineSlot ? { snapshots: timelineSnapshotsHost(conn, spaceId, timelineSlot.slotId, assertProject, locale) } : {}),
+    // RFC 0058 1.3 review runs against the local studiod; a hosted relay has no proposals or Agent edit history
+    ...(!hosted && timelineSlot ? { review: timelineReviewHost(conn, spaceId, node.nodeId, timelineSlot.slotId, assertProject), reviewRequest: options.reviewRequest } : {}),
+    // RFC 0058 1.4: the bundle is written to a folder on the machine running studiod, so a hosted project has none
+    ...(!hosted && timelineSlot ? { interchange: timelineInterchangeHost(conn, node.nodeId, locale, assertProject) } : {}),
     showOnCanvas(nodeId) { options.close(); options.focus(nodeId) },
     upload: options.upload,
     onClose: options.close,

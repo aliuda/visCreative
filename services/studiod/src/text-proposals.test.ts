@@ -18,8 +18,8 @@ const refs = (proposal: ReturnType<typeof propose>) => proposal.edits.map(edit =
 beforeEach(() => {
   db = openSpaceDb(':memory:')
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: 'Writer', createdAt: 1 }).run()
-  canvas = createCanvasService({ db, onChanged: tx => refreshTextProposals(tx, 1) })
-  service = createTextProposalService(db)
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, onChanged: tx => refreshTextProposals(tx, 1) })
+  service = createTextProposalService(db, { spaceKind: 'project' })
   canvas.apply({ kind: 'user' }, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'book', kind: 'text', format: 'markdown', content: { text: original } }] })
   slotId = slot().slotId
 })

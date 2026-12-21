@@ -16,8 +16,8 @@ const titles = { uncategorized: 'Uncategorized', untitledScript: 'Script' }
 beforeEach(() => {
   db = openSpaceDb(':memory:')
   clock = 1
-  canvas = createCanvasService({ db, now: () => clock })
-  service = createOrganizeProposalService({ db, now: () => clock })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => clock })
+  service = createOrganizeProposalService({ db, role: { spaceKind: 'project' }, now: () => clock })
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: '', createdAt: clock }).run()
 })
 afterEach(() => db.$client.close())

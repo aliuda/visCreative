@@ -125,6 +125,8 @@ export const NodeView = z.object({
   shot: ShotLink.nullable().optional(),
   // 0024: set by the server on nodes produced by timeline.export; absent means null
   exportOf: ExportOf.nullable().optional(),
+  // RFC 0059 1B: set by the server on a source copy of a work's chapter, whose text never changes; absent means none
+  source: z.object({ workId: Id, chapterId: Id, revision: Revision }).optional(),
 })
 export type NodeView = z.infer<typeof NodeView>
 

@@ -17,7 +17,7 @@ const rid = () => `r${++serial}`
 beforeEach(() => {
   serial = 0
   db = openSpaceDb(':memory:')
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   db.insert(s.sessions).values({ id: 'session', agentKind: 'codex', title: 'Writer', createdAt: Date.now() }).run()
   const created = canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'script', kind: 'script' }] })
   nodeId = created.idMap.script!

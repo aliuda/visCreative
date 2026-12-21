@@ -9,6 +9,7 @@ import type { BatchApprovalActions } from './BatchApprovalCard'
 import { workTranscript } from './workBlocks'
 import { WorkBlock } from './WorkBlock'
 import { SceneProposalCard, type SceneProposalHost } from './SceneProposalCard'
+import { TimelineReviewStrip, type TimelineReviewCardHost } from './TimelineReviewCard'
 import { OrganizeProposalCard, type OrganizeProposalHost } from './OrganizeProposalCard'
 import { SkillDraftCard, type SkillDraftHost } from './SkillDraftCard'
 import { HabitDraftCard, type HabitDraftHost } from './HabitDraftCard'
@@ -38,6 +39,8 @@ export type { RefPreview } from './RefThumb'
 
 export type SessionPanelProps = ViewedImageHost & {
   sceneProposalHost?: SceneProposalHost
+  /** RFC 0058 1.3: this session's timeline proposals and Agent timeline edits */
+  timelineReviewHost?: TimelineReviewCardHost
   organizeProposalHost?: OrganizeProposalHost
   skillDraftHost?: SkillDraftHost
   habitDraftHost?: HabitDraftHost
@@ -448,6 +451,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
               batch={p.scriptBatches?.get((group.item.payload as ApprovalPayload).batchId ?? '')} {...(p.onGetBatch ? { onGetBatch: p.onGetBatch } : {})} {...(p.onRespondBatch ? { onRespondBatch: p.onRespondBatch } : {})} {...(p.resolveBatchShots ? { resolveBatchShots: p.resolveBatchShots } : {})} />
             : <Item canSendNow={!blocked && !queued && (!agentsLoaded || agents.some(agent => agent.kind === p.session.agentKind))} onSendNow={messageId => p.onSendNow(p.session.sessionId, messageId)} stopCancelsWork={p.stopCancelsWork?.has(p.session.sessionId) ?? false} blocked={blocked} agentKind={p.session.agentKind} key={group.item.itemId} item={group.item} streaming={streaming.has(group.item.itemId)} states={p.messageStates} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} />)}
       </div>
+      {p.timelineReviewHost ? <TimelineReviewStrip sessionId={p.session.sessionId} host={p.timelineReviewHost} /> : null}
       <Composer {...p} inputRef={composerInput} />
       {previewAsset ? <AttachmentPreview asset={previewAsset} src={p.assetUrl(previewAsset.assetVersionId)} onClose={() => { previewRequest.current++; setPreviewAsset(null) }} /> : null}
       {previewLocal ? <AttachmentPreview asset={{ assetVersionId: previewLocal.handle, kind: 'image', displayName: previewLocal.name }} src={previewLocal.src} onClose={() => setPreviewLocal(null)} /> : null}

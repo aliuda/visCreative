@@ -20,15 +20,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  matrix:
+    name: Select runners
+    # Main covers all three runners and manual runs can select one. Pull requests use Ubuntu unless they change a
+    # cross-OS path listed in scripts/ci-matrix.mjs; if the changed files cannot be listed, every runner runs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.select.outputs.os }}
+    steps:
+      # A pull_request checkout is the test merge commit; depth 2 brings its base parent for the diff.
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select runners from the event and changed files
+        id: select
+        env:
+          INPUT_OS: ${{ inputs.os }}
+        run: node scripts/ci-matrix.mjs
+
   verify:
     name: Check and build (${{ matrix.os }})
+    needs: matrix
     # The public repository uses free runners; the archive workflow is disabled and unused.
-    # Main covers all three runners; pull requests use Ubuntu and manual runs can select one runner.
     # windows-2022, because node-gyp cannot use the Visual Studio 18 on windows-2025 to build better-sqlite3.
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || github.event_name == 'push' && '["ubuntu-24.04", "windows-2022", "macos-15"]' || inputs.os == 'ubuntu' && '["ubuntu-24.04"]' || inputs.os == 'windows' && '["windows-2022"]' || inputs.os == 'macos' && '["macos-15"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
+        os: ${{ fromJSON(needs.matrix.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:

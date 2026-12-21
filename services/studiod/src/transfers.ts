@@ -155,6 +155,7 @@ export class Transfers {
     return { owner: ctx.owner, client }
   }
   private project(spaceId: string) {
+    this.spaces.assertProjectSpace(spaceId)
     const summary = this.spaces.list().find(item => item.spaceId === spaceId)
     const host = summary && this.spaces.get(spaceId)
     if (!host || !summary) throw changed()

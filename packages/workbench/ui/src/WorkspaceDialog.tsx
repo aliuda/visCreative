@@ -9,7 +9,8 @@ import { nextEpisode, type ProjectSeriesInput, type SeriesProjectHost } from './
 import { seriesProjectMessages } from './series-messages'
 import { DirectoryPickerButton } from './DirectoryPickerButton'
 
-export type ProjectOption = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries | undefined }
+/** kind is absent only on a cloud project, which is a canvas project */
+export type ProjectOption = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries | undefined; kind?: 'project' | 'work' | undefined }
 export type SkillOption = { name: string; description: string; path: string }
 export type WorkspaceInput = { spaceId: string; title?: string; workDir?: string; agentKind: AgentKind }
 export type DirectoryPicker = (defaultPath?: string) => Promise<string | undefined>

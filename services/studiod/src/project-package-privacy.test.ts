@@ -66,7 +66,7 @@ describe('export privacy checklist (RFC 0054)', () => {
     const db = openSpaceDb(join(dir, 'space.db'))
     try {
       const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
-      const canvas = createCanvasService({ db })
+      const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
       const font = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('font bytes')), kind: 'font', mime: 'font/ttf', origin: 'import', fontFamily: 'Package Sans' })
       db.update(s.assets).set({ displayName: 'Brand font' }).where(eq(s.assets.id, font.assetId)).run()
       const user = { kind: 'user' } as const
@@ -153,7 +153,7 @@ describe('export privacy checklist (RFC 0054)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
     const db = openSpaceDb(join(dir, 'space.db'))
     try {
-      const canvas = createCanvasService({ db })
+      const canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
       canvas.apply({ kind: 'user' }, { requestId: 's1', ops: [{ op: 'node.create', tempId: 'tl', kind: 'timeline', x: 0, y: 0, w: 100, h: 100, title: 'Cut' }] })
       const timeline = readNodes(db).find(node => node.kind === 'timeline')!
       createTimelineSnapshotService(db).create({ requestId: 's2', slotId: timeline.slots[0]!.slotId, name: 'Rough', note: 'from /home/alice/cuts' }, { kind: 'user' })

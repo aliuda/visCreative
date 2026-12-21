@@ -14,6 +14,7 @@ import { scriptEntityAliases } from './script-entities'
 import { EMPTY_SCRIPT } from '@vis/protocol'
 import { validatePreviz } from './previz'
 import { validateScene } from './scene'
+import { guardWorkOps, sourceCopyImmutable, type RoleContext } from './roles'
 import { applyTimelinePatch, emptyTimeline, timelineFromNodes, validateTimeline } from './timeline'
 import { writeLayoutBatch } from './layouts'
 
@@ -39,8 +40,11 @@ export type DelegatedExport = { operationId: string; nodeId: string; grantId: st
  * Any revision conflict throws revision_conflict so the transaction rolls back the entire batch.
  */
 // internal is for server callers only and never reachable from RPC: exportOf stamps the nodes created in this batch (0024 timeline.export)
-export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true; delegatedExport?: DelegatedExport }): ApplyResult {
+export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true; delegatedExport?: DelegatedExport }): ApplyResult {
+  const { actor } = role
   const operationId = params.requestId
+  // RFC 0059: refuse what a work does not hold before anything is written
+  const ops = guardWorkOps(tx, role, params.ops)
   const delegated = internal?.delegatedExport
   if (delegated) checkDelegatedExport(tx, params, delegated, internal.exportOf)
   // A standalone patch can fail without even an INSERT that would be rolled back.
@@ -70,8 +74,8 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
     return node ?? nodeNotFound(nodeId)
   }
 
-  for (let index = 0; index < params.ops.length; index++) {
-    const op = params.ops[index]!
+  for (let index = 0; index < ops.length; index++) {
+    const op = ops[index]!
     if (op.op !== 'timeline.patch') startOperation()
     switch (op.op) {
       case 'frame.create': {
@@ -142,6 +146,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         }
         const created = createNodeWithSlot(
           tx,
+          role,
           { ...(delegated ? { nodeId: delegated.nodeId } : {}), kind: op.kind, ...pos, ...size, ...(frameId ? { frameId } : {}),
             ...(op.category !== undefined ? { category: op.category } : {}), ...(op.purpose ? { purpose: op.purpose } : {}), ...(op.format ? { format: op.format } : {}), ...(content ? { content } : {}), ...(op.prompt !== undefined ? { prompt: op.prompt } : {}),
             ...(op.title !== undefined ? { title: op.title } : {}),
@@ -165,6 +170,8 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
       }
       case 'node.setMeta': {
         const node = liveNode(resolveNode(op.nodeId))
+        // G5: a copy's title, category and place are the author's; how its text reads and what it is are not
+        if (node.sourceWorkId !== null && (op.format !== undefined || op.purpose !== undefined)) sourceCopyImmutable(node.id)
         const meta = { ...(op.title !== undefined ? { title: op.title } : {}), ...(op.category !== undefined ? { category: op.category } : {}), ...(op.purpose !== undefined ? { purpose: op.purpose } : {}), ...(op.format !== undefined ? { format: op.format } : {}), ...(op.shot !== undefined ? { shot: resolveShot(op.shot) } : {}) }
         inverse.push({ kind: 'meta', nodeId: node.id, meta: Object.fromEntries(Object.keys(meta).map(key => [key, node[key as keyof typeof meta]])) })
         tx.update(s.nodes).set({ ...meta, layoutRevision: node.layoutRevision + 1 }).where(eq(s.nodes.id, node.id)).run()
@@ -174,7 +181,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
       case 'node.layout': {
         if (internal?.organize) {
           const layouts = [{ nodeId: resolveNode(op.nodeId), layout: op }]
-          for (let next = params.ops[index + 1]; next?.op === 'node.layout'; next = params.ops[index + 1]) {
+          for (let next = ops[index + 1]; next?.op === 'node.layout'; next = ops[index + 1]) {
             layouts.push({ nodeId: resolveNode(next.nodeId), layout: next })
             index++
           }
@@ -227,7 +234,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         }
         // Undo keeps the newly created slot empty, matching an initially empty text slot.
         inverse.push(previousSlot(tx, slot.id))
-        slotRevisions[slot.id] = writeSlotRevision(tx, slot.id, slot.currentRevision, { text: op.body }, operationId, now)
+        slotRevisions[slot.id] = writeSlotRevision(tx, role, slot.id, slot.currentRevision, { text: op.body }, operationId, now)
         if (created) appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: node.id, payload: readNodes(tx, [node.id])[0], operationId }, now)
         break
       }
@@ -255,7 +262,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         }
         const doc = validatePreviz(tx, op.doc)
         inverse.push(previousSlot(tx, slotId))
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { previz: doc }, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, role, slotId, slot.currentRevision, { previz: doc }, operationId, now)
         break
       }
       case 'scene.set': {
@@ -269,7 +276,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         }
         const doc = validateScene(tx, op.doc)
         inverse.push(previousSlot(tx, slotId))
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { scene: doc }, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, role, slotId, slot.currentRevision, { scene: doc }, operationId, now)
         break
       }
       case 'timeline.set':
@@ -294,7 +301,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         startOperation()
         writeNodeInputs(tx, slot.nodeId, inputIds)
         tx.update(s.nodes).set({ layoutRevision: node.layoutRevision + 1 }).where(eq(s.nodes.id, node.id)).run()
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { timeline: doc }, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, role, slotId, slot.currentRevision, { timeline: doc }, operationId, now)
         appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: node.id, payload: readNodes(tx, [node.id])[0], operationId }, now)
         break
       }
@@ -310,12 +317,12 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         }
         const previous = previousSlot(tx, slotId)
         const source = projectScriptEntities(tx, 'script' in previous.content ? previous.content.script : EMPTY_SCRIPT)
-        const aliases = scriptEntityAliases(tx, slotId, now)
+        const aliases = scriptEntityAliases(tx, role, slotId, now)
         const doc = op.op === 'script.patch'
           ? patchScript(source, op.ops, actor, slotId, slot.currentRevision, idMap, aliases)
           : replaceScript(source, op.doc, actor, idMap, aliases)
         inverse.push(previous)
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, { script: doc }, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, role, slotId, slot.currentRevision, { script: doc }, operationId, now)
         break
       }
       case 'slot.setText':
@@ -335,7 +342,7 @@ export function applyOps(tx: SpaceTx, actor: ApplyActor, params: ApplyParams, no
         inverse.push(previousSlot(tx, slotId))
         const content = slotContentOf(op)
         assertContentFits(slot.contentType, content, tx)
-        slotRevisions[slotId] = writeSlotRevision(tx, slotId, slot.currentRevision, content, operationId, now)
+        slotRevisions[slotId] = writeSlotRevision(tx, role, slotId, slot.currentRevision, content, operationId, now)
         if (op.op === 'slot.setAsset' && slot.slotKey === 'main') {
           const { x, y, w, z } = liveNode(slot.nodeId)
           const previous = fitNodeToAsset(tx, slot.nodeId, op.assetVersionId, operationId, now, inverse)

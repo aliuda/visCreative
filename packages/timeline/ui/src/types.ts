@@ -1,5 +1,5 @@
 import type { PlacementGestures } from './overlay/gesture'
-import type { AssetKind, FontRef, FontView, MediaBeats, MediaPreview, MediaTaskView, NodeView, ScrubProxy, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
+import type { AssetKind, FontRef, FontView, InterchangeFormat, MediaBeats, MediaPreview, MediaTaskView, NodeView, ScrubProxy, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineAgentEdit, TimelineProposalView, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
 import type { TrackModes } from './model/tracks'
 
 /**
@@ -45,6 +45,8 @@ export type TimelineEditorHost = {
   exportOptions?: boolean
   /** media.cancel of a queued or running export task; idempotent. Absent: the editor offers no Cancel. */
   cancelExport?(taskId: string): Promise<void>
+  /** RFC 0058 1.4: editable timeline export (OTIO) into a folder the author picks. Absent: the editor offers none, as on hosted projects. */
+  interchange?: TimelineInterchangeHost
   download(node: NodeView): void
   rename?(title: string): Promise<void>
   /** Close the editor and focus the node on the canvas */
@@ -82,6 +84,10 @@ export type TimelineEditorHost = {
   ensureAudioNode?(item: LibraryAudioItem): Promise<LibraryAudioSource>
   /** RFC 0024 named snapshots (#45) of this timeline. Absent hides the Snapshots button, as on a hosted project. */
   snapshots?: TimelineSnapshotsHost
+  /** RFC 0058 1.3 review of Agent proposals and Agent edits to this timeline. Absent hides the Review button. */
+  review?: TimelineReviewHost
+  /** Opens the editor straight into reviewing one proposal or undoing one Agent edit; a new seq repeats the request */
+  reviewRequest?: TimelineReviewRequest | undefined
   /**
    * #44 Part B: media.transcribe of a clip's pinned source over a source range (the clip's inMs..outMs). Absent on
    * hosts that cannot transcribe, such as a collaboration host; the editor then shows no Transcript panel. Rejects with
@@ -131,6 +137,53 @@ export type TimelineSnapshotsHost = {
   delete(snapshotId: string): Promise<void>
   /** Fires when a snapshot of this timeline is saved, renamed or deleted, here or elsewhere; returns the unsubscribe */
   subscribe(listener: () => void): () => void
+}
+
+export type TimelineReviewRequest = ({ proposalId: string } | { operationId: string }) & { seq: number }
+
+/**
+ * RFC 0058 1.3 for one timeline slot. Accept and Undo Agent edit run only from the editor, after its draft guard, so an
+ * unsaved author draft is never overwritten in the background. Every write carries the revision the author confirmed.
+ */
+export type TimelineReviewHost = {
+  /** Open proposals (pending and stale) and Agent edits of this slot, newest first */
+  list(): Promise<{ proposals: TimelineProposalView[]; edits: TimelineAgentEdit[] }>
+  /** The candidate document and the live revision it is compared against */
+  proposal(proposalId: string): Promise<{ proposal: TimelineProposalView; doc: TimelineDoc; currentRevision: number }>
+  accept(proposalId: string, input: { expectedRevision: number; overwrite?: true }): Promise<{ revision?: number | undefined }>
+  reject(proposalId: string): Promise<void>
+  revert(operationId: string, input: { expectedRevision: number; overwrite?: true }): Promise<{ revision?: number | undefined; removedNodeId?: string | undefined }>
+  /** Display name of the session that made a proposal or edit */
+  sessionTitle?(sessionId: string | null): string | undefined
+  /** Fires when a proposal or the timeline changes, here or elsewhere; returns the unsubscribe */
+  subscribe(listener: () => void): () => void
+}
+
+/** RFC 0058 1.4: the author's choices for an editable timeline export; the host adds the interface locale */
+export type TimelineInterchangeRequest = { format: InterchangeFormat; targetDir: string; referenceRender: boolean }
+
+export type TimelineInterchangeHost = {
+  /**
+   * The system folder dialog, opened at defaultPath when given; undefined when the author closes it without choosing,
+   * unsupported where no system dialog can open (the author pastes a path instead)
+   */
+  pickFolder(defaultPath?: string): Promise<string | undefined | { unsupported: true }>
+  /**
+   * timeline.exportInterchange of a committed revision. onStarted receives the task once it exists; settles with the
+   * finished task and rejects with the task's error, code media.cancelled after cancel.
+   */
+  export(expectedRevision: number, request: TimelineInterchangeRequest, onStarted: (taskId: string) => void): Promise<MediaTaskView>
+  /** media.cancel; idempotent */
+  cancel(taskId: string): Promise<void>
+  /** This node's editable export tasks the host knows, newest first; the dialog reads progress from them */
+  tasks: readonly MediaTaskView[]
+  /** Copies the bundle path; absent hides Copy path */
+  copyText?(text: string): Promise<void>
+  /**
+   * Opens the folder of a succeeded export (fs.reveal by task ID; the server resolves the folder). False where no file
+   * manager can be opened; absent hides Open folder
+   */
+  reveal?(taskId: string): Promise<boolean>
 }
 
 /** What the editor asks a host to export: the author's options and, for Export range, the In/Out window */
@@ -199,6 +252,16 @@ export type TimelineDraft = {
   keepMine(): void
   /** Commit any pending edit now; the shell awaits it before closing */
   flush(): Promise<void>
+  /**
+   * RFC 0058 1.3 draft guard: drop unsaved edits and the undo stack after any save in flight settles, keeping what the
+   * server acknowledged (or the newer revision a conflict found).
+   */
+  discard(): Promise<void>
+  /**
+   * The author confirmed a server-side write (accept, Undo Agent edit) that produced this revision. When it arrives the
+   * clean draft loads it like a fresh open instead of reporting a conflict; a draft edited meanwhile still conflicts.
+   */
+  adopt(revision: number): void
   /**
    * The newest snapshot, including edits made since this one rendered. Async editor actions read the draft through it
    * after an await, so two adds resuming in one turn each see the other's edit. Optional for hand-built drafts in tests.

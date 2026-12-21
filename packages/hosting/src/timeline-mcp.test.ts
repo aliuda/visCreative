@@ -32,7 +32,7 @@ beforeEach(async () => {
   db = openSpaceDb(':memory:')
   assets = createAssetStore({ blobsDir: join(dir, 'blobs'), releaseMode: 'retain' })
   store = { db, assets }
-  canvas = createCanvasService({ db })
+  canvas = createCanvasService({ db, role: { spaceKind: 'project' } })
   const { assetVersionId } = assets.registerVersion(db, { staged: await assets.stageBytes(new Uint8Array([1, 2, 3])), kind: 'audio', mime: 'audio/wav', origin: 'import', durationMs: 1000 })
   const user = { kind: 'user', userId: OWNER } as const
   const sourceId = canvas.apply(user, { requestId: 'source', ops: [{ op: 'node.create', tempId: 'audio', kind: 'audio', content: { assetVersionId } }] }).idMap.audio!
@@ -69,7 +69,7 @@ describe('delegated timeline export (C019 C3b)', () => {
     const human = enqueueTimelineExport(store, { requestId: 'human', ...timeline })
     expect(db.select().from(s.mediaTasks).where(eq(s.mediaTasks.id, human.taskId)).get()!.params).toEqual({})
     const { nodeId, input } = await descriptor()
-    const done = finishTimelineExport(store, taskId, input)
+    const done = finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)
     expect(done).toMatchObject({ status: 'succeeded', nodeIds: [nodeId], assetVersionIds: [input.ids.assetVersionId] })
     expect(taskEvents().map(event => event.entityId)).toEqual([human.taskId])
     const registered = readEventsAfter(db, 0).filter(event => event.operationId === done.operationId)
@@ -82,7 +82,7 @@ describe('delegated timeline export (C019 C3b)', () => {
   it('inserts the attributed operation before the asset version that names it, then the output node with its fixed ID', async () => {
     const { taskId } = enqueueMcp('r1')
     const { nodeId, input } = await descriptor()
-    const view = finishTimelineExport(store, taskId, input)
+    const view = finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)
     const operation = db.select().from(s.operations).where(eq(s.operations.id, view.operationId!)).get()
     expect(operation).toMatchObject({ actorKind: 'agent', actorSessionId: null, actorUserId: OWNER, description: 'timeline.export' })
     const versionEvent = readEventsAfter(db, 0).find(event => event.type === 'asset.versionAdded' && event.operationId === view.operationId)
@@ -97,13 +97,13 @@ describe('delegated timeline export (C019 C3b)', () => {
   it('replays a finished export without a second operation, version, node or lane entry, and refuses a changed descriptor', async () => {
     const { taskId } = enqueueMcp('r1')
     const { input } = await descriptor()
-    const first = finishTimelineExport(store, taskId, input)
+    const first = finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)
     const after = counts()
     const restaged = await assets.stageBytes(new Uint8Array([9, 9, 9, 9]))
-    expect(finishTimelineExport(store, taskId, { ...input, staged: restaged })).toEqual(first)
+    expect(finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, { ...input, staged: restaged })).toEqual(first)
     expect(counts()).toEqual(after)
-    expect(() => finishTimelineExport(store, taskId, { ...input, nodeId: newId('node') })).toThrow()
-    expect(() => finishTimelineExport(store, taskId, { ...input, ids: newAssetIds() })).toThrow()
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, { ...input, nodeId: newId('node') })).toThrow()
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, { ...input, ids: newAssetIds() })).toThrow()
     expect(counts()).toEqual(after)
   })
 
@@ -113,11 +113,11 @@ describe('delegated timeline export (C019 C3b)', () => {
     // A taken node ID fails the node insert after the operation and the asset version were written
     const taken = await descriptor()
     const collide = { ...taken.input, nodeId: timeline.nodeId }
-    expect(() => finishTimelineExport(store, taskId, collide)).toThrow()
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, collide)).toThrow()
     expect(counts()).toEqual(before)
     expect(readMediaTask(db, taskId).status).toBe('queued')
     const { input } = await descriptor()
-    expect(finishTimelineExport(store, taskId, input).status).toBe('succeeded')
+    expect(finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input).status).toBe('succeeded')
   })
 
   it('refuses a malformed descriptor before writing anything', async () => {
@@ -128,7 +128,7 @@ describe('delegated timeline export (C019 C3b)', () => {
       { delegate: { ...input.delegate, grantId: 'grant' } }, { nodeId: 'node_x' }, { delegate: { ...input.delegate, userId: '' } }, { ids: { ...input.ids, assetVersionId: 'av_1' } },
       { mime: 'video/quicktime' }, { width: undefined }, { hasAlpha: true },
     ]) {
-      expect(() => finishTimelineExport(store, taskId, { ...input, ...bad } as never), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: 'invalid_params' }))
+      expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, { ...input, ...bad } as never), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: 'invalid_params' }))
     }
     expect(counts()).toEqual(before)
   })
@@ -136,17 +136,17 @@ describe('delegated timeline export (C019 C3b)', () => {
   it('never finishes a person\'s task as a grant\'s, or a grant\'s as a person\'s', async () => {
     const human = enqueueTimelineExport(store, { requestId: 'human', ...timeline })
     const { input } = await descriptor()
-    expect(() => finishTimelineExport(store, human.taskId, input)).toThrow(expect.objectContaining({ code: 'invalid_transition' }))
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, human.taskId, input)).toThrow(expect.objectContaining({ code: 'invalid_transition' }))
     const { taskId } = enqueueMcp('r1')
     const { delegate: _delegate, nodeId: _nodeId, ...plain } = input
     db.update(s.mediaTasks).set({ status: 'running' }).where(eq(s.mediaTasks.id, taskId)).run()
-    expect(() => finishTimelineExport(store, taskId, plain)).toThrow(expect.objectContaining({ code: 'invalid_transition' }))
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, plain)).toThrow(expect.objectContaining({ code: 'invalid_transition' }))
   })
 
   it('lets an editor revert the export: the output node goes, the asset stays, and no person\'s Undo ever held it', async () => {
     const { taskId } = enqueueMcp('r1')
     const { nodeId, input } = await descriptor()
-    const { operationId } = finishTimelineExport(store, taskId, input)
+    const { operationId } = finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)
     // The export is in no person's stack: the owner's Undo takes back only their own later edit
     const note = canvas.apply({ kind: 'user', userId: OWNER }, { requestId: 'note', ops: [{ op: 'node.create', tempId: 'note', kind: 'text', x: 0, y: 8000 }] }).idMap.note!
     expect(canvas.undo({ requestId: 'owner-undo' }, { userId: OWNER })).toMatchObject({ operationId: 'owner-undo' })
@@ -164,7 +164,7 @@ describe('delegated timeline export (C019 C3b)', () => {
   it('protects the output slot from the grant that exported it and from any other grant', async () => {
     const { taskId } = enqueueMcp('r1')
     const { nodeId, input } = await descriptor()
-    finishTimelineExport(store, taskId, input)
+    finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)
     const slot = canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots[0]!
     for (const grantId of [GRANT, OTHER]) {
       expect(() => canvas.applyDelegate({ userId: OWNER, grantId }, { requestId: `edit-${grantId}`, ops: [{ op: 'slot.clear', slotId: slot.slotId, expectedRevision: slot.revision }] }))
@@ -249,7 +249,7 @@ describe('delegated timeline export (C019 C3b)', () => {
     expect(timelineExportRefusal(db, taskId)).toEqual({ reason: 'cloud.mcp_export_daily' })
     expect(taskEvents()).toEqual([])
     const { input } = await descriptor()
-    expect(() => finishTimelineExport(store, taskId, input)).toThrow()
+    expect(() => finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, input)).toThrow()
     // Only a queued grant task can be refused
     const human = enqueueTimelineExport(store, { requestId: 'human', ...timeline })
     expect(() => refuseTimelineExport(store, human.taskId, 'cloud.mcp_export_daily')).toThrow()
@@ -308,7 +308,7 @@ describe('issue #35: a person\'s In/Out export on a hosted project', () => {
       db.update(s.mediaTasks).set({ status: 'running' }).where(eq(s.mediaTasks.id, taskId)).run()
       const { input } = await descriptor()
       const { delegate: _delegate, nodeId: _nodeId, ...plain } = input
-      const view = finishTimelineExport(store, taskId, plain)
+      const view = finishTimelineExport({ ...store, role: { spaceKind: 'project' } }, taskId, plain)
       expect(view).toMatchObject({ status: 'succeeded' })
       return canvas.get({ nodeIds: readMediaTask(db, taskId).nodeIds! }).nodes[0]!.exportOf
     }
