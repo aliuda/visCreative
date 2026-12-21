@@ -620,7 +620,9 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
       if (event.key === 'Enter' && !event.shiftKey && searching) { event.preventDefault(); return true }
       return false
     }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    // Only bare arrows move through the list: with a modifier they are caret jumps or extend the selection, and on
+    // macOS Cmd+Down is the usual way to reach the end of the text (Ctrl+End does nothing there)
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault()
       setIndex(value => (value + (event.key === 'ArrowDown' ? 1 : -1) + Math.max(1, count)) % Math.max(1, count))
       return true
