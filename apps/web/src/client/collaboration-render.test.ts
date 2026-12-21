@@ -17,6 +17,10 @@ type Call = [string, Record<string, any>]
 const calls = () => page.evaluate(() => (window as any).calls as Call[])
 const viewport = () => page.locator('.react-flow__viewport').evaluate(element => new DOMMatrixReadOnly(getComputedStyle(element).transform))
   .then(matrix => ({ x: matrix.e, y: matrix.f, zoom: matrix.a }))
+// Every rectangle compared against another comes from one evaluate: the viewport can move between two round trips,
+// and React Flow's opening fit moved it by hundreds of pixels on a loaded macOS runner.
+const rects = <const S extends readonly string[]>(...selectors: S) => page.evaluate(list => list.map(selector => [...document.querySelectorAll(selector)]
+  .map(element => element.getBoundingClientRect().toJSON())), [...selectors]) as Promise<{ [K in keyof S]: ReturnType<DOMRect['toJSON']>[] }>
 
 describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
   beforeAll(async () => {
@@ -125,6 +129,17 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
   const mount = async (collaboration: boolean, locale: 'en' | 'zh-CN' = 'en', options: Record<string, unknown> = {}) => {
     await page.evaluate(([on, lang, opts]) => (window as any).mount(on, lang, opts), [collaboration, locale, options] as const)
     await page.getByText('Opening', { exact: true }).waitFor()
+    // Nodes show before React Flow's opening fitView lands: it waits for their measured sizes and then pans through
+    // d3-zoom. Wait until the viewport has left the identity transform (these cards never fit at the origin) and held
+    // still across two poll ticks, so no test measures or clicks a layout that is about to move. Each tick reads
+    // synchronously: awaiting requestAnimationFrame inside the poll stalls on a loaded runner and blows its budget.
+    let last = ''
+    await expect.poll(async () => {
+      const now = await page.evaluate(() => { const element = document.querySelector('.react-flow__viewport'); return element ? getComputedStyle(element).transform : '' })
+      const settled = now !== '' && now !== 'none' && now !== 'matrix(1, 0, 0, 1, 0, 0)' && now === last
+      last = now
+      return settled
+    }, { timeout: 10_000, interval: 50 }).toBe(true)
   }
   const comments = () => page.getByRole('complementary', { name: 'Comments' })
 
@@ -162,8 +177,7 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     await cursor.waitFor()
 
     // Bob's outline sits on his selected node.
-    const nodeBox = (await page.locator('.react-flow__node[data-id="n2"]').boundingBox())!
-    const outlineBox = (await outline.boundingBox())!
+    const [[nodeBox], [outlineBox]] = await rects('.react-flow__node[data-id="n2"]', '.vis-collab-outline:not(.is-editing)')
     // The ring's inside edge sits 3px outside the node, its 2px border beyond that, on every side.
     expect(outlineBox.x).toBeCloseTo(nodeBox.x - 5, 0)
     expect(outlineBox.y).toBeCloseTo(nodeBox.y - 5, 0)
@@ -202,11 +216,10 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
       w.presence('carol', { selection: ['n1'] })
     })
     await page.locator('.vis-collab-tag').filter({ hasText: /^Carol$/ }).waitFor()
-    const rings = await page.locator('.vis-collab-outline').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()))
+    const [rings, tags] = await rects('.vis-collab-outline', '.vis-collab-tags .vis-collab-tag')
     expect(rings).toHaveLength(2)
     expect(rings[1].x).toBeCloseTo(rings[0].x - 4, 0)
     expect(rings[1].width).toBeCloseTo(rings[0].width + 8, 0)
-    const tags = await page.locator('.vis-collab-tags .vis-collab-tag').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()))
     expect(tags).toHaveLength(2)
     expect(tags[1].y).toBeCloseTo(tags[0].y, 0)
     expect(tags[1].x).toBeGreaterThanOrEqual(tags[0].x + tags[0].width)
@@ -223,8 +236,7 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     await page.evaluate(() => (window as any).hostWrite('comment.create', { anchor: { kind: 'canvas', x: 230, y: 250 }, body: 'Over the card' }, 'bob'))
     const pin = page.getByRole('button', { name: 'Comment thread by Bob (1)' })
     await pin.waitFor()
-    const box = (await pin.boundingBox())!
-    const node = (await page.locator('.react-flow__node[data-id="n1"]').boundingBox())!
+    const [[box], [node]] = await rects('.vis-collab-pin', '.react-flow__node[data-id="n1"]')
     expect(box.x).toBeGreaterThan(node.x)
     expect(box.y).toBeGreaterThan(node.y)
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest('.vis-collab-pin, .react-flow__node')?.className ?? '', [box.x + box.width / 2, box.y + box.height / 2])

@@ -126,6 +126,25 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     expect(await page.evaluate('window.calls.sent')).toEqual([])
   })
 
+  it.skipIf(process.platform !== 'darwin')('lets Cmd+Down move the caret to the end while the @ list is open', async () => {
+    await textarea().fill('@Ima\n@Vid')
+    await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(() => options().allTextContents()).toEqual(['@Imagehero-shot.png'])
+    await page.keyboard.press('Meta+ArrowDown')
+    expect(await textarea().evaluate(el => [(el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd])).toEqual([9, 9])
+    await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
+  })
+
+  it('lets Shift+Arrow extend the selection while the list is open instead of moving through it', async () => {
+    await textarea().fill('@Ima\n@Vid')
+    await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
+    await page.keyboard.press('Shift+ArrowUp')
+    // The caret end stays put and the anchor moves up a line: the textarea selected text, the list did not swallow the key
+    expect(await textarea().evaluate(el => [(el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd])).toEqual([4, 9])
+  })
+
   it('keeps an @ dismissed with Escape before any match closed when a late library answer matches', async () => {
     await page.evaluate('window.searchDelay = 400')
     await textarea().fill('参照@mood')

@@ -665,3 +665,17 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the clicked button disables itself when nothing is left to replace. Focus falls back to `<body>`, outside the dialog's key handler.
 - **Instead:** move focus to a stable field before the control disables, here the replace field. A panel rendered by React through CodeMirror's `createPanel` also has to focus its own input on mount, because it renders after CodeMirror's `mount()` hook.
 - **Found in:** [RFC 0059 Phase 0](../rfc/0059-long-form-writing-roadmap.md#phase-0-implementation-2026-12-19), `search.tsx` and `writing-input.e2e.ts`.
+
+## Ctrl+End does not move the caret on macOS, and a list must not swallow Cmd+Down
+
+- **Symptom:** a composer render test passed on Linux and Windows but failed on macOS: after `Control+End` the @ list still belonged to the first line.
+- **Cause:** Playwright replays macOS editing commands, and Ctrl+End maps to none there, just as in a native Mac text field; the macOS gesture is Cmd+Down. The composer's @ list also took every ArrowDown as list navigation, so Cmd+Down never reached the textarea while the list was open.
+- **Instead:** in a render test, press each platform's own gesture (`process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End'`); for a native field `ControlOrMeta+End` is no help, since Cmd+End maps to nothing either (CodeMirror binds Mod-End itself, so the writing e2e can use it). A list claims only bare arrows and lets modified arrows move the caret.
+- **Found in:** `packages/workbench/ui/src/SessionPanel.tsx` (`pickerKey`), `apps/web/src/client/composer-mention-render.test.ts` (2026-12-20).
+
+## A canvas render test must wait for the opening fit and read compared rectangles together
+
+- **Symptom:** `collaboration-render.test.ts` failed on a macOS runner: a name tag was 236px from the top where the ring under it was at 111px, and in another run a ring sat 360px to the right of its node.
+- **Cause:** React Flow shows nodes before the opening `fitView` lands (it waits for measured sizes, then pans through d3-zoom). Waiting for a node's text is not enough, and two `boundingBox()` calls are two round trips: the fit (`translate(360px, 150px)` in this harness) landed between them. The overlay itself is not at fault: it sits in `ViewportPortal`, inside the same transformed element as the nodes.
+- **Instead:** after mounting, wait until the viewport transform has left the identity and held across two poll ticks (read synchronously; awaiting `requestAnimationFrame` inside `expect.poll` overran its 1s default on a loaded Windows runner), and read every pair of rectangles you compare in one `page.evaluate`.
+- **Found in:** `apps/web/src/client/collaboration-render.test.ts` (`mount`, `rects`), 2026-12-20.
