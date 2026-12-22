@@ -45,7 +45,9 @@ describe.skipIf(!ready)('Home overlay', () => {
   const search = () => home().getByRole('combobox', { name: 'Search projects, works and series', exact: true })
   const selected = () => home().getByRole('option', { selected: true })
   const switcher = () => page.getByRole('button', { name: 'Switch project', exact: true })
-  const openTitle = (name: string) => expect.poll(() => switcher().textContent()).toContain(name)
+  // The header renders before the socket opens and the project list arrives. A cold load on a busy runner outlasts expect.poll's
+  // one-second default, which page.setDefaultTimeout does not extend.
+  const openTitle = (name: string) => expect.poll(() => switcher().textContent(), { timeout: 10_000 }).toContain(name)
   const toggle = () => page.keyboard.press('ControlOrMeta+Shift+O')
   const columns = () => home().getByRole('group').first().getByRole('option').evaluateAll(cards => cards.filter(card => Math.abs(card.getBoundingClientRect().top - cards[0]!.getBoundingClientRect().top) < 1).length)
   /** A browser profile that has never opened visCreative. */
