@@ -1,0 +1,370 @@
+name: Desktop preview
+
+# Builds, verifies and uploads unsigned preview installers. Publishing a release stays a manual maintainer action.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without a leading v, for example 0.1.0-preview.3
+        type: string
+        required: true
+      platform:
+        description: Installers to build
+        type: choice
+        options: [all, windows, macos]
+        default: all
+      windows_ffmpeg_run_id:
+        description: Windows LGPL FFmpeg run to package (empty uses the latest successful run on main)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.version }}-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+    steps:
+      # Inputs reach scripts only through env. Later jobs read the validated output, never the raw version.
+      - name: Validate the version and FFmpeg run ID
+        id: validate
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RUN_ID: ${{ inputs.windows_ffmpeg_run_id }}
+        run: |
+          # Same grammar as desktopVersion in apps/desktop/packaging-helpers.mjs, without build metadata:
+          # a plus sign does not survive in release asset names.
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if [[ ! "$INPUT_VERSION" =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]] || [ "${#INPUT_VERSION}" -gt 64 ]; then
+            echo '::error::version must be a semantic version such as 0.1.0-preview.3, without a leading v or build metadata'
+            exit 1
+          fi
+          if [[ ! "$INPUT_RUN_ID" =~ ^[0-9]{0,20}$ ]]; then
+            echo '::error::windows_ffmpeg_run_id must be a numeric workflow run ID or empty'
+            exit 1
+          fi
+          printf 'version=%s\n' "$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Windows x64 installer
+    needs: prepare
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    # windows-2022, because node-gyp cannot use the Visual Studio 18 on windows-2025 to build better-sqlite3.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VIS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      VIS_DSH_PATH: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm from packageManager
+        uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+
+      - name: Set up Node 24 and cache the pnpm store
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      # First, so a missing or expired bundle fails before the long steps.
+      - name: Resolve the Windows FFmpeg run
+        id: ffmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.windows_ffmpeg_run_id }}
+        run: |
+          run_id="$INPUT_RUN_ID"
+          if [ -z "$run_id" ]; then
+            run_id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ffmpeg-windows.yml/runs" -f branch=main -f status=success -f per_page=1 --jq '.workflow_runs[0].id // empty')
+          fi
+          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::No successful ffmpeg-windows.yml run on main in $GITHUB_REPOSITORY; run that workflow first"
+            exit 1
+          fi
+          # An explicit ID gets the same checks: only a successful FFmpeg build of this repository's main is packaged.
+          IFS=$'\t' read -r path conclusion branch repository sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '[.path, .conclusion // "none", .head_branch, .head_repository.full_name, .head_sha] | @tsv')
+          if [ "${path%%@*}" != .github/workflows/ffmpeg-windows.yml ] || [ "$conclusion" != success ] || [ "$branch" != main ] || [ "$repository" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::Run $run_id is not a successful ffmpeg-windows.yml run on main in $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          available=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" -f name=ffmpeg-win32-x64-release --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$available" = 0 ]; then
+            echo "::error::Run $run_id has no unexpired ffmpeg-win32-x64-release artifact; run ffmpeg-windows.yml again"
+            exit 1
+          fi
+          printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+          printf 'Windows FFmpeg: run %s, commit %s\n' "$run_id" "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Download the verified Windows FFmpeg release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-win32-x64-release
+          path: ${{ runner.temp }}/ffmpeg-release
+          run-id: ${{ steps.ffmpeg.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify checksums and extract the FFmpeg runtime
+        shell: pwsh
+        run: |
+          $release = "$env:RUNNER_TEMP/ffmpeg-release"
+          $bundle = "$env:RUNNER_TEMP/ffmpeg-win32-x64"
+          $expected = @{}
+          foreach ($line in Get-Content -LiteralPath "$release/SHA256SUMS") {
+            if ($line -cnotmatch '^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$') { throw 'SHA256SUMS has an unexpected line' }
+            $expected[$Matches[2]] = $Matches[1]
+          }
+          foreach ($name in 'ffmpeg-win32-x64.zip', 'ffmpeg-source-win32-x64.tar') {
+            if (-not $expected.ContainsKey($name)) { throw "SHA256SUMS does not list $name" }
+            $hash = (Get-FileHash -LiteralPath "$release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -cne $expected[$name]) { throw "SHA-256 mismatch for $name" }
+            Write-Output "Verified $name"
+          }
+          Expand-Archive -LiteralPath "$release/ffmpeg-win32-x64.zip" -DestinationPath $bundle
+          foreach ($name in 'BUILDINFO.json', 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES') {
+            if (-not (Test-Path -LiteralPath "$bundle/$name")) { throw "The FFmpeg bundle has no $name" }
+          }
+
+      - name: Install dependencies with the frozen lockfile
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-logs"
+          pnpm install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/desktop-logs/install.log"
+
+      # package.mjs builds the repository and shell and fetches the caption fonts itself.
+      - name: Build the installer
+        env:
+          VIS_PACKAGE_FFMPEG_DIR: ${{ runner.temp }}\ffmpeg-win32-x64
+          VIS_FFMPEG_SOURCE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.prepare.outputs.version }}/ffmpeg-source-win32-x64.tar
+          VIS_DESKTOP_OUTPUT_DIR: ${{ runner.temp }}\desktop-out
+        run: pnpm --filter @vis/desktop dist:win -- --version "$VIS_RELEASE_VERSION" 2>&1 | tee "$RUNNER_TEMP/desktop-logs/dist.log"
+
+      # pwsh, because Git Bash replaces TEMP. The default TEMP is an 8.3 short path (RUNNER~1), which breaks
+      # comparisons with canonical paths. The longer timeout only allows for slow runners; inner waits keep theirs.
+      - name: Run the strict packaged smoke test
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}\smoke-tmp
+          TMP: ${{ runner.temp }}\smoke-tmp
+          VIS_DESKTOP_OUTPUT_DIR: ${{ runner.temp }}\desktop-out
+          VIS_PACKAGED_REQUIRE_BUNDLED_MEDIA: '1'
+          VIS_PACKAGED_REPORT: ${{ runner.temp }}\desktop-logs\smoke-report.json
+        run: |
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+          pnpm --filter '@vis/desktop' test:packaged --testTimeout=300000 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/desktop-logs/smoke.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The smoke test passes with skips when Chrome or an encoder is missing; a preview build accepts none.
+      - name: Require a smoke test without skips
+        env:
+          VIS_PACKAGED_REPORT: ${{ runner.temp }}\desktop-logs\smoke-report.json
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          const report = JSON.parse(readFileSync(process.env.VIS_PACKAGED_REPORT, 'utf8'))
+          if (!Array.isArray(report.skips) || report.skips.length) throw new Error(`Packaged smoke skipped checks: ${report.skips}`)
+          if (!report.bundledFfmpeg || !report.render) throw new Error('Packaged smoke did not cover bundled media and local render')
+          console.log(`Packaged smoke passed without skips (${report.encoder})`)
+          NODE
+
+      - name: Collect release files and checksums
+        shell: pwsh
+        run: |
+          $assets = "$env:RUNNER_TEMP/release-assets"
+          $installer = "visCreative-$env:VIS_RELEASE_VERSION-win-x64-setup.exe"
+          $source = 'ffmpeg-source-win32-x64.tar'
+          New-Item -ItemType Directory -Force $assets | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/desktop-out/dist/$installer" -Destination $assets
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/ffmpeg-release/$source" -Destination $assets
+          $lines = @($installer, $source) | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath "$assets/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          }
+          [IO.File]::WriteAllText("$assets/SHA256SUMS-win-x64.txt", ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload the Windows release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-win-x64-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          retention-days: 14
+          # Installers and source archives are already compressed.
+          compression-level: 0
+          overwrite: true
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-win-x64-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-macos:
+    name: macOS arm64 DMG
+    needs: prepare
+    if: inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VIS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      VIS_DSH_PATH: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm from packageManager
+        uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+
+      - name: Set up Node 24 and cache the pnpm store
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      # The bundle carries its sources and all of scripts/ffmpeg as build recipes, so any change there needs a new one.
+      - name: Restore the macOS FFmpeg bundle
+        id: ffmpeg-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg-out/darwin-arm64
+          key: ffmpeg-darwin-arm64-${{ hashFiles('scripts/build-ffmpeg-macos.mjs', 'scripts/ffmpeg/**') }}
+
+      # The runner image has the other build tools; the build script names any that are missing.
+      - name: Build the macOS FFmpeg bundle from pinned sources
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          VIS_FFMPEG_CACHE_DIR: ${{ runner.temp }}/ffmpeg-cache
+          VIS_FFMPEG_OUT_DIR: ${{ runner.temp }}/ffmpeg-out
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-logs"
+          brew install nasm meson
+          node scripts/build-ffmpeg-macos.mjs --arch arm64 2>&1 | tee "$RUNNER_TEMP/desktop-logs/ffmpeg-build.log"
+
+      # Also after a cache hit: nothing is packaged on the strength of the cache alone.
+      - name: Verify the macOS FFmpeg bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-logs"
+          node scripts/ffmpeg/verify.mjs "$RUNNER_TEMP/ffmpeg-out/darwin-arm64" 2>&1 | tee "$RUNNER_TEMP/desktop-logs/ffmpeg-verify.log"
+
+      # Saved here rather than at the end of the job, so a later failure does not cost another FFmpeg build.
+      - name: Cache the verified macOS FFmpeg bundle
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg-out/darwin-arm64
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
+
+      - name: Install dependencies with the frozen lockfile
+        run: pnpm install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/desktop-logs/install.log"
+
+      # package.mjs builds the repository and shell and fetches the caption fonts itself.
+      - name: Build the DMG
+        env:
+          VIS_PACKAGE_FFMPEG_DIR: ${{ runner.temp }}/ffmpeg-out/darwin-arm64
+          VIS_FFMPEG_SOURCE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.prepare.outputs.version }}/visCreative-${{ needs.prepare.outputs.version }}-ffmpeg-source-darwin-arm64.tar
+          VIS_DESKTOP_OUTPUT_DIR: ${{ runner.temp }}/desktop-out
+        run: pnpm --filter @vis/desktop dist:mac -- --version "$VIS_RELEASE_VERSION" 2>&1 | tee "$RUNNER_TEMP/desktop-logs/dist.log"
+
+      # Test what users install: the app copied out of the DMG, not the unpacked build directory.
+      - name: Copy the app out of the DMG and check its signature
+        run: |
+          mount="$RUNNER_TEMP/dmg-mount"
+          mkdir -p "$mount" "$RUNNER_TEMP/installed"
+          hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$mount" "$RUNNER_TEMP/desktop-out/dist/visCreative-$VIS_RELEASE_VERSION-arm64.dmg"
+          ditto "$mount/visCreative.app" "$RUNNER_TEMP/installed/visCreative.app"
+          # Indexing can hold a fresh volume for a moment.
+          for attempt in 1 2 3 4 5; do
+            if hdiutil detach "$mount"; then break; fi
+            if [ "$attempt" = 5 ]; then hdiutil detach -force "$mount"; else sleep 3; fi
+          done
+          codesign --verify --deep --strict "$RUNNER_TEMP/installed/visCreative.app"
+
+      # The strict test requires that PATH has no ffmpeg, so Homebrew stays out of it. The longer timeout only allows
+      # for slow runners; inner waits keep theirs.
+      - name: Run the strict packaged smoke test
+        env:
+          VIS_PACKAGED_APP: ${{ runner.temp }}/installed/visCreative.app
+          VIS_PACKAGED_REQUIRE_BUNDLED_MEDIA: '1'
+          VIS_PACKAGED_REPORT: ${{ runner.temp }}/desktop-logs/smoke-report.json
+        run: |
+          node_bin=$(dirname "$(command -v node)")
+          pnpm_bin=$(dirname "$(command -v pnpm)")
+          export PATH="$pnpm_bin:$node_bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          pnpm --filter @vis/desktop test:packaged --testTimeout=300000 2>&1 | tee "$RUNNER_TEMP/desktop-logs/smoke.log"
+
+      # The smoke test passes with skips when Chrome or an encoder is missing; a preview build accepts none.
+      - name: Require a smoke test without skips
+        env:
+          VIS_PACKAGED_REPORT: ${{ runner.temp }}/desktop-logs/smoke-report.json
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          const report = JSON.parse(readFileSync(process.env.VIS_PACKAGED_REPORT, 'utf8'))
+          if (!Array.isArray(report.skips) || report.skips.length) throw new Error(`Packaged smoke skipped checks: ${report.skips}`)
+          if (!report.bundledFfmpeg || !report.render) throw new Error('Packaged smoke did not cover bundled media and local render')
+          console.log(`Packaged smoke passed without skips (${report.encoder})`)
+          NODE
+
+      - name: Collect release files and checksums
+        env:
+          # Keep AppleDouble metadata files out of the source archive.
+          COPYFILE_DISABLE: '1'
+        run: |
+          assets="$RUNNER_TEMP/release-assets"
+          dmg="visCreative-$VIS_RELEASE_VERSION-arm64.dmg"
+          source="visCreative-$VIS_RELEASE_VERSION-ffmpeg-source-darwin-arm64.tar"
+          mkdir -p "$assets"
+          cp "$RUNNER_TEMP/desktop-out/dist/$dmg" "$assets/"
+          tar -cf "$assets/$source" -C "$RUNNER_TEMP/ffmpeg-out/darwin-arm64" source
+          cd "$assets"
+          shasum -a 256 "$dmg" "$source" > SHA256SUMS-mac-arm64.txt
+          tee -a "$GITHUB_STEP_SUMMARY" < SHA256SUMS-mac-arm64.txt
+
+      - name: Upload the macOS release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-arm64-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          retention-days: 14
+          # Disk images and source archives are already compressed.
+          compression-level: 0
+          overwrite: true
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-arm64-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-logs/
+          if-no-files-found: ignore
+          retention-days: 7
