@@ -174,7 +174,7 @@ describe.skipIf(!ready)('Series settings library', () => {
     expect(secondHero.series?.revision).toBe(1)
     expect(secondHero.refs).toHaveLength(1)
     await expect.poll(() => library().getByRole('button', { name: hero.name, exact: true }).getByRole('img', { name: 'Cover', exact: true }).evaluate(element => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
-    await library().getByRole('button', { name: 'Close library', exact: true }).click()
+    await page.getByRole('button', { name: 'Library', exact: true }).click()
 
     const secondScript = await admin.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'script', kind: 'script', title: 'Episode two script', x: 0, y: 0 }] })
     await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
@@ -231,6 +231,8 @@ describe.skipIf(!ready)('Series settings library', () => {
       await library(target, locale).locator('.library-series-unused summary').click()
       const unusedCard = library(target, locale).getByRole('article', { name: 'Lantern', exact: true })
       await unusedCard.getByRole('button', { name: m.series.use, exact: true }).waitFor()
+      // The dock is narrower than the old panel, so the list above can push the card below the fold
+      await library(target, locale).locator('.library-panel-body').evaluate(element => { element.scrollTop = element.scrollHeight })
       expect(await unusedCard.evaluate(element => element.getBoundingClientRect().bottom <= innerHeight)).toBe(true)
     })
     await screenshots('publish-conflict', first, async (target, locale, m) => {

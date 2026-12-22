@@ -217,6 +217,7 @@ describe.skipIf(!ready)('Project memory', () => {
     await propose(partner, [{ action: 'create', reason: 'The author asked for this twice', entry: { kind: 'visual_directive', title: 'Handheld only in chases', statement: 'Use handheld camera only during chase scenes' } }])
     await expect.poll(() => tab(/^Memory/).textContent()).toBe('Memory · 1 to review')
     await tab('Media').click()
+    await page.getByRole('tab', { name: 'Sessions', exact: true }).click()
     await page.getByRole('listitem', { name: /^Memory partner,/ }).click()
     const line = page.locator('.vis-memory-proposal-line')
     await line.getByText('Agent suggested 1 memory', { exact: true }).waitFor()

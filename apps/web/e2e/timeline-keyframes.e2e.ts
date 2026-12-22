@@ -447,7 +447,8 @@ describe.skipIf(!ready)('Minimal transform key editor', () => {
     const clip = hiddenEditor.getByRole('group', { name: 'Video', exact: true }).getByRole('button', { name: /^Reframe shot,/ })
     const bounds = (await clip.boundingBox())!
     const label = (await clip.getByText('Reframe shot', { exact: true }).boundingBox())!
-    expect(label.y + label.height).toBeGreaterThan(bounds.y + bounds.height - 2)
+    // The label chip rests 2px above the clip's 1px border; a visible key row would lift it by 18px
+    expect(label.y + label.height).toBeGreaterThan(bounds.y + bounds.height - 4)
   })
 
   it('enables placement presets per changed property after seeking between capped keys', async () => {

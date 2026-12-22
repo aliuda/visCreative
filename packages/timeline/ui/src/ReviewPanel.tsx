@@ -331,6 +331,7 @@ export function ReviewBanner({ flow, compare }: { flow: ReviewFlow; compare: Rev
 export function ReviewDialog({ flow }: { flow: ReviewFlow }) {
   const m = useMessages(reviewMessages)
   const format = useFormat()
+  const dialog = useRef<HTMLDivElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
   const step = flow.step
   useEffect(() => { primary.current?.focus() }, [step])
@@ -341,8 +342,13 @@ export function ReviewDialog({ flow }: { flow: ReviewFlow }) {
     : step.kind === 'stale' ? [m.staleBody(n(step.compare.proposal.baseRevision), n(step.compare.currentRevision)), m.undoHint]
     : step.edit.revert.removesTimeline ? [m.removeBody, ...(step.edit.revert.laterRevisions ? [m.revertOverwrite(n(step.edit.revert.laterRevisions))] : [])]
     : [m.revertBody(n(step.edit.firstRevision - 1)), ...(step.edit.revert.status === 'overwrite' ? [m.revertOverwrite(n(step.edit.revert.laterRevisions))] : []), m.undoHint]
-  return <div className="vis-tl-review-backdrop">
-    <div className="vis-tl-review-dialog" role="alertdialog" aria-modal="true" aria-label={title}
+  return <div className="vis-tl-review-backdrop" onMouseDown={event => {
+    // A press on the backdrop would focus the editor behind, where Escape no longer reaches this dialog
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    dialog.current?.focus({ preventScroll: true })
+  }}>
+    <div ref={dialog} tabIndex={-1} className="vis-tl-review-dialog" role="alertdialog" aria-modal="true" aria-label={title}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()

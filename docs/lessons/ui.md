@@ -700,3 +700,52 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** React Flow shows nodes before the opening `fitView` lands (it waits for measured sizes, then pans through d3-zoom). Waiting for a node's text is not enough, and two `boundingBox()` calls are two round trips: the fit (`translate(360px, 150px)` in this harness) landed between them. The overlay itself is not at fault: it sits in `ViewportPortal`, inside the same transformed element as the nodes.
 - **Instead:** after mounting, wait until the viewport transform has left the identity and held across two poll ticks (read synchronously; awaiting `requestAnimationFrame` inside `expect.poll` overran its 1s default on a loaded Windows runner), and read every pair of rectangles you compare in one `page.evaluate`.
 - **Found in:** `apps/web/src/client/collaboration-render.test.ts` (`mount`, `rects`), 2026-12-20.
+
+## A window capture listener takes keys before an open dialog does
+
+- **Symptom:** with a clip selected and the editable export dialog open, Delete or S on its checkbox or buttons edited the clip behind it, and the first Escape cleared the selection instead of closing the dialog.
+- **Cause:** the timeline's shortcuts listen on `window` in the capture phase, so they run before the dialog's `onKeyDown` can stop the event. Checkboxes and buttons are not text entry, so the text guard let the keys through.
+- **Instead:** return early while a dialog with `aria-modal="true"` is open inside the editor (`innerModal`). Always include `aria-modal` in that query: the editor and its popovers are `role="dialog"` too. The early return also releases keys the listener used to swallow, so the editor's own handler stops them; otherwise undo reaches the canvas behind. Give the dialog `tabIndex={-1}` and keep backdrop presses from focusing the editor, or Escape misses the dialog after a click on empty space. Wrap Tab inside the dialog too (`tabTarget`), not inside the whole editor, or focus moves behind it.
+- **Found in:** `packages/timeline/ui/src/TimelineArea.tsx`, `TimelineEditor.tsx` and `apps/web/e2e/timeline-interchange.e2e.ts`, 2026-12-22.
+
+## A panel that lifts its height cap for a popover jumps away
+
+- **Symptom:** opening the version settings in the prompt panel moved the whole panel, send button included, to another part of the canvas.
+- **Cause:** a scrolling panel clips popovers that open out of it. Lifting `max-height` together with `overflow` let the panel grow, and its placement then picked a different side of the card.
+- **Instead:** turn off only the clipping while a popover is open. Lift the cap only for a panel whose content was already scrolling, measured before the popover opened.
+- **Found in:** `packages/canvas/ui/src/prompt-panel.css`, `packages/canvas/ui/src/prompt-panel-bounds.ts`.
+
+## A popover inside the prompt panel must follow the panel, not the window
+
+- **Symptom:** after the window got shorter, an open model picker kept its old height and ran off the top of the canvas; after it grew back, the picker stayed cut to the short height.
+- **Cause:** the picker measured its anchor on the window's `resize` event, but the prompt panel is placed later, from a `ResizeObserver` or the next frame, so the measurement described the panel's previous spot.
+- **Instead:** `usePromptPanelBounds` announces every placement with `PANEL_PLACED`, and popovers inside the panel measure again on it. In browser tests, read the popover and the button it must clear in one `evaluate` and poll: two `boundingBox()` calls can straddle the move.
+- **Found in:** `packages/canvas/ui/src/prompt-panel-bounds.ts`, `ModelPicker.tsx`, `ParamsSummary.tsx` and `apps/web/e2e/providers.e2e.ts`, 2026-12-22.
+
+## React Flow sizes the minimap SVG from its `style` prop
+
+- **Symptom:** the minimap was cut off at its right and bottom edges.
+- **Cause:** `<MiniMap>` reads `style.width` and `style.height` for the SVG and falls back to 200×150. A CSS size shrinks only the box around it.
+- **Instead:** pass the size through `style`, and draw the outline as a shadow, because a border takes its width out of the box.
+- **Found in:** `packages/canvas/ui/src/CanvasMiniMap.tsx`.
+
+## WebGL drops the alpha of a theme colour
+
+- **Symptom:** after `--vis-panel-border` becomes translucent white, the 3D scene grid would draw its minor lines in solid white.
+- **Cause:** `SceneViewport` reads the token with `getComputedStyle` and passes it to a three.js `Color`, which ignores alpha.
+- **Instead:** give the element that WebGL code reads an opaque value for the token. Before making a token translucent, search for `getPropertyValue`.
+- **Found in:** [RFC 0019 surface ladder](../rfc/0019-ui-polish-batch1.md#1-主色), `scene.css` (`.vis-sc-surface`).
+
+## A hidden panel keeps its scroll only if it keeps its size
+
+- **Symptom (avoided):** switching the right dock from Library to Sessions and back would return the media grid to the top, with the search text still there.
+- **Cause:** `display: none` (and the `hidden` attribute) gives the panel no box. A virtual list that measures itself with a `ResizeObserver` then sees a width of 0, computes a shorter list, and the browser clamps the scroll position to it. A panel squeezed into a collapsed 44px rail does the same.
+- **Instead:** stack the panes in one grid cell and hide the inactive one with `visibility: hidden`, which also takes it out of the tab order and the accessibility tree. While the dock is collapsed its body keeps the open width inside a clipped surface. Pause media when a pane hides, since unmounting no longer does.
+- **Found in:** `apps/web/src/client/RightDock.tsx`, `right-dock.css` and `apps/web/e2e/right-dock.e2e.ts`, 2026-12-22.
+
+## AltGr is reported as Ctrl+Alt
+
+- **Symptom (avoided):** a Ctrl+Alt+L shortcut would take the key from an author typing `ł` with AltGr+L on a Polish keyboard.
+- **Cause:** Windows reports AltGr as Ctrl and Alt held together. On macOS, Option changes `event.key` instead (`⌥⌘L` arrives as `¬`).
+- **Instead:** return early on `event.getModifierState('AltGraph')`, and compare `event.code` only when `event.key` is not a plain letter, so other layouts keep their own L.
+- **Found in:** `apps/web/src/client/RightDock.tsx` (`dockShortcut`) and `dock-layout.test.ts`, 2026-12-22.

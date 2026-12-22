@@ -413,7 +413,6 @@ describe('README captures using local render assets and fake Codex', () => {
       await shot(locale, 'timeline-overlay')
       await button('Close editor', '关闭编辑器').click()
       await deselect()
-      await button('Collapse session panel', '收起会话面板').click()
       await button('Library', '资产库').click()
       const library = page.getByRole('complementary', { name: t('Library', '资产库'), exact: true })
       await library.waitFor()
@@ -424,7 +423,8 @@ describe('README captures using local render assets and fake Codex', () => {
       await library.locator('.library-series-unused summary').click()
       await library.locator('.library-settings').evaluate(element => { element.scrollTop = 0 })
       await shot(locale, 'library-settings')
-      await library.getByRole('button', { name: t('Close library', '关闭资产库'), exact: true }).click()
+      // The top bar button closes the Library, which collapses the dock for the shots that follow
+      await button('Library', '资产库').click()
       await button('Switch project', '切换项目').click()
       await page.getByRole('menu', { name: t('Project', '项目'), exact: true }).waitFor()
       await shot(locale, 'series')

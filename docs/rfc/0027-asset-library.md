@@ -326,7 +326,7 @@ Directories: a1 and b1 both touch `packages/storage` migrations, so b1 generates
 
 ## Implementation notes (A2)
 
-- The web host persists panel visibility and selected tab per project. The panel sits between the working canvas and session panel; below 1,000 CSS pixels it becomes an overlay. The timeline editor retains its existing overlay.
+- The web host persists panel visibility and selected tab per project. The panel sits between the working canvas and session panel; below 1,000 CSS pixels it becomes an overlay. The timeline editor retains its existing overlay. Superseded on 2026-12-22: the Library is now a tab of the shared right dock ([RFC 0009 UI spec](0009-ui-spec.md#right-dock-2026-12-22)).
 - The UI-only `asset.versions { assetId }` read returns all immutable versions newest first, including versions with no live canvas references. This additive contract fills the detail drawer's history requirement without inferring version IDs.
 - Each media kind uses cursor pages and a bounded virtual viewport. Metadata, usage and setting events trigger debounced refreshes; transcript changes do not reload media. Setting names are resolved once on mount and after setting events.
 - `LibraryRunControls` supports both label and merge runs. The host sends explicit run IDs with Agent tasks, preserves manual edits during relabel, and exposes undo results with reverted and skipped counts. The shell provides `settingsHeader` and `renderGroupIntoSetting` slots for the settings worker.

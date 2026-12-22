@@ -218,6 +218,7 @@ describe.skipIf(!ready)('Project memory, Phase 3 UI', () => {
       // An Agent drafts on request: the transcript card opens Settings on that draft; the author rewords and saves
       const { item } = await admin.call('work.create', { requestId: rid(), title: `Habit partner ${tag}`, chat: { agentKind: 'codex' } }) as { item: WorkItemView }
       const session = item.sessions[0]!.sessionId
+      await page.getByRole('tab', { name: c.session.sessions, exact: true }).click()
       const back = page.getByRole('button', { name: c.session.backToList, exact: true })
       if (await back.isVisible()) await back.click()
       await page.getByRole('listitem', { name: new RegExp(`^${item.title}[,，]`) }).click()

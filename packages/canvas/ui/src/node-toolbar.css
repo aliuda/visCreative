@@ -1,11 +1,11 @@
-.vis-operations-toolbar { display: flex; align-items: center; gap: 3px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); white-space: nowrap; }
+.vis-operations-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 3px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); white-space: nowrap; }
 .vis-operations-toolbar button { position: relative; display: flex; align-items: center; gap: 5px; padding: 7px 9px; border: 0; background: transparent; color: inherit; font-size: 12px; }
 .vis-operations-toolbar button:hover:enabled, .vis-operations-toolbar button:focus-visible { background: var(--vis-node); }
 .vis-operations-toolbar button:focus-visible, .vis-crop-selection:focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 2px; }
 .vis-operation-divider { width: 1px; align-self: stretch; margin: 5px 3px; background: var(--vis-panel-border); }
 .vis-operation-paid { width: 5px; height: 5px; border-radius: 50%; background: var(--vis-accent); align-self: flex-start; }
 .vis-operation-more { position: relative; }
-.vis-operation-menu { position: absolute; top: calc(100% + 9px); left: 0; min-width: 180px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); box-shadow: var(--vis-shadow); }
+.vis-operation-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; top: calc(100% + 9px); left: 0; min-width: 180px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); box-shadow: var(--vis-shadow); }
 .vis-operation-menu button { width: 100%; text-align: start; }
 .vis-operation-menu > span { display: block; border-top: 1px solid var(--vis-panel-border); margin-top: 4px; padding-top: 4px; }
 .vis-node-title { min-width: 0; display: flex; align-items: center; gap: 5px; color: var(--vis-text-dim); }
@@ -41,7 +41,7 @@
 @media (prefers-reduced-motion: reduce) {
   .vis-operations-toolbar *, .vis-image-panel * { animation: none; transition: none; }
 }
-.vis-mov-export { width: min(480px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); }
+.vis-mov-export { width: min(480px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow-modal); }
 .vis-mov-export .vis-dialog-header, .vis-mov-export .vis-dialog-actions { display: flex; align-items: center; gap: 8px; padding: 16px; }
 .vis-mov-export .vis-dialog-header h2 { flex: 1; margin: 0; font-size: 16px; }
 .vis-mov-export .vis-dialog-body { padding: 0 16px; }

@@ -528,3 +528,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the draft autosaves 500 ms after an edit. On a loaded runner the clicks between the edit and the guarded action took longer, the draft was saved, no guard opened, and the click on the guard's button waited until the test timeout.
 - **Instead:** pause the page clock (`page.clock.pauseAt`) before the edit and resume it when the test wants the save to happen, so the draft stays unsaved however slow the runner is. Resume the clock in `beforeEach` so a failed test cannot leave it paused. Never pause at a time read from the page (`pauseAt(await page.evaluate(() => Date.now()))`): the page clock runs on during the round trip, and `pauseAt` throws `Cannot fast-forward to the past` on a slow runner (seen on hosted Windows). Pause a margin ahead instead, longer than the test timeout, and make the edit after the pause so the jump cannot fire its autosave.
 - **Found in:** `apps/web/src/client/timeline-review-render.test.ts`.
+
+## A list count can match a filter that has not run yet
+
+- **Symptom:** the right dock test lost the Library's scroll position (`expected +0 to be 180`) on some runs, as if collapsing the dock had reset it.
+- **Cause:** 24 of the 25 imported files match the search. While the unfiltered list was still catching up with the import it also read 24, so the test scrolled too early; the debounced search then replaced the grid, which rightly starts at the top.
+- **Instead:** wait until the unfiltered list shows every imported file before searching, so the filtered count can only come from the search.
+- **Found in:** `apps/web/e2e/right-dock.e2e.ts`, 2026-12-22.

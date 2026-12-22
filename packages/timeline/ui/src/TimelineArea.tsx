@@ -18,7 +18,7 @@ import { KeyLane } from './KeyLane'
 import { mergedKeys, visibleTransformKeys } from './model/keys'
 import { Diamond } from './TransformInspector'
 import { planSplit, playheadMoved } from './model/playhead'
-import { clipboardAction, focusEditor, isTextEntry, markerShortcut } from './model/shortcuts'
+import { clipboardAction, focusEditor, innerModal, isTextEntry, markerShortcut } from './model/shortcuts'
 import { activeSpan, type ReviewRange } from './model/review-range'
 import { DuckingBadge, mediaKind, useAvPolish } from './AvPolish'
 import { avPolishMessages } from './av-polish-messages'
@@ -484,6 +484,8 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
   useEffect(() => { if (trackMenu) trackMenuPanel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus() }, [trackMenu])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      // This listener captures on window, before the dialog sees the key: Escape, Delete, S or undo there is the dialog's
+      if (innerModal(scroller.current)) return
       if (event.key === 'Escape' && cut) { event.preventDefault(); event.stopImmediatePropagation(); closeCut(); return }
       if (event.key === 'Escape' && markerEdit) { event.preventDefault(); event.stopImmediatePropagation(); setMarkerEdit(null); return }
       if (markerEdit) return

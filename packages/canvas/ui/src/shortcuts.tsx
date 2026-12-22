@@ -35,6 +35,7 @@ function shortcutsFor(locale: Locale): readonly Shortcut[] {
     { id: 'video-frame', group: m.shortcutNodeGroup, label: m.shortcutVideoFrameLabel, labelEn: en.shortcutVideoFrameLabel, keys: m.shortcutVideoFrameKeys, keysEn: en.shortcutVideoFrameKeys },
     { id: 'video-mute', group: m.shortcutNodeGroup, label: m.shortcutVideoMuteLabel, labelEn: en.shortcutVideoMuteLabel, keys: m.shortcutVideoMuteKeys, keysEn: en.shortcutVideoMuteKeys },
     { id: 'session-panel', group: m.shortcutSessionGroup, label: m.shortcutSessionPanelLabel, labelEn: en.shortcutSessionPanelLabel, keys: m.shortcutSessionPanelKeys, keysEn: en.shortcutSessionPanelKeys, common: true },
+    { id: 'library', group: m.shortcutSessionGroup, label: m.shortcutLibraryLabel, labelEn: en.shortcutLibraryLabel, keys: m.shortcutLibraryKeys, keysEn: en.shortcutLibraryKeys },
     { id: 'send', group: m.shortcutSessionGroup, label: m.shortcutSendLabel, labelEn: en.shortcutSendLabel, keys: m.shortcutSendKeys, keysEn: en.shortcutSendKeys },
     { id: 'board', group: m.shortcutViewGroup, label: m.shortcutBoardLabel, labelEn: en.shortcutBoardLabel, keys: m.shortcutBoardKeys, keysEn: en.shortcutBoardKeys, common: true },
     { id: 'settings', group: m.shortcutViewGroup, label: m.shortcutSettingsLabel, labelEn: en.shortcutSettingsLabel, keys: m.shortcutSettingsKeys, keysEn: en.shortcutSettingsKeys },

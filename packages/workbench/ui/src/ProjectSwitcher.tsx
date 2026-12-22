@@ -11,6 +11,7 @@ import { seriesProjectMessages } from './series-messages'
 import { type CloudConnection, useCloudConnection } from './cloud-connection'
 import { CloudAccountPanel, CloudProjectList } from './CloudWorkspace'
 import { cloudMessages } from './cloud-messages'
+import { HomeIcon, homeShortcutLabel } from './HomeOverlay'
 
 export type ProjectSwitcherProps = {
   projects: ProjectOption[]
@@ -21,6 +22,8 @@ export type ProjectSwitcherProps = {
   cloud?: CloudConnection
   /** RFC 0055: the open cloud project, if any; it replaces the local project as the current one */
   activeCloudProject?: { id: string; name: string } | null
+  /** Opens the Home overlay; without it the menu shows no entry */
+  onOpenHome?(): void
   onSelectProject(spaceId: string): Promise<void>
   onCreateProject(name: string, rootPath: string | undefined, agentKind: AgentKind | null, series?: ProjectSeriesInput): Promise<void>
   onDeleteProject?(spaceId: string): void
@@ -119,6 +122,7 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
         if (event.key === 'Escape') { event.preventDefault(); setMenuOpen(false); createButton.current?.focus(); return }
         moveMenuFocus(event)
       }}>
+        {p.onOpenHome ? <button type="button" role="menuitem" className="vis-project-home" aria-label={m.allProjects} onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onOpenHome?.() }}><HomeIcon />{m.allProjects}<kbd aria-hidden="true">{homeShortcutLabel()}</kbd></button> : null}
         {p.onCreateWork ? <div role="tablist" aria-label={m.shelf} className="vis-project-shelf">{(['projects', 'works'] as const).map(value => <button key={value} type="button" role="tab" aria-selected={shelf === value} onClick={() => setShelf(value)}>{value === 'projects' ? m.projectsTab : m.worksTab}</button>)}</div> : null}
         {p.onCreateWork && shelf === 'works' ? <>
           {works.length ? works.map(projectRow) : <p className="vis-project-empty">{m.noWorks}</p>}

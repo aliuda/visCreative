@@ -33,7 +33,7 @@ export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpe
   const pendingFocus = useRef<number | undefined>(undefined)
   const audioOnly = assets[0]?.kind === 'audio'
   const videoOnly = assets[0]?.kind === 'video'
-  const columns = audioOnly ? 1 : videoOnly ? 2 : Math.max(2, Math.floor(size.width / 100))
+  const columns = audioOnly ? 1 : videoOnly ? 2 : Math.max(2, Math.floor(size.width / 80))
   const cardWidth = (size.width - (columns - 1) * 8) / columns - 6
   const thumbnailHeight = Math.round(cardWidth * (videoOnly ? 9 / 16 : 1))
   const rowHeight = audioOnly ? 36 : thumbnailHeight + 38

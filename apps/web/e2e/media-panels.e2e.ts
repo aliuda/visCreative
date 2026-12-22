@@ -224,7 +224,7 @@ describe.skipIf(!browserReady)('Media panels in isolation', () => {
     await page.mouse.move(rect.x + rect.width * .75, rect.y + rect.height / 2, { steps: 8 })
     await page.mouse.up()
     await expect.poll(() => page.locator('audio').evaluate((a: HTMLAudioElement) => a.currentTime)).toBeCloseTo(3.75, 1)
-    expect(await page.locator('.vis-media-playhead').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(239, 106, 106)')
+    expect(await page.locator('.vis-media-playhead').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(241, 116, 116)')
     expect(pageErrors).toEqual([])
     await page.screenshot({ path: join(tmpdir(), 'vis-n3-audio-waveform.png'), animations: 'disabled' })
   })

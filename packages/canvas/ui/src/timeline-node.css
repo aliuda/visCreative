@@ -16,5 +16,5 @@
 .vis-timeline-history button[aria-pressed="true"], .vis-timeline-history button[aria-current="true"] { border-color: var(--vis-accent); color: var(--vis-text); }
 .vis-timeline-history small { color: var(--vis-text-faint); }
 .vis-timeline-history-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px; padding: 8px; color: var(--vis-text-dim); font-size: 11px; }
-.vis-timeline-history-actions button { color: var(--vis-accent); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); cursor: pointer; }
+.vis-timeline-history-actions button { color: var(--vis-accent-text); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); cursor: pointer; }
 .vis-timeline-error { color: var(--vis-danger); font-size: 12px; padding: 8px; margin: 0; }

@@ -21,7 +21,7 @@
 .vis-work-pin > button:first-child { display: flex; align-items: center; gap: 7px; }
 .vis-work-pin small { color: var(--vis-text-dim); margin-left: 10px; }
 .vis-work-columns { display: grid; grid-template-columns: repeat(4,minmax(180px,1fr)); gap: 16px; align-items: stretch; flex: 1; min-height: 0; overflow-x: auto; }
-.vis-work-column { background: color-mix(in srgb, var(--vis-bg), var(--vis-panel) 35%); border: 1px solid transparent; border-radius: var(--vis-radius); display: flex; flex-direction: column; min-height: 0; min-width: 180px; padding: 0 9px 12px; transition: background .15s, border-color .15s; }
+.vis-work-column { background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); display: flex; flex-direction: column; min-height: 0; min-width: 180px; padding: 0 9px 12px; transition: background .15s, border-color .15s; }
 .vis-work-column-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .vis-work-column > header { flex: none; padding: 14px 4px 17px; font-size: 12px; color: var(--vis-text-dim); }
 .vis-work-column h2 { font-size: 12px; font-weight: 600; color: var(--vis-text); margin: 0; }
@@ -100,7 +100,7 @@
 .vis-work-tree-drag.is-reparent-over > .vis-work-card { background: var(--vis-accent-soft); }
 .vis-work-tree-children .vis-work-tree-drag + .vis-work-tree-drag, .vis-work-done-group .vis-work-tree-drag + .vis-work-tree-drag { margin-top: 6px; }
 .vis-work-drag-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.vis-work-status-drop-bar { position: absolute; z-index: 8; inset: 8px 8px auto; padding: 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); opacity: 0; visibility: hidden; transform: translateX(24px); pointer-events: none; transition: opacity 160ms, transform 160ms, visibility 0s 160ms; }
+.vis-work-status-drop-bar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 8; inset: 8px 8px auto; padding: 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); opacity: 0; visibility: hidden; transform: translateX(24px); pointer-events: none; transition: opacity 160ms, transform 160ms, visibility 0s 160ms; }
 .vis-work-status-drop-bar.is-open { opacity: 1; visibility: visible; transform: translateX(0); pointer-events: auto; transition-delay: 0s; }
 .vis-work-status-drop-bar > span { display: block; margin-bottom: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--vis-text-dim); }
 .vis-work-status-drop-bar > div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -208,7 +208,7 @@ dialog.vis-work-review { width: min(480px, 100vw); height: 100dvh; max-height: 1
 }
 
 .vis-work-children-toggle { width: 100%; margin: 0 0 12px; color: var(--vis-text-dim); }
-.vis-work-drag-preview { position: fixed; z-index: 100; pointer-events: none; max-width: 240px; padding: 10px 14px; border: 1px solid var(--vis-accent); border-radius: var(--vis-radius-sm); background: var(--vis-node); color: var(--vis-text); box-shadow: var(--vis-shadow); }
+.vis-work-drag-preview { position: fixed; z-index: 100; pointer-events: none; max-width: 240px; padding: 10px 14px; border: 1px solid var(--vis-accent); border-radius: var(--vis-radius-sm); background: var(--vis-surface-hud); color: var(--vis-text); box-shadow: var(--vis-shadow); }
 
 .vis-work-failure { color: var(--vis-danger); font-size: 12px; margin-block: 6px; overflow-wrap: anywhere; }
 

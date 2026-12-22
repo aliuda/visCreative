@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,8 +39,9 @@ describe.skipIf(!ready)('Editable timeline export (RFC 0058 1.4A)', () => {
     mkdirSync(screenshots, { recursive: true })
     if (shotDir) mkdirSync(shotDir, { recursive: true })
     dir = mkdtempSync(join(tmpdir(), 'vis-interchange-e2e-'))
-    // Outside the data directory, which the export refuses
-    target = mkdtempSync(join(tmpdir(), 'vis-interchange-target-'))
+    // Outside the data directory, which the export refuses; canonical, as the export reports it (macOS links /var,
+    // hosted Windows runners use 8.3 short names that only the native call expands)
+    target = realpathSync.native(mkdtempSync(join(tmpdir(), 'vis-interchange-target-')))
     vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
     vi.stubEnv('VIS_PICK_DIRECTORY', target)
     daemon = await startStudiod({
@@ -155,4 +156,111 @@ describe.skipIf(!ready)('Editable timeline export (RFC 0058 1.4A)', () => {
     await expect.poll(() => dialog.count()).toBe(0)
     expect(errors).toEqual([])
   }, 90_000)
+
+  it('keeps every key in the open dialog away from the selected clip behind it', async () => {
+    const media = await apply([{ op: 'node.create', tempId: 'shot', kind: 'video', title: 'Pier wide', x: 40, y: 700, content: { assetVersionId: shotAsset } }])
+    const cut = await apply([{ op: 'node.create', tempId: 'cut', kind: 'timeline', title: 'Pier cut', x: 700, y: 820, content: { timelineFrom: [media.idMap.shot!] } }])
+    // A fresh page, so an editor left open by an earlier failure cannot get in the way
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15_000 })
+    await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
+    await page.getByRole('region', { name: /^Timeline Pier cut,/ }).getByText('1 clips · 00:04', { exact: true }).click()
+    await page.getByRole('button', { name: 'Open timeline', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: 'Pier cut', exact: true })
+    const clips = editor.getByRole('group', { name: 'Video', exact: true }).getByRole('button', { name: /^Pier wide,/ })
+    const position = editor.getByRole('textbox', { name: 'Playback position', exact: true })
+    const saved = async () => {
+      const node = (await admin.call('canvas.get', {})).nodes.find(candidate => candidate.nodeId === cut.idMap.cut)
+      const main = node?.slots.find(slot => slot.slotKey === 'main')
+      return { revision: main?.revision, content: main?.content }
+    }
+    // What a leaked key would change: the clips (Delete, S, undo), the selection (Escape) and the playhead (arrows)
+    const behind = async () => ({
+      clips: await clips.evaluateAll(items => items.map(item => [item.getAttribute('aria-label'), item.getAttribute('aria-selected')])),
+      position: await position.inputValue(),
+    })
+
+    // Split at 1s so undo has something to take back, then park the playhead inside the selected second clip so S would cut it
+    await clips.first().click()
+    await page.keyboard.press('Shift+ArrowRight')
+    const opened = await saved()
+    await page.keyboard.press('s')
+    await expect.poll(() => clips.count()).toBe(2)
+    await expect.poll(async () => (await saved()).revision).not.toBe(opened.revision)
+    await clips.nth(1).click()
+    await page.keyboard.press('Shift+ArrowRight')
+    await expect.poll(() => clips.nth(1).getAttribute('aria-selected')).toBe('true')
+    const before = await behind()
+    const savedBefore = await saved()
+    expect(before.clips.map(([, selected]) => selected)).toEqual(['false', 'true'])
+
+    // Listeners behind the editor (a cloud canvas has its own undo) must not see these keys either
+    await page.evaluate(() => {
+      const seen: string[] = []
+      Object.assign(window, { keysBehind: seen })
+      window.addEventListener('keydown', event => { seen.push(event.key) })
+    })
+    const dialog = editor.getByRole('dialog', { name: 'Export editable project (OTIO)', exact: true })
+    const folder = dialog.getByRole('textbox', { name: 'Save to', exact: true })
+    const open = async () => {
+      await editor.getByRole('button', { name: 'Export options', exact: true }).click()
+      await editor.getByRole('button', { name: 'Export project (OTIO)…', exact: true }).click()
+      await dialog.waitFor()
+      // The form starts at the path: Export is disabled until there is one
+      await expect.poll(() => folder.evaluate(element => element === document.activeElement)).toBe(true)
+    }
+    const checkbox = dialog.getByRole('checkbox', { name: /^Include a reference render/ })
+    const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true })
+    const focusTargets = [
+      { name: 'path input', focus: () => folder.click(), focused: folder },
+      { name: 'checkbox', focus: () => checkbox.click(), focused: checkbox },
+      { name: 'button', focus: () => cancel.focus(), focused: cancel },
+      { name: 'modal whitespace', focus: () => dialog.click({ position: { x: 6, y: 6 } }), focused: dialog },
+      { name: 'backdrop', focus: () => dialog.locator('..').click({ position: { x: 6, y: 6 } }), focused: dialog },
+    ]
+    for (const target of focusTargets) {
+      await open()
+      await target.focus()
+      expect(await target.focused.evaluate(element => element === document.activeElement), target.name).toBe(true)
+      for (const key of ['Delete', 's', 'ArrowLeft', process.platform === 'darwin' ? 'Meta+z' : 'Control+z']) {
+        await page.keyboard.press(key)
+        expect(await behind(), `${key} on the ${target.name}`).toEqual(before)
+        expect(await dialog.count(), `${key} on the ${target.name}`).toBe(1)
+      }
+      await page.keyboard.press('Escape')
+      await expect.poll(() => dialog.count(), { message: `Escape on the ${target.name}` }).toBe(0)
+      expect(await behind(), `Escape on the ${target.name}`).toEqual(before)
+    }
+    // Tab wraps inside the dialog, also from the container a backdrop press leaves focused, so Escape keeps working
+    await open()
+    await folder.fill(target)
+    const save = dialog.getByRole('button', { name: 'Export', exact: true })
+    const focused = (locator: typeof save) => locator.evaluate(element => element === document.activeElement)
+    const pressBackdrop = async () => {
+      await dialog.locator('..').click({ position: { x: 6, y: 6 } })
+      expect(await focused(dialog)).toBe(true)
+    }
+    await page.keyboard.press('Shift+Tab')
+    expect(await focused(save), 'Shift+Tab on the first control').toBe(true)
+    await page.keyboard.press('Tab')
+    expect(await focused(folder), 'Tab on the last control').toBe(true)
+    await pressBackdrop()
+    await page.keyboard.press('Tab')
+    expect(await focused(folder), 'Tab on the dialog').toBe(true)
+    await pressBackdrop()
+    await page.keyboard.press('Shift+Tab')
+    expect(await focused(save), 'Shift+Tab on the dialog').toBe(true)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => dialog.count()).toBe(0)
+    expect(await behind()).toEqual(before)
+    expect(await page.evaluate(() => (window as unknown as { keysBehind: string[] }).keysBehind)).toEqual([])
+    expect(await saved()).toEqual(savedBefore)
+
+    // The dialog is gone, so the same keys edit the selected clip again
+    await page.keyboard.press('s')
+    await expect.poll(() => clips.count()).toBe(3)
+    await clips.nth(2).click()
+    await page.keyboard.press('Delete')
+    await expect.poll(() => clips.count()).toBe(2)
+    expect(errors).toEqual([])
+  }, 60_000)
 })

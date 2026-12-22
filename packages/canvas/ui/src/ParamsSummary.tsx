@@ -4,6 +4,7 @@ import type { useGenerationChoice } from './ModelPicker'
 import { controlMessages } from './messages'
 import { parameterDescription, parameterFields, parameterLabel, parameterOption, parameterSummary, segmentOptions } from './params'
 import { promptMessages } from './prompt-messages'
+import { PANEL_PLACED } from './prompt-panel-bounds'
 
 type Settings = ReturnType<typeof useGenerationChoice>
 
@@ -57,8 +58,9 @@ export function ParamsSummary({ settings }: { settings: Settings }) {
     }
     document.addEventListener('pointerdown', close)
     window.addEventListener('resize', position)
+    window.addEventListener(PANEL_PLACED, position)
     position()
-    return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('resize', position) }
+    return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('resize', position); window.removeEventListener(PANEL_PLACED, position) }
   }, [open, settings.model])
   if (!settings.configured) return null
   const summary = settings.model && settings.choice ? parameterSummary(settings.model.paramsSchema, settings.choice.params, {

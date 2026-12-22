@@ -1,0 +1,46 @@
+/* The right dock: one place for Library and Sessions. Every row inside it starts and ends 16px from the pane edge. */
+.right-dock { position: relative; flex: none; min-height: 0; transition: width 180ms cubic-bezier(.2, 0, 0, 1); }
+.right-dock-surface { position: absolute; top: 0; right: 0; bottom: 0; width: 100%; background: var(--vis-surface-chrome, var(--vis-panel)); border-left: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); color: var(--vis-text); }
+.right-dock.is-resizing { transition: none; user-select: none; }
+/* Too narrow for the content's minimum beside a dock: only the rail keeps its place and the open dock floats above */
+.right-dock.is-overlay:not(.is-collapsed) > .right-dock-surface { z-index: 12; box-shadow: var(--vis-shadow); }
+
+.right-dock-body { position: relative; display: flex; flex-direction: column; height: 100%; max-width: none; }
+.right-dock.is-collapsed > .right-dock-surface { overflow: hidden; }
+.right-dock.is-collapsed .right-dock-body { position: absolute; top: 0; left: 0; visibility: hidden; }
+
+.right-dock-header { flex: none; display: flex; align-items: center; height: 50px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); }
+.right-dock-tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); border-radius: 8px; background: var(--vis-canvas); }
+.right-dock-tabs > [role=tab] { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-color: transparent; background: transparent; color: var(--vis-text-dim); font-weight: 500; white-space: nowrap; }
+.right-dock-tabs > [role=tab]:hover { color: var(--vis-text); }
+.right-dock-tabs > [role=tab][aria-selected=true] { border-color: var(--vis-node-border); background: var(--vis-node); color: var(--vis-text); }
+.right-dock-title { display: inline-flex; flex: none; align-items: center; gap: 6px; font-weight: 600; }
+.right-dock-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+/* Side by side, each title stands over its own pane and the controls float at the end of the second one */
+.right-dock.is-split .right-dock-header { position: relative; }
+.right-dock.is-split .right-dock-actions { position: absolute; right: 12px; }
+.right-dock-actions kbd { color: var(--vis-text-faint); font: 11px/16px var(--vis-font); white-space: nowrap; }
+.right-dock-icon { display: inline-grid; flex: none; place-items: center; width: 30px; height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.right-dock-icon:hover:not([aria-disabled=true]) { background: var(--vis-node); color: var(--vis-text); }
+.right-dock-icon[aria-pressed=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
+.right-dock-icon[aria-disabled=true] { opacity: .5; cursor: default; }
+.right-dock-icon[aria-disabled=true]:hover { border-color: transparent; }
+.right-dock :is(.right-dock-icon, [role=tab]):focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+
+/* Panes overlap in one cell; a hidden one keeps its size, so its lists keep their scroll positions */
+.right-dock-panes { display: grid; flex: 1; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; overflow: hidden; }
+.right-dock-pane { display: flex; grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.right-dock-pane.is-hidden { visibility: hidden; }
+.right-dock.is-split .right-dock-panes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.right-dock.is-split .right-dock-pane:last-child { grid-column: 2; border-left: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); }
+
+.right-dock-rail { display: flex; flex-direction: column; align-items: center; gap: 8px; height: 100%; padding: 10px 0; }
+.right-dock-rail[hidden] { display: none; }
+
+.right-dock-resize { position: absolute; z-index: 3; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; touch-action: none; }
+.right-dock-resize::after { content: ''; position: absolute; inset: 0 3px; }
+.right-dock-resize:hover::after { background: var(--vis-border-strong); }
+.right-dock.is-resizing .right-dock-resize::after, .right-dock-resize:focus-visible::after { background: var(--vis-focus); }
+.right-dock-resize:focus-visible { outline: none; }
+
+@media (prefers-reduced-motion: reduce) { .right-dock { transition: none; } }

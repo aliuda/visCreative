@@ -10,7 +10,7 @@ import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
 import { editOrganizeReview, type OrganizeReview } from './organize-proposal'
 import {
-  applyNodeChanges, Background, BackgroundVariant, getNodesBounds, getViewportForBounds, MiniMap, type NodeChange, type OnNodeDrag, type NodeMouseHandler, type NodeProps,
+  applyNodeChanges, Background, BackgroundVariant, getNodesBounds, getViewportForBounds, type NodeChange, type OnNodeDrag, type NodeMouseHandler, type NodeProps,
   NodeResizer, NodeToolbar, Panel, Position, type Viewport,
   ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, useStore, useStoreApi,
 } from '@xyflow/react'
@@ -21,11 +21,14 @@ import { createContext, memo, type CSSProperties, type DependencyList, type Drag
 import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
+import { CanvasMiniMap } from './CanvasMiniMap'
+import { CanvasToolbar, type CanvasTool } from './CanvasToolbar'
 import { Icon } from './Icon'
 import { Lightbox, mediaSlot, openPreview } from './Lightbox'
 import { isEditing } from './VideoPlayer'
 import { useGenerationChoice } from './ModelPicker'
 import { PromptPanel } from './PromptPanel'
+import { usePromptPanelBounds } from './prompt-panel-bounds'
 import type { GenerationChoice } from './params'
 import type { OperationRequest } from './operation-panel'
 import { isOperationSource } from './generation-provenance'
@@ -313,8 +316,6 @@ export function pointerAt(pointer: PointerAt, pane: Element | null | undefined):
   const [x, y, zoom] = pointer.transform
   return { x: (pointer.clientX - rect.x - x) / zoom, y: (pointer.clientY - rect.y - y) / zoom }
 }
-const minimapNodeColor = (node: VisNode) => node.data.view.kind === 'frame' ? FRAME_COLORS[node.data.view.frame?.color ?? 'gray'] : node.data.deco?.problems.some(p => !p.muted) ? 'var(--vis-danger)'
-  : node.data.deco?.running ? 'var(--vis-warn)' : `var(--vis-minimap-${node.data.view.kind})`
 
 /**
  * The card a reference or image pick is for. `pinnedId` keeps naming it through the frame after the pick ends: a script
@@ -1227,6 +1228,35 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     actionsRef.current.onDropFiles(files, at)
   }, [flow])
 
+  const toggleMinimap = () => {
+    setShowMinimap(!showMinimap)
+    try { localStorage.setItem('vis.canvas.minimap', showMinimap ? 'hidden' : 'shown') } catch {}
+  }
+  const canvasTools: CanvasTool[] = [
+    { id: 'writing', label: m.importWriting, icon: 'text', disabled: !actions.onImportWriting, run: () => actions.onImportWriting?.(flow.screenToFlowPosition({ x: (wrapper.current?.getBoundingClientRect().left ?? 0) + (wrapper.current?.clientWidth ?? 0) / 2, y: (wrapper.current?.getBoundingClientRect().top ?? 0) + (wrapper.current?.clientHeight ?? 0) / 2 })) },
+    { id: 'text', label: m.text, icon: 'text', primary: true, run: () => createAtCenter('text') },
+    { id: 'script', label: sm.createScript, icon: 'script', disabled: !actions.onCreateScript, run: () => createAtCenter('script') },
+    { id: 'previz', label: pv.create, icon: 'previz', disabled: !actions.onCreatePreviz, run: () => createAtCenter('previz') },
+    { id: 'scene', label: sc.create, icon: 'scene', disabled: !actions.onCreateScene, run: () => createAtCenter('scene') },
+    { id: 'timeline', label: tl.timeline, icon: 'timeline', disabled: !actions.onCreateTimeline, run: () => createAtCenter('timeline') },
+    { id: 'image', label: m.generateImage, icon: 'image', primary: true, run: () => createAtCenter('image') },
+    { id: 'audio', label: m.generateAudio, icon: 'audio', run: () => createAtCenter('audio') },
+    { id: 'video', label: m.generateVideo, icon: 'video', primary: true, run: () => createAtCenter('video') },
+    { id: 'organize', label: m.organize, icon: 'organize', disabled: !nodes.length || !actions.onOrganize, run: () => { setOperationError(null); setRemoveEmptyFrames(true); setOrganizeMode('category'); setOrganizeColumns('auto'); setOrganizeReview(null); setOrganizing(true) } },
+    { id: 'working', label: m.showWorking, icon: 'document', pressed: showWorking, run: () => {
+      setShowWorking(!showWorking)
+      try { localStorage.setItem('vis.canvas.working', !showWorking ? 'shown' : 'hidden') } catch {}
+    } },
+    ...(actions.mediaUpload !== false ? [{ id: 'upload', label: m.upload, title: m.uploadMedia, icon: 'upload' as const, primary: true, divided: true, run: () => { uploadAt.current = null; upload.current?.click() } }] : []),
+    ...(actions.library ? [{ id: 'library', label: actions.library.label, icon: 'library' as const, divided: actions.mediaUpload === false, expanded: actions.library.open, run: actions.library.toggle }] : []),
+  ]
+  const navigationTools: CanvasTool[] = [
+    { id: 'zoom-in', label: m.zoomInCanvas, icon: 'plus', run: () => zoomCanvas('in') },
+    { id: 'zoom-out', label: m.zoomOutCanvas, icon: 'minus', run: () => zoomCanvas('out') },
+    { id: 'minimap', label: showMinimap ? m.hideMinimap : m.showMinimap, icon: 'map', run: toggleMinimap },
+    { id: 'shortcuts', label: m.shortcuts, icon: 'help', run: () => setHelp(true) },
+  ]
+
   return (
     <Ctx.Provider value={canvasStore}>
       <ZoomScaleContext.Provider value={zoomScale.track}>
@@ -1306,40 +1336,15 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
               : !tidyPlan?.ops.length ? m.tidyNoChanges : null}
             onAlign={alignSelection} onDistribute={distributeSelection} onTidy={() => void tidySelection()} /> : null}
           {!allNodes.length ? <EmptyShortcuts /> : null}
-          <Panel position="bottom-center" className="vis-canvas-toolbar" data-canvas-obstacle="bottom">
-            <button aria-label={m.importWriting} title={m.importWriting} disabled={!actions.onImportWriting} onClick={() => actions.onImportWriting?.(flow.screenToFlowPosition({ x: (wrapper.current?.getBoundingClientRect().left ?? 0) + (wrapper.current?.clientWidth ?? 0) / 2, y: (wrapper.current?.getBoundingClientRect().top ?? 0) + (wrapper.current?.clientHeight ?? 0) / 2 }))}><Icon kind="text" /></button>
-            <button aria-label={m.text} title={m.text} onClick={() => createAtCenter('text')}><Icon kind="text" /></button>
-            <button aria-label={sm.createScript} title={sm.createScript} disabled={!actions.onCreateScript} onClick={() => createAtCenter('script')}><Icon kind="script" /></button>
-            <button aria-label={pv.create} title={pv.create} disabled={!actions.onCreatePreviz} onClick={() => createAtCenter('previz')}><Icon kind="previz" /></button>
-            <button aria-label={sc.create} title={sc.create} disabled={!actions.onCreateScene} onClick={() => createAtCenter('scene')}><Icon kind="scene" /></button>
-            <button aria-label={tl.timeline} title={tl.timeline} disabled={!actions.onCreateTimeline} onClick={() => createAtCenter('timeline')}><Icon kind="timeline" /></button>
-            <button aria-label={m.generateImage} title={m.generateImage} onClick={() => createAtCenter('image')}><Icon kind="image" /></button>
-            <button aria-label={m.generateAudio} title={m.generateAudio} onClick={() => createAtCenter('audio')}><Icon kind="audio" /></button>
-            <button aria-label={m.generateVideo} title={m.generateVideo} onClick={() => createAtCenter('video')}><Icon kind="video" /></button>
-            <button title={m.organize} aria-label={m.organize} disabled={!nodes.length || !actions.onOrganize} onClick={() => { setOperationError(null); setRemoveEmptyFrames(true); setOrganizeMode('category'); setOrganizeColumns('auto'); setOrganizeReview(null); setOrganizing(true) }}><Icon kind="organize" /></button>
-            <button className="vis-working-toggle" aria-label={m.showWorking} title={m.showWorking} aria-pressed={showWorking} onClick={() => {
-              setShowWorking(!showWorking)
-              try { localStorage.setItem('vis.canvas.working', !showWorking ? 'shown' : 'hidden') } catch {}
-            }}><Icon kind="document" /></button>
-            <span className="vis-toolbar-divider" />
-            {actions.mediaUpload !== false ? <button aria-label={m.upload} title={m.uploadMedia} onClick={() => { uploadAt.current = null; upload.current?.click() }}><Icon kind="upload" /></button> : null}
-            {actions.library ? <button aria-label={actions.library.label} title={actions.library.label} aria-expanded={actions.library.open} onClick={actions.library.toggle}><Icon kind="library" /></button> : null}
-          </Panel>
+          <CanvasToolbar tools={canvasTools} navigation={navigationTools} />
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--vis-canvas-dot)" />
-          {showMinimap ? <MiniMap<VisNode>
-              position="bottom-right" className="vis-minimap" pannable zoomable
-              bgColor="var(--vis-panel)" maskColor="var(--vis-minimap-mask)"
-              nodeColor={minimapNodeColor}
-            /> : null}
-          <Panel position="bottom-right" className="vis-canvas-navigation">
-            <button aria-label={m.shortcuts} title={m.shortcutsHint} onClick={() => setHelp(true)}>?</button>
-            <button aria-label={showMinimap ? m.hideMinimap : m.showMinimap} title={showMinimap ? m.hideMinimap : m.showMinimap} onClick={() => {
-              setShowMinimap(!showMinimap)
-              try { localStorage.setItem('vis.canvas.minimap', showMinimap ? 'hidden' : 'shown') } catch {}
-            }}><Icon kind="map" /></button>
-            <button aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}>−</button>
+          {showMinimap ? <CanvasMiniMap /> : null}
+          <Panel position="bottom-right" className="vis-canvas-navigation" data-canvas-obstacle="bottom">
+            <button className="is-secondary" aria-label={m.shortcuts} title={m.shortcutsHint} onClick={() => setHelp(true)}>?</button>
+            <button className="is-secondary" aria-label={showMinimap ? m.hideMinimap : m.showMinimap} title={showMinimap ? m.hideMinimap : m.showMinimap} onClick={toggleMinimap}><Icon kind="map" /></button>
+            <button className="is-secondary" aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}>−</button>
             <ZoomValue label={m.resetZoom} title={m.resetZoomHint} onReset={resetZoom} />
-            <button aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}>{m.plus}</button>
+            <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}>{m.plus}</button>
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={fitCanvas}><Icon kind="fit" /></button>
           </Panel>
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
@@ -1879,9 +1884,11 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
   const references = useMemo(() => numberedReferences(view.inputs ?? [], nodes), [view.inputs, nodes])
   const shown = visible && !expanded
   useEffect(() => { if (!shown) void commit() }, [shown])
+  const panel = useRef<HTMLElement>(null)
+  usePromptPanelBounds(panel, shown)
   if (!shown) return null
   return <NodeToolbar nodeId={view.nodeId} isVisible={visible} position={Position.Bottom} offset={16}>
-    <section className="vis-script-input-panel vis-prompt-panel nodrag nopan nowheel" aria-label={m.promptInput} style={{ width: Math.max(420, view.w) }}
+    <section ref={panel} className="vis-script-input-panel vis-prompt-panel is-inline nodrag nopan nowheel" aria-label={m.promptInput} style={{ '--vis-prompt-width': `${view.w}px` } as CSSProperties}
       onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
         if (!((event.metaKey || event.ctrlKey) && ['z', 'y'].includes(event.key.toLowerCase()))) event.stopPropagation()
       }}>
@@ -1901,7 +1908,7 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
       <PromptRefInput ref={input} value={draft?.text ?? body} references={references} canvas={{ nodeId: view.nodeId, nodes, allKinds: true, attach: nodeId => actions.onSetInputs(view.nodeId, [...new Set([...(view.inputs ?? []), nodeId])]) }} assetUrl={assetUrl} posterUrl={posterUrl} placeholder={m.promptInput} readOnly={saving}
         onChange={text => setDraft({ text, baseRevision: draft?.baseRevision ?? slot.revision })} onCommit={() => void commit()} onReset={text.reset} onComposing={() => {}} />
       <TextDraftConflict draft={text} />
-      <div onClickCapture={event => {
+      <div className="vis-prompt-actions" onClickCapture={event => {
         const target = event.target instanceof Element ? event.target.closest('button') : null
         if (!target || !draft || replay.current) return
         // Agent requests read the prompt slot: commit the focused draft before replaying the user's button click.

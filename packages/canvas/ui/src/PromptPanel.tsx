@@ -1,6 +1,6 @@
 import type { GenerationOperation, NodeView } from '@vis/protocol'
 import { CloseIcon, IconButton, useMessages } from '@vis/ui-kit'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { CanvasActions } from './CanvasView'
 import { Icon } from './Icon'
 import { messages } from './messages'
@@ -69,7 +69,7 @@ function DraftPromptPanel({ view, nodes, text, saving, generation, actions, asse
   const kind = view.kind === 'audio' ? 'audio' : view.kind === 'video' ? 'video' : 'image'
   const legacy = !panel && !isOperationSource(source) && !view.slots.some(slot => slot.slotKey === 'prompt')
   const emptyProvenance = Boolean(source && !isOperationSource(source) && !editingDraft && !text.trim() && (legacy || !sameGenerationDraft(view, source, nodes, text, generation.choice ?? view.generation, sourceDefaults(generation.catalog, source))))
-  usePromptPanelBounds(dialog, Boolean(source) && !panel && !expanded)
+  usePromptPanelBounds(dialog, !panel && !expanded)
   useEffect(() => {
     const element = dialog.current
     if (!element) return
@@ -86,7 +86,7 @@ function DraftPromptPanel({ view, nodes, text, saving, generation, actions, asse
       if (!((event.metaKey || event.ctrlKey) && ['z', 'y'].includes(event.key.toLowerCase()))) event.stopPropagation()
     }}>
     {expanded ? <div className="vis-dialog-header"><h2>{p.expandedPrompt}</h2><IconButton label={p.closeExpandedPrompt} onClick={() => setExpanded(false)}><CloseIcon /></IconButton></div> : null}
-    <div className="vis-node-prompt vis-prompt-panel nodrag nopan nowheel" style={expanded ? undefined : { width: Math.max(420, view.w) }}>
+    <div className={`vis-node-prompt vis-prompt-panel${expanded || panel ? '' : ' is-inline'} nodrag nopan nowheel`} style={expanded ? undefined : panel ? { width: Math.max(420, view.w) } : { '--vis-prompt-width': `${view.w}px` } as CSSProperties}>
       {panel?.header}
       <section className={panel ? 'vis-previz-generation' : 'vis-prompt-generation'} aria-label={panel?.generationLabel}>
       {panel ? <div className="vis-previz-stage-heading"><h4>{panel.generationLabel}</h4>{panel.paidLabel ? <span className="vis-previz-paid" role="status">{panel.paidLabel}</span> : null}</div> : null}

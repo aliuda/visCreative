@@ -14,6 +14,31 @@ export function isTextEntry(target: unknown): boolean {
   return typeof element.closest === 'function' && !!element.closest(TEXT_ENTRY)
 }
 
+// The editor itself is role="dialog" and so are its popovers; only a dialog nested in it with aria-modal takes the keyboard.
+export const INNER_MODAL = '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
+
+type ModalScope<T> = { querySelectorAll(selector: string): ArrayLike<T> }
+
+/**
+ * The modal dialog open inside the editor that contains `from`, or null; no timeline shortcut may act behind it. With
+ * several open, the last in the document, which is drawn on top.
+ */
+export function innerModal<T = HTMLElement>(from: { closest(selector: string): ModalScope<T> | null } | null): T | null {
+  const open = from?.closest('.vis-tl-editor')?.querySelectorAll(INNER_MODAL)
+  return open?.[open.length - 1] ?? null
+}
+
+/**
+ * Where Tab has to go to stay inside `scope` (the editor, or the modal open in it), or null when the browser's own move
+ * stays inside. `stops` are the scope's focusable controls in order; without any, the scope itself keeps the focus.
+ */
+export function tabTarget<T extends { contains(other: T | null): boolean }>(scope: T, stops: readonly T[], active: T | null, backwards: boolean): T | null {
+  const enter = backwards ? stops.at(-1) : stops[0]
+  if (!enter) return scope
+  if (active === scope || !scope.contains(active)) return enter
+  return active === (backwards ? stops[0] : stops.at(-1)) ? enter : null
+}
+
 export type KeyInput = { key: string; code?: string; shiftKey?: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }
 
 /**

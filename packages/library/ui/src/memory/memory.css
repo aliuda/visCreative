@@ -72,7 +72,7 @@ button.memory-anchor:hover { color: var(--vis-text); border-color: var(--vis-bor
 
 /* Card menu */
 .memory-menu-anchor { position: relative; }
-.memory-menu { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; min-width: 168px; padding: 4px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
+.memory-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; min-width: 168px; padding: 4px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
 .memory-menu [role=menuitem] { padding: 6px 10px; border: 0; background: transparent; text-align: left; border-radius: 4px; }
 .memory-menu [role=menuitem]:hover:not([aria-disabled=true]), .memory-menu [role=menuitem]:focus-visible { background: var(--vis-node); outline: none; }
 .memory-menu [role=menuitem].is-danger { color: var(--vis-danger); }
@@ -115,7 +115,7 @@ button.memory-anchor:hover { color: var(--vis-text); border-color: var(--vis-bor
 .library-panel .memory-notice.is-full { color: var(--vis-text); }
 .memory-notice.is-full ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 
-.memory-empty { display: grid; justify-items: start; gap: 8px; padding: 24px 4px; }
+.memory-empty { display: grid; justify-items: start; gap: 8px; padding: 24px 0; }
 .memory-empty h3 { margin: 0; font-size: 14px; }
 .memory-empty p { max-width: 36em; margin: 0; color: var(--vis-text-dim); line-height: 1.7; }
 

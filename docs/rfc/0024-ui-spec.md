@@ -71,7 +71,7 @@ The header column and ruler are sticky; tracks scroll horizontally together. A t
 - **Label** (11 px, `--vis-text`, single line, ellipsis): source node title; duration appears on hover. Hidden when the clip is narrower than 48 px.
 - **Badges** (top right, 14 px): *new version available* = small dot `--vis-warn` (tooltip + action in the inspector); *source node deleted* = broken-link icon `--vis-text-faint`, the clip still plays.
 - **Fades**: a translucent dark ramp over the clip's top corner, with a 8 px round handle at the ramp end, visible on hover / selection. Dragging the handle sets the fade; a tooltip shows the length.
-- **Muted track**: its clips drop to 40 % opacity and the waveform turns `--vis-text-faint`.
+- **Muted track**: its pictures and waveforms drop to 40 % strength and the waveform turns `--vis-text-faint`; clip labels stay readable in `--vis-text-dim`.
 - **Selection**: 2 px `--vis-accent` outline drawn inside the clip, plus trim handles (6 px wide grips at both edges, `--vis-accent`). Multi-select (Shift / Cmd-Ctrl click, or marquee drag on empty track space) outlines every selected clip.
 - **Playhead**: 1 px `--vis-text` line through all tracks, with a 10 px `--vis-accent` head in the ruler that can be dragged. Clicking the ruler seeks.
 

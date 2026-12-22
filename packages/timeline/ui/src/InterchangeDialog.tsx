@@ -34,6 +34,7 @@ export function InterchangeDialog({ host, prepare, onClose, followTaskId }: { ho
   const [cancelling, setCancelling] = useState(false)
   const [copied, setCopied] = useState(false)
   const [revealNote, setRevealNote] = useState(false)
+  const dialog = useRef<HTMLDivElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
   const pathInput = useRef<HTMLInputElement>(null)
   const scrollPathEnd = useRef(false)
@@ -42,7 +43,8 @@ export function InterchangeDialog({ host, prepare, onClose, followTaskId }: { ho
   // The task's own transitions end a followed run too, so a reopened dialog finishes without the original promise
   const outcome = run.kind === 'running' ? interchangeOutcome(tracked) : undefined
   useEffect(() => { if (outcome) setRun(outcome) }, [outcome?.kind, tracked?.status])
-  useEffect(() => { primary.current?.focus() }, [run.kind])
+  // Export is disabled until a folder is chosen and a disabled button takes no focus, so the form starts at the path
+  useEffect(() => { (run.kind === 'idle' ? pathInput : primary).current?.focus() }, [run.kind])
   // A picked path shows its end, the folder just chosen, rather than the drive and the first folders
   useEffect(() => {
     if (!scrollPathEnd.current || !pathInput.current) return
@@ -64,7 +66,11 @@ export function InterchangeDialog({ host, prepare, onClose, followTaskId }: { ho
       if (typeof chosen === 'string') { scrollPathEnd.current = true; changeFolder(chosen) }
       else if (chosen) setFolderNote({ kind: 'unsupported' })
     } catch (cause) { setFolderNote({ kind: 'error', error: cause }) }
-    finally { setPicking(false) }
+    finally {
+      setPicking(false)
+      // Choose… is disabled while the picker is open and drops the focus to the page, outside this dialog's keys
+      if (!dialog.current?.contains(document.activeElement)) pathInput.current?.focus()
+    }
   }
   const start = async () => {
     const target = folder.trim()
@@ -108,8 +114,13 @@ export function InterchangeDialog({ host, prepare, onClose, followTaskId }: { ho
   const percent = Math.round((tracked?.progress ?? 0) * 100)
   const result = run.kind === 'done' ? run.task.interchange : undefined
   const n = (value: number) => format.number(value)
-  return <div className="vis-tl-review-backdrop">
-    <div className="vis-tl-review-dialog vis-tl-interchange" role="dialog" aria-modal="true" aria-labelledby={titleId}
+  return <div className="vis-tl-review-backdrop" onMouseDown={event => {
+    // A press on the backdrop would focus the editor behind, where Escape no longer reaches this dialog
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    dialog.current?.focus({ preventScroll: true })
+  }}>
+    <div ref={dialog} tabIndex={-1} className="vis-tl-review-dialog vis-tl-interchange" role="dialog" aria-modal="true" aria-labelledby={titleId}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()

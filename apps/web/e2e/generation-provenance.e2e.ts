@@ -137,6 +137,8 @@ describe.skipIf(!ready)('Generation provenance in the prompt panel', () => {
     await prompt().fill('A different draft')
     await notice().waitFor()
     const send = page.getByRole('button', { name: 'Generate', exact: true })
+    // The notice makes the panel taller, which may move it clear of the toolbar; measure once that frame is done.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const before = await send.boundingBox()
     const show = page.getByRole('button', { name: 'Show', exact: true })
     await show.click()

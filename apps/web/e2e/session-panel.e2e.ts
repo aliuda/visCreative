@@ -121,7 +121,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
   afterEach(async ({ task }) => {
     if (task.result?.state === 'fail') await page.screenshot({ path: join(artifacts, `failure-${task.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.png`) })
     await page.keyboard.press('Escape')
-    const expand = page.getByRole('button', { name: '展开会话面板', exact: true })
+    const expand = page.getByRole('button', { name: '展开 Dock', exact: true })
     if (await expand.isVisible()) await expand.click()
     await back()
     for (const workItemId of temporaryWorkIds.splice(0)) await admin.call('work.delete', { requestId: rid(), spaceId, workItemId })
@@ -166,7 +166,8 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
 
   it('start creating shows only a plus with hover/focus hints; agent icons appear in the list, header, and creation entry', async () => {
     const create = page.getByRole('button', { name: '开始创作', exact: true })
-    expect(await create.textContent()).toBe('+')
+    expect(await create.textContent()).toBe('')
+    expect(await create.locator('svg[aria-hidden="true"]').count()).toBe(1)
     await create.hover()
     await page.getByRole('tooltip', { name: '开始创作', exact: true }).waitFor()
     await page.mouse.move(10, 10)
@@ -316,7 +317,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
       const value = getComputedStyle(element)
       return { borderLeftStyle: value.borderLeftStyle, borderLeftWidth: value.borderLeftWidth, borderRadius: value.borderRadius, backgroundColor: value.backgroundColor }
     })
-    expect(style).toMatchObject({ borderLeftStyle: 'none', borderRadius: '10px', backgroundColor: 'rgb(38, 38, 38)' })
+    expect(style).toMatchObject({ borderLeftStyle: 'none', borderRadius: '10px', backgroundColor: 'rgb(36, 36, 36)' })
     expect(parseFloat(style.borderLeftWidth)).toBe(0)
     await page.screenshot({ path: join(tmpdir(), 'vis-0015-e-B.png') })
   })
@@ -733,7 +734,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     await page.getByText('本回合结束后发出', { exact: true }).waitFor()
     expect(await page.getByRole('button', { name: '发送', exact: true }).isEnabled()).toBe(true)
     await composer().fill('')
-    await page.getByRole('button', { name: '收起会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
     expect(await page.getByRole('button', { name: '展开会话：会话入口', exact: true }).count()).toBe(0)
     await page.getByRole('button', { name: '展开会话：运行入口', exact: true }).click()
     await page.getByRole('button', { name: '停止', exact: true }).click()
