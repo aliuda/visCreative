@@ -285,3 +285,14 @@
 The session list/header, pointer-driven board and pinning, inbox, review drawer, user-controlled moves and deletion are implemented in `packages/workbench/ui/src/SessionPanel.tsx` and `work/`, with host wiring in `apps/web/src/client/work.ts`. `work-board.e2e.ts`, `work-agents.e2e.ts` and `session-panel.e2e.ts` exercise the shipped flows. RFC 0010's removal of frame bindings and roles is complete; the superseded frame-bound sections above are historical, not outstanding work. Later Agent registry, cleanup and shutdown rules are covered by RFCs 0028, 0034 and 0035.
 
 Floating node toolbars and timeline history now avoid the Canvas/Board switch and bottom canvas toolbar when panned or resized. This is presentation only and never changes node layout or author content. Real Windows hands-on and Agent shutdown validation remain tracked in `docs/known-issues.md`; this status does not claim those checks have passed.
+
+## Right dock (2026-12-22)
+
+Library and Sessions share one dock on the right; this replaces the separate Library panel and the session panel's own width, collapse and resize controls above.
+
+- **Layout.** Two tabs, one visible at a time. A pane is 400px wide in windows from 1440px and 360px below that, so the canvas keeps 1040px at 1440 and 920px at 1280. From 1520px both panes can be shown side by side on request.
+- **Resizing.** Dragging the edge sets 320–560px and never takes the canvas below 720px; a double-click restores the default. Collapsed, the dock is a 44px rail that still shows sessions that are running or waiting on the author. Open state, tab, width and side-by-side are remembered per project in this browser.
+- **Small windows.** Below 1040px the open dock floats over the canvas and only its rail takes room. The board and a written work reflow, so the dock stays beside them down to 800px.
+- **Keyboard.** ⌘/Ctrl+\ collapses and expands the dock; ⌥⌘L / Ctrl+Alt+L opens the Library and focuses its search. Neither acts behind an open dialog or full-screen editor.
+- **State.** Hidden panes stay mounted, so search text, scroll positions and unsent messages survive tab switches and collapsing.
+- **Alignment.** Top bar actions are 30px high and 8px apart; every row in the dock starts 16px from the pane edge.

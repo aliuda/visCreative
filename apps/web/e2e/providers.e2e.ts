@@ -298,10 +298,12 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     await page.setViewportSize({ width: 1600, height: 500 })
     const params = popup.locator('.vis-model-params')
     await expect.poll(() => params.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
-    const shortBox = (await popup.boundingBox())!
-    const generateBox = (await page.getByRole('button', { name: '生成', exact: true }).boundingBox())!
-    expect(shortBox.y).toBeGreaterThanOrEqual(8)
-    expect(shortBox.y + shortBox.height).toBeLessThanOrEqual(generateBox.y)
+    // The parameters may already overflow before the resize, and the panel moves after it: read both boxes in one round trip until they settle.
+    await expect.poll(() => popup.evaluate(element => {
+      const box = element.getBoundingClientRect()
+      const generate = element.closest('.vis-prompt-panel')!.querySelector('[aria-label="生成"]')!.getBoundingClientRect()
+      return { insideTop: box.top >= 8, aboveGenerate: box.bottom <= generate.top, generateOnScreen: generate.bottom <= window.innerHeight }
+    })).toEqual({ insideTop: true, aboveGenerate: true, generateOnScreen: true })
     expect(await params.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
     await popup.getByRole('switch', { name: '水印', exact: true }).click()
     await popup.getByRole('switch', { name: '水印', exact: true }).click()

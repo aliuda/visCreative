@@ -8,7 +8,7 @@ import { pickDirectory } from './desktop-bridge'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
 import type { AgentKind, ApprovalDecision, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
-import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
+import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, HomeOverlay, useHomeOverlay, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { pushNotice, type Notice } from './actions'
 import { NoticeStack } from './NoticeStack'
@@ -54,6 +54,8 @@ import { DESKTOP_HOST } from './cloud-capabilities'
 import { kindLabels, refLabel } from './node-labels'
 import { createDesktopUploadClient } from './upload-client'
 import { createSelectionStore, SelectedMentions, useSelection } from './selection-store'
+import { LIBRARY_SHORTCUT, LibraryIcon, RightDock } from './RightDock'
+import { PAGE_MIN_WIDTH, TEAM_PANEL_WIDTH, useDockLayout, useSplitFits } from './dock-layout'
 
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
@@ -161,6 +163,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const sessions = useMemo(() => [...view.state.sessions.values()].filter(session => !session.workItemId || !view.work.deletedIds.has(session.workItemId)).sort((a, b) => a.createdAt - b.createdAt), [view.state.sessions, view.work.deletedIds])
   const spaceId = view.space?.spaceId
   const isWork = view.space?.kind === 'work'
+  const home = useHomeOverlay(view.ready ? spaceId : undefined, nodes)
   const generationSettings = useMemo(() => ({ catalog: providers, spaceId: spaceId ?? '', onManage: (section?: 'hosting') => {
     setSettingsSection(section)
     setSettingsOpen(true)
@@ -358,8 +361,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     return withScriptDecorations(nodes, view.state.sessions, deco.byNode, scriptRequests, view.talk.transcripts, previousScriptDecorations.current)
   }, [nodes, view.state.sessions, deco.byNode, scriptRequests, view.talk.transcripts])
   useLayoutEffect(() => { previousScriptDecorations.current = scriptDecorations }, [scriptDecorations])
-  const [panelCollapsed, setPanelCollapsed] = useState(() => { try { return localStorage.getItem('vis.session.collapsed') === 'true' } catch { return false } })
-  const selectSession = (sessionId: string | null) => { setOpenSessionId(sessionId); if (sessionId) setPanelCollapsed(false) }
+  // One right dock holds Library and Sessions; its layout is remembered per project
+  const [dock, updateDock] = useDockLayout(spaceId)
+  const showSessions = useCallback(() => updateDock({ open: true, tab: 'sessions' }), [updateDock])
+  const selectSession = (sessionId: string | null) => { setOpenSessionId(sessionId); if (sessionId) showSessions() }
   // Selection lives outside App's state so a click on the canvas renders only what reads it (selection-store.tsx)
   const [selection] = useState(createSelectionStore)
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; seq: number } | { nodeIds: string[]; seq: number }>()
@@ -581,7 +586,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       if (!openSessionId) { notify({ kind: 'info', text: m.openSession }); return }
       setRefs(previous => [...new Set([...previous, nodeId])])
       setComposerDraft(previous => ({ sessionId: openSessionId, text, seq: (previous?.seq ?? 0) + 1 }))
-      setPanelCollapsed(false)
+      showSessions()
     },
     openWriting: (nodeId, quote) => { timelineReturnFocus.current = nodeId; setWritingQuote(quote); setWritingId(nodeId) },
     importWriting: at => setWritingImportAt(at),
@@ -593,7 +598,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     record: record => setScriptRequests(previous => [...previous.slice(-199), record]),
     selection: ids => selection.set(ids),
     reference: ids => {
-      if (openSessionId) { setRefs(r => [...new Set([...r, ...ids])]); setPanelCollapsed(false) }
+      if (openSessionId) { setRefs(r => [...new Set([...r, ...ids])]); showSessions() }
       else notify({ kind: 'info', text: m.openSession })
     },
   })
@@ -646,40 +651,37 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     upload: () => timelineUpload.current?.click(),
   }) : null, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, view.ready, spaceId, timelineTask, timelineInterchangeTask, timelineWriterTitle, timelineReviewRequest])
   // A2: keep library host identity stable across unrelated canvas and session renders.
-  const [libraryPreference, setLibraryPreference] = useState({ projectId: '', open: false, tab: 'media' as LibraryTab })
+  const [libraryPreference, setLibraryPreference] = useState({ projectId: '', tab: 'media' as LibraryTab })
   const [libraryEntityId, setLibraryEntityId] = useState<string>()
   useEffect(() => {
-    setLibraryPreference({ projectId: spaceId ?? '', ...readLibraryPreference(spaceId ?? '') })
+    setLibraryPreference({ projectId: spaceId ?? '', tab: readLibraryPreference(spaceId ?? '').tab })
     setLibraryEntityId(undefined)
   }, [spaceId])
-  const changeLibrary = useCallback((patch: Partial<{ open: boolean; tab: LibraryTab }> | ((current: { open: boolean; tab: LibraryTab }) => Partial<{ open: boolean; tab: LibraryTab }>)) => {
+  const setLibraryTab = useCallback((tab: LibraryTab) => {
     if (!spaceId) return
-    setLibraryPreference(previous => {
-      const current = previous.projectId === spaceId ? previous : readLibraryPreference(spaceId)
-      const next = { ...current, projectId: spaceId, ...(typeof patch === 'function' ? patch(current) : patch) }
-      writeLibraryPreference(spaceId, next)
-      return next
-    })
+    setLibraryPreference({ projectId: spaceId, tab })
+    writeLibraryPreference(spaceId, { ...readLibraryPreference(spaceId), tab })
   }, [spaceId])
-  const closeLibrary = useCallback(() => changeLibrary({ open: false }), [changeLibrary])
+  const showLibrary = useCallback((tab: LibraryTab) => { setLibraryTab(tab); updateDock({ open: true, tab: 'library' }) }, [setLibraryTab, updateDock])
+  const closeLibrary = useCallback(() => updateDock({ open: false }), [updateDock])
   const showLibraryMedia = useCallback((entityId?: string) => {
     setLibraryEntityId(entityId)
-    changeLibrary({ open: true, tab: 'media' })
-  }, [changeLibrary])
+    showLibrary('media')
+  }, [showLibrary])
   const focusLibraryNode = useCallback((nodeId: string) => {
     selection.set([nodeId])
     setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 }))
   }, [selection])
-  const openLibrarySession = useCallback((sessionId: string) => { setOpenSessionId(sessionId); setPanelCollapsed(false) }, [])
+  const openLibrarySession = useCallback((sessionId: string) => { setOpenSessionId(sessionId); showSessions() }, [showSessions])
   // RFC 0057: the transcript line opens the Memory tab on its proposal; never a dialog
   const [memoryFocus, setMemoryFocus] = useState<MemoryFocusRequest>()
   useEffect(() => setMemoryFocus(undefined), [spaceId])
   const memoryProposalHost = useMemo(() => ({
     open: (proposalId: string) => {
-      changeLibrary({ open: true, tab: 'memory' })
+      showLibrary('memory')
       setMemoryFocus(previous => ({ proposalId, seq: (previous?.seq ?? 0) + 1 }))
     },
-  }), [changeLibrary])
+  }), [showLibrary])
   const agents = view.agents
   const memoryAgentLabel = useCallback((kind: string) => agentLabel(agents ?? EMPTY_AGENTS, kind as AgentKind), [agents])
   const assetLibraryHost = useMemo((): LibraryHost | null => view.ready && spaceId ? {
@@ -695,6 +697,24 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       setSettingsDraft(draft.draftId); setSettingsSection('mySkills'); setSettingsOpen(true)
     },
   } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel])
+  const dockReserved = cloud && cloudSignedIn && teamOpen ? TEAM_PANEL_WIDTH : 0
+  const dockSplitFits = useSplitFits(dockReserved)
+  const dockSplit = dock.split && dockSplitFits
+  const libraryVisible = dock.open && (dockSplit || dock.tab === 'library')
+  const toggleLibrary = () => {
+    if (!libraryVisible) updateDock({ open: true, tab: 'library' })
+    // Side by side, closing the Library leaves the sessions where they are
+    else updateDock(dockSplit ? { split: false, tab: 'sessions' } : { open: false })
+  }
+  // The Library mounts on first use and then stays, so its search and scroll survive while another tab is in front
+  const [libraryUsedIn, setLibraryUsedIn] = useState<string>()
+  if (libraryVisible && spaceId && libraryUsedIn !== spaceId) setLibraryUsedIn(spaceId)
+  // Memoized: a mounted but hidden Library must not render with every App update
+  const libraryPanel = useMemo(() => assetLibraryHost && spaceId && libraryPreference.projectId === spaceId && libraryUsedIn === spaceId
+    ? <LibraryPanel key={spaceId} docked host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={setLibraryTab} memoryFocus={memoryFocus}
+      settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
+      renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null,
+    [assetLibraryHost, spaceId, libraryPreference, libraryUsedIn, setLibraryTab, memoryFocus])
   const dropLibraryMedia = useCallback((data: DataTransfer, at: { x: number; y: number }) => libraryCanvasDrop(conn, data, at, ops => actions.onApply!(ops), fail(() => libraryMessages.import)), [conn, actions, fail, libraryMessages.import])
   const transcript = openSessionId ? view.talk.transcripts.get(openSessionId) : undefined
   useEffect(() => {
@@ -804,6 +824,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
           {...(cloud ? { cloud } : {})}
           activeCloudProject={cloudCanvas ? { id: cloudCanvas.projectId, name: cloudCanvas.name } : null}
+          onOpenHome={home.show}
           onSelectProject={selectLocalProject}
           onCreateProject={onCreateProject}
           onDeleteProject={id => { void planProjectDelete(id) }}
@@ -815,15 +836,6 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         />
         {cloudCanvas ? <CloudStatus key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} />
           : <span role="status" className={`app-status is-${view.status}`} aria-label={statusLabels(m)[view.status]} title={[statusLabels(m)[view.status], view.ready ? m.nodeCounts(format.number(nodes.length), format.number(running)) : ''].filter(Boolean).join(' · ')}>{view.status !== 'open' ? statusLabels(m)[view.status] : null}</span>}
-        {work.runningButton}
-        {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
-        {work.inboxButton}
-        {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
-        {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space && !isWork ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
-          onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
-        {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
-          onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
-        {view.ready && !cloudCanvas && !isWork ? <button aria-label={libraryMessages.library} aria-expanded={libraryPreference.projectId === spaceId && libraryPreference.open} onClick={() => changeLibrary(current => ({ open: !current.open }))}>{libraryMessages.library}</button> : null}
         {deco.unanchored.problems.length
           ? (
             <span className="app-error">
@@ -835,7 +847,18 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           )
           : null}
         {viewError ? <span className="app-error">{viewError}</span> : null}
-        <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
+        <div className="app-header-actions">
+          {work.runningButton}
+          {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
+          {work.inboxButton}
+          {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
+          {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space && !isWork ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
+            onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
+          {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
+            onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
+          {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button app-library-toggle" aria-label={libraryMessages.library} title={`${libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{libraryMessages.library}</button> : null}
+          <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
+        </div>
       </header>
       <main className="app-main">
         {/* One workspace per project, not per connection: a reconnect keeps open editors and their drafts. */}
@@ -871,10 +894,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         {cloud && cloudSignedIn && teamOpen ? <aside className="app-team-panel">
           <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
         </aside> : null}
-        {!cloudCanvas && !isWork && assetLibraryHost && libraryPreference.projectId === spaceId && libraryPreference.open ? <LibraryPanel key={spaceId} host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={tab => changeLibrary({ tab })} memoryFocus={memoryFocus}
-          settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
-          renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null}
-        {cloudCanvas ? null : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
+        {cloudCanvas ? null : <RightDock layout={dock} onLayoutChange={updateDock} reserved={dockReserved} contentMin={isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined} library={isWork || view.error?.kind === 'empty' ? undefined : libraryPanel}
+          rail={<SessionPanel.Rail workTree={work.tree} openSessionId={openSessionId} onOpen={showSessions} />}
+          sessions={<SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
           workTree={isWork ? { ...work.tree, empty: 'sessions' } : work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
@@ -890,8 +912,6 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           onRevealProject={() => { if (spaceId) void revealDirectory({ spaceId }) }}
           sessions={sessions}
           openSessionId={openSessionId}
-          collapsed={panelCollapsed}
-          onCollapsedChange={setPanelCollapsed}
           onLocate={workItemId => { void locateChanges(workItemId).catch(error => notify({ kind: 'error', text: m.locateFailed(describeError(error, locale)) })) }}
           onSelect={selectSession}
           onCreate={onCreate}
@@ -953,7 +973,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             const content = view.state.nodes.get(nodeId)?.slots.find(slot => slot.slotKey === 'main')?.content
             return content?.type === 'script' ? content.doc.shots : []
           }}
-        />}</SelectedMentions>}
+        />}</SelectedMentions>} />}
       </main>
       {previzNode && view.ready ? <GenerationSettingsContext.Provider value={generationSettings}><PrevizEditorMount key={previzNode.nodeId} conn={conn} node={previzNode} initialPanelId={previzPanelId} nodes={nodes} close={closePreviz} openScene={(nodeId, viewId, panelId) => { setPrevizId(null); setSceneRequest({ nodeId, viewId, target: { nodeId: previzNode.nodeId, panelId } }) }} render={() => { setPrevizId(null); actions.onPrevizDraft?.(previzNode.nodeId, pm.renderDraft) }} /></GenerationSettingsContext.Provider> : null}
       {sceneNode && view.ready ? <SceneEditorMount key={sceneNode.nodeId} conn={conn} node={sceneNode} nodes={nodes} initialViewId={sceneRequest?.viewId} initialTarget={sceneRequest?.target} initialProposalId={sceneRequest?.proposalId} proposals={sceneEditorProposals} updateProposals={scenes.update} close={closeScene} /> : null}
@@ -1009,6 +1029,12 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       {cloudPackage?.kind === 'download' && cloudCanvas?.projectId === cloudPackage.projectId ? <CloudDownloadEntry key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} rpc={conn.rpc}
         projectId={cloudPackage.projectId} name={cloudPackage.name} onClose={closeCloudPackage}
         onOpenLocalSpace={(id: string) => { closeCloudPackage(); void conn.refreshProjects().then(() => selectLocalProject(id)).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}
+      {home.open ? <HomeOverlay projects={view.projects} projectId={cloudCanvas ? null : spaceId ?? null} projectsDir={view.projectsDir} slots={view.work.slots} jobs={usage?.jobs} currentJobs={running} seriesHost={seriesProjectHost}
+        loadWorkItems={async () => (await conn.rpc.call<MethodResult<'work.list'>>('work.list', { scope: 'all' })).items}
+        coverUrl={(id, cover) => `/previews/${encodeURIComponent(id)}/${encodeURIComponent(cover.assetVersionId)}/${cover.kind === 'video' ? 'poster' : 'thumbnail'}?t=${encodeURIComponent(conn.token)}`}
+        onOpen={id => { home.hide(); void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }}
+        onCreateProject={onCreateProject} onPickDirectory={onPickDirectory} onImportProject={() => setPackageDialog({ kind: 'import' })}
+        onCreateWork={cloudCanvas ? undefined : () => setNewWork({})} onClose={home.hide} /> : null}
       {deletingProject ? <ProjectDeleteDialog name={deletingProject.name} plan={deletingProject.plan} loading={deletingProject.loading} busy={deletingProject.busy} error={deletingProject.error} onClose={() => { if (!deletingProject.busy) setDeletingProject(null) }} onDelete={() => { void deleteProject() }} /> : null}
 
       <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />

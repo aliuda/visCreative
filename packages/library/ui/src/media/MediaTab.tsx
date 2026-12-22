@@ -1,7 +1,7 @@
 import type { LibraryHost } from '../types'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { LibraryAsset, MediaKind } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { mediaMessages } from './messages'
 import { emptyFilters, type AssetPage } from './state'
 import { MediaSection } from './MediaSection'
@@ -57,7 +57,7 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
     <div className="library-media-filters">
       <div className="library-filter-toggles">{(['unused', 'unlabeled', 'archived'] as const).map(key => <button key={key} aria-pressed={filters[key]} onClick={() => setFilters(previous => ({ ...previous, [key]: !previous[key] }))}>{m[key]}</button>)}</div>
       {tags.length ? <div className="library-tag-filters" role="group" aria-label={m.tags}>{tags.map(tag => <button key={tag} aria-pressed={filters.tag === tag} onClick={() => setFilters(previous => ({ ...previous, tag: previous.tag === tag ? undefined : tag }))}>{tag}</button>)}</div> : null}
-      {host.entityId ? <div className="library-entity-filter"><span>{entities.get(host.entityId) ?? m.entityFilter}</span><button aria-label={m.clearEntity} onClick={() => host.showMedia()}>×</button></div> : null}
+      {host.entityId ? <div className="library-entity-filter"><span>{entities.get(host.entityId) ?? m.entityFilter}</span><button className="library-entity-clear" aria-label={m.clearEntity} onClick={() => host.showMedia()}><CloseIcon /></button></div> : null}
     </div>
     {selected.size ? <div className="library-selection-bar"><span>{m.selected(format.number(selected.size))}</span>{host.labels !== false ? <button onClick={() => setBulk(true)}>{m.bulk}</button> : null}{renderGroupIntoSetting ? <button onClick={() => setGroup(true)}>{m.group}</button> : null}<button onClick={() => setSelected(new Map())}>{m.clear}</button></div> : null}
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}

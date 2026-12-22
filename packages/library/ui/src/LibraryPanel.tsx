@@ -1,4 +1,4 @@
-import { describeError, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, describeError, useLocale, useMessages } from '@vis/ui-kit'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MediaTab } from './media/MediaTab'
 import { libraryMediaFiles } from './media/state'
@@ -18,8 +18,10 @@ import { memoryReviewCount, seriesMemoryUpdateCount } from './memory/model'
 import { GearIcon } from './memory/icons'
 
 // The right-hand library panel (RFC 0027). The host owns open state and the selected tab so both persist per project.
-export function LibraryPanel({ host, tab, onTabChange, settingsHeader, renderGroupIntoSetting, memoryFocus }: {
+export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsHeader, renderGroupIntoSetting, memoryFocus }: {
   host: LibraryHost; tab: LibraryTab; onTabChange(tab: LibraryTab): void; settingsHeader?: ReactNode
+  /** Fills a pane of the host's dock, which brings the width and the control that closes it */
+  docked?: boolean
   renderGroupIntoSetting?(assetIds: string[], close: () => void): ReactNode
   /** RFC 0057: a transcript link asks the Memory tab to bring one proposal into view */
   memoryFocus?: MemoryFocusRequest | undefined
@@ -68,7 +70,7 @@ export function LibraryPanel({ host, tab, onTabChange, settingsHeader, renderGro
   // An entity anchor chip opens the settings tab filtered to that setting
   const showSetting = (name: string) => { setSearch(name); onTabChange('settings') }
   return (
-    <aside className="library-panel" aria-label={m.library} onDragOver={event => {
+    <aside className={`library-panel${docked ? ' is-docked' : ''}`} aria-label={m.library} onDragOver={event => {
       if (canImport && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy' }
     }} onDrop={event => {
       if (!canImport || !event.dataTransfer.files.length) return
@@ -89,7 +91,7 @@ export function LibraryPanel({ host, tab, onTabChange, settingsHeader, renderGro
             }}>{value === 'settings' ? <SettingsTabLabel host={host} /> : value === 'memory' ? <MemoryTabLabel host={host} /> : m[value]}</button>
           ))}
         </div>
-        <button type="button" className="library-panel-close" aria-label={m.close} onClick={host.onClose}>×</button>
+        {docked ? null : <button type="button" className="library-panel-close" aria-label={m.close} onClick={host.onClose}><CloseIcon /></button>}
       </header>
       <div className="library-panel-tools">
         <div className="library-search-row"><input type="search" aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} />

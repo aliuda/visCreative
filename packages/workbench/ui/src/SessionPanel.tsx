@@ -69,8 +69,6 @@ export type SessionPanelProps = ViewedImageHost & {
   onLocateRef(nodeId: string): void
   sessions: SessionSummary[]
   openSessionId: string | null
-  collapsed: boolean
-  onCollapsedChange(value: boolean | ((previous: boolean) => boolean)): void
   onSelect(sessionId: string | null): void
   onLocate(workItemId: string): void
   onCreate(input: WorkspaceInput): Promise<void>
@@ -128,10 +126,6 @@ function mentionAssetPreview(asset: AssetVersionView, name: string, p: Pick<Sess
   return asset.kind === 'image' || asset.kind === 'audio' ? { kind: asset.kind, src, label: name } : { kind: 'empty', nodeKind: 'image', label: name }
 }
 
-function readPreference(key: string): string | null {
-  try { return localStorage.getItem(key) } catch { return null }
-}
-
 type ComposerDraft = { pendingAgentConfig: boolean; text: string; onTextChange(text: string | ((previous: string) => string)): void; sending: boolean; onSendingChange(sending: boolean): void }
 const EMPTY_TRANSCRIPT: TranscriptItem[] = []
 
@@ -169,39 +163,6 @@ export function SessionPanel(p: SessionPanelProps) {
   }, [p.composerDraft?.seq])
   const createTooltipId = useId()
   const [dialog, setDialog] = useState<'workspace' | null>(null)
-  const { collapsed, onCollapsedChange: setCollapsed } = p
-  const [width, setWidth] = useState(() => {
-    const saved = Number(readPreference('vis.session.width'))
-    return Number.isFinite(saved) && saved >= 300 ? saved : 400
-  })
-  const [resizing, setResizing] = useState(false)
-  const drag = useRef<{ x: number; width: number } | null>(null)
-  const toggle = useRef<HTMLButtonElement>(null)
-  const focusToggle = useRef(false)
-  useLayoutEffect(() => {
-    if (focusToggle.current) { toggle.current?.focus(); focusToggle.current = false }
-  }, [collapsed])
-  const clampWidth = (value: number) => Math.max(300, Math.min(value, window.innerWidth / 2))
-  useEffect(() => {
-    // Allow operations within the current page even when browser storage is disabled
-    try {
-      localStorage.setItem('vis.session.collapsed', String(collapsed))
-      localStorage.setItem('vis.session.width', String(width))
-    } catch { /* Ignore unavailable preference storage */ }
-  }, [collapsed, width])
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === '\\' && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        if (!event.repeat) {
-          focusToggle.current = true
-          setCollapsed(value => !value)
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
   const sessions = [...p.sessions].sort((a, b) => a.createdAt - b.createdAt)
   const project = p.projects.find(project => project.spaceId === p.projectId)
   const openWorkSession = (item: WorkItemView, session: WorkSessionView) => { if (p.workTree) p.workTree.onSession(item, session); else p.onSelect(session.sessionId) }
@@ -209,56 +170,15 @@ export function SessionPanel(p: SessionPanelProps) {
   const activeSession = sessions.find(session => session.sessionId === p.openSessionId)
   const workSessions = expandedWork?.sessions ?? []
   const labels = agentTabLabels(workSessions, locale, agents)
-  const toggleButton = <button ref={toggle} className="vis-session-toggle" aria-label={collapsed ? m.expandPanel : m.collapsePanel} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><span aria-hidden="true">{collapsed ? '‹' : '›'}</span></button>
   return (
-    <aside ref={panel} className={`vis-session-panel${collapsed ? ' is-collapsed' : ''}${resizing ? ' is-resizing' : ''}`} style={{ width: collapsed ? 44 : width }}>
-      {!collapsed ? (
-        <div
-          className="vis-session-resize"
-          role="separator"
-          aria-label={m.resizePanel}
-          aria-orientation="vertical"
-          aria-valuemin={300}
-          aria-valuemax={Math.max(300, window.innerWidth / 2)}
-          aria-valuenow={clampWidth(width)}
-          tabIndex={0}
-          onPointerDown={event => {
-            if (event.button !== 0) return
-            event.preventDefault()
-            event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { x: event.clientX, width: event.currentTarget.parentElement!.getBoundingClientRect().width }
-            setResizing(true)
-          }}
-          onPointerMove={event => {
-            if (drag.current) setWidth(clampWidth(drag.current.width + drag.current.x - event.clientX))
-          }}
-          onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)}
-          onLostPointerCapture={() => { drag.current = null; setResizing(false) }}
-          onKeyDown={event => {
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-            event.preventDefault()
-            setWidth(clampWidth(clampWidth(width) + (event.key === 'ArrowLeft' ? 20 : -20)))
-          }}
-        />
-      ) : null}
-      {collapsed ? <div className="vis-session-rail-toggle">{toggleButton}</div> : null}
-      {collapsed ? (
-        <div className="vis-session-rail">
-          {(p.workTree?.items ?? []).filter(item => isRunning(item) || item.waitingOn).map(item => {
-            const session = mainSession(item.sessions)
-            return session ? <button key={item.workItemId} className={`vis-session-icon${session.sessionId === p.openSessionId ? ' is-active' : ''}`} aria-label={m.expandSession(item.title)} title={item.title} onClick={() => { openWorkSession(item, session); setCollapsed(false) }}><AgentIcon kind={session.agentKind} /><span className={`vis-work-activity is-${item.waitingOn ? 'waiting' : 'active'}`} aria-hidden="true" /></button> : null
-          })}
-        </div>
-      ) : null}
-      <div className="vis-session-content" hidden={collapsed}>
-        {!p.openSessionId ? <div className="vis-session-project">
-          <div className="vis-project-row">
-            {p.showProjectSwitcher !== false ? <ProjectSwitcher {...p} /> : <strong className="vis-project-name">{m.sessions}</strong>}
-            <div className="vis-workspace-create"><button className="vis-workspace-new" disabled={!project} aria-label={m.startCreating} aria-describedby={createTooltipId} onClick={() => setDialog('workspace')}>+</button><span id={createTooltipId} role="tooltip" className="vis-create-tooltip">{m.startCreating}</span></div>
-            {!collapsed ? toggleButton : null}
-          </div>
+    <aside ref={panel} className="vis-session-panel" aria-label={m.sessions}>
+      <div className="vis-session-content">
+        {/* Without a switcher, the create button sits at the end of the search row */}
+        {!p.openSessionId ? <div className={`vis-session-project${p.showProjectSwitcher === false ? ' is-inline' : ''}`}>
+          {p.showProjectSwitcher !== false ? <ProjectSwitcher {...p} /> : null}
+          <div className="vis-workspace-create"><button className="vis-workspace-new" disabled={!project} aria-label={m.startCreating} aria-describedby={createTooltipId} onClick={() => setDialog('workspace')}><PlusIcon /></button><span id={createTooltipId} role="tooltip" className="vis-create-tooltip">{m.startCreating}</span></div>
         </div> : <header className="vis-session-heading">
-          <div className="vis-session-heading-row"><button aria-label={m.backToList} onClick={() => p.onSelect(null)}>←</button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}{!collapsed ? toggleButton : null}</div>
+          <div className="vis-session-heading-row"><button aria-label={m.backToList} onClick={() => p.onSelect(null)}>←</button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
           <div className="vis-session-heading-row"><span className="vis-slim-status">{expandedWork ? statusLabels(locale)[expandedWork.status] : ''}</span>{workSessions.length > 1 ? <div role="tablist" aria-label={m.agent} className="vis-agent-tabs" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
             event.preventDefault()
@@ -278,6 +198,21 @@ export function SessionPanel(p: SessionPanelProps) {
       {dialog === 'workspace' && p.projectId ? <WorkspaceDialog projects={p.projects} projectId={p.projectId} onClose={() => setDialog(null)} onCreate={p.onCreate} onPickDirectory={p.onPickDirectory} onValidateDirectory={p.onValidateDirectory} onListSkills={p.onListSkills} /> : null}
     </aside>
   )
+}
+
+function PlusIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+}
+
+/** Work that is running or waiting on the author, for a host that shows the panel collapsed. */
+SessionPanel.Rail = function SessionRail({ workTree, openSessionId, onOpen }: { workTree: WorkTreeProps; openSessionId: string | null; onOpen(): void }) {
+  const m = useMessages(sessionMessages)
+  return <div className="vis-session-rail">
+    {workTree.items.filter(item => isRunning(item) || item.waitingOn).map(item => {
+      const session = mainSession(item.sessions)
+      return session ? <button key={item.workItemId} className={`vis-session-icon${session.sessionId === openSessionId ? ' is-active' : ''}`} aria-label={m.expandSession(item.title)} title={item.title} onClick={() => { workTree.onSession(item, session); onOpen() }}><AgentIcon kind={session.agentKind} /><span className={`vis-work-activity is-${item.waitingOn ? 'waiting' : 'active'}`} aria-hidden="true" /></button> : null
+    })}
+  </div>
 }
 
 function QueueStatus({ session, archived, blocked, onReopen, onResume, onClear }: { session: SessionSummary; archived: boolean; blocked: boolean; onReopen(sessionId: string): Promise<void>; onResume(sessionId: string): Promise<void>; onClear(sessionId: string): Promise<void> }) {

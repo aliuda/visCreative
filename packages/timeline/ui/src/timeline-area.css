@@ -3,9 +3,9 @@
 .vis-tl-area :focus-visible, .vis-tl-inspector :focus-visible, .vis-tl-media-bin :focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
 .vis-tl-toolbar { display: flex; align-items: center; flex-shrink: 0; gap: 6px; height: 36px; padding: 3px 12px; background: var(--vis-panel); }
 .vis-tl-toolbar button { background: transparent; border-color: transparent; white-space: nowrap; padding: 4px 7px; }
-.vis-tl-toolbar button[aria-pressed="true"] { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.vis-tl-toolbar button[aria-pressed="true"] { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
 .vis-tl-add-track { position: relative; }
-.vis-tl-add-track-menu { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; min-width: 130px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-add-track-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; min-width: 130px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-add-track-menu button { text-align: left; }
 .vis-tl-add-track-menu button:hover:enabled { background: var(--vis-node); }
 .vis-tl-toolbar-divider { width: 1px; height: 16px; background: var(--vis-panel-border); margin: 0 6px; }
@@ -45,7 +45,7 @@
 .vis-tl-track-mute[aria-pressed="true"] { color: var(--vis-text-faint); }
 .vis-tl-track-handle { color: var(--vis-text-faint); cursor: grab; width: 8px; padding: 4px 0; }
 /* Volume opens from the controls row and covers the name row, never the toggles beside it; typing a name keeps it closed */
-.vis-tl-track-gain { position: absolute; z-index: 10; left: 8px; right: 8px; top: 2px; display: none; padding: 4px; border-radius: var(--vis-radius-sm); background: var(--vis-node); box-shadow: var(--vis-shadow); }
+.vis-tl-track-gain { position: absolute; z-index: 10; left: 8px; right: 8px; top: 2px; display: none; padding: 4px; border-radius: var(--vis-radius-sm); background: var(--vis-surface-hud); box-shadow: var(--vis-shadow); }
 .vis-tl-track-header:has(.vis-tl-track-controls:hover, .vis-tl-track-controls :focus-visible) .vis-tl-track-gain, .vis-tl-track-gain:hover, .vis-tl-track-gain:focus-within { display: flex; }
 .vis-tl-track-gain .vis-tl-volume { display: flex; gap: 3px; padding: 0; min-width: 0; flex: 1; }
 .vis-tl-track-gain .vis-tl-volume > span { display: none; }
@@ -64,7 +64,8 @@
 .vis-tl-clip.is-selected { outline: 2px solid var(--vis-accent); outline-offset: -2px; }
 .vis-tl-clip-label { position: absolute; inset: auto 0 0; padding: 9px 7px 5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; background: linear-gradient(transparent, var(--vis-scrim)); pointer-events: none; }
 .vis-tl-clip-audio { margin-left: 4px; color: var(--vis-text-dim); font-size: 10px; }
-.vis-tl-clip.is-audio .vis-tl-clip-label { left: 4px; right: auto; bottom: 2px; max-width: calc(100% - 8px); padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--vis-bg) 85%, transparent); }
+/* A solid chip keeps the label readable over any filmstrip; a gradient alone fails on bright frames */
+.vis-tl-clip:not(.is-text) .vis-tl-clip-label { left: 4px; right: auto; bottom: 2px; max-width: calc(100% - 8px); padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--vis-bg) 85%, transparent); }
 .vis-tl-clip-label svg, .vis-tl-badges svg { display: inline-block; width: 14px; height: 14px; vertical-align: middle; margin-right: 3px; }
 .vis-tl-clip-wave { position: absolute; top: 4px; pointer-events: none; opacity: .85; }
 .vis-tl-badges { position: absolute; right: 7px; top: 4px; display: flex; gap: 4px; color: var(--vis-text-faint); font-size: 11px; pointer-events: none; }
@@ -72,14 +73,14 @@
 .vis-tl-speed-badge { padding: 1px 4px; border-radius: 3px; background: var(--vis-panel); color: var(--vis-text); font: 10px var(--vis-mono); }
 .vis-tl-speed-presets { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
 .vis-tl-speed-presets button { padding: 3px 6px; color: var(--vis-text-dim); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
-.vis-tl-speed-presets button[aria-pressed="true"] { color: var(--vis-accent); border-color: var(--vis-accent); }
+.vis-tl-speed-presets button[aria-pressed="true"] { color: var(--vis-accent-text); border-color: var(--vis-accent); }
 .vis-tl-transition-hatch { position: absolute; z-index: 3; top: 1px; bottom: 1px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vis-accent) 45%, transparent) 5px 7px); border-inline: 1px solid var(--vis-accent); }
 .vis-tl-cut { position: absolute; z-index: 4; top: 22px; transform: translateX(-50%); display: grid; place-items: center; width: 22px; height: 20px; padding: 3px; border: 1px solid var(--vis-input-edge); border-radius: 4px; background: var(--vis-panel); color: var(--vis-text-dim); }
 .vis-tl-cut.has-transition { color: var(--vis-accent); border-color: var(--vis-accent); }
 .vis-tl-cut svg { width: 14px; height: 14px; }
-.vis-tl-transition-popover { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: min(275px, 90vh); overflow-y: auto; position: fixed; z-index: 40; display: grid; gap: 4px; width: 250px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-transition-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: min(275px, 90vh); overflow-y: auto; position: fixed; z-index: 40; display: grid; gap: 4px; width: 250px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-transition-popover button { border: 0; background: transparent; text-align: left; padding: 5px; }
-.vis-tl-transition-popover button[aria-pressed="true"] { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.vis-tl-transition-popover button[aria-pressed="true"] { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
 .vis-tl-transition-popover label, .vis-tl-transition-popover button:first-child { grid-column: 1 / -1; }
 .vis-tl-transition-popover label { display: grid; gap: 6px; font-size: 11px; color: var(--vis-text-dim); }
 .vis-tl-transition-popover input { width: 100%; padding: 5px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
@@ -96,8 +97,11 @@
 .vis-tl-fade-handle { position: absolute; top: 2px; right: -4px; width: 8px; height: 8px; border: 1px solid var(--vis-text-dim); border-radius: 50%; background: var(--vis-text); pointer-events: auto; cursor: ew-resize; }
 .vis-tl-fade.is-fadeOut .vis-tl-fade-handle { right: auto; left: -4px; }
 .vis-tl-clip:hover .vis-tl-fade, .vis-tl-clip.is-selected .vis-tl-fade { opacity: 1; }
-.vis-tl-track.is-muted .vis-tl-lane { opacity: .4; }
-.vis-tl-track.is-hidden .vis-tl-lane { opacity: .4; }
+/* Muted and hidden tracks: a 60% veil leaves the picture and waveform at 40%, while labels and badges stay readable above it */
+.vis-tl-track:is(.is-muted, .is-hidden) .vis-tl-clip { border-color: var(--vis-input-edge); }
+.vis-tl-track:is(.is-muted, .is-hidden) .vis-tl-clip::after { content: ''; position: absolute; inset: 0; background: color-mix(in srgb, var(--vis-bg) 60%, transparent); pointer-events: none; }
+.vis-tl-track:is(.is-muted, .is-hidden) :is(.vis-tl-clip-label, .vis-tl-badges) { z-index: 1; }
+.vis-tl-track:is(.is-muted, .is-hidden) .vis-tl-clip-label { color: var(--vis-text-dim); }
 .vis-tl-clip.is-bound { box-shadow: inset 6px 0 var(--vis-warn), inset -6px 0 var(--vis-warn); }
 .vis-tl-playhead { position: absolute; z-index: 4; top: 24px; bottom: 0; left: 168px; width: 1px; background: var(--vis-text); pointer-events: none; will-change: transform; }
 .vis-tl-playhead-head { position: absolute; z-index: 8; top: 10px; left: 163px; width: 10px; height: 14px; padding: 0; border: 0; border-radius: 0; background: var(--vis-accent); clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); cursor: ew-resize; touch-action: none; }
@@ -111,7 +115,7 @@
 .vis-tl-conflict > span { flex: 1; }
 .vis-tl-scroll.is-conflict .vis-tl-track { opacity: .6; }
 .vis-tl-scroll.is-conflict .vis-tl-lane { pointer-events: none; }
-.vis-tl-area-notice { position: absolute; z-index: 12; top: 40px; right: 12px; max-width: 80%; padding: 6px 10px; color: var(--vis-warn); background: var(--vis-panel); border-radius: var(--vis-radius-sm); font-size: 12px; }
+.vis-tl-area-notice { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 12; top: 40px; right: 12px; max-width: 80%; padding: 6px 10px; color: var(--vis-warn); background: var(--vis-panel); border-radius: var(--vis-radius-sm); font-size: 12px; }
 .vis-tl-area-notice.has-actions { display: flex; align-items: center; gap: 8px; border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-shadow); }
 .vis-tl-area-notice.has-actions button { padding: 3px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); }
 .vis-tl-area-notice.has-actions button:hover { border-color: var(--vis-accent); }
@@ -119,11 +123,11 @@
 .vis-tl-playhead-banner { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; padding: 8px 10px; font-size: 11px; line-height: 1.5; color: var(--vis-warn); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-left: 2px solid var(--vis-warn); border-radius: var(--vis-radius-sm); }
 .vis-tl-playhead-banner > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .vis-tl-playhead-banner button { padding: 3px 8px; font-size: 11px; color: var(--vis-text); background: transparent; border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); }
-.vis-tl-playhead-banner button:hover { border-color: var(--vis-accent); color: var(--vis-accent); }
-.vis-tl-differences { position: absolute; top: 40px; right: 12px; z-index: 20; display: flex; flex-direction: column; max-height: 260px; min-width: 260px; overflow: auto; padding: 8px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-playhead-banner button:hover { border-color: var(--vis-accent); color: var(--vis-accent-text); }
+.vis-tl-differences { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; top: 40px; right: 12px; z-index: 20; display: flex; flex-direction: column; max-height: 260px; min-width: 260px; overflow: auto; padding: 8px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-differences button { text-align: left; margin: 2px; background: transparent; border: 0; }
 .vis-tl-menu-backdrop { position: fixed; inset: 0; z-index: 39; }
-.vis-tl-context-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 200px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-context-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 200px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-context-menu button { border: 0; background: transparent; text-align: left; padding: 7px 10px; }
 .vis-tl-context-menu button:hover { background: var(--vis-node); }
 .vis-tl-inspector { width: 280px; flex: 0 0 280px; min-height: 0; padding: 16px; overflow: auto; background: var(--vis-panel); font-size: 12px; }
@@ -182,7 +186,7 @@
 .vis-tl-word[aria-pressed="true"] { color: var(--vis-text); background: color-mix(in srgb, var(--vis-danger) 28%, transparent); text-decoration: line-through; }
 .vis-tl-ducking { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--vis-text-dim); }
 .vis-tl-ducking label { display: inline-flex; align-items: center; gap: 4px; }
-.vis-tl-duck-badge { flex: none; padding: 0 4px; font-size: 10px; line-height: 16px; color: var(--vis-accent); border: 1px solid var(--vis-accent); border-radius: 3px; }
+.vis-tl-duck-badge { flex: none; padding: 0 4px; font-size: 10px; line-height: 16px; color: var(--vis-accent-text); border: 1px solid var(--vis-accent); border-radius: 3px; }
 .vis-tl-export-card { display: flex; flex-direction: column; width: 100%; padding: 0; gap: 6px; overflow: hidden; text-align: left; background: transparent; border: 0; }
 .vis-tl-export-card video { width: 100%; max-height: 140px; object-fit: cover; border-radius: var(--vis-radius-sm); }
 .vis-tl-dim { color: var(--vis-text-faint); }
@@ -255,7 +259,7 @@
 .vis-tl-marker { position: absolute; z-index: 8; top: 0; width: 11px; height: 12px; margin-left: -5px; padding: 0; border: 0; border-radius: 0; cursor: pointer; background: var(--vis-tl-marker-color, var(--vis-frame-amber)); clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
 .vis-tl-marker.is-beat { top: 14px; width: 7px; height: 8px; margin-left: -3px; background: var(--vis-tl-marker-color, var(--vis-frame-teal)); opacity: .8; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .vis-tl-marker[aria-expanded="true"] { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
-.vis-tl-marker-popover { position: fixed; z-index: 40; display: grid; gap: 8px; width: 260px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-tl-marker-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: fixed; z-index: 40; display: grid; gap: 8px; width: 260px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-marker-popover input { min-width: 0; padding: 5px 7px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); font: inherit; font-size: 12px; }
 .vis-tl-marker-actions { display: flex; gap: 6px; }
 .vis-tl-marker-popover button { padding: 4px 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; font-size: 12px; }

@@ -1,7 +1,7 @@
 import type { NodeView } from '@vis/protocol'
 import type { ReactNode } from 'react'
 
-type IconKind = NodeView['kind'] | 'library' | 'download' | 'organize' | 'document' | 'upload' | 'plus' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
+type IconKind = NodeView['kind'] | 'library' | 'download' | 'organize' | 'document' | 'upload' | 'plus' | 'minus' | 'help' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom' | 'distributeHorizontal' | 'distributeVertical'
 export function Icon({ kind, size = 20 }: { kind: IconKind; size?: number }) {
   const paths: Record<IconKind, ReactNode> = {
@@ -37,6 +37,8 @@ export function Icon({ kind, size = 20 }: { kind: IconKind; size?: number }) {
     frame: <path d="M7 3v18M17 3v18M3 7h18M3 17h18" />,
     upload: <path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5" />,
     plus: <path d="M12 5v14M5 12h14" />,
+    minus: <path d="M5 12h14" />,
+    help: <path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4M12 18v.01" />,
     fit: <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8" />,
     map: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 16 4-6 3 3 3-5" /></>,
     generate: <path d="M12 19V5m-6 6 6-6 6 6" />,

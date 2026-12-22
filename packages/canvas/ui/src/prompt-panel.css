@@ -2,10 +2,27 @@ dialog.vis-prompt-shell:not([open]) { display: block; position: static; margin: 
 dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow: visible; }
 .react-flow__node-toolbar:has(.vis-prompt-shell) { pointer-events: none; }
 .vis-prompt-shell { pointer-events: auto; }
+.react-flow__node-toolbar:has(> .vis-script-input-panel) { pointer-events: none; }
+.vis-script-input-panel { pointer-events: auto; }
 /* Picking must expose every canvas target, including nodes behind the draft panel. */
 .is-picking-reference .vis-prompt-shell { visibility: hidden; }
 .vis-prompt-shell.is-expanded .vis-prompt-panel { border: 0; box-shadow: none; max-height: calc(90vh - 70px); overflow-y: auto; }
 .vis-prompt-panel { min-width: 0; max-width: calc(100vw - 32px); box-sizing: border-box; }
+/* Inline panels stay small enough to sit beside their card; the hook lowers the height cap on short canvases. The text field gives
+   way first, so references, a prompt and the version notice fit together; anything more scrolls under the action row. */
+.vis-prompt-panel.is-inline {
+  width: min(100cqw - 24px, clamp(320px, var(--vis-prompt-width), 480px)); min-width: 0; max-height: var(--vis-prompt-max-height, 360px); gap: 8px; overflow-y: auto;
+}
+.vis-prompt-panel.is-inline > * { flex-shrink: 0; }
+.vis-prompt-panel.is-inline .vis-prompt-ref-field { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 52px; }
+.vis-prompt-panel.is-inline .vis-prompt-ref-input { flex: 0 1 auto; min-height: 52px; }
+/* Sticky offsets count from inside the panel's padding, so the row reaches the panel's edge only with a matching negative offset. */
+.vis-prompt-panel.is-inline :is(.vis-prompt-footer, .vis-prompt-actions) { position: sticky; bottom: -12px; z-index: 1; flex-shrink: 0; margin-bottom: -12px; padding-bottom: 12px; background: var(--vis-panel); }
+.vis-script-input-panel.is-inline .vis-prompt-actions { bottom: -14px; margin-bottom: -14px; padding-bottom: 14px; }
+/* Popovers open upwards out of the panel, so it cannot clip while one is open. It keeps its height, or it would move under the
+   pointer; only a panel that was already scrolling has to grow, since its action row would spill out. */
+.vis-prompt-panel.is-inline:has(.vis-model-popover, .vis-prompt-ref-choices, .vis-generation-provenance:not(.is-empty) .vis-generation-provenance-details) { overflow: visible; }
+.vis-prompt-panel.is-inline[data-scrolls]:has(.vis-model-popover, .vis-prompt-ref-choices, .vis-generation-provenance:not(.is-empty) .vis-generation-provenance-details) { max-height: none; }
 .vis-prompt-panel-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vis-operation-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vis-operation-heading h4 { display: inline-flex; gap: 6px; margin: 0; font-size: 13px; }
@@ -14,7 +31,7 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 .vis-prompt-sources { display: flex; align-items: center; gap: 8px; }
 .vis-prompt-sources button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; font-size: 11px; background: transparent; color: var(--vis-text-dim); }
 .vis-prompt-sources svg { width: 12px; height: 12px; }
-.vis-prompt-sources button[aria-pressed=true] { color: var(--vis-accent); border-color: var(--vis-accent); }
+.vis-prompt-sources button[aria-pressed=true] { color: var(--vis-accent-text); border-color: var(--vis-accent); }
 .vis-prompt-expand { display: grid; place-items: center; padding: 4px; background: transparent; border: 0; color: var(--vis-text-dim); }
 .vis-numbered-reference { position: relative; flex: none; }
 .vis-reference-preview { position: relative; display: flex; align-items: center; justify-content: center; width: 64px; height: 52px; padding: 0; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); background: var(--vis-node); overflow: hidden; }
@@ -25,7 +42,7 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 .vis-reference-duration { position: absolute; bottom: 1px; right: 3px; color: var(--vis-text); background: var(--vis-panel); font-size: 10px; }
 .vis-reference-preview > .vis-reference-video-badge, .vis-reference-choice-preview > .vis-reference-video-badge { position: absolute; bottom: 2px; left: 2px; display: flex; padding: 1px; border-radius: 2px; color: var(--vis-text); background: var(--vis-panel); }
 .vis-reference-feedback { display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 1.5; color: var(--vis-text-dim); }
-.vis-reference-feedback button { padding: 0; border: 0; background: transparent; font: inherit; color: var(--vis-accent); text-decoration: underline; }
+.vis-reference-feedback button { padding: 0; border: 0; background: transparent; font: inherit; color: var(--vis-accent-text); text-decoration: underline; }
 .vis-reference-remove { position: absolute; right: -4px; top: -4px; display: grid; place-items: center; width: 18px; height: 18px; padding: 2px; border-radius: 50%; color: var(--vis-text); background: var(--vis-panel); opacity: 0; }
 .vis-numbered-reference:hover .vis-reference-remove, .vis-numbered-reference:focus-within .vis-reference-remove { opacity: 1; }
 .vis-reference-remove svg { width: 12px; height: 12px; }
@@ -38,7 +55,7 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 .vis-prompt-ref img, .vis-prompt-ref video { height: 18px; width: 24px; border-radius: 2px; object-fit: cover; }
 .vis-prompt-ref.is-broken { color: var(--vis-warn); border-color: var(--vis-warn); }
 .vis-prompt-broken { font-size: 11px; color: var(--vis-warn); }
-.vis-prompt-ref-choices { position: absolute; bottom: 100%; left: 0; z-index: 40; width: 300px; max-width: 100%; max-height: 240px; overflow-y: auto; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); padding: 5px; }
+.vis-prompt-ref-choices { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; bottom: 100%; left: 0; z-index: 40; width: 300px; max-width: 100%; max-height: 240px; overflow-y: auto; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); padding: 5px; }
 .vis-prompt-ref-choices button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: transparent; border: 0; padding: 6px; font-size: 12px; }
 .vis-prompt-ref-choices button.is-active, .vis-prompt-ref-choices button:hover { background: var(--vis-node); }
 .vis-prompt-ref-choices button[aria-disabled=true] { color: var(--vis-text-dim); cursor: not-allowed; }
@@ -71,7 +88,7 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 .vis-generation-provenance-notice { line-height: 1.5; }
 .vis-generation-provenance-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .vis-generation-provenance-details { max-height: min(190px, 25vh); overflow-y: auto; padding: 6px; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); }
-.vis-generation-provenance:not(.is-empty) .vis-generation-provenance-details { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 40; background: var(--vis-panel); box-shadow: var(--vis-shadow); }
+.vis-generation-provenance:not(.is-empty) .vis-generation-provenance-details { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 40; background: var(--vis-panel); box-shadow: var(--vis-shadow); }
 .vis-generation-provenance-details.is-empty { color: var(--vis-text-faint); }
 .vis-generation-used-prompt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; padding: 4px 0; max-height: 100px; overflow-y: auto; }
 .vis-generation-restore-dialog { max-width: min(420px, calc(100vw - 32px)); font-size: 13px; color: var(--vis-text); }

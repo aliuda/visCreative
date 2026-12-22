@@ -17,7 +17,7 @@
 .vis-media-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--vis-danger); pointer-events: none; }
 .vis-media-range { position: relative; min-height: 48px; background: var(--vis-node); border-radius: var(--vis-radius-sm); }
 .vis-media-selection { position: absolute; top: 0; bottom: 0; background: var(--vis-accent-soft); border-block: 2px solid var(--vis-accent); pointer-events: none; }
-.vis-media-handle { position: absolute; top: 0; bottom: 0; width: 12px; padding: 0; transform: translateX(-50%); background: var(--vis-accent); border: 1px solid var(--vis-on-accent); border-radius: 3px; cursor: ew-resize; touch-action: none; }
+.vis-media-handle { position: absolute; top: 0; bottom: 0; width: 12px; padding: 0; transform: translateX(-50%); background: var(--vis-accent); border: 1px solid var(--vis-on-media); border-radius: 3px; cursor: ew-resize; touch-action: none; }
 .vis-media-handle:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 3px; }
 .vis-media-split-point { top: 3px; bottom: 3px; width: 8px; background: var(--vis-warn); }
 .vis-media-point-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 80px; overflow: auto; }
@@ -26,9 +26,9 @@
 .vis-media-rates { display: flex; flex-wrap: wrap; gap: 4px; }
 .vis-media-rates button { flex: 1; min-width: 48px; }
 .vis-media-rates [aria-pressed="true"] { background: var(--vis-accent-soft); border-color: var(--vis-accent); }
-.vis-video-generated { position: absolute; left: 8px; top: 8px; padding: 3px 6px; border-radius: var(--vis-radius-sm); background: var(--vis-scrim); color: var(--vis-on-accent); font-size: 10px; pointer-events: none; }
+.vis-video-generated { position: absolute; left: 8px; top: 8px; padding: 3px 6px; border-radius: var(--vis-radius-sm); background: var(--vis-scrim); color: var(--vis-on-media); font-size: 10px; pointer-events: none; }
 .vis-video-player { background: var(--vis-bg); }
-.vis-video-controls { gap: 6px; padding: 18px 8px 8px; color: var(--vis-on-accent); background: linear-gradient(transparent, var(--vis-scrim)); }
+.vis-video-controls { gap: 6px; padding: 18px 8px 8px; color: var(--vis-on-media); background: linear-gradient(transparent, var(--vis-scrim)); }
 .vis-video-player:not(.is-compact):not(:hover):not(:focus-within) > .vis-video-controls { opacity: 0; }
 .vis-video-player:not(.is-compact):hover > .vis-video-controls, .vis-video-controls:focus-within { opacity: 1; }
 .vis-video-controls .vis-video-time { font-size: 10px; }

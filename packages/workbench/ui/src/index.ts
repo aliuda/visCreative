@@ -20,6 +20,7 @@ export { useAttachments } from './Attachments'
 export { SkillManager, type SkillManagerActions } from './SkillManager'
 
 export { ProjectSwitcher, type ProjectSwitcherProps } from './ProjectSwitcher'
+export { HomeOverlay, useHomeOverlay, type HomeOverlayProps } from './HomeOverlay'
 export { AgentsContext, useAgents, agentLabel, EMPTY_AGENTS } from './agents'
 export { AgentIcon } from './AgentIcon'
 export { AgentModelsContext, createAgentModelCatalog } from './agentModels'

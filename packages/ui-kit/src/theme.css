@@ -3,8 +3,23 @@
   --vis-alpha-light: #dcdcdc;
   --vis-alpha-dark: #bebebe;
   color-scheme: dark;
-  --vis-bg: #141414;
-  --vis-canvas: #141414;
+  /* Surface ladder (0019 amendment): each step is lighter than the one below. Only the two floating levels cast a shadow */
+  --vis-surface-canvas: #121212;
+  --vis-surface-chrome: #1c1c1c;
+  --vis-surface-card: #242424;
+  --vis-surface-hud: #2c2c2c;
+  --vis-surface-modal: #323232;
+  --vis-border-chrome: rgba(255, 255, 255, 0.08);
+  --vis-border-card: rgba(255, 255, 255, 0.10);
+  --vis-border-hud: rgba(255, 255, 255, 0.12);
+  --vis-border-modal: rgba(255, 255, 255, 0.16);
+  --vis-shadow-hud: 0 8px 24px rgba(0, 0, 0, 0.40);
+  --vis-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.56);
+  /* Role names used by components. A floating layer re-points --vis-panel and --vis-panel-border, so everything inside it follows */
+  --vis-bg: var(--vis-surface-canvas);
+  --vis-canvas: var(--vis-surface-canvas);
+  --vis-surface: var(--vis-surface-card);
+  /* Connection lines on the canvas, not a hairline: it has to stay visible without a fill beside it */
   --vis-edge: #696969;
   --vis-input-edge: #484848;
   --vis-minimap-mask: rgba(20, 20, 20, 0.65);
@@ -12,34 +27,40 @@
   --vis-minimap-image: #969696;
   --vis-minimap-video: #bdbdbd;
   --vis-canvas-dot: #242424;
-  --vis-panel: #222222;
-  --vis-panel-border: #303030;
-  --vis-node: #262626;
-  --vis-node-border: #303030;
+  --vis-panel: var(--vis-surface-chrome);
+  --vis-panel-border: var(--vis-border-chrome);
+  --vis-node: var(--vis-surface-card);
+  --vis-node-border: var(--vis-border-card);
   --vis-node-border-selected: #7b7fff;
   --vis-text: #e6e6e6;
-  --vis-text-dim: #a0a0a0;
-  --vis-text-faint: #707070;
+  --vis-text-dim: #b4b4b4;
+  --vis-text-faint: #9a9a9a;
   /* 主色（0019）：只用于主按钮、选中、输入焦点和选中节点的相关连线，其余保持灰阶 */
   --vis-accent: #7b7fff;
   --vis-accent-soft: rgba(123, 127, 255, 0.18);
-  --vis-accent-hover: #9295ff;
-  --vis-on-accent: #ffffff;
+  /* Accent as text: #7b7fff is only 3.0:1 on --vis-accent-soft over a modal; this is 4.6:1 */
+  --vis-accent-text: #a5a8ff;
+  /* Solid accent fills carry dark ink: 5.5:1 at rest, 7.0:1 on hover. White on this fill is only 3.3:1 */
+  --vis-accent-fill: #7b7fff;
+  --vis-accent-fill-hover: #9295ff;
+  --vis-on-accent: #141414;
+  /* Labels and controls over a scrim on images and video */
+  --vis-on-media: #ffffff;
   --vis-focus: #7b7fff;
   /* 普通按钮悬停用的中性描边，不用主色 */
   --vis-border-strong: #5a5a5a;
   --vis-ok: #4cc38a;
   --vis-warn: #e8b04b;
-  --vis-danger: #ef6a6a;
+  --vis-danger: #f17474;
   /* RFC 0057: what the author made effective (confirmed or locked memory), always paired with a lock glyph or words.
-     Warm tungsten, the website’s lantern hue: 7.6:1 on --vis-panel, 7.2:1 on --vis-node, 8.8:1 on --vis-bg; more orange than --vis-warn */
+     Warm tungsten, the website’s lantern hue: 8.9:1 on the canvas down to 6.1:1 on a modal; more orange than --vis-warn */
   --vis-sovereign: #e9a46a;
   --vis-radius: 10px;
   --vis-radius-sm: 6px;
   /* Segoe UI first: it has no CJK glyphs, so Chinese still falls through, but Latin text and apostrophes no longer render in YaHei on Windows */
   --vis-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --vis-mono: ui-monospace, 'SF Mono', Menlo, monospace;
-  --vis-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  --vis-shadow: var(--vis-shadow-hud);
   /* RFC 0053 presence palette: mid-light tones that stay visible on dark and light canvases; labels use --vis-person-ink on them */
   --vis-person-1: #ff8a65;
   --vis-person-2: #ffb74d;
@@ -78,20 +99,22 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--vis-border-strong); }
+/* The browser default (#757575) is below 4.5:1 on every dark surface */
+::placeholder { color: var(--vis-text-faint); opacity: 1; }
 button:disabled { opacity: 0.5; cursor: default; }
 button[aria-busy="true"]:disabled { opacity: 0.78; cursor: progress; }
 
 /* 全站唯一的主按钮样式（0019）；每个对话框最多一个 */
-button.is-primary { background: var(--vis-accent); border-color: var(--vis-accent); color: var(--vis-on-accent); font-weight: 600; }
-button.is-primary:hover:not(:disabled) { background: var(--vis-accent-hover); border-color: var(--vis-accent-hover); }
+button.is-primary { background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); font-weight: 600; }
+button.is-primary:hover:not(:disabled) { background: var(--vis-accent-fill-hover); border-color: var(--vis-accent-fill-hover); }
 
 /* 圆形发送按钮（0019）：会话输入卡片与画布生成框共用；可发送时主色，运行中加 is-stop 变成停止 */
 button.vis-send-button {
   display: inline-grid; place-items: center;
   width: 30px; height: 30px; padding: 0; border-radius: 50%;
-  background: var(--vis-accent); border-color: var(--vis-accent); color: var(--vis-on-accent);
+  background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent);
 }
-button.vis-send-button:hover:not(:disabled):not(.is-stop) { background: var(--vis-accent-hover); border-color: var(--vis-accent-hover); }
+button.vis-send-button:hover:not(:disabled):not(.is-stop) { background: var(--vis-accent-fill-hover); border-color: var(--vis-accent-fill-hover); }
 button.vis-send-button:disabled { background: var(--vis-node); border-color: var(--vis-node-border); color: var(--vis-text-faint); opacity: 1; }
 button.vis-send-button.is-stop { background: var(--vis-text); border-color: var(--vis-text); color: var(--vis-bg); }
 button.vis-send-button.is-stop:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
@@ -102,8 +125,13 @@ button.vis-send-button svg { width: 16px; height: 16px; }
 :root { --vis-scrim: rgb(0 0 0 / 55%); }
 dialog.vis-dialog {
   background: var(--vis-panel); border: 1px solid var(--vis-panel-border);
-  border-radius: 12px; box-shadow: var(--vis-shadow); color: var(--vis-text); padding: 0;
+  border-radius: 12px; box-shadow: var(--vis-shadow-modal); color: var(--vis-text); padding: 0;
   max-height: 90vh;
+}
+/* Only open dialogs: the canvas prompt panel is a closed one shown inline, at HUD level. Popovers inside a modal stay at its level */
+dialog.vis-dialog[open] {
+  --vis-panel: var(--vis-surface-modal); --vis-panel-border: var(--vis-border-modal);
+  --vis-surface-hud: var(--vis-surface-modal); --vis-border-hud: var(--vis-border-modal);
 }
 dialog.vis-dialog[open] { animation: vis-dialog-appear 120ms ease-out; }
 dialog.vis-dialog::backdrop { background: var(--vis-scrim); }
@@ -111,7 +139,7 @@ dialog.vis-dialog::backdrop { background: var(--vis-scrim); }
 .vis-dialog-header h2 { margin: 0; font-size: 16px; }
 .vis-dialog-body { padding: 16px 20px; overflow: auto; }
 .vis-dialog-footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 16px 20px; }
-.vis-popover { background: var(--vis-panel); border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-shadow); border-radius: 10px; color: var(--vis-text); }
+.vis-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); background: var(--vis-panel); border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-shadow); border-radius: 10px; color: var(--vis-text); }
 button.vis-icon-button { display: inline-grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; background: transparent; border: 0; }
 button.vis-icon-button:hover:not(:disabled) { background: var(--vis-node); }
 button.vis-icon-button svg { width: 16px; height: 16px; }

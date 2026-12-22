@@ -41,7 +41,7 @@
 .vis-pv-diff { display: grid; grid-template-columns: 1fr 1fr; max-height: 220px; overflow: auto; gap: 18px; padding: 14px; background: var(--vis-panel); }
 .vis-pv-diff section > div { display: inline-flex; vertical-align: top; flex-direction: column; max-width: 180px; padding: 10px; }
 .vis-pv-diff img { width: 130px; height: 70px; object-fit: contain; }
-.vis-pv-menu { position: fixed; z-index: 120; display: flex; flex-direction: column; min-width: 190px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
+.vis-pv-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: fixed; z-index: 120; display: flex; flex-direction: column; min-width: 190px; padding: 6px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
 .vis-pv-editor .vis-pv-menu button { justify-content: flex-start; border: 0; background: transparent; padding: 7px 10px; text-align: left; }
 .vis-pv-editor .vis-pv-menu button:hover:not(:disabled), .vis-pv-editor .vis-pv-menu button:focus-visible { background: var(--vis-node); }
 .vis-pv-menu hr { width: 100%; border: 0; border-top: 1px solid var(--vis-panel-border); margin: 4px 0; }

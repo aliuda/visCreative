@@ -383,7 +383,8 @@ Settings → Guardrails sets **Agent daily image/video/audio limits** (50/10/20 
 | Seek preview video backward / forward 5 seconds | <kbd>J / L</kbd> |
 | Step preview video backward / forward one frame | <kbd>, / .</kbd> |
 | Mute / unmute preview video | <kbd>M</kbd> |
-| Toggle the session panel | <kbd>⌘ \</kbd> |
+| Collapse / expand the right dock | <kbd>⌘ \</kbd> |
+| Open the Library and search it | <kbd>⌘ Alt L</kbd> |
 | Send a message / insert a newline | <kbd>Enter / Shift Enter</kbd> |
 | Switch between canvas and board | <kbd>⌘ ⇧ B</kbd> |
 | Settings | <kbd>⌘ ,</kbd> |

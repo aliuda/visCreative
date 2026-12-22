@@ -30,12 +30,12 @@
 .vis-script-card footer { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--vis-text-dim); font-size: 11px; }
 .vis-script-card footer button { padding: 4px 8px; font-size: 11px; }
 .vis-script-card-empty { flex: 1; font-size: 12px; line-height: 1.8; color: var(--vis-text-faint); }
-.vis-script-agent-badge { width: 100%; text-align: left; color: var(--vis-accent); background: var(--vis-accent-soft); font-size: 11px; }
-.vis-script-node-toolbar { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--vis-panel-border); background: var(--vis-panel); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-script-agent-badge { width: 100%; text-align: left; color: var(--vis-accent-text); background: var(--vis-accent-soft); font-size: 11px; }
+.vis-script-node-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; gap: 4px; padding: 4px; border: 1px solid var(--vis-panel-border); background: var(--vis-panel); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-script-node-toolbar button { display: flex; gap: 6px; align-items: center; font-size: 12px; }
-.vis-script-input-panel { display: flex; flex-direction: column; gap: 10px; padding: 14px; box-sizing: border-box; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-script-input-panel { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; flex-direction: column; gap: 10px; padding: 14px; box-sizing: border-box; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-script-input-panel .vis-prompt-ref-input { max-height: 180px; }
-.vis-script-editor { position: fixed; inset: 16px; width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: none; max-height: none; margin: 0; padding: 0; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); overflow: hidden; }
+.vis-script-editor { --vis-panel: var(--vis-surface-modal); --vis-panel-border: var(--vis-border-modal); --vis-surface-hud: var(--vis-surface-modal); --vis-border-hud: var(--vis-border-modal); position: fixed; inset: 16px; width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: none; max-height: none; margin: 0; padding: 0; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow-modal); overflow: hidden; }
 .vis-script-editor[open] { display: flex; flex-direction: column; }
 .vis-script-editor::backdrop { background: color-mix(in srgb, var(--vis-bg) 80%, transparent); }
 .vis-script-editor-header { flex: none; min-height: 74px; display: flex; align-items: center; justify-content: space-between; padding: 12px 22px; border-bottom: 1px solid var(--vis-panel-border); gap: 16px; }
@@ -47,7 +47,7 @@
 .vis-script-tabs { display: flex; justify-content: center; flex: none; gap: 24px; padding: 14px 20px; border-bottom: 1px solid var(--vis-panel-border); }
 .vis-script-tabs button { display: flex; gap: 8px; align-items: center; border: 0; background: transparent; color: var(--vis-text-dim); padding: 7px 16px; }
 .vis-script-tabs button > span { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--vis-panel-border); font-size: 11px; font-variant-numeric: tabular-nums; }
-.vis-script-tabs button[aria-selected=true] { background: var(--vis-accent-soft); color: var(--vis-accent); }
+.vis-script-tabs button[aria-selected=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
 .vis-script-tabs button[aria-selected=true] > span { border-color: var(--vis-accent); }
 .vis-script-tab-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .vis-script-tab-panel[hidden] { display: none; }
@@ -73,7 +73,7 @@
 .vis-script-table select { width: 100%; box-sizing: border-box; font-size: 12px; min-height: 30px; padding: 5px; background: var(--vis-node); border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); color: var(--vis-text); }
 .vis-script-cast-options { height: 92px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 4px; box-sizing: border-box; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); background: var(--vis-node); }
 .vis-script-cast-options label { display: flex; align-items: center; gap: 6px; padding: 3px; border-radius: 3px; cursor: pointer; }
-.vis-script-cast-options label:has(:checked) { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.vis-script-cast-options label:has(:checked) { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
 .vis-script-cast-options input { margin: 0; accent-color: var(--vis-accent); }
 .vis-script-cast-options span { overflow-wrap: anywhere; }
 .vis-script-cast-options input:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
@@ -111,11 +111,11 @@
 .vis-script-asset-field { position: relative; height: 100%; }
 .vis-script-cell-input { box-sizing: border-box; width: 100%; height: 100%; overflow: auto; padding: 4px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: 2px solid var(--vis-accent); background: var(--vis-panel); }
 .vis-script-cell-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.vis-script-asset-chip { display: inline; padding: 1px 4px; margin: 0 1px; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); background: var(--vis-accent-soft); color: var(--vis-accent); font-size: 11px; white-space: nowrap; }
+.vis-script-asset-chip { display: inline; padding: 1px 4px; margin: 0 1px; border: 1px solid var(--vis-node-border); border-radius: var(--vis-radius-sm); background: var(--vis-accent-soft); color: var(--vis-accent-text); font-size: 11px; white-space: nowrap; }
 .vis-script-asset-chip.is-broken { color: var(--vis-warn); border-color: var(--vis-warn); }
-.vis-script-asset-choices { position: absolute; z-index: 5; top: 100%; left: 0; width: 220px; max-height: 200px; overflow: auto; padding: 5px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
+.vis-script-asset-choices { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 5; top: 100%; left: 0; width: 220px; max-height: 200px; overflow: auto; padding: 5px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
 .vis-script-asset-choices button { display: block; width: 100%; text-align: left; background: transparent; border: 0; }
-.vis-script-asset-choices [aria-selected=true] { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.vis-script-asset-choices [aria-selected=true] { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
 .vis-script-outputs { display: flex; flex-direction: column; gap: 5px; height: 94px; }
 .vis-script-output-previews { display: flex; gap: 4px; overflow-x: auto; min-height: 52px; }
 .vis-script-output-previews > button { position: relative; width: 66px; height: 52px; flex: none; overflow: hidden; padding: 0; display: grid; place-items: center; background: var(--vis-node); }
@@ -125,7 +125,7 @@
 .vis-script-output-actions button { display: grid; place-items: center; width: 28px; height: 26px; padding: 2px; }
 .vis-script-row-actions { position: relative; }
 .vis-script-row-actions summary { cursor: pointer; text-align: center; padding: 5px; font-size: 16px; list-style: none; }
-.vis-script-row-actions > div { position: absolute; z-index: 5; right: 0; top: 100%; min-width: 165px; display: flex; flex-direction: column; gap: 3px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); padding: 5px; box-shadow: var(--vis-shadow); }
+.vis-script-row-actions > div { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 5; right: 0; top: 100%; min-width: 165px; display: flex; flex-direction: column; gap: 3px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); padding: 5px; box-shadow: var(--vis-shadow); }
 .vis-script-row-actions button { text-align: left; font-size: 12px; }
 .vis-script-empty { padding: 32px; color: var(--vis-text-faint); text-align: center; }
 .vis-script-prompts-toolbar { justify-content: space-between; }
@@ -138,7 +138,7 @@
 .vis-script-prompt-fields .vis-script-cell { height: 140px; margin-top: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
 .vis-script-field-label { color: var(--vis-text-dim); font-size: 11px; }
 .vis-script-prompt-state { font-size: 10px; padding: 2px 7px; border-radius: var(--vis-radius-sm); color: var(--vis-text-faint); border: 1px solid var(--vis-panel-border); }
-.vis-script-prompt-state.is-agent { color: var(--vis-accent); }
+.vis-script-prompt-state.is-agent { color: var(--vis-accent-text); }
 .vis-script-prompt-state.is-edited { color: var(--vis-ok); }
 .vis-script-prompt-state.is-stale { color: var(--vis-warn); }
 .vis-script-editor button:focus-visible, .vis-script-card button:focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 1px; }
@@ -156,6 +156,6 @@
 }
 
 .vis-script-output-previews > .vis-script-blockout-output { width: 104px; border: 1px dashed var(--vis-accent); }
-.vis-script-blockout-output small { color: var(--vis-accent); }
+.vis-script-blockout-output small { color: var(--vis-accent-text); }
 
-.vis-script-table .vis-script-source { font-size: 10px; color: var(--vis-accent); padding: 3px 6px; margin-top: 3px; max-width: 100%; white-space: normal; }
+.vis-script-table .vis-script-source { font-size: 10px; color: var(--vis-accent-text); padding: 3px 6px; margin-top: 3px; max-width: 100%; white-space: normal; }

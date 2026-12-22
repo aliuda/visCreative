@@ -7,7 +7,7 @@
 .my-skills li > button:not(.my-skills-open) { flex: none; }
 .my-skills .my-skills-open { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; padding: 6px; background: transparent; border-color: transparent; text-align: left; overflow-wrap: anywhere; }
 .my-skills-open span { color: var(--vis-text-dim); font-size: 12px; line-height: 1.5; }
-.my-skills-open small { margin-left: 8px; padding: 2px 6px; color: var(--vis-accent); background: var(--vis-accent-soft); border-radius: var(--vis-radius-sm); font-weight: 400; }
+.my-skills-open small { margin-left: 8px; padding: 2px 6px; color: var(--vis-accent-text); background: var(--vis-accent-soft); border-radius: var(--vis-radius-sm); font-weight: 400; }
 .my-skills-empty { padding: 24px 0; color: var(--vis-text-dim); }
 .my-skills-editor fieldset { border: 0; padding: 0; margin: 16px 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .my-skills-editor label { font-size: 12px; font-weight: 600; }

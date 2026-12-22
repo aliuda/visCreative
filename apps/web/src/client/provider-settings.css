@@ -6,7 +6,7 @@ dialog.provider-settings { width: 768px; max-width: calc(100vw - 32px); max-heig
 .provider-settings-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 0; overflow: hidden; }
 .provider-settings-list { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-right: 1px solid var(--vis-panel-border); overflow-y: auto; }
 .provider-settings-list > button { display: flex; align-items: center; gap: 8px; background: transparent; border-color: transparent; text-align: left; padding: 8px; overflow-wrap: anywhere; flex: none; }
-.provider-settings-list > button.is-active { color: var(--vis-accent); background: var(--vis-accent-soft); }
+.provider-settings-list > button.is-active { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
 .provider-settings-content { overflow-y: auto; padding: 16px; min-width: 0; }
 .provider-settings-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .provider-settings h2 { font-size: 15px; margin: 0 0 8px; }

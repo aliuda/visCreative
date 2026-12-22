@@ -383,7 +383,8 @@ Agent（Codex、DeepSeek、Claude Code）可以建立、修改和导出剪辑，
 | 预览视频后退 / 前进 5 秒 | <kbd>J / L</kbd> |
 | 预览视频后退 / 前进一帧 | <kbd>, / .</kbd> |
 | 预览视频静音 / 取消静音 | <kbd>M</kbd> |
-| 收起 / 展开会话面板 | <kbd>⌘ \</kbd> |
+| 收起 / 展开右侧 Dock | <kbd>⌘ \</kbd> |
+| 打开资产库并搜索 | <kbd>⌘ Alt L</kbd> |
 | 发送消息 / 换行 | <kbd>Enter / Shift Enter</kbd> |
 | 在画布和看板之间切换 | <kbd>⌘ ⇧ B</kbd> |
 | 设置 | <kbd>⌘ ,</kbd> |

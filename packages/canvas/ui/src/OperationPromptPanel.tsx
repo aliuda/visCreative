@@ -1,7 +1,7 @@
 import type { GenerationOperation, NodeView } from '@vis/protocol'
 import { useForgetNodeState, useNodeState } from './node-state'
 import { CloseIcon, IconButton, useMessages } from '@vis/ui-kit'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { CanvasActions } from './CanvasView'
 import { GenerationSettingsContext, ModelPicker, type useGenerationChoice } from './ModelPicker'
 import { ModelParameters, ParamsSummary } from './ParamsSummary'
@@ -92,7 +92,7 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
   }
   const kind = view.kind === 'video' ? 'video' : 'image'
   return <dialog ref={dialog} className="vis-dialog vis-prompt-shell" onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-    <section className="vis-node-prompt vis-prompt-panel vis-operation-panel nodrag nopan nowheel" aria-label={t[operation]} style={{ width: Math.max(420, view.w) }}>
+    <section className="vis-node-prompt vis-prompt-panel is-inline vis-operation-panel nodrag nopan nowheel" aria-label={t[operation]} style={{ '--vis-prompt-width': `${view.w}px` } as CSSProperties}>
       <div className="vis-operation-heading">
         <h4 aria-label={t[operation]}>{t[operation]}<span className="vis-operation-paid" aria-label={t.providerHint} /></h4>
         <IconButton label={p.closeOperation} onClick={() => onClose()}><CloseIcon /></IconButton>

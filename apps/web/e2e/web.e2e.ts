@@ -135,7 +135,7 @@ describe.skipIf(!ready)('Web UI', () => {
   }
 
   async function showWorkspaces() {
-    const expand = page.getByRole('button', { name: '展开会话面板', exact: true })
+    const expand = page.getByRole('button', { name: '展开 Dock', exact: true })
     if (await expand.isVisible()) await expand.click()
     const back = page.getByRole('button', { name: '返回列表', exact: true })
     if (await back.isVisible()) await back.click()
@@ -872,7 +872,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const details = (await preview.locator('aside').boundingBox())!
     expect(image.x + image.width).toBeLessThan(details.x)
     expect(Math.abs(image.x + image.width / 2 - stage.x - stage.width / 2)).toBeLessThan(1)
-    expect(await preview.locator('aside').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(34, 34, 34)')
+    expect(await preview.locator('aside').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(28, 28, 28)')
     expect(Number((await preview.locator('output').textContent())!.replace('%', ''))).toBeLessThan(100)
     await page.screenshot({ path: join(tmpdir(), 'vis-j2/image-preview-details.png'), animations: 'disabled' })
     await preview.getByRole('button', { name: '详情', exact: true }).click()
@@ -929,26 +929,26 @@ describe.skipIf(!ready)('Web UI', () => {
     const canvas = page.locator('.vis-canvas-wrap')
     const before = (await canvas.boundingBox())!.width
     const transform = await page.locator('.react-flow__viewport').getAttribute('style')
-    await page.getByRole('button', { name: '收起会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
     await page.locator('.vis-session-rail').waitFor()
-    await expect.poll(async () => (await page.locator('.vis-session-panel').boundingBox())!.width).toBe(44)
+    await expect.poll(async () => (await page.locator('.right-dock').boundingBox())!.width).toBe(44)
     expect((await canvas.boundingBox())!.width).toBeGreaterThan(before + 300)
     expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(transform)
     await page.reload()
-    await page.getByRole('button', { name: '展开会话面板', exact: true }).waitFor()
+    await page.getByRole('button', { name: '展开 Dock', exact: true }).waitFor()
     expect(await page.locator('.vis-session-rail').isVisible()).toBe(true)
-    expect((await page.locator('.vis-session-panel').boundingBox())!.width).toBe(44)
+    expect((await page.locator('.right-dock').boundingBox())!.width).toBe(44)
     expect(await page.locator('.vis-session-rail .vis-session-icon').count()).toBe(0)
-    await page.getByRole('button', { name: '展开会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '展开 Dock', exact: true }).click()
     await openSession('Codex 1')
     await page.locator('.vis-item.is-user').first().waitFor()
     expect(await page.locator('.vis-item.is-user').first().textContent()).toContain('你好')
   })
 
-  it('dragging the panel edge constrains width and persists across refresh; keyboard width adjustment is supported', async () => {
-    const panel = page.locator('.vis-session-panel')
-    const resize = page.getByRole('separator', { name: '调整会话面板宽度' })
-    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(400)
+  it('dragging the dock edge constrains width and persists across refresh; keyboard width adjustment is supported', async () => {
+    const panel = page.locator('.right-dock')
+    const resize = page.getByRole('separator', { name: '调整 Dock 宽度' })
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(360)
     const dragWidth = async (delta: number) => {
       const box = (await resize.boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + 100)
@@ -957,16 +957,16 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.mouse.up()
     }
     await dragWidth(120)
-    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(520)
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(480)
     await page.reload()
     await resize.waitFor()
-    expect((await panel.boundingBox())!.width).toBe(520)
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(480)
     await dragWidth(400)
-    expect((await panel.boundingBox())!.width).toBe(640)
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(560)
     await dragWidth(-500)
-    expect((await panel.boundingBox())!.width).toBe(300)
-    await resize.press('ArrowLeft')
     await expect.poll(async () => (await panel.boundingBox())!.width).toBe(320)
+    await resize.press('ArrowLeft')
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBe(340)
   })
 
   it('the collapse shortcut in the input preserves drafts; streaming replies complete while hidden', async () => {
@@ -977,20 +977,20 @@ describe.skipIf(!ready)('Web UI', () => {
     expect(await composer.inputValue()).toBe('保留草稿\\')
     await composer.press('Control+Backslash')
     await page.locator('.vis-session-rail').waitFor()
-    expect(await page.getByRole('button', { name: '展开会话面板', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
+    expect(await page.getByRole('button', { name: '展开 Dock', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
     await page.keyboard.press('Meta+Backslash')
     await composer.waitFor()
-    expect(await page.getByRole('button', { name: '收起会话面板', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
+    expect(await page.getByRole('button', { name: '收起 Dock', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
     expect(await composer.inputValue()).toBe('保留草稿\\')
     const text = '收起之后流式回复仍会继续，完整内容应当保留在会话里'
     await composer.fill(text)
     await composer.press('Enter')
     await page.locator('.vis-item.is-streaming').waitFor()
-    await page.getByRole('button', { name: '收起会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
     await page.locator('.vis-session-rail').waitFor()
     await expect.poll(async () => (await admin.call('session.list')).sessions.find((session: any) => session.title === 'Codex 3').activeTurnId, { timeout: 10_000 }).toBeNull()
     await expect.poll(() => page.locator('.vis-session-rail .vis-session-icon').count()).toBe(0)
-    await page.getByRole('button', { name: '展开会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '展开 Dock', exact: true }).click()
     await expect.poll(() => page.locator('.vis-item.is-assistant:not(.is-streaming)').locator('.vis-message-markdown').textContent()).toBe(`收到：${text}`)
     expect(await composer.inputValue()).toBe('')
     await page.reload()
@@ -1001,7 +1001,7 @@ describe.skipIf(!ready)('Web UI', () => {
 
   it('image, video, and text references stay with messages; tools group and collapse; list/session switching preserves drafts', async () => {
     await page.setViewportSize({ width: 1600, height: 1000 })
-    const resize = page.getByRole('separator', { name: '调整会话面板宽度' })
+    const resize = page.getByRole('separator', { name: '调整 Dock 宽度' })
     for (let i = 0; i < 4; i++) await resize.press('ArrowLeft')
     try {
       await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
@@ -1184,7 +1184,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const oldNodes = await admin.nodes()
     await admin.call('canvas.apply', { requestId: `version-scene-${Date.now()}`, ops: oldNodes.map(n => ({ op: 'node.delete', nodeId: n.nodeId })) })
     await expect.poll(() => page.locator('.react-flow__node').count()).toBe(0)
-    await page.getByRole('button', { name: '收起会话面板', exact: true }).click()
+    await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
     await page.getByRole('button', { name: '生图', exact: true }).click()
     const [created] = await until(admin.nodes, nodes => nodes.length === 1)
     versionNodeId = created.nodeId
@@ -1531,8 +1531,8 @@ describe.skipIf(!ready)('Web UI', () => {
     async function resetCanvas() {
       const nodes = await admin.nodes()
       if (nodes.length) await admin.call('canvas.apply', { requestId: `context-reset-${crypto.randomUUID()}`, ops: nodes.map(n => ({ op: 'node.delete', nodeId: n.nodeId })) })
-      // Earlier tests may leave the session panel collapsed
-      await page.evaluate(() => localStorage.removeItem('vis.session.collapsed'))
+      // Earlier tests may leave the dock collapsed
+      await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith('vis.dock.')) localStorage.removeItem(key) })
       await page.reload()
       await page.waitForSelector('.react-flow__pane')
       await expect.poll(() => page.locator('.react-flow__node').count()).toBe(0)
@@ -1665,11 +1665,11 @@ describe.skipIf(!ready)('Web UI', () => {
       expect(await page.locator('.vis-composer').count()).toBe(0)
       await openSession('Codex 3')
       expect(await page.locator('.vis-composer .vis-ref-thumb').count()).toBe(0)
-      await page.getByRole('button', { name: '收起会话面板', exact: true }).click()
+      await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
       await page.locator('.vis-session-rail').waitFor()
       await node(idMap.source).locator('.vis-node-label').click({ button: 'right' })
       await menu().getByRole('menuitem', { name: '作为参考发给 Agent', exact: true }).click()
-      await page.getByRole('button', { name: '收起会话面板', exact: true }).waitFor()
+      await page.getByRole('button', { name: '收起 Dock', exact: true }).waitFor()
       await expect.poll(() => page.locator('.vis-composer .vis-ref-thumb').count()).toBe(1)
       expect(await page.locator('.vis-composer .vis-ref-text').textContent()).toBe('右键发送的参考')
       const before = await page.locator('.vis-item.is-assistant').count()
@@ -1795,8 +1795,7 @@ describe.skipIf(!ready)('Web UI', () => {
     await page.setViewportSize({ width: 1600, height: 1000 })
     try {
       await page.evaluate(() => {
-        localStorage.setItem('vis.session.collapsed', 'false')
-        localStorage.setItem('vis.session.width', '440')
+        for (const key of Object.keys(localStorage)) if (key.startsWith('vis.dock.')) localStorage.setItem(key, JSON.stringify({ open: true, tab: 'sessions', width: 440, split: false }))
       })
       await page.reload()
       await page.waitForSelector('.react-flow__pane')
@@ -1908,8 +1907,7 @@ describe.skipIf(!ready)('Web UI', () => {
     await page.setViewportSize({ width: 1600, height: 1000 })
     try {
       await page.evaluate(() => {
-        localStorage.setItem('vis.session.collapsed', 'false')
-        localStorage.setItem('vis.session.width', '440')
+        for (const key of Object.keys(localStorage)) if (key.startsWith('vis.dock.')) localStorage.setItem(key, JSON.stringify({ open: true, tab: 'sessions', width: 440, split: false }))
       })
       await page.reload()
       await page.waitForSelector('.react-flow__pane')

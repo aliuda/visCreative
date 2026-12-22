@@ -18,7 +18,7 @@ import { effectiveFps, outputDescription } from './model/output'
 import { TransformEditorContext, useTransformEditorState } from './transform-context'
 import { followStep } from './model/playhead'
 import { trackPointers } from './model/pointers'
-import { applyTransport, isTextEntry, rangeAction, transportAction } from './model/shortcuts'
+import { applyTransport, innerModal, isTextEntry, rangeAction, tabTarget, transportAction } from './model/shortcuts'
 import { clampRange, exportSpan, failedExportRetry, loopRegion, markIn, markOut, NO_RANGE, type ExportRetry, type ReviewRange, type TimeSpan } from './model/review-range'
 import type { MonitorRate } from './model/monitor-rate'
 import type { ReviewControls } from './Preview'
@@ -393,14 +393,17 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       const focusable = event.target.closest('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex], [contenteditable="true"]')
       if (!focusable || focusable === root.current) root.current?.focus({ preventScroll: true })
     }} onKeyDown={event => {
+    const modal = innerModal<HTMLElement>(root.current)
+    // Keys a modal dialog did not use stop here: no transport or range key behind it, and no undo on the canvas
+    if (modal) event.stopPropagation()
     if (event.key === 'Tab') {
-      const focusable = [...root.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.getClientRects().length)
-      const first = focusable[0]
-      const last = focusable.at(-1)
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === root.current)) { event.preventDefault(); last?.focus() }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+      const scope = modal ?? root.current!
+      const stops = [...scope.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.getClientRects().length)
+      const target = tabTarget<HTMLElement>(scope, stops, document.activeElement as HTMLElement | null, event.shiftKey)
+      if (target) { event.preventDefault(); target.focus() }
       return
     }
+    if (modal) return
     // The open export options take Escape wherever focus is (often their own toggle), so it never closes the editor.
     if (event.key === 'Escape' && exportMenu && !event.nativeEvent.isComposing) { event.preventDefault(); setExportMenu(false); exportToggle.current?.focus(); return }
     if (event.key === 'Escape' && snapshotsOpen && !event.nativeEvent.isComposing) { event.preventDefault(); setSnapshotsOpen(false); snapshotsToggle.current?.focus(); return }

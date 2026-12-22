@@ -3,7 +3,7 @@
 .vis-model-trigger > svg { vertical-align: middle; margin-left: 6px; }
 .vis-model-trigger:hover { color: var(--vis-text); }
 .vis-model-warning { color: var(--vis-warn); }
-.vis-model-popover { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 30; width: 300px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px)); display: flex; flex-direction: column; overflow: hidden; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); padding: 12px; }
+.vis-model-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 30; width: 300px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px)); display: flex; flex-direction: column; overflow: hidden; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); padding: 12px; }
 .vis-model-popover.is-beside { position: fixed; bottom: auto; }
 .vis-model-list { flex: none; max-height: min(220px, 30vh); overflow-y: auto; }
 .vis-model-list h4 { font-size: 11px; font-weight: 500; letter-spacing: 1px; color: var(--vis-text-dim); margin: 8px 0 4px; }

@@ -4,6 +4,7 @@ import { useMessages } from '@vis/ui-kit'
 import { defaultParams, resolveChoice, type GenerationChoice, type ProviderCatalog } from './params'
 import { controlMessages } from './messages'
 import { ModelParameters } from './ParamsSummary'
+import { PANEL_PLACED } from './prompt-panel-bounds'
 import './model-picker.css'
 
 export const GenerationSettingsContext = createContext<{ catalog: ProviderCatalog | null; spaceId: string; onManage(section?: 'hosting'): void } | null>(null)
@@ -69,10 +70,12 @@ export function ModelPicker({ kind, settings, operation, placement = 'above' }: 
     }
     position()
     window.addEventListener('resize', position)
+    window.addEventListener(PANEL_PLACED, position)
     if (placement === 'beside') window.addEventListener('scroll', position, true)
     return () => {
       document.removeEventListener('pointerdown', close)
       window.removeEventListener('resize', position)
+      window.removeEventListener(PANEL_PLACED, position)
       window.removeEventListener('scroll', position, true)
     }
   }, [open, choice?.provider, choice?.model, placement])

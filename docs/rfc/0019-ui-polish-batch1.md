@@ -22,8 +22,35 @@
 `theme.css` 的 `--vis-accent` 从灰色改为**靛蓝 `#7b7fff`**（维护者 2026-10-30 从靛蓝、青柠、黑白三张样张里选定），同时给出：
 
 - `--vis-accent-soft`：`rgba(123, 127, 255, 0.18)`，用于选中底色；
-- `--vis-on-accent`：主色上的文字色，白色；
+- `--vis-on-accent`：主色上的文字色，原为白色，现为深墨色 `#141414`（见下方 2026-12-22 修订）；
 - `--vis-focus`：输入焦点描边，等于主色。
+
+> Amendment (2026-12-22, WCAG 2.1 AA text contrast): the brand accent stays `#7b7fff` for borders, focus, selection and icons, but text needs 4.5:1. White on `#7b7fff` is only 3.3:1, and `#7b7fff` text on `--vis-accent-soft` over a panel is only 3.7:1. So:
+>
+> - `--vis-accent-fill` `#5f63ef` (white text 4.6:1) and `--vis-accent-fill-hover` `#5559e0` (5.4:1) fill primary and send buttons; button text stays white. They replace `--vis-accent-hover`.
+> - `--vis-accent-text` `#a5a8ff` is the accent for text, including on `--vis-accent-soft` (5.7:1 over a panel).
+> - `--vis-text-dim` is `#b4b4b4` and `--vis-text-faint` is `#9a9a9a`; both pass on every base surface. On `--vis-accent-soft` use `--vis-text-dim`, not `--vis-text-faint`.
+>
+> `packages/ui-kit/src/theme-contrast.test.ts` checks these pairs against `theme.css`. Do not dim live text with `opacity`; use a text token.
+
+> Amendment (2026-12-22, primary button ink and surface ladder; the maintainer chose dark ink over a darker purple). This replaces the white text and the `--vis-accent-fill` values above.
+>
+> - Primary and send buttons use the brand accent again: `--vis-accent-fill` `#7b7fff` and `--vis-accent-fill-hover` `#9295ff`, with `--vis-on-accent` `#141414` for text and icons (5.55:1, 6.99:1 on hover). The fill is at least 3.86:1 against every surface. Never put white text on it.
+> - `--vis-on-accent` is only for accent fills. Labels and controls over a scrim on images and video use `--vis-on-media` (white).
+> - Surfaces form five steps:
+>
+> | Level | Token | Fill | Border (white) | Shadow | Used for |
+> |---|---|---|---|---|---|
+> | 0 | `--vis-surface-canvas` | `#121212` | none | none | canvas, page background, input wells |
+> | 1 | `--vis-surface-chrome` | `#1c1c1c` | 8% | none | header, docked panels, board columns |
+> | 2 | `--vis-surface-card` | `#242424` | 10% | none | cards, canvas nodes, controls |
+> | 3 | `--vis-surface-hud` | `#2c2c2c` | 12% | `--vis-shadow-hud` | toolbars, popovers, menus, prompt panel |
+> | 4 | `--vis-surface-modal` | `#323232` | 16% | `--vis-shadow-modal` | dialogs |
+>
+> - Neighbouring steps differ by 1.099, 1.098, 1.112 and 1.089:1.
+> - Components keep using `--vis-bg`, `--vis-panel`, `--vis-node` and their borders. A floating layer re-points `--vis-panel` and `--vis-panel-border` at its own level, so its contents follow. Popovers opened inside a dialog stay at the dialog's level.
+> - Text tokens reach 4.5:1 on all five surfaces; the lowest is `--vis-text-faint` on a modal, 4.56:1. `--vis-danger` moved from `#ef6a6a` to `#f17474` for this (4.24:1 to 4.57:1 on a modal). `--vis-accent-text` on `--vis-accent-soft` is at least 4.64:1.
+> - `--vis-edge` stays an opaque `#696969`: it draws connection lines on the canvas, where a hairline would disappear.
 
 主色只用在四处：主按钮、选中状态（节点边框、标签页、列表当前项）、输入焦点、与选中节点相关的连线高亮。其余仍是灰阶；状态色（成功 / 警告 / 危险）和 Agent 标识色不变。
 

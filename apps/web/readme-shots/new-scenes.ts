@@ -36,11 +36,12 @@ export async function captureNewScenes({ page, admin, locale, spaceId, director,
   }
   const idle = (item: WorkItemView) => expect.poll(async () => (await admin.call('work.get', { workItemId: item.workItemId })).item.sessions[0]?.activeTurnId, { timeout: 30_000 }).toBeNull()
   const openWork = async (item: WorkItemView) => {
-    if (await button('Expand session panel', '展开会话面板').isVisible()) await button('Expand session panel', '展开会话面板').click()
+    if (await button('Expand dock', '展开 Dock').isVisible()) await button('Expand dock', '展开 Dock').click()
+    await page.getByRole('tab', { name: t('Sessions', '会话'), exact: true }).click()
     const back = button('Back to list', '返回列表')
     if (await back.isVisible()) await back.click()
     await page.getByRole('listitem').filter({ has: page.getByText(item.title, { exact: true }) }).first().click()
-    const resize = page.getByRole('separator', { name: t('Resize session panel', '调整会话面板宽度'), exact: true })
+    const resize = page.getByRole('separator', { name: t('Resize dock', '调整 Dock 宽度'), exact: true })
     const box = (await resize.boundingBox())!
     const width = Number(await resize.getAttribute('aria-valuenow'))
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)

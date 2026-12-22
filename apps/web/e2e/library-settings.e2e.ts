@@ -79,7 +79,7 @@ describe.skipIf(!ready)('Project settings library', () => {
       await openLibrary()
       await library().getByText('No settings yet', { exact: true }).waitFor()
       await page.screenshot({ path: join(shots, 'settings-empty-dark.png'), animations: 'disabled' })
-      await library().getByRole('button', { name: 'Close library', exact: true }).click()
+      await page.getByRole('button', { name: 'Library', exact: true }).click()
 
       const space = daemon.spaces.get(projectId)!
       const images = []
@@ -130,7 +130,7 @@ describe.skipIf(!ready)('Project settings library', () => {
       const media = (await admin.call('asset.list', { limit: 200 })).items as LibraryAsset[]
       expect(media.filter(item => item.entityIds.includes(merged.id)).map(item => item.assetId).sort()).toEqual(merged.members.map(member => member.assetId).sort())
       await page.screenshot({ path: join(shots, 'settings-populated-dark.png'), animations: 'disabled' })
-      await library().getByRole('button', { name: 'Close library', exact: true }).click()
+      await page.getByRole('button', { name: 'Library', exact: true }).click()
 
       await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
       await page.locator(`.react-flow__node[data-id="${idMap.two}"]`).getByRole('button', { name: 'Expand storyboard', exact: true }).click()
@@ -210,7 +210,7 @@ describe.skipIf(!ready)('Project settings library', () => {
 
   it('presents a compact mixed gallery and reviews two proposals with thumbnail cover selection and recheck', async () => {
     await openLibrary()
-    await library().getByRole('button', { name: 'Close library', exact: true }).click()
+    await page.getByRole('button', { name: 'Library', exact: true }).click()
     const media = (await admin.call('asset.list', { limit: 200 })).items as LibraryAsset[]
     const images = media.filter(item => item.kind === 'image')
     for (const [index, item] of [
@@ -234,7 +234,7 @@ describe.skipIf(!ready)('Project settings library', () => {
       .filter(image => image.getBoundingClientRect().top < innerHeight && image.getBoundingClientRect().bottom > 0)
       .every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true)
     await page.screenshot({ path: join(shots, 'settings-gallery-lower-dark.png'), animations: 'disabled' })
-    await library().getByRole('button', { name: 'Close library', exact: true }).click()
+    await page.getByRole('button', { name: 'Library', exact: true }).click()
     const state = await admin.call('library.state', {})
     const run = await admin.call('library.runStart', { requestId: rid(), kind: 'merge' })
     await admin.call('session.sendMessage', { requestId: rid(), sessionId: state.sessionId, text: `library-settings-gallery ${run.runId}`, refs: [] })

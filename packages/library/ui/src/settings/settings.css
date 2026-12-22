@@ -17,7 +17,8 @@
 .library-series-comparison p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vis-text-dim); }
 .library-series-editor { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 540px) { .library-series-comparison { grid-template-columns: 1fr; } }
-.library-settings-tools { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.library-settings-tools { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.library-settings-tools > button { flex: none; white-space: nowrap; }
 .library-setting-section > header, .library-setting-proposals > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .library-settings input[type="search"], .library-settings-dialog input[type="search"] { width: 100%; }
 .library-settings h3, .library-settings-dialog h3 { font-size: 13px; margin: 0; }
