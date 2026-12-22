@@ -134,7 +134,7 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Symptom:** the previz image-picker import passes alone but its persisted underlay is still null when the full browser suite's poll expires under load.
 - **Cause:** choosing a file starts asynchronous upload and persistence work. Vitest's `expect.poll` defaults to one second independently of Playwright's page timeout; concurrent browser jobs can consume that budget before the underlay is saved.
 - **Instead:** poll the same persisted underlay with an explicit `10_000` ms timeout, matching nearby slow UI waits, and retain the exact not-null assertion. Do not replace the readiness condition with a sleep or extend unrelated assertions.
-- **Found in:** [previz image import acceptance](../../apps/web/e2e/previz.e2e.ts), 2026-11-13.
+- **Found in:** [previz image import acceptance](../../apps/web/e2e/previz.e2e.ts), 2026-11-13; [Home overlay `openTitle`](../../apps/web/e2e/home-overlay.e2e.ts), 2026-12-22. There the header read "Choose project" when the poll expired: it renders before the socket opens and `space.list` returns, and with the browser's CPU throttled 16 times a cold load took 1.1–1.25 seconds from `domcontentloaded` to the project title, over one socket with no reconnect.
 
 ## Public snapshots cannot recover their archive source from ancestry
 
