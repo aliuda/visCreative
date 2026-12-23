@@ -237,6 +237,7 @@ const MIN_SIZE = 80
 
 type CanvasContext = {
   suspended: boolean
+  hidden: boolean
   nodeViews: ReadonlyMap<string, NodeView>
   titleNumbers: ReadonlyMap<string, number>
   decorations: ReadonlyMap<string, NodeDecoration> | undefined
@@ -744,7 +745,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [nodes, pickingId])
 
   useEffect(() => {
-    if (!pickingId || suspended) return
+    if (!pickingId || suspended || hidden) return
     const cancel = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isEditing(event.target) || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
       event.preventDefault()
@@ -753,7 +754,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     }
     window.addEventListener('keydown', cancel, true)
     return () => window.removeEventListener('keydown', cancel, true)
-  }, [pickingId, suspended])
+  }, [pickingId, suspended, hidden])
 
   // True between a pointer drag's start and its stop or abandonment; read by onNodesChange and the stop handler.
   const dragActive = useRef(false)
@@ -896,7 +897,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const onResize = useStableCallback(commitLayout)
   const titleNumbers = useMemo(() => nodeTitleNumbers(nodes), [nodes])
   const frameRunning = useMemo(() => frameRunningStates(nodes, decorations), [nodes, decorations])
-  const ctx: CanvasContext = useShallowValue({ suspended, nodeViews, titleNumbers, decorations, frameRunning, editingFrameId, editFrameTitle, saveFrameTitle, selectNode, selectedPanel, selectPanel, assetUrl, posterUrl, thumbnailUrl, actions, scriptSessions, currentScriptSessionId, generationOperations, nodes, allNodes, selectedId: suspended || previewId ? null : selectedId, pickingId, setPickingId, pickImage, extendingId, extend: stableExtend, onResize, onDismissJobs, onDismissMediaTask })
+  const ctx: CanvasContext = useShallowValue({ suspended, hidden, nodeViews, titleNumbers, decorations, frameRunning, editingFrameId, editFrameTitle, saveFrameTitle, selectNode, selectedPanel, selectPanel, assetUrl, posterUrl, thumbnailUrl, actions, scriptSessions, currentScriptSessionId, generationOperations, nodes, allNodes, selectedId: suspended || previewId ? null : selectedId, pickingId, setPickingId, pickImage, extendingId, extend: stableExtend, onResize, onDismissJobs, onDismissMediaTask })
 
   // Node gates subscribe to their own slice, so a selection or picking change re-renders only the nodes it touches.
   const canvasStore = usePublishedStore(ctx)
@@ -1225,7 +1226,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     try { localStorage.setItem('vis.canvas.minimap', showMinimap ? 'hidden' : 'shown') } catch {}
   }
   const canvasTools: CanvasTool[] = [
-    { id: 'writing', label: m.importWriting, icon: 'text', disabled: !actions.onImportWriting, run: () => actions.onImportWriting?.(flow.screenToFlowPosition({ x: (wrapper.current?.getBoundingClientRect().left ?? 0) + (wrapper.current?.clientWidth ?? 0) / 2, y: (wrapper.current?.getBoundingClientRect().top ?? 0) + (wrapper.current?.clientHeight ?? 0) / 2 })) },
+    { id: 'writing', label: m.importWriting, icon: 'importDocument', disabled: !actions.onImportWriting, run: () => actions.onImportWriting?.(flow.screenToFlowPosition({ x: (wrapper.current?.getBoundingClientRect().left ?? 0) + (wrapper.current?.clientWidth ?? 0) / 2, y: (wrapper.current?.getBoundingClientRect().top ?? 0) + (wrapper.current?.clientHeight ?? 0) / 2 })) },
     { id: 'text', label: m.text, icon: 'text', primary: true, run: () => createAtCenter('text') },
     { id: 'script', label: sm.createScript, icon: 'script', disabled: !actions.onCreateScript, run: () => createAtCenter('script') },
     { id: 'previz', label: pv.create, icon: 'previz', disabled: !actions.onCreatePreviz, run: () => createAtCenter('previz') },
@@ -1918,8 +1919,8 @@ function ScriptPromptEditor({ view, slot, parts, expanded }: { view: NodeView; s
 const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisNode>) {
   const { locale } = useLocale()
   const versions = useCanvasHistory(id, data.view.slots.find(slot => slot.slotKey === 'main')!.slotId)
-  const { assetUrl, posterUrl, thumbnailUrl, actions, singleSelected, nodes, selectNode, generationOperations, suspended } = useCanvasSelector(state => ({
-    assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl, suspended: state.suspended,
+  const { assetUrl, posterUrl, thumbnailUrl, actions, singleSelected, nodes, selectNode, generationOperations, suspended, hidden } = useCanvasSelector(state => ({
+    assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl, suspended: state.suspended, hidden: state.hidden,
     actions: state.actions, singleSelected: state.selectedId === id, nodes: state.selectedId === id ? state.nodes : EMPTY_NODES, selectNode: state.selectNode,
     generationOperations: state.selectedId === id ? state.generationOperations : undefined,
   }), [id])
@@ -1959,7 +1960,8 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
   useEffect(() => { setError(null) }, [singleSelected, main?.revision])
   useEffect(() => { if (!singleSelected) closeOperation() }, [singleSelected, closeOperation])
   useEffect(() => {
-    if (!active || busy || suspended) return
+    // Behind the board the panel keeps its settings, and Escape belongs to what is on screen
+    if (!active || busy || suspended || hidden) return
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -1968,7 +1970,7 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
     }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
-  }, [active, busy, suspended, closeLocal])
+  }, [active, busy, suspended, hidden, closeLocal])
   const submit = async (operation: LocalOperation, params: Record<string, unknown>) => {
     if (!main || !actions.onMediaProcess) return
     const session = readOpened()
@@ -2055,7 +2057,7 @@ export function selectCanvasNode(state: CanvasContext, history: SlotVersionView[
   const kind = view.kind
   const selected = state.selectedId === id
   return {
-    view, decoration: state.decorations?.get(id), suspended: state.suspended,
+    view, decoration: state.decorations?.get(id), suspended: state.suspended, hidden: state.hidden,
     history,
     ordinal: state.titleNumbers.get(id), running: state.frameRunning.get(id) ?? false,
     editingFrameId: kind === 'frame' && state.editingFrameId === id ? id : null,

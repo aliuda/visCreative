@@ -253,9 +253,16 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
           expect(await region.getByRole('tab').allTextContents()).toEqual([labels.all, labels.current])
           expect(scopes).toEqual(['all'])
           const filters = region.getByLabel(labels.filter, { exact: true })
-          await filters.getByRole('button', { name: other.name, exact: true }).click()
+          const trigger = filters.locator('button[aria-haspopup="dialog"]')
+          const option = filters.getByRole('checkbox', { name: new RegExp(`^${other.name}[,，]`) })
+          await trigger.click()
+          await option.click()
           expect(await region.getByRole('listitem').filter({ hasText: local.title }).count()).toBe(0)
-          await filters.getByRole('button', { name: other.name, exact: true }).click()
+          await option.click()
+          await region.getByRole('listitem').filter({ hasText: local.title }).waitFor()
+          await overview.keyboard.press('Escape')
+          await option.waitFor({ state: 'hidden' })
+          await expect.poll(() => trigger.getAttribute('aria-expanded')).toBe('false')
           await current.click()
           expect(await current.getAttribute('aria-selected')).toBe('true')
           expect(await filters.count()).toBe(0)
@@ -973,4 +980,212 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     expect(await message.getByRole('button', { name: '改为追加说明', exact: true }).count()).toBe(0)
     await dialog.press('Escape')
   })
+
+  it('closes the project filter from the keyboard without touching a hidden crop or a control behind the list', async () => {
+    const view = await browser.newPage({ locale: 'en', viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' })
+    view.setDefaultTimeout(10_000)
+    await view.addInitScript(id => localStorage.setItem('vis.project', id), spaceId)
+    try {
+      await view.goto(webUrl)
+      const tab = (name: string) => view.getByRole('tab', { name, exact: true })
+      await tab('Canvas').click()
+      const image = await view.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.width = 640
+        canvas.height = 480
+        canvas.getContext('2d')!.fillRect(0, 0, 640, 480)
+        return canvas.toDataURL('image/png').split(',')[1]!
+      })
+      await view.getByLabel('Upload images, videos or audio', { exact: true }).setInputFiles({ name: 'crop-draft.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') })
+      await view.locator('.react-flow__node:has(.vis-node-image) .vis-node-label').last().click()
+      await view.getByRole('button', { name: 'Crop', exact: true }).click()
+      const ratio = view.locator('.vis-image-panel select')
+      await ratio.selectOption('2')
+
+      const region = view.getByRole('region', { name: 'Work board', exact: true })
+      const filters = region.getByLabel('Filter projects', { exact: true })
+      const trigger = filters.locator('button[aria-haspopup="dialog"]')
+      const popover = filters.getByRole('dialog', { name: 'Filter projects', exact: true })
+      const search = popover.getByRole('searchbox', { name: 'Search projects', exact: true })
+      const focused = (target: Locator) => expect.poll(() => target.evaluate(element => element === document.activeElement)).toBe(true)
+      const open = async () => {
+        await trigger.click()
+        await focused(search)
+      }
+      const closed = () => popover.waitFor({ state: 'hidden' })
+      const cropKept = async () => {
+        await tab('Canvas').click()
+        await ratio.waitFor()
+        expect(await ratio.inputValue()).toBe('2')
+        await tab('Board').click()
+      }
+      await tab('Board').click()
+      for (const from of ['empty search', 'filled search', 'checkbox', 'list background'] as const) {
+        await open()
+        if (from === 'filled search') await search.fill('no such project')
+        if (from === 'checkbox') await search.press('ArrowDown')
+        if (from === 'list background') {
+          await search.fill('no such project')
+          await popover.getByText('No matching projects', { exact: true }).click()
+        }
+        await view.keyboard.press('Escape')
+        await closed()
+        await focused(trigger)
+        await cropKept()
+      }
+
+      // Tab leaves the list closed behind it, whichever element was the last one
+      // A card pinned by an earlier case comes before New to do
+      const nextControl = region.locator('.vis-work-pin button, .vis-work-column > header button').first()
+      await open()
+      await search.fill('no such project')
+      await view.keyboard.press('Tab')
+      await closed()
+      await focused(nextControl)
+      await open()
+      await popover.getByRole('checkbox').last().focus()
+      await view.keyboard.press('Tab')
+      await closed()
+      await focused(nextControl)
+      // With a selection the next stop is Clear
+      await open()
+      await popover.getByRole('checkbox').last().click()
+      await view.keyboard.press('Tab')
+      await closed()
+      await focused(filters.getByRole('button', { name: 'Clear project filter', exact: true }))
+      await view.keyboard.press('Enter')
+      await focused(trigger)
+      // Backwards: the trigger keeps the list, and leaving the trigger closes it
+      await open()
+      await view.keyboard.press('Shift+Tab')
+      await focused(trigger)
+      expect(await popover.isVisible()).toBe(true)
+      await view.keyboard.press('Shift+Tab')
+      await closed()
+      // A click on the trigger still toggles
+      await open()
+      await trigger.click()
+      await closed()
+      await cropKept()
+      // On screen again, Escape closes the crop as before
+      await tab('Canvas').click()
+      await ratio.focus()
+      await view.keyboard.press('Escape')
+      await ratio.waitFor({ state: 'hidden' })
+    } finally { await view.close() }
+  }, 60_000)
+
+  // Last in the file: its projects stay behind
+  it('keeps the project filter on one row clear of the heading and columns, and searches and selects many projects', async () => {
+    const names = [
+      '纸鸢', '折纸灯塔定格短片', '云上茶馆动画', 'paper boat 试拍', '雨巷剪影', 'lantern', 'cloud_garden_take_2', '城市夜景延时摄影素材整理与剪辑',
+      'Harbor at dawn: a very long documentary project name', '同一片星空的电影配乐与分镜预演长片项目', 'Moonlit alley storyboard',
+      'Product launch teaser (vertical cut)', '水墨动画短片', 'Title sequence study', '海边清晨', 'Night market',
+    ]
+    const works: WorkItemView[] = []
+    for (const [index, name] of names.entries()) {
+      const project = await admin.call('space.create', { requestId: rid(), name })
+      works.push((await admin.call('work.create', { requestId: rid(), spaceId: project.spaceId, title: `Spacing check ${index}` })).item)
+    }
+    try {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        const labels = locale === 'en'
+          ? { board: 'Board', title: 'Work board', current: 'Current project', filter: 'Filter projects', todo: 'To do', collapse: 'Collapse dock', search: 'Search projects', clear: 'Clear project filter', all: 'Projects: All', none: 'No matching projects' }
+          : { board: '看板', title: '工作看板', current: '当前项目', filter: '项目筛选', todo: '待办', collapse: '收起 Dock', search: '搜索项目', clear: '清除项目筛选', all: '项目：全部', none: '没有匹配的项目' }
+        const view = await browser.newPage({ locale, viewport: { width: 1600, height: 1000 }, reducedMotion: 'reduce' })
+        view.setDefaultTimeout(10_000)
+        await view.addInitScript(id => localStorage.setItem('vis.project', id), spaceId)
+        try {
+          await view.goto(webUrl)
+          await view.getByRole('tab', { name: labels.board, exact: true }).click()
+          const region = view.getByRole('region', { name: labels.title, exact: true })
+          const filters = region.getByLabel(labels.filter, { exact: true })
+          const trigger = filters.locator('button[aria-haspopup="dialog"]')
+          await trigger.waitFor()
+          await region.getByRole('listitem').filter({ hasText: works[0]!.title }).waitFor()
+          // Every box comes from one evaluate, so a layout change cannot fall between two reads
+          const checkSpacing = async () => {
+            const box = await region.evaluate(element => {
+              const rect = (target: Element) => { const { left, right, top, bottom } = target.getBoundingClientRect(); return { left, right, top, bottom } }
+              const all = (selector: string) => [...element.querySelectorAll(selector)].map(rect)
+              return {
+                board: rect(element), hud: rect(document.querySelector('.app-view-switch')!), heading: all('.vis-work-board-heading > *'),
+                chips: all('.vis-work-project-filters > button'), columns: all('.vis-work-column'), headers: all('.vis-work-column > header'),
+              }
+            })
+            expect(box.heading).toHaveLength(3)
+            expect(box.columns).toHaveLength(4)
+            expect(box.headers).toHaveLength(4)
+            for (const part of box.heading) expect(part.top).toBeGreaterThanOrEqual(box.hud.bottom + 12)
+            const headingBottom = Math.max(...box.heading.map(part => part.bottom))
+            for (const chip of box.chips) {
+              expect(chip.top).toBeGreaterThanOrEqual(headingBottom + 12)
+              expect(chip.left).toBeGreaterThanOrEqual(box.board.left)
+              expect(chip.right).toBeLessThanOrEqual(box.board.right)
+            }
+            const above = Math.max(headingBottom, ...box.chips.map(chip => chip.bottom))
+            for (const part of [...box.columns, ...box.headers]) expect(part.top).toBeGreaterThanOrEqual(above + 12)
+            return box
+          }
+          const settled = () => expect.poll(() => checkSpacing().then(() => 'settled', (error: Error) => error.message), { timeout: 10_000 }).toBe('settled')
+          for (const width of [1600, 1280, 1024]) {
+            await view.setViewportSize({ width, height: 1000 })
+            await settled()
+            const { chips } = await checkSpacing()
+            expect(chips).toHaveLength(1)
+          }
+          // Search, keyboard selection and a long multi-selection
+          await trigger.click()
+          const popover = filters.getByRole('dialog', { name: labels.filter, exact: true })
+          const search = popover.getByRole('searchbox', { name: labels.search, exact: true })
+          await expect.poll(() => search.evaluate(element => element === document.activeElement)).toBe(true)
+          expect(await popover.getByRole('checkbox').count()).toBeGreaterThan(names.length)
+          await search.fill('no such project')
+          await popover.getByText(labels.none, { exact: true }).waitFor()
+          await search.fill('HARBOR')
+          expect(await popover.getByRole('checkbox').count()).toBe(1)
+          await search.press('ArrowDown')
+          await view.keyboard.press('Space')
+          await expect.poll(() => region.getByRole('listitem').count()).toBe(1)
+          await search.fill('')
+          for (const index of [7, 9, 11]) await popover.getByRole('checkbox', { name: names[index]! }).click()
+          await expect.poll(() => region.getByRole('listitem').count()).toBe(4)
+          const panel = (await popover.boundingBox())!
+          expect(panel.x).toBeGreaterThanOrEqual(0)
+          expect(panel.y + panel.height).toBeLessThanOrEqual(1000)
+          await view.keyboard.press('Escape')
+          await popover.waitFor({ state: 'hidden' })
+          expect(await trigger.evaluate(element => element === document.activeElement)).toBe(true)
+          expect(await trigger.textContent()).toContain('+2')
+          await settled()
+          const selected = (await checkSpacing()).chips
+          expect(selected).toHaveLength(2)
+          expect(Math.abs(selected[0]!.top - selected[1]!.top)).toBeLessThan(1)
+          expect(selected[0]!.right).toBeLessThanOrEqual(selected[1]!.left)
+          await filters.getByRole('button', { name: labels.clear, exact: true }).click()
+          expect(await trigger.getAttribute('aria-label')).toBe(labels.all)
+          await region.getByRole('listitem').filter({ hasText: works[0]!.title }).waitFor()
+          await view.setViewportSize({ width: 1280, height: 1000 })
+          await view.getByRole('button', { name: labels.collapse, exact: true }).click()
+          await settled()
+          // Cards scroll inside their column, below its header and never behind the filter
+          const scrolled = await region.getByRole('region', { name: labels.todo, exact: true }).evaluate(column => {
+            const list = column.querySelector('.vis-work-column-scroll')!
+            list.scrollTop = 200
+            return { offset: list.scrollTop, clip: getComputedStyle(list).overflowY, top: list.getBoundingClientRect().top, header: column.querySelector('header')!.getBoundingClientRect().bottom }
+          })
+          expect(scrolled.offset).toBe(200)
+          expect(scrolled.clip).toBe('auto')
+          expect(scrolled.top).toBeGreaterThanOrEqual(scrolled.header)
+          await checkSpacing()
+          // Current project has no filters, so the heading itself needs the gap
+          await region.getByRole('tab', { name: labels.current, exact: true }).click()
+          await filters.waitFor({ state: 'hidden' })
+          await settled()
+        } finally { await view.close() }
+      }
+    } finally {
+      for (const work of works) await admin.call('work.delete', { requestId: rid(), spaceId: work.spaceId, workItemId: work.workItemId })
+    }
+  }, 60_000)
 })

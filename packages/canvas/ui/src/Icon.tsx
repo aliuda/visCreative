@@ -1,7 +1,7 @@
 import type { NodeView } from '@vis/protocol'
 import type { ReactNode } from 'react'
 
-type IconKind = NodeView['kind'] | 'library' | 'download' | 'organize' | 'document' | 'upload' | 'plus' | 'minus' | 'help' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
+type IconKind = NodeView['kind'] | 'library' | 'download' | 'organize' | 'document' | 'importDocument' | 'upload' | 'plus' | 'minus' | 'help' | 'fit' | 'map' | 'generate' | 'close' | 'play' | 'pause' | 'volume' | 'muted' | 'loop' | 'fullscreen' | 'exitFullscreen'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom' | 'distributeHorizontal' | 'distributeVertical'
 export function Icon({ kind, size = 20 }: { kind: IconKind; size?: number }) {
   const paths: Record<IconKind, ReactNode> = {
@@ -17,6 +17,8 @@ export function Icon({ kind, size = 20 }: { kind: IconKind; size?: number }) {
     distributeVertical: <><path d="M3 3h18M3 21h18M12 9v6" /><rect x="7" y="5" width="10" height="4" /><rect x="5" y="15" width="14" height="4" /></>,
     organize: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
     document: <><path d="M14 3H5v18h14V8Z M14 3v5h5M8 12h8M8 16h8" /></>,
+    // The left edge stays open for the arrow, so it reads apart from `document` and `upload` in the same toolbar.
+    importDocument: <path d="M8 11V3h7l5 5v13H8v-3M15 3v5h5M3 14.5h10m-3-3 3 3-3 3" />,
     // 0023: a table, for the storyboard
     script: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14h18M9 9v11" /></>,
     // 0024: stacked tracks with clips

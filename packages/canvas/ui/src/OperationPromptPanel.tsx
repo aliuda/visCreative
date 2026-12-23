@@ -64,7 +64,8 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
   usePromptPanelBounds(dialog, true)
   useEffect(() => {
     const close = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      // A canvas hidden behind the board keeps its draft
+      if (event.key !== 'Escape' || !dialog.current?.getClientRects().length) return
       event.preventDefault()
       event.stopImmediatePropagation()
       onClose()

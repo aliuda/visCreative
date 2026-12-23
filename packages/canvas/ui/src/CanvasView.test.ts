@@ -29,6 +29,21 @@ describe('Canvas UI language', () => {
   })
 })
 
+it.each([['en', 'Import manuscript', 'Text'], ['zh-CN', '导入文稿', '文本']] as const)('draws a different icon on every %s creation toolbar button', (locale, importLabel, textLabel) => {
+  const html = renderToStaticMarkup(createElement(LocaleProvider, {
+    locale, setLocale() {}, children: createElement(CanvasView, {
+      nodes: [], assetUrl: (id: string) => id, library: { label: 'Library', open: false, toggle() {} },
+    } as unknown as CanvasViewProps),
+  }))
+  const toolbar = html.slice(html.indexOf('data-canvas-obstacle="bottom"')).split('class="vis-toolbar-more"')[0]!
+  const icons = [...toolbar.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*><svg[^>]*>(.*?)<\/svg><\/button>/g)].map(([, label, icon]) => ({ label, icon }))
+  // 11 creation and view tools, upload and the library
+  expect(icons).toHaveLength(13)
+  expect(icons.map(tool => tool.label)).toEqual(expect.arrayContaining([importLabel, textLabel]))
+  const shared = icons.filter(tool => icons.some(other => other !== tool && other.icon === tool.icon)).map(tool => tool.label)
+  expect(shared).toEqual([])
+})
+
 
 it('The English organization preview preserves original titles of reused frames', () => {
   const frame: NodeView = { nodeId: 'frame', kind: 'frame', x: 0, y: 0, w: 400, h: 400, z: 0, layoutRevision: 0, slots: [], frame: { title: '未分类', color: 'gray' } }

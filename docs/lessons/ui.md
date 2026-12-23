@@ -861,3 +861,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the cards drew original photos. A new card size makes Chromium decode the full image again, and the main thread waits for that in `WaitForCommitCompletion`. The cost follows the pixels of the source, not of the card.
 - **Instead:** draw the cached `media.preview` thumbnail or poster wherever a picture is shown small, with the original only as a fallback. Look at decode and commit wait in a trace before optimizing renders. A harness that awaits each pointer move slows the hand down with the page and hides the dropped frames; send moves on wall-clock time.
 - **Found in:** [RFC 0025](../rfc/0025-performance.md#thumbnails-in-the-library-2026-12-23), `VirtualMedia.tsx`, `apps/web/perf/library-dock.perf.ts` and `right-dock.e2e.ts`.
+
+## A hidden canvas still hears the keyboard
+
+- **Symptom:** with a crop open on the canvas, Escape in the board's project filter left the filter open and discarded the crop.
+- **Cause:** the canvas stays mounted under `display: none` while the board shows, and its open panels listen for Escape on `window` in the capture phase, before any handler on screen.
+- **Instead:** guard such listeners with the canvas's `hidden` state, or check `getClientRects()` when the key arrives, and keep the draft. Inside a node, `hidden` has to be part of `selectCanvasNode`: nodes read a narrowed copy of the canvas context.
+- **Found in:** `packages/canvas/ui/src/CanvasView.tsx`, `OperationPromptPanel.tsx` and `apps/web/e2e/work-board.e2e.ts`, 2026-12-23.
