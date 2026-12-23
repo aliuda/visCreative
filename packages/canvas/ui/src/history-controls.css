@@ -1,0 +1,10 @@
+/* Undo and redo share the look of the zoom bar in the opposite corner */
+.vis-canvas-history { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-panel); box-shadow: var(--vis-shadow-hud); }
+.vis-canvas-history button { display: grid; place-items: center; width: 28px; height: 28px; padding: 4px; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.vis-canvas-history button:hover { background: var(--vis-node); color: var(--vis-text); }
+.vis-canvas-history button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+/* Errors use the same corner: they start below the buttons, and below the proposal bar (76px down) while it shows.
+   The role makes these win over canvas.css whatever order the files load in. */
+.vis-organization-error[role="alert"] { top: 60px; display: flex; align-items: center; gap: 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow-hud); }
+.vis-organization-error[role="alert"] > button { flex: none; }
+.vis-organize-proposal-bar ~ .vis-organization-error[role="alert"] { top: 128px; }

@@ -13,6 +13,7 @@ export function createResources(host: TimelineEditorHost) {
   const pending = new Map<string, Promise<void>>()
   const errors = new Map<string, unknown>()
   const expires = new Map<string, number>()
+  let offline: ReadonlySet<string> = new Set()
   const emit = () => { version++; listeners.forEach(listener => listener()) }
   const failed = (key: string, error: unknown) => {
     errors.set(key, error)
@@ -36,6 +37,16 @@ export function createResources(host: TimelineEditorHost) {
       if (previous?.width !== size.width || previous.height !== size.height) emit()
     },
     version: () => version,
+    /** RFC 0058 2.4: versions whose file is missing or damaged. Metadata comes from the database, so it loads without them */
+    offline: (id: string) => offline.has(id),
+    /** Previews of a version that came back are asked for again */
+    setOffline(ids: ReadonlySet<string>) {
+      const back = [...offline].filter(id => !ids.has(id))
+      if (!back.length && ids.size === offline.size) return
+      offline = new Set(ids)
+      for (const id of back) for (const key of [`info:${id}`, `peaks:${id}`, `filmstrip:${id}`, `beats:${id}`]) { errors.delete(key); expires.delete(key) }
+      emit()
+    },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     metadata(id: string): Promise<void> {
       const key = `info:${id}`

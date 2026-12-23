@@ -66,7 +66,7 @@ All methods are UI only; Agents neither see nor call them. Every write carries `
 | Method | Purpose |
 | --- | --- |
 | `comment.list` | Threads in the project, optionally for one node and including resolved ones |
-| `comment.create` | Start a thread anchored to a node (optionally a slot, an item inside the slot by its stable `slotItemId` such as a script row or timeline clip, and a revision) or a canvas point |
+| `comment.create` | Start a thread anchored to a node (optionally a slot, an item inside the slot by its stable `slotItemId` such as a script row or timeline clip, a time on the slot, and a revision) or a canvas point |
 | `comment.reply` | Add to a thread |
 | `comment.edit`, `comment.delete` | Who may edit or delete is the host's rule (typically the author), enforced by the host; a deleted comment keeps its place with an empty body |
 | `comment.resolve`, `comment.reopen` | Close or reopen a thread |
@@ -79,6 +79,8 @@ Comment bodies are plain text of at most 4000 characters (`COMMENT_BODY_MAX`). `
 Each returns the whole thread. `comment.changed` is a notification `{ spaceId, threadId, thread? }` (absent `thread`: removed), not a stored event and without `seq`; clients reread `comment.list` after reconnecting. Comments never change canvas content, and resolving or approving never writes to a node.
 
 Local `studiod` answers every method in this section with `unavailable` (`collaboration.unavailable`), with or without a subscribed project, after validating parameters as usual. It never sends `presence.changed` or `comment.changed`.
+
+**Timed anchors (RFC 0058 2.6).** A `node` anchor may carry `timeMs` for a moment or `range: { startMs, endMs }` for a span, in the slot's own milliseconds, such as timeline time. At most one of the two is allowed, `endMs` must be greater than `startMs`, and either needs `slotId`. Clients show the time and jump to it when they can open the slot. Anchors are strict objects, so a host or client from before this change refuses the new fields: a host must accept them, and its readers must be updated, before any client creates one. Local projects do not use this method set for their own timeline comments; see RFC 0058 2.6.
 
 ### 6. Editor conflict contract
 

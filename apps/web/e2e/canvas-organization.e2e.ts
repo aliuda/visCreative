@@ -683,7 +683,7 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     await category.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(async () => (await nodes()).find(item => item.nodeId === idMap.shot)!.category).toBe('自定义镜头')
     const before = await nodes()
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
+    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
     await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(0)
     await page.getByRole('button', { name: '整理', exact: true }).click()
     const organize = page.getByRole('dialog', { name: '整理画布', exact: true })

@@ -136,7 +136,7 @@ describe('AssetStore', () => {
     expect(second.assetVersionId).not.toBe(first.assetVersionId)
     expect(store.getVersion(db, first.assetVersionId)).toEqual({
       id: first.assetVersionId, assetId: first.assetId, version: 1, blobHash: data.staged.hash,
-      mime: 'image/png', kind: 'image', width: 12, height: 34, durationMs: 50, fps: null, hasAlpha: null, fontFamily: null, sourceJobId: 'job_1', createdAt: now,
+      mime: 'image/png', kind: 'image', width: 12, height: 34, durationMs: 50, fps: null, hasAlpha: null, fontFamily: null, sourceFilename: null, startTimecode: null, sourceJobId: 'job_1', createdAt: now,
     })
     expect(store.getVersion(db, second.assetVersionId)).toMatchObject({ width: null, height: null, durationMs: null, sourceJobId: null })
     expect(store.getVersion(db, 'missing')).toBeUndefined()

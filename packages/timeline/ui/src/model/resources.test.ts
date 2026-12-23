@@ -18,6 +18,23 @@ describe('editor preview failure cache', () => {
     expect(changed).toHaveBeenCalledTimes(count)
   })
 
+  it('marks offline versions and asks for their previews again once they are back (RFC 0058 2.4)', async () => {
+    const preview = vi.fn().mockRejectedValueOnce({ code: 'not_found' }).mockResolvedValue({ kind: 'peaks', peaks: [], binsPerSecond: 1 })
+    const cache = createResources({ preview } as unknown as TimelineEditorHost)
+    const changed = vi.fn()
+    await cache.preview('gone', 'peaks')
+    cache.subscribe(changed)
+    cache.setOffline(new Set(['gone']))
+    cache.setOffline(new Set(['gone']))
+    expect([cache.offline('gone'), cache.offline('other'), changed.mock.calls.length]).toEqual([true, false, 1])
+    await cache.preview('gone', 'peaks')
+    expect(preview).toHaveBeenCalledTimes(1)
+    cache.setOffline(new Set())
+    await cache.preview('gone', 'peaks')
+    expect(cache.offline('gone')).toBe(false)
+    expect(cache.previews.has('peaks:gone')).toBe(true)
+  })
+
   it.each([
     { code: 'unavailable', data: { reason: 'media.preview_unavailable' } },
     { data: { code: 'unavailable', reason: 'media.interrupted' } },

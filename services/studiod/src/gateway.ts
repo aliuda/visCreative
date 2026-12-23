@@ -36,7 +36,7 @@ import { databaseVersion } from './database-version'
 import { builtinFontPath, listFonts } from './fonts'
 import { previewWritingFile } from './writing'
 import { splitWriting } from './writing-split'
-import { chapterCall, createWork, outline } from './writing-work'
+import { chapterCall, createWork, outline, previewSeries } from './writing-work'
 import { createWritingPins } from './writing-pins'
 import { createWritingExportRegistry, createWritingExports } from './writing-exports'
 import { createWorkBackups } from './writing-backup'
@@ -128,7 +128,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const evidence = new WeakMap<SpaceHost, MediaEvidence>()
   const evidenceFor = (host: SpaceHost) => {
     let found = evidence.get(host)
-    if (!found) evidence.set(host, found = createMediaEvidence({ db: host.db, flights: host.flights, previews: host.mediaPreviews, transcriber, soundSource: p => host.mediaTasks.soundSource(p) }))
+    if (!found) evidence.set(host, found = createMediaEvidence({ db: host.db, flights: host.flights, previews: host.mediaPreviews, transcriber, soundSource: p => host.mediaTasks.soundSource(p),
+      shots: { cache: host.inspectCache, videoSource: p => host.mediaTasks.videoSource(p), probe: (path, mime, signal) => deps.media.probe(path, mime, signal),
+        ...(deps.media.paths?.ffmpegPath ? { ffmpegPath: deps.media.paths.ffmpegPath } : {}) } }))
     return found
   }
   const workCards = new Map<string, { cursor: number; cards: Map<string, { serialized: string; revision: number }> }>()
@@ -257,7 +259,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -615,6 +617,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }, ctx.caller))
     },
     'timeline.propose': (p, ctx) => { agentTurn(ctx); return proposeTimeline(ctx.host, ctx.conn.agent!.sessionId, p) },
+    // RFC 0058 2.6: the author's words, so an Agent gets them with the same turn recheck and first-use notice as transcripts
+    'timeline.comment.list': (p, ctx) => deliverEvidence(ctx, async () => ctx.host.timelineComments.list(p)),
+    'timeline.comment.create': (p, { host }) => host.timelineComments.create(p),
+    'timeline.comment.edit': (p, { host }) => host.timelineComments.edit(p),
+    'timeline.comment.setResolved': (p, { host }) => host.timelineComments.setResolved(p),
+    'timeline.comment.delete': (p, { host }) => host.timelineComments.delete(p),
     'timeline.proposal.list': (p, ctx) => listTimelineProposals(ctx.host, p),
     'timeline.proposal.get': (p, ctx) => getTimelineProposal(ctx.host, p),
     'timeline.proposal.resolve': (p, ctx) => resolveTimelineProposal(ctx.host, p),
@@ -712,16 +720,31 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     'script.batch.resume': (p, { host }) => host.scriptBatches.resume(p),
     'media.analyze': (p, ctx) => {
-      if (p.operation !== 'audio.silence') return deliverEvidence(ctx, owner => evidenceFor(ctx.host).analyze(p, { owner, signal: ctx.conn.lifetime.signal }))
+      if (p.operation !== 'audio.silence') return deliverEvidence(ctx, owner => evidenceFor(ctx.host).analyze(p, { owner, signal: ctx.conn.lifetime.signal, agent: ctx.caller === 'agent' }))
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.mediaTasks.analyze(p)
     },
+    // RFC 0058 2.2: whose label it is follows from the connection, never from params
+    'media.labelShots': (p, ctx) => {
+      if (ctx.caller !== 'agent') return ctx.host.shotLabels.write(p, { kind: 'user' })
+      agentTurn(ctx)
+      return ctx.host.shotLabels.write(p, { kind: 'agent', sessionId: ctx.conn.agent!.sessionId })
+    },
+    'media.shotLabels': (p, { host }) => host.shotLabels.list(p),
+    // Hits quote transcripts and captions, so they need the same turn recheck and first-use notice as media.analyze
+    'media.search': (p, ctx) => deliverEvidence(ctx, async () => ctx.host.mediaSearch.search(p)),
     // UI only: the OpenAI engine is billed to the author's key. A closed connection stops the run.
     'media.transcribe': (p, { host, conn }) => evidenceFor(host).transcribeForUi(p, conn.lifetime.signal),
     'media.transcribeEngines': () => transcriber.engines(),
     'media.preview': (p, { host }) => host.mediaPreviews.get(p),
     'media.scrub': (p, { host }) => host.scrubProxies.request(p),
     'media.scrubFile': (p, { host }) => host.scrubProxies.file(p),
+    // RFC 0058 2.4: UI only. A scan belongs to its connection, so closing it stops a scan nobody else waits for
+    'media.sourceStatus': (p, { host }) => host.sourceRelink.status(p),
+    'media.relinkScan': (p, ctx) => ctx.host.sourceRelink.scan(p, { owner: reviewOwner(ctx), signal: ctx.conn.lifetime.signal }),
+    'media.restoreSource': (p, { host }) => host.sourceRelink.restore(p),
+    'media.proxyStatus': (p, { host }) => host.scrubProxies.status(p),
+    'media.proxyClear': (p, { host }) => host.scrubProxies.clearFor(p),
     'guide.get': (p, ctx) => {
       agentTurn(ctx)
       return getGuide(p.topic)
@@ -1193,6 +1216,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         try { return createWork(deps.appDb, deps.spaces, p) }
         finally { spacesChanged() }
       }
+      case 'writing.seriesPreview': return previewSeries(deps.spaces, p)
       case 'writing.backupRestore': {
         try { return await needData(backups).backupRestore(p) }
         finally { spacesChanged() }
@@ -1323,7 +1347,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (method === 'skill.copyReset') return deps.spaces.skillLibrary.reset(params, rootPath)
         return deps.spaces.skillLibrary.publish(params, rootPath)
       }
-      case 'skill.libraryList': return deps.spaces.skillLibrary.list()
+      case 'skill.libraryList': return { ...deps.spaces.skillLibrary.list(), references: deps.spaces.skillLibrary.references() }
+      case 'skill.installReference': return deps.spaces.skillLibrary.installReference(p as MethodParams<'skill.installReference'>)
       case 'skill.libraryGet': return deps.spaces.skillLibrary.get((p as MethodParams<'skill.libraryGet'>).skillId)
       case 'skill.librarySave': return deps.spaces.skillLibrary.save(p)
       case 'skill.discardDraft': return deps.spaces.skillLibrary.discard(p)

@@ -5,32 +5,40 @@ import type { SpaceKind } from './common'
 import { admits } from './method-scopes'
 import { CanvasOp, canvas } from './canvas'
 import { timeline, TimelinePatchOps, TIMELINE_PATCH_LIMITS, TIMELINE_PROPOSAL_LIMITS } from './timeline-patch'
+import { timelineSnapshot } from './timeline-snapshots'
 import { AnalyzeToolParams } from './operations'
 import { timelineInspect } from './timeline-inspect'
+import { TIMELINE_COMMENT_LIMITS } from './timeline-comments'
 import { Id, RequestId, Revision } from './common'
 
-// Avoid shipping a second full TimelineDoc in every tools/list.
+// RFC 0058 2.7: only canvas_apply spells out TimelineDoc; the tools below name it, and the timeline guide for clients
+// that load tools one at a time. Parsing never uses these schemas: the MCP server and the gateway check the full contract.
+const timelineDocRef = z.looseObject({}).describe('A whole TimelineDoc, same shape as doc in canvas_apply op timeline.set. See the timeline guide.')
+
 const inspectToolParams = z.strictObject({
   ...timelineInspect.params.shape,
-  doc: z.looseObject({}).describe('A candidate TimelineDoc, same shape as timeline_validate doc').optional(),
+  doc: timelineDocRef.optional(),
 })
 
 const agentCanvasOps = CanvasOp.options.filter(op => op.shape.op.value !== 'node.setPrompt')
 const agentCanvasApply = canvas.apply.params.extend({
   ops: z.array(z.discriminatedUnion('op', [agentCanvasOps[0]!, ...agentCanvasOps.slice(1)])).min(1).max(200),
 })
-// Advertise the write schema even though the dry run also accepts invalid candidates for diagnosis.
+// Advertise the write schema even though the dry run also accepts invalid candidates for diagnosis. Keep the ops inline:
+// with a reference instead, Agents left out required fields on their first call (RFC 0058 2.7).
 const timelineValidate = timeline.validate.params.safeExtend({ ops: TimelinePatchOps.optional() })
-// Keep the dedicated proposal tool compact. Agents read the timeline guide and validate the full document or ops
-// shape through timeline_validate before submitting it here.
+const snapshotCreateToolParams = z.strictObject({ ...timelineSnapshot.create.params.shape, doc: timelineDocRef.optional() })
+// Keep the dedicated proposal tool compact. Agents read the timeline guide and check the candidate with
+// timeline_validate, which spells out the ops, before submitting it here.
 const timelinePropose = z.strictObject({
   requestId: RequestId,
   slotId: Id,
   baseRevision: Revision,
   summary: z.string().min(1).max(TIMELINE_PROPOSAL_LIMITS.summaryChars),
-  doc: z.looseObject({}).describe('A candidate TimelineDoc, same shape as timeline_validate doc').optional(),
+  doc: timelineDocRef.optional(),
   ops: z.array(z.unknown()).min(1).max(TIMELINE_PATCH_LIMITS.opsPerPatch).describe('Timeline patch operations, same shape as timeline_validate ops').optional(),
   linkCaptions: z.boolean().optional(),
+  commentThreadIds: z.array(Id).min(1).max(TIMELINE_COMMENT_LIMITS.cited).describe('Review comments this proposal answers').optional(),
 }).superRefine((p, ctx) => { if ((p.doc === undefined) === (p.ops === undefined)) ctx.addIssue({ code: 'custom', path: ['doc'], message: 'pass exactly one of doc or ops' }) })
 
 export function commandOf(method: MethodName): readonly string[] {
@@ -68,6 +76,7 @@ export function describeCapability(method: string, caller: Caller, hostKind?: Sp
       : method === 'media.analyze' ? AnalyzeToolParams
       : method === 'timeline.inspect' ? inspectToolParams
       : method === 'timeline.validate' ? timelineValidate
+      : method === 'timeline.snapshotCreate' ? snapshotCreateToolParams
       : method === 'timeline.propose' ? timelinePropose : spec.params, { io: 'input', unrepresentable: 'any' }),
     result: z.toJSONSchema(spec.result, { io: 'output', unrepresentable: 'any' }),
   }

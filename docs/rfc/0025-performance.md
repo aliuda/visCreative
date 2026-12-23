@@ -79,7 +79,7 @@ Generation updates exposed a gap before the first React Flow dimensions callback
 
 - `toFlowNode` 原先丢弃 `measured`，使 React Flow 清除连线端点缓存并重新注册 ResizeObserver；300 节点诊断中约 17 秒出现 23,702 次观察注册，尺寸始终未变。现在复用未变节点并保留测量结果，选择和拖动只替换变化的节点。
 - 节点使用各自稳定的渲染快照；历史记录（包括时间线）按槽位独立订阅，并按该节点的 view 对象核对版本，新属性首次渲染就能读取对应历史，其他节点更新不会失效此节点的历史版本。动作回调在项目内稳定，会话选项和模型操作列表独立订阅；隐藏的工具栏不再订阅视口。连线按输入、来源、端点方向、选中状态和语言复用旧对象，不再序列化全部关系与布局。
-- Markdown 仍由 React 组件渲染，使用 unified 公共 parser/run 插件钩子缓存转换后的 HAST（512 条 LRU）；重复挂载不再解析、执行 remark/rehype 转换或复制语法树，不调用 react-markdown 的组件实现函数。缩放低于 0.4 时显示最多 160 字符的摘要，保留占位符、比较表达式、文件名、代码原文和裸双反引号，节点尺寸和完整编辑内容保持不变。未启用视口裁剪。 (note 2026-11-09: the zoomed-out card shows a title — the node title, else a leading heading — above the summary, both sized by `1/zoom` so they stay readable on screen; the word-count bar is hidden. Card dimensions are unchanged.)
+- Markdown 仍由 React 组件渲染，使用 unified 公共 parser/run 插件钩子缓存转换后的 HAST（512 条 LRU）；重复挂载不再解析、执行 remark/rehype 转换或复制语法树，不调用 react-markdown 的组件实现函数。缩放低于 0.4 时显示最多 160 字符的摘要，保留占位符、比较表达式、文件名、代码原文和裸双反引号，节点尺寸和完整编辑内容保持不变。未启用视口裁剪。 (note 2026-11-09: the zoomed-out card shows a title — the node title, else a leading heading — above the summary, both sized by `1/zoom` so they stay readable on screen; the word-count bar is hidden. Card dimensions are unchanged. Superseded 2026-12-23: the summary now starts below 0.70 and the word-count bar still hides below 0.40; see "Readable zoom levels" below.)
 - 复测沿用 P1 脚本、文本/图片各半的节点（320×240、文本约 280 字），浏览器视口 1600×1000、deviceScaleFactor 2；统计打开到首节点可见、3 秒平移/拖动的 rAF 帧率。P1 原始基线：300 节点打开约 773 ms、平移/拖动 103.33/135.79 FPS；1000 节点全部 5 次交互采样卡死。
 - 2026-11-02 首轮代码审查修复后的 5 轮原脚本确认中位数：300 节点打开 395 ms、平移/拖动 169.50/170.13 FPS；1000 节点打开 779 ms、平移/拖动 69.57/165.31 FPS。1000 节点单次最慢打开 821 ms、平移最低 65.65 FPS，所有节点仍挂载，全部手势确实移动目标。
 - 首轮空闲测量在打开后等待 5 秒，再观察 10 秒：300/1000 节点均无超过 50 ms 的任务、无尺寸回调、无浏览器错误，主线程任务占比分别约 0.13%/1.16%。占比来自 CDP TaskDuration 增量除以观察时长，是主线程活动代理值。
@@ -138,3 +138,44 @@ Measured with `apps/web/perf/canvas-media.perf.ts` (`pnpm --filter @vis/web perf
 | Pan at 400% over the 91 MP original | 6.9 FPS, 120, 26.2 s | 60.0 FPS, 0, 9 ms |
 
 Image decodes over 100 ms fell from 358 to 0 in the fitted drag-pan. Fast zoom into the 91 MP card still decodes the original a few times while it crosses the threshold (4 decodes over 100 ms, at most about 156 ms, off the main thread; 60 FPS and no long tasks).
+
+## Thumbnails in the Library (2026-12-23)
+
+Dragging the edge of the right dock with the Library open ran at about 20 FPS in a photo project and stopped for up to 283 ms at a time. The section above moved canvas cards to cached previews, but the Library's image cards still drew the originals. Each new dock width changes the size of every card, so Chromium decoded the visible 9 MP photos again for frame after frame while the main thread waited for the commit. Scripts, layout and React were a small part of it.
+
+- **Image cards** in the Media tab draw the same `media.preview` thumbnail as the canvas, through the optional `MediaHost.thumbnailUrl`. A card is far smaller than 960 px, so it never upgrades to the original. A thumbnail that fails to load is replaced by the original once. Video cards keep their posters; the detail view, version links and drag to canvas keep the original asset.
+- **Hosts without thumbnails** (`thumbnailUrl` absent, or cloud projects without stored previews) keep drawing the original.
+- The drag itself is unchanged: the panel still follows the pointer live and its grid reflows on the way.
+
+Measured with `apps/web/perf/library-dock.perf.ts` (`pnpm --filter @vis/web perf library-dock`): 28 images, most of them 2296×4080 or 4080×2296, 43 videos and 2 sounds, all on the canvas too; viewport 2048×1192 at device scale 2; Apple M5 Pro, headless Chrome with the GPU. The pointer sweeps the dock between 320 and 560 px three times in 4.8 s and never waits for the page. Ranges are over six runs in two browser sessions; the last two rows come from one traced run each.
+
+| | Before | After |
+|---|---|---|
+| Average FPS | 18.3 to 28.6 | 60.0 |
+| Slowest half second | 5.9 to 10.0 FPS | 60.0 FPS |
+| p95 frame | 150 to 200 ms | 16.8 ms |
+| Longest frame | 283 ms | 16.8 ms |
+| Long tasks per drag | 16 to 23, 3.1 to 4.0 s | 0 |
+| Main thread waiting for commits | 3.5 s | 34 ms |
+| Image decodes | 980, 4.4 s | 0 |
+
+## Readable zoom levels (2026-12-23)
+
+At 43%, a common fit zoom, a 14 px frame title was 6 px on screen, a card title under 5 px, and text cards still drew full Markdown at about 5 px. This replaces the single 0.4 threshold of decision 1.4. The rules live in `packages/canvas/ui/src/canvas-detail.ts`.
+
+| What | Rule |
+|---|---|
+| Text cards show title and summary (`is-text-summary`) | from below 0.70 until the zoom is back at 0.73 |
+| Word-count bar with **Open writing page**, source-copy strip (`is-low-detail`) | hidden below 0.40, as before |
+| Frame title | held at 12 px, or up to 9% more, on screen below zoom 12/14 (about 0.857) |
+| Card title, generation state and version count | held at 11 px, or up to 9% more, on screen below zoom 1 |
+| Dimensions and duration above a card | hidden while the card is under 140 px wide on screen |
+
+- **Two thresholds.** The bar stays above 0.40 because it holds the only visible button that opens the writing page.
+- **One state per canvas.** The gap between 0.70 and 0.73 needs memory. `useCanvasDetail` keeps it once and text cards read it from context; cards that each kept their own would disagree after being unmounted off screen. Crossing a threshold renders the canvas once; other zoom ticks do not render it.
+- **No renders for scaling.** Frame headers used to render on every zoom tick below 0.35. Headers, card labels and summary bodies now read `--vis-zoom`, which `zoom-scale.ts` writes only on those elements, only where they scale, and floors at 0.2. Below that floor titles shrink with the canvas.
+- **Steps, not every frame.** `--vis-zoom` takes the next eighth of an octave below the zoom (`zoomStep`), so text is never smaller than its target. Following the zoom exactly lays out the text of every visible card on each frame of a pinch: with 400 text cards and a CPU slowed 4 times, zooming between 69% and 45% used 28 to 38% more main-thread time than before this section and lost 8 to 10% of the frames. In steps it uses about 20% less than before.
+- **Room above.** Headers and labels grow up from their bottom left corner and never get wider than their frame or card. They give up spare height as they grow. A label stays inside a 40 px gap (canvas units, the smallest that automatic placement leaves) down to zoom 0.42, and inside the 80 px gap of Organize canvas down to 0.2. A header rises at most 40 px above its frame down to zoom 0.23, and at most 53 px below that. Closer to 0.2, a label shown over a 40 px gap covers up to 8 screen px of the card above.
+- Card titles still appear only on hover, selection or focus. Card size, `layoutRevision` and editing do not change, and nothing animates at a switch.
+
+`apps/web/e2e/canvas-zoom-text.e2e.ts` checks these on screen at zoom 0.20, 0.43, 0.69, 0.72, 0.85 and 1.00. The performance reports above predate this change.

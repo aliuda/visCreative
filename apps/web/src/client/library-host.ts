@@ -63,6 +63,7 @@ export function libraryHost(options: {
     openSession: options.openSession,
     assetUrl: id => `/assets/${prefix(id)}?t=${token}`,
     posterUrl: id => `/previews/${prefix(id)}/poster?t=${token}`,
+    thumbnailUrl: id => `/previews/${prefix(id)}/thumbnail?t=${token}`,
     async importFiles(files) {
       for (const file of files) {
         assertProject()

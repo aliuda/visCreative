@@ -236,3 +236,15 @@ Step b retains its stated limits: no tracked-changes export, comments, multi-Age
 Implementation fixed; Windows close acceptance pending. A 6× CPU-throttled macOS reproduction failed the same eight-second close-button action. The Chrome CPU profile attributed 8.4 s to accessible-name calculation in Playwright before the click; the editor mounted all 5,300 chapter controls even though CodeMirror's text DOM was bounded. No save-on-close or unstable-layout failure was established.
 
 The outline now renders a viewport window of fixed-height chapter rows with overscan, preserving full scroll height and moving the current chapter into view when the caret navigates. The existing close locator and assertions are unchanged. The long-manuscript case additionally bounds outline controls, checks that the current chapter is within the outline viewport at the end, returns to the beginning and verifies saved text after closing. `VIS_WRITING_CPU_RATE=6` repeats the measured scenario. This addresses excess outline DOM and accessibility work; it does not change manuscript revision storage or the accepted oversized-table fallback.
+
+## Agent sessions beside the page (2026-12-23)
+
+The page used to cover the right dock, so an author without an open session had to leave the manuscript to get one. In a local project the page now ends where the dock begins.
+
+- It is the app's own dock ([0009 UI spec](0009-ui-spec.md#right-dock-2026-12-22)), not a second chat. Open state, tab, width, the open session and an unsent message are the ones the canvas shows, and nothing remounts when the page opens or closes.
+- **Agent** at the end of the page's header shows or collapses the sessions. `Mod \` and the command palette do the same, and from the text the shortcut leaves the caret where it is.
+- "Open an Agent session first", in the chapter menu and the selection toolbar, is now a button that shows the sessions. It opens the session when there is only one; otherwise the author picks or creates one. The actions then work without leaving the page.
+- With the dock the page is `role="dialog"` without `aria-modal`, because the author moves between both. The header and the canvas underneath are `inert`, and `data-covers-app` tells the app's shortcuts and commands that they are covered. Dialogs of the page also cover the dock.
+- What a message opens or locates lies behind the page, so the draft is saved first and then the page closes. A conflict or a failed save keeps the page open. Locating the manuscript itself does nothing.
+- Below 1040 px the open dock floats over the text, as it does over the canvas. In a narrow header the title shortens first, then the buttons take a second row.
+- Cloud projects have no Agent sessions, so there the page stays modal and full-screen. A work's page already sits beside the dock and is unchanged.

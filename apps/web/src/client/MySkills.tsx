@@ -1,4 +1,4 @@
-import { SkillContent, type LibrarySkill, type MethodParams, type MethodResult, type SkillDraft, type SkillView } from '@vis/protocol'
+import { SkillContent, type LibrarySkill, type MethodParams, type MethodResult, type ReferenceSkill, type ReferenceSkillId, type SkillDraft, type SkillView } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { useEffect, useId, useRef, useState } from 'react'
 import { SkillCopyBadges } from '@vis/workbench-ui'
@@ -24,7 +24,11 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
   const [base, setBase] = useState<Editor | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const [status, setStatus] = useState<'saved' | 'discarded' | 'used' | null>(null)
+  const [status, setStatus] = useState<'saved' | 'discarded' | 'used' | 'copied' | 'alreadyOwn' | null>(null)
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [previewing, setPreviewing] = useState<ReferenceSkillId | null>(null)
+  // Kept until the daemon answers, so retrying after a lost response returns the first copy instead of a conflict
+  const installs = useRef(new Map<ReferenceSkillId, string>())
   const generation = useRef(0)
   const dirty = JSON.stringify(editor) !== JSON.stringify(base)
   const valid = editor && SkillContent.safeParse(editor).success
@@ -33,6 +37,8 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
     const attempt = ++reads.current
     const [result, project] = await Promise.all([rpc.call<MethodResult<'skill.libraryList'>>('skill.libraryList', {}), spaceId ? rpc.call<MethodResult<'skill.list'>>('skill.list', { spaceId }) : Promise.resolve(null)])
     if (attempt !== reads.current) return
+    // A copy that already shows up is settled; replaying its request after the author deletes it would return the deleted one
+    for (const reference of result.references ?? []) if (reference.shadowedBy) installs.current.delete(reference.referenceId)
     setList(result); setCopies(project?.skills.filter(skill => skill.copy) ?? []); setLoaded(true)
   }
   useEffect(() => {
@@ -53,7 +59,7 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
   function openDraft(draft: SkillDraft) {
     if (canLeave()) select({ draftId: draft.draftId, revision: draft.revision, name: draft.name, description: draft.description, body: draft.body })
   }
-  async function openSkill(skill: LibrarySkill) {
+  async function openSkill(skill: Pick<LibrarySkill, 'skillId'>) {
     if (!canLeave()) return
     const attempt = ++generation.current
     setBusy(true)
@@ -98,6 +104,28 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
       onUsed?.()
     } catch (error) { setError(error) } finally { setBusy(false) }
   }
+  async function copyReference(reference: ReferenceSkill) {
+    if (busy) return
+    const { referenceId } = reference
+    const requestId = installs.current.get(referenceId) ?? rid()
+    installs.current.set(referenceId, requestId)
+    setBusy(true)
+    setError(null)
+    setStatus(null)
+    try {
+      const copy = await rpc.call<MethodResult<'skill.installReference'>>('skill.installReference', { requestId, referenceId } satisfies MethodParams<'skill.installReference'>)
+      installs.current.delete(referenceId)
+      await refresh()
+      await openSkill(copy)
+      setStatus('copied')
+    } catch (error) {
+      const failure = error as { code?: unknown; data?: { reason?: unknown } } | null
+      if (failure?.code !== 'unavailable') installs.current.delete(referenceId)
+      // Another window made a skill of this name first. The shared error text is about project copies, so say it here.
+      if (failure?.data?.reason === 'skill.library_name_conflict') { setStatus('alreadyOwn'); await refresh().catch(setError) }
+      else setError(error)
+    } finally { setBusy(false) }
+  }
   async function run(action: () => Promise<void>) {
     if (busy) return
     setBusy(true); setError(null)
@@ -130,6 +158,20 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
     <button type="button" disabled={busy} aria-label={m.deleteName(skill.name)} onClick={() => { if (window.confirm(m.deleteConfirm)) void run(async () => { await rpc.call('skill.libraryDelete', { skillId: skill.skillId, expectedRevision: skill.revision }) }) }}>{m.delete}</button>
     <button type="button" disabled={busy || !spaceId || dirty} aria-label={m.useName(skill.name)} onClick={() => { void use(skill) }}>{m.use}</button>
   </li>
+  const example = (reference: ReferenceSkill) => {
+    const { referenceId, shadowedBy } = reference
+    const title = m.referenceTitle(referenceId, reference.name)
+    const open = previewing === referenceId
+    const previewId = `${prefix}-example-${referenceId}`
+    return <li key={referenceId}>
+      <div className="my-skills-open"><strong>{title}<code>{reference.name}</code>{shadowedBy ? <small>{m.shadowed}</small> : null}</strong><span>{reference.description}</span></div>
+      <button type="button" aria-expanded={open} aria-controls={open ? previewId : undefined} aria-label={m.previewName(title)} onClick={() => setPreviewing(open ? null : referenceId)}>{open ? m.hidePreview : m.preview}</button>
+      {shadowedBy
+        ? <button type="button" disabled={busy} aria-label={m.openOwnName(title)} onClick={() => { void openSkill({ skillId: shadowedBy }) }}>{m.openOwn}</button>
+        : <button type="button" disabled={busy} aria-label={m.copyReferenceName(title)} onClick={() => { void copyReference(reference) }}>{m.copyReference}</button>}
+      {open ? <pre id={previewId} className="my-skills-preview" role="region" tabIndex={0} aria-label={m.previewBody(title)}>{reference.body}</pre> : null}
+    </li>
+  }
   return <section hidden={!active} className="my-skills" aria-label={m.title}>
     <header><h2>{m.title}</h2><button type="button" disabled={busy} onClick={() => { void refresh().catch(setError) }}>{m.refresh}</button>{editor ? <button type="button" disabled={busy} onClick={() => { if (canLeave()) select(null) }}>{m.back}</button> : null}</header>
     <p className="provider-settings-hint">{m.hint}</p>
@@ -154,6 +196,11 @@ export function MySkills({ rpc, active, spaceId, onDirtyChange, onUsed, draftId 
       <h3>{m.savedList(format.number(list.skills.length))}</h3>
       {!list.skills.length ? <p className="my-skills-empty">{m.empty}</p> : <ul aria-label={m.title}>{list.skills.map(row)}</ul>}
       {!spaceId ? <p className="provider-settings-hint">{m.chooseProject}</p> : null}
+      {list.references?.length ? <details className="my-skills-examples" open={examplesOpen} onToggle={event => setExamplesOpen(event.currentTarget.open)}>
+        <summary>{m.references(format.number(list.references.length))}</summary>
+        <p className="provider-settings-hint">{m.referenceHint}</p>
+        <ul aria-label={m.referenceList}>{list.references.map(example)}</ul>
+      </details> : null}
       <button type="button" disabled={busy} onClick={() => upload.current?.click()}>{m.import}</button>
       <p className="provider-settings-hint">{m.importHint}</p>
       <input ref={upload} type="file" accept=".md" multiple hidden aria-label={m.importFiles} onChange={event => { const files = [...(event.currentTarget.files ?? [])]; event.currentTarget.value = ''; if (files.length) void importFiles(files) }} />

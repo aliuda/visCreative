@@ -2,8 +2,9 @@
 // come from the context, so every op can be tested on a plain document.
 import { VisError } from '@vis/domain'
 import {
-  clipDurationMs, clipEndMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, TIMELINE_LIMITS, textClipEndMs,
-  type OverlayPlacement, type TextClip, type TextTrack, type TimelineClip, type TimelineDoc, type TimelinePatchOp, type TimelineTrack, type TimelineTrackKind,
+  clipDurationMs, clipEndMs, DEFAULT_OVERLAY_PLACEMENT, fitClipFades, isAudioTrack, isMainVideoTrack, isOverlayTrack,
+  layoutMainTrack, linkMainCaptions, sourceTimeAt,
+  type TextClip, type TextTrack, type TimelineClip, type TimelineDoc, type TimelinePatchOp, type TimelineTrack, type TimelineTrackKind,
 } from '@vis/protocol'
 
 export type PatchSource = { assetVersionId: string; kind: 'video' | 'image' | 'audio'; durationMs: number | null }
@@ -18,7 +19,7 @@ export type PatchContext = {
 }
 
 /** Where a new overlay clip sits unless the op says otherwise: the editor's default, centred at a quarter of the width */
-export const DEFAULT_OVERLAY_PLACEMENT: OverlayPlacement = Object.freeze({ x: 0.5, y: 0.5, width: 0.25, opacity: 1 })
+export { DEFAULT_OVERLAY_PLACEMENT }
 const DEFAULT_IMAGE_MS = 3000
 export const DURATION_SLACK_MS = 50
 export const TRACK_SOURCES: Record<TimelineTrackKind, string[]> = { video: ['video', 'image'], overlay: ['image', 'video'], audio: ['audio', 'video'] }
@@ -155,8 +156,8 @@ function applyOp(doc: TimelineDoc, op: TimelinePatchOp, ctx: PatchContext, fail:
         second.startMs = end - clipDurationMs(second)
         while (clipEndMs(clip) > second.startMs && clip.outMs > clip.inMs + 1) clip.outMs--
       }
-      fitFades(clip)
-      fitFades(second)
+      fitClipFades(clip)
+      fitClipFades(second)
       track.clips.splice(index + 1, 0, second)
       if (isMainVideoTrack(track)) ripple(track)
       mark(clip.id, second.id)
@@ -362,19 +363,7 @@ function applyOp(doc: TimelineDoc, op: TimelinePatchOp, ctx: PatchContext, fail:
  * The one exception is a clip that becomes first, which cannot have a transition at all.
  */
 export function ripple(track: TimelineTrack): void {
-  delete track.clips[0]?.transitionIn
-  let start = 0
-  for (const clip of track.clips) {
-    clip.startMs = start - (clip.transitionIn?.durationMs ?? 0)
-    start = clipEndMs(clip)
-  }
-}
-
-/** Fades of a clip a split shortened: the editor keeps them inside the new length the same way */
-function fitFades(clip: TimelineClip) {
-  const length = clipDurationMs(clip)
-  clip.fadeInMs = Math.min(clip.fadeInMs, length, TIMELINE_LIMITS.maxFadeMs)
-  clip.fadeOutMs = Math.min(clip.fadeOutMs, length - clip.fadeInMs, TIMELINE_LIMITS.maxFadeMs)
+  layoutMainTrack(track)
 }
 
 /**
@@ -382,27 +371,5 @@ function fitFades(clip: TimelineClip) {
  * with that clip and is deleted with it. Returns undefined when moved text would overlap or exceed the length limit.
  */
 export function linkCaptions(before: TimelineDoc, after: TimelineDoc): TimelineDoc | undefined {
-  const videos = before.tracks.filter(isMainVideoTrack).flatMap(track => track.clips)
-  const remaining = new Map(after.tracks.filter(isMainVideoTrack).flatMap(track => track.clips).map(clip => [clip.id, clip]))
-  if (!videos.some(clip => !remaining.has(clip.id) || remaining.get(clip.id)!.startMs !== clip.startMs)) return after
-  const previousText = new Map((before.textTracks ?? []).flatMap(track => track.clips).map(clip => [clip.id, clip]))
-  const textTracks = (after.textTracks ?? []).map(track => ({
-    ...track,
-    clips: track.clips.flatMap(clip => {
-      const previous = previousText.get(clip.id)
-      if (!previous) return [clip]
-      // Reverse order makes the incoming shot own captions in a transition overlap
-      const owner = videos.findLast(video => previous.startMs >= video.startMs && previous.startMs < clipEndMs(video))
-      if (!owner) return [clip]
-      const next = remaining.get(owner.id)
-      if (!next) return []
-      const delta = next.startMs - owner.startMs
-      return [delta ? { ...clip, startMs: clip.startMs + delta } : clip]
-    }).sort((a, b) => a.startMs - b.startMs),
-  }))
-  for (const track of textTracks) for (let i = 0; i < track.clips.length; i++) {
-    const clip = track.clips[i]!
-    if (clip.startMs < 0 || textClipEndMs(clip) > TIMELINE_LIMITS.maxDurationMs || (i > 0 && clip.startMs < textClipEndMs(track.clips[i - 1]!))) return undefined
-  }
-  return { ...after, ...(after.textTracks ? { textTracks } : {}) }
+  return linkMainCaptions(before, after)
 }

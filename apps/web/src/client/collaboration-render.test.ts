@@ -56,6 +56,7 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
             ...(collaboration ? { collaboration: true, people, userId: 'alice' } : {}) }
           const ui = useCollaborationUI({ conn: { collaboration: store }, view, selected, editing: null, nodeLabel: node => node.title ?? node.nodeId,
             onFocusNode: nodeId => setFocus(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })), onError: text => window.errors.push(text),
+            ...(options.openTimeline ? { onOpenTimeline: (nodeId, ms) => window.opened.push([nodeId, ms]) } : {}),
             target, onTargetChange: next => window.reports.push(next), ...(permissions ? { permissions, refused: () => new Error('read only') } : {}) })
           const actions = { onLayout: async () => {}, onMove: async () => {}, onDelete() {}, onCreateText() {}, onCreateGenNode() {}, onSetInputs: async () => {},
             onExtend: async () => '', onGenerate: async () => {}, onDownload() {}, onTextCommit: async () => 'ok', onSelectionChange: ids => setSelected(ids) }
@@ -70,6 +71,7 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
           window.calls = []
           window.errors = []
           window.reports = []
+          window.opened = []
           let releaseList
           const listGate = options.delayList ? new Promise(resolve => { releaseList = resolve }) : undefined
           window.releaseList = () => releaseList?.()
@@ -225,6 +227,27 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
     expect(tags[1].x).toBeGreaterThanOrEqual(tags[0].x + tags[0].width)
     // Tags sit above the outer ring, not over the node.
     expect(tags[0].y + tags[0].height).toBeLessThanOrEqual(rings[1].y + 1)
+  })
+
+  it('keeps name tags above the card title as the title grows on a zoomed-out canvas', async () => {
+    await mount(true)
+    await page.evaluate(() => (window as any).presence('bob', { selection: ['n1'] }))
+    await page.locator('.vis-collab-tag').filter({ hasText: /^Bob$/ }).waitFor()
+    const read = () => page.evaluate(() => {
+      const tag = document.querySelector('.vis-collab-tags .vis-collab-tag')!.getBoundingClientRect()
+      const label = document.querySelector('.react-flow__node[data-id="n1"] .vis-node-label')!.getBoundingClientRect()
+      return { zoom: new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform).a, gap: label.top - tag.bottom }
+    })
+    const zooms: number[] = []
+    for (let step = 0; step < 12; step++) {
+      const { zoom, gap } = await read()
+      zooms.push(zoom)
+      expect(gap, `zoom ${zoom}`).toBeGreaterThanOrEqual(0)
+      expect(gap, `zoom ${zoom}`).toBeLessThanOrEqual(8)
+      await page.getByRole('button', { name: 'Zoom out on canvas', exact: true }).click()
+      await expect.poll(async () => { const first = (await read()).zoom; await page.waitForTimeout(60); return first < zoom && (await read()).zoom === first }).toBe(true)
+    }
+    expect(zooms.at(-1)).toBeLessThan(0.2)
   })
 
   it('paints the collaboration layer above nodes, including a selected one', async () => {
@@ -716,6 +739,46 @@ describe.skipIf(!existsSync(chromePath()))('collaboration UI', () => {
       await page.evaluate(id => (window as any).setTarget({ threadId: id, review: false }), threadId)
       await expect.poll(() => comments().getByRole('tab', { name: 'Resolved' }).getAttribute('aria-selected')).toBe('true')
       await comments().getByText('Settled already').waitFor()
+    })
+
+    const timed = async (options: Record<string, unknown>) => {
+      await mount(true, 'en', options)
+      await page.evaluate(() => {
+        const cut = { nodeId: 'cut', kind: 'timeline', title: 'Rough cut', x: 520, y: 420, w: 260, h: 160, z: 1, layoutRevision: 1,
+          slots: [{ slotId: 'cut-main', slotKey: 'main', contentType: 'timeline', revision: 1, content: { type: 'timeline', doc: { version: 1, tracks: [] } } }] }
+        ;(window as any).setNodes((nodes: unknown[]) => [...nodes, cut])
+        const write = (window as any).hostWrite
+        write('comment.create', { anchor: { kind: 'node', nodeId: 'cut', slotId: 'cut-main', timeMs: 4070 }, body: 'Hold here' }, 'bob')
+        write('comment.create', { anchor: { kind: 'node', nodeId: 'cut', slotId: 'cut-main', range: { startMs: 1000, endMs: 2500 } }, body: 'Too fast' }, 'bob')
+        write('comment.create', { anchor: { kind: 'node', nodeId: 'cut' }, body: 'Whole cut' }, 'bob')
+      })
+      await page.getByRole('button', { name: /Comments \(3 open\)/ }).click()
+    }
+
+    it('shows the time of a timed comment and opens the timeline there, with no way to make one', async () => {
+      const opened = () => page.evaluate(() => (window as any).opened)
+      await timed({ openTimeline: true })
+      await comments().getByRole('article', { name: 'Comments on Rough cut · 00:04.070' }).getByText('Hold here').waitFor()
+      await comments().getByRole('button', { name: 'Jump to Rough cut · 00:04.070' }).click()
+      await comments().getByRole('button', { name: 'Jump to Rough cut · 00:01.000 – 00:02.500' }).click()
+      expect(await opened()).toEqual([['cut', 4070], ['cut', 1000]])
+      // An untimed comment still goes to the canvas
+      await comments().getByRole('button', { name: 'Jump to Rough cut', exact: true }).click()
+      expect(await opened()).toHaveLength(2)
+      // New comments carry no time: a host that predates timed anchors would refuse them
+      await page.locator('.react-flow__node[data-id="cut"]').click()
+      await comments().getByRole('button', { name: 'New comment' }).click()
+      await comments().getByRole('combobox', { name: 'Comment' }).fill('Plain')
+      await comments().getByRole('button', { name: 'Send', exact: true }).click()
+      await comments().getByText('Plain', { exact: true }).waitFor()
+      const anchor = (await calls()).find(([method]) => method === 'comment.create')![1].anchor
+      expect(Object.keys(anchor).filter(key => key === 'timeMs' || key === 'range')).toEqual([])
+    })
+
+    it('jumps to the node of a timed comment where no editor can open', async () => {
+      await timed({})
+      await comments().getByRole('button', { name: 'Jump to Rough cut · 00:04.070' }).click()
+      expect(await page.evaluate(() => (window as any).opened)).toEqual([])
     })
   })
 })

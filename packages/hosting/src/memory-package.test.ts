@@ -177,7 +177,7 @@ it.each([
   expect((error as PackageRefused).problem).toEqual({ reason: 'space.package_invalid', check })
 })
 
-/** Before the memory tables (0037) or the local speech cache (0041). */
+/** Before the memory tables (0037), the local speech cache (0041) or timed review notes (0047). */
 async function oldPackage(level: number) {
   const reference = await exported(false)
   const manifest = JSON.parse(readFileSync(join(reference, 'manifest.json'), 'utf8')) as ProjectPackageManifest
@@ -193,7 +193,7 @@ async function oldPackage(level: number) {
   return pkg
 }
 
-it.each([36, 40])('imports a level-%i package on the desktop path and migrates it forward', async level => {
+it.each([36, 40, 46])('imports a level-%i package on the desktop path and migrates it forward', async level => {
   expect(latestSpaceMigration()).toBeGreaterThan(level)
   const target = join(dir, 'desktop')
   await importProjectPackage({ packageDir: await oldPackage(level), targetDir: target })
@@ -205,7 +205,7 @@ it.each([36, 40])('imports a level-%i package on the desktop path and migrates i
   } finally { db.$client.close() }
 })
 
-it.each([36, 40].flatMap(level => [
+it.each([36, 40, 46].flatMap(level => [
   { level, actor: { kind: 'local' as const } },
   { level, actor: { kind: 'author' as const, userId: 'author' } },
 ]))('rebuilds a level-$level package on the hosted path under $actor.kind attribution', async ({ level, actor }) => {

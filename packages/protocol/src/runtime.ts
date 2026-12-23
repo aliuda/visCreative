@@ -197,6 +197,15 @@ export const LibrarySkill = z.object({
   name: z.string(), description: z.string(), createdAt: z.int(), updatedAt: z.int(), addToNewProjects: z.boolean().default(false),
 })
 export type LibrarySkill = z.infer<typeof LibrarySkill>
+/** RFC 0058 2.5: example editing skills shipped with the app. Optional, and outranked by the author's own skills. */
+export const ReferenceSkillId = z.enum(['beat-cut', 'tighten-to-duration', 'vertical-reframe', 'trim-silence'])
+export type ReferenceSkillId = z.infer<typeof ReferenceSkillId>
+export const ReferenceSkill = SkillContent.extend({
+  referenceId: ReferenceSkillId,
+  // The author's own library skill of the same name, which takes precedence
+  shadowedBy: Id.optional(),
+})
+export type ReferenceSkill = z.infer<typeof ReferenceSkill>
 export const SkillDraft = SkillContent.extend({ draftId: Id, revision: z.int().positive(), createdAt: z.int(), spaceId: Id, sessionId: Id })
 export type SkillDraft = z.infer<typeof SkillDraft>
 // Adapters retain this structured receipt when the human-readable tool result is truncated.
@@ -227,7 +236,8 @@ export const skill = {
   },
   libraryList: {
     params: z.object({}),
-    result: z.object({ skills: z.array(LibrarySkill), drafts: z.array(SkillDraft) }),
+    // references is absent from older daemons
+    result: z.object({ skills: z.array(LibrarySkill), drafts: z.array(SkillDraft), references: z.array(ReferenceSkill).max(16).optional() }),
   },
   libraryGet: {
     params: z.object({ skillId: Id }),
@@ -242,6 +252,8 @@ export const skill = {
     params: z.object({ draftId: Id, expectedRevision: z.int().positive() }),
     result: z.object({ ok: z.literal(true) }),
   },
+  // Copies a reference into the author's library as an ordinary, editable skill; never replaces one of the same name
+  installReference: { params: z.object({ requestId: RequestId, referenceId: ReferenceSkillId }), result: LibrarySkill },
   use: {
     params: z.object({ requestId: RequestId, spaceId: Id, skillId: Id, version: z.string().regex(/^[a-f0-9]{64}$/) }),
     result: z.object({ skill: SkillView, origin: z.object({ skillId: Id, version: z.string(), contentHash: z.string() }) }),

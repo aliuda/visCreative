@@ -62,13 +62,28 @@ export type PresenceChanged = z.infer<typeof PresenceChanged>
 
 // -- Comments and review requests -----------------------------------
 
+/** A span of a slot with a clock, such as a timeline, in its own milliseconds */
+export const CommentRange = z.strictObject({ startMs: z.int().nonnegative(), endMs: z.int().positive() })
+  .refine(range => range.endMs > range.startMs, { message: 'endMs must be greater than startMs' })
+export type CommentRange = z.infer<typeof CommentRange>
+
 export const CommentAnchor = z.discriminatedUnion('kind', [
   // revision pins the content the comment was written against; the client may show "changed since".
   // slotItemId points at an item inside the slot by its stable id, such as a script row or a timeline clip.
-  z.strictObject({ kind: z.literal('node'), nodeId: Id, slotId: Id.optional(), slotItemId: z.string().min(1).max(128).optional(), revision: Revision.optional() }),
+  z.strictObject({ kind: z.literal('node'), nodeId: Id, slotId: Id.optional(), slotItemId: z.string().min(1).max(128).optional(), revision: Revision.optional(),
+    // RFC 0058 2.6: a moment or a span on the slot's clock, such as timeline milliseconds
+    timeMs: z.int().nonnegative().optional(), range: CommentRange.optional() }).superRefine((anchor, ctx) => {
+    if (anchor.timeMs !== undefined && anchor.range !== undefined) ctx.addIssue({ code: 'custom', path: ['range'], message: 'pass at most one of timeMs or range' })
+    if ((anchor.timeMs !== undefined || anchor.range !== undefined) && anchor.slotId === undefined) ctx.addIssue({ code: 'custom', path: ['slotId'], message: 'a time needs the slot it belongs to' })
+  }),
   z.strictObject({ kind: z.literal('canvas'), x: z.number(), y: z.number() }),
 ])
 export type CommentAnchor = z.infer<typeof CommentAnchor>
+
+/** Where a timed anchor starts on its slot's clock; undefined for every other anchor */
+export function anchorStartMs(anchor: CommentAnchor): number | undefined {
+  return anchor.kind === 'node' ? anchor.range?.startMs ?? anchor.timeMs : undefined
+}
 
 /** Comment bodies are plain text. */
 export const COMMENT_BODY_MAX = 4000

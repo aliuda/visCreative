@@ -193,6 +193,29 @@ describe.skipIf(!ready)('collaboration UI (RFC 0053)', () => {
     await page.getByText('Action failed: You no longer have access to this cloud project').waitFor()
     expect(await hostileCard.getByRole('combobox', { name: 'Reply' }).inputValue()).toBe('Please keep it plain')
 
+    // RFC 0058 2.6: a timed comment shows its time, and jumping opens the timeline there, again after a detour.
+    await apply([{ op: 'node.create', tempId: 'cut', kind: 'timeline', title: 'Rough cut', x: 100, y: 480 }])
+    const cut = (await nodes()).find(node => node.title === 'Rough cut')!
+    const { slotId, revision: expectedRevision } = cut.slots.find(slot => slot.slotKey === 'main')!
+    // Six seconds of text, so there is a clock to seek without any media
+    await apply([{ op: 'timeline.set', slotId, expectedRevision, doc: {
+      version: 1, tracks: [{ id: 'video', kind: 'video', muted: false, volume: 1, clips: [] }],
+      textTracks: [{ id: 'titles', hidden: false, clips: [{ id: 'title', startMs: 0, durationMs: 6000, text: 'Harbor', style: { preset: 'subtitle' }, fadeInMs: 0, fadeOutMs: 0 }] }],
+    } }])
+    const { thread: timed } = mock.handle('comment.create', { requestId: crypto.randomUUID(), anchor: { kind: 'node', nodeId: cut.nodeId, slotId, range: { startMs: 2000, endMs: 3500 } }, body: 'Title stays too long' }, 'bob') as any
+    push('comment.changed', { spaceId, threadId: timed.threadId, thread: timed })
+    const jump = panel.getByRole('button', { name: 'Jump to Rough cut · 00:02.000 – 00:03.500', exact: true })
+    await jump.waitFor()
+    await page.screenshot({ path: join(screenshots, 'timed-thread.png') })
+    const editor = page.getByRole('dialog', { name: 'Rough cut', exact: true })
+    for (let round = 0; round < 2; round++) {
+      await jump.click()
+      await expect.poll(() => editor.locator('.vis-tl-timecode input').inputValue()).toBe('00:02.00')
+      await editor.getByRole('button', { name: 'Close editor', exact: true }).click()
+      await editor.waitFor({ state: 'detached' })
+    }
+    expect(calls.filter(call => call.method === 'comment.create').every(call => !('timeMs' in call.params.anchor) && !('range' in call.params.anchor))).toBe(true)
+
     // Leaving clears that person's visuals.
     push('presence.changed', { spaceId, userId: 'bob', state: null })
     await page.locator('.vis-collab-cursor').waitFor({ state: 'detached' })

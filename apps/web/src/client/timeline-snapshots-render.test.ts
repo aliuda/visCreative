@@ -219,7 +219,7 @@ describe.skipIf(!existsSync(chromePath()))('timeline named snapshots', () => {
     // The restore saves on the revision the earlier edit produced, so a newer revision elsewhere would conflict
     await expect.poll(commits).toEqual([[['first', 'second', 'third'], 1], [['alt'], 2]])
     expect(await canUndo()).toBe(true)
-    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    await page.locator('.vis-tl-snapshot-notice').getByRole('button', { name: 'Undo', exact: true }).click()
     await expect.poll(clipIds).toEqual(['first', 'second', 'third'])
     await expect.poll(commits).toEqual([[['first', 'second', 'third'], 1], [['alt'], 2], [['first', 'second', 'third'], 3]])
     // And redo goes forward again, all from the one step
@@ -275,10 +275,10 @@ describe.skipIf(!existsSync(chromePath()))('timeline named snapshots', () => {
     expect(await clipIds()).toEqual(['first', 'second'])
     // Restore, then undo it with the keyboard: the notice's Undo would now revert something else, so it goes
     await banner().getByRole('button', { name: 'Restore as current' }).click()
-    await expect.poll(() => page.getByRole('button', { name: 'Undo', exact: true }).count()).toBe(1)
+    await expect.poll(() => page.locator('.vis-tl-snapshot-notice').getByRole('button', { name: 'Undo', exact: true }).count()).toBe(1)
     await page.keyboard.press('ControlOrMeta+z')
     await expect.poll(clipIds).toEqual(['first', 'second'])
-    expect(await page.getByRole('button', { name: 'Undo', exact: true }).count()).toBe(0)
+    expect(await page.locator('.vis-tl-snapshot-notice').getByRole('button', { name: 'Undo', exact: true }).count()).toBe(0)
     // A snapshot that differs only by a muted track is not "the same"
     await page.evaluate(() => {
       const draft = (window as any).draft

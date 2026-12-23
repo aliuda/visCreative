@@ -9,7 +9,7 @@ import { createTimelineSnapshotService, type TimelineSnapshotService } from './t
 import { createSkillService, type SkillService } from './skills'
 import { attachmentPath } from './attachment'
 import { createSpaceLifecycle } from './space-lifecycle'
-import { accessSync, constants, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { importProjectPackage, PackageRefused, packageError, safeDirectoryName } from './project-package'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -18,14 +18,18 @@ import { createMediaTaskService, type MediaTaskService } from './media-tasks'
 import { createMediaPreviewService, type MediaPreviewService } from './media-previews'
 import { createScrubProxyService, type ScrubProxyService } from './scrub-proxies'
 import { createOwnedFlights, type OwnedFlights } from './owned-flights'
-import { createInspectCache } from './inspect-cache'
+import { createInspectCache, type InspectCache } from './inspect-cache'
+import { createMediaSearch, type MediaSearch } from './media-search'
+import { createShotLabelService, type ShotLabelService } from './shot-labels'
+import { createSourceRelinkService, type SourceRelinkService } from './source-relink'
+import { createTimelineCommentService, type TimelineCommentService } from './timeline-comments'
 import { createTimelineInspect, type TimelineInspectService } from './timeline-inspect'
 import { type CanvasService, createCanvasService, createOrganizeProposalService, markScriptEntitiesChanged, migrateScriptEntities, type SpaceRole } from '@vis/canvas-core'
 import { createEntityService, createSeriesEntityService, detachSeriesEntities, createSeriesLibrary, type EntityService, type SeriesEntityService, type SeriesLibrary } from '@vis/library-core'
 import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
-import { type AppDb, appSchema, and, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
+import { type AppDb, appSchema, and, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, openSpaceDbReadOnly, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
 import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
@@ -134,7 +138,14 @@ export type SpaceHost = {
   scrubProxies: ScrubProxyService
   /** RFC 0058 1.1/1.2: shared evidence runs, owned by the sessions that asked; stopping a session cancels its share */
   flights: OwnedFlights
+  /** The one instance over cache/inspect: it tracks its size in memory, so everything that stores there shares it */
+  inspectCache: InspectCache
   inspect: TimelineInspectService
+  // RFC 0058 2.2: shot descriptions, and the derived index over transcripts, labels and captions
+  shotLabels: ShotLabelService
+  sourceRelink: SourceRelinkService
+  timelineComments: TimelineCommentService
+  mediaSearch: MediaSearch
   textDeletion: ReturnType<typeof createTextDeletionService>
   sceneProposals: ReturnType<typeof createSceneProposalService>
   timelineSnapshots: TimelineSnapshotService
@@ -228,7 +239,8 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const scrubProxies = createScrubProxyService({ db, assets, dir: join(dir, 'cache', 'scrub'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const flights = createOwnedFlights()
   // The cache ages entries by file times, so it keeps the real clock even when the host's is faked.
-  const inspect = createTimelineInspect({ db, assets, flights, cache: createInspectCache({ dir: join(dir, 'cache', 'inspect') }), ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
+  const inspectCache = createInspectCache({ dir: join(dir, 'cache', 'inspect') })
+  const inspect = createTimelineInspect({ db, assets, flights, cache: inspectCache, ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
   const generation = createGenerationService({
     db, assets, delivery: memoryAwareDelivery(canvas, now), providers: opts.providers, defaults: opts.defaults, now,
     ...(opts.quotaForSpace ? { quota: opts.quotaForSpace(spaceId) } : {}),
@@ -281,6 +293,10 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   })
   const workDeletion = createWorkDeletionService(db, work, now)
   const history = createHistorySearch({ dir, space: db })
+  const shotLabels = createShotLabelService(db, now)
+  const sourceRelink = createSourceRelinkService({ db, assets, flights, now, ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
+  const timelineComments = createTimelineCommentService(db, now)
+  const mediaSearch = createMediaSearch({ dir, space: db })
 
   // The organizer turn runs at most budget.turnMs; Stop is the same author-visible action as the Stop button
   const organizerTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -322,12 +338,13 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
 
   return {
 
-    spaceId, kind: opts.kind, rootPath, inspectDir: join(dir, 'cache', 'inspect'), workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspect, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+    spaceId, kind: opts.kind, rootPath, inspectDir: join(dir, 'cache', 'inspect'), workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspectCache, inspect, shotLabels, sourceRelink, timelineComments, mediaSearch, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
 
     async close() {
       for (const timer of organizerTimers) clearTimeout(timer)
       organizerTimers.clear()
       history.close()
+      mediaSearch.close()
       textDeletion.close()
       workDeletion.close()
       const previewsClosed = mediaPreviews.close()
@@ -340,6 +357,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       await mediaTasks.stop()
       // Flights read the database and write cache/inspect until they settle.
       await flights.close()
+      await sourceRelink.close()
       await previewsClosed
       await scrubClosed
       db.$client.close()
@@ -375,6 +393,8 @@ export interface SpaceRegistry extends Pick<ReturnType<typeof createSpaceLifecyc
   /** Return the open instance for a registered space, or undefined if unregistered. */
   get(spaceId: string): SpaceHost | undefined
   readTexts(spaceId: string): ReturnType<typeof readSeriesTexts>
+  /** Read a live project's database without opening the project: the open host's handle, else a read-only one closed after the read. */
+  readSpace<T>(spaceId: string, read: (tx: SpaceTx) => T): T
   markOpened(spaceId: string): void
   opened(): SpaceHost[]
   closeAll(): Promise<void>
@@ -603,6 +623,16 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
       const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
       if (!row || row.deletedAt !== null || lifecycle.unavailable(spaceId) || lifecycle.pendingDelete(spaceId)) throw VisError.of('not_found', 'space.deleted', {}, 'Project is unavailable')
       return readSeriesTexts(join(resolve(deps.dataDir, row.dir), 'space.db'), hosts.get(spaceId)?.db)
+    },
+    readSpace(spaceId, read) {
+      const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
+      if (!row || row.deletedAt !== null || lifecycle.unavailable(spaceId) || lifecycle.pendingDelete(spaceId)) throw VisError.of('not_found', 'space.deleted', {}, 'Project is unavailable')
+      const opened = hosts.get(spaceId)
+      if (opened) return opened.db.transaction(read)
+      const file = join(resolve(deps.dataDir, row.dir), 'space.db')
+      if (!existsSync(file)) throw VisError.of('unavailable', 'space.database_missing', { spaceId }, 'The project database is missing')
+      const db = openSpaceDbReadOnly(file)
+      try { return db.transaction(read) } finally { db.$client.close() }
     },
     markOpened(spaceId) {
       appDb.update(a.spaces).set({ lastOpenedAt: now() }).where(eq(a.spaces.id, spaceId)).run()

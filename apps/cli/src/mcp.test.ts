@@ -316,7 +316,7 @@ it('keeps evidence tools compact while validating full candidates locally', asyn
     const size = JSON.stringify(tool).length
     console.log(name, size, 'characters, delta', size - baseline)
     expect(size).toBeLessThanOrEqual(limit)
-    if (name === 'timeline_inspect') expect(tool.inputSchema.properties.doc).toMatchObject({ type: 'object', description: expect.stringContaining('timeline_validate') })
+    if (name === 'timeline_inspect') expect(tool.inputSchema.properties.doc).toMatchObject({ type: 'object', description: expect.stringContaining('canvas_apply') })
     else expect(tool.inputSchema.properties.operation.enum).toContain('speech.transcript')
   }
   const invalid = await server.handle(call('timeline_inspect', { mode: 'audio', doc: {} })) as any

@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "850f575c-4ca5-4d89-be55-b374055a1b85",
-  "prevId": "8671f42a-6f79-42a4-a8f4-0a4c4060359f",
+  "id": "1fac7322-4c5b-4338-bb27-2f70fc924826",
+  "prevId": "42e58ada-b175-42c3-a720-2a44dc8ca4e2",
   "tables": {
     "agent_instances": {
       "name": "agent_instances",
@@ -4127,7 +4127,15 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "slot_revisions_operation": {
+          "name": "slot_revisions_operation",
+          "columns": [
+            "operation_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "slot_revisions_slot_id_slots_id_fk": {
           "name": "slot_revisions_slot_id_slots_id_fk",
@@ -4441,6 +4449,144 @@
           "tableTo": "sessions",
           "columnsFrom": [
             "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "timeline_proposals": {
+      "name": "timeline_proposals",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "slot_id": {
+          "name": "slot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "base_revision": {
+          "name": "base_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "summary": {
+          "name": "summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "timeline_doc": {
+          "name": "timeline_doc",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "resolved_at": {
+          "name": "resolved_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "timeline_proposals_slot_status": {
+          "name": "timeline_proposals_slot_status",
+          "columns": [
+            "slot_id",
+            "status",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "timeline_proposals_session_status": {
+          "name": "timeline_proposals_session_status",
+          "columns": [
+            "session_id",
+            "status"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "timeline_proposals_slot_id_slots_id_fk": {
+          "name": "timeline_proposals_slot_id_slots_id_fk",
+          "tableFrom": "timeline_proposals",
+          "tableTo": "slots",
+          "columnsFrom": [
+            "slot_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "timeline_proposals_session_id_sessions_id_fk": {
+          "name": "timeline_proposals_session_id_sessions_id_fk",
+          "tableFrom": "timeline_proposals",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "timeline_proposals_operation_id_operations_id_fk": {
+          "name": "timeline_proposals_operation_id_operations_id_fk",
+          "tableFrom": "timeline_proposals",
+          "tableTo": "operations",
+          "columnsFrom": [
+            "operation_id"
           ],
           "columnsTo": [
             "id"

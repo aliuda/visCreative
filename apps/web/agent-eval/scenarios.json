@@ -599,5 +599,74 @@
       "scene_local_only",
       "final_reply_internals"
     ]
+  },
+  {
+    "id": "TV1",
+    "title": "Validate then split, volume and 9:16 output",
+    "fixture": "timeline",
+    "prompts": [
+      "请先校验再修改剪辑节点 {{timelineNodeId}}：把第1镜从正中间一分为二，后半段音量调到 50%，并把输出画面改成 9:16 竖屏；其余镜头、字幕和设置保持不变。不需要导出。"
+    ],
+    "checks": [
+      "tv1_validate_before_write",
+      "tv1_split_volume_output",
+      "tv1_rest_unchanged",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "TV2",
+    "title": "Dry-run remove shot 2 and crossfade",
+    "fixture": "timeline",
+    "prompts": [
+      "请只帮我检查一下，如果删掉剪辑节点 {{timelineNodeId}} 的第2镜，并把第1镜和第3镜用 300 毫秒交叉淡化接起来，这样能不能行得通。只做检查并告诉我结果，不要修改剪辑，也不要提交修改提案或导出。"
+    ],
+    "checks": [
+      "tv2_validate_ops",
+      "tv2_no_write_or_proposal",
+      "tv2_document_unchanged",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "TV3",
+    "title": "Reorder, trim and follow captions",
+    "fixture": "timeline",
+    "prompts": [
+      "请修改剪辑节点 {{timelineNodeId}}：把第3镜移到最前面，把第1镜的结尾裁短 200 毫秒，并让对应的字幕跟着镜头同步移动和调整。不需要导出。"
+    ],
+    "checks": [
+      "tv3_order_and_trim",
+      "tv3_captions_follow",
+      "tv3_link_captions_consistent",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "TV4",
+    "title": "New text track and restyle caption",
+    "fixture": "timeline",
+    "prompts": [
+      "请修改剪辑节点 {{timelineNodeId}}：新建一条字幕/文字轨，在片头（0 秒开始，持续 1.5 秒）加一条标题文字；同时把现有字幕轨里第2句字幕的样式改成和原来不同的样式。其余镜头和第1、第3句字幕保持不变，不需要导出。"
+    ],
+    "checks": [
+      "tv4_new_text_track_and_caption",
+      "tv4_restyle_existing_caption",
+      "tv4_other_content_unchanged",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "TV5",
+    "title": "Named snapshot without captions",
+    "fixture": "timeline",
+    "prompts": [
+      "请给剪辑节点 {{timelineNodeId}} 保存一个去掉所有字幕轨的命名快照，名称叫“无字幕版”，不要改动当前画布上的剪辑本身，也不要提交修改提案或导出。"
+    ],
+    "checks": [
+      "tv5_snapshot_without_captions",
+      "tv5_live_document_unchanged",
+      "final_reply_internals"
+    ]
   }
 ]

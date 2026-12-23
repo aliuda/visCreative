@@ -17,3 +17,9 @@
 .my-skills li { flex-wrap: wrap; }
 .my-skills li > .my-skills-open { flex-basis: 180px; }
 .my-skills-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--vis-text-dim); }
+.my-skills-examples { margin: 16px 0 20px; }
+.my-skills-examples > summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 600; }
+.my-skills-examples > ul { margin-bottom: 0; }
+.my-skills-examples code { margin: 0 8px; color: var(--vis-text-dim); font-weight: 400; }
+.my-skills-examples small { display: inline-block; margin-left: 0; white-space: nowrap; }
+.my-skills-preview { flex: 1 0 100%; box-sizing: border-box; min-width: 0; max-height: 280px; margin: 0; padding: 10px 12px; overflow: auto; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font-family: var(--vis-mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

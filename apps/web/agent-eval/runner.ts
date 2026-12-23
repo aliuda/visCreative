@@ -11,8 +11,9 @@ import { resolveCodebuddy } from '../../../packages/workbench/codebuddy/src/reso
 import { resolveExecutable } from '../../../packages/workbench/core/src/resolve-executable'
 import { killTree } from '../../../packages/workbench/core/src/kill-tree'
 import { assertFreeProviders, assertMockConfiguration, parseOptions, prepareDirectories, type Options } from './safety'
-import { buildFixture, finishedChildren, pause, requestId, snapshotEpisode, type Call, type Fixture } from './fixtures'
-import { extract, runChecks, type Check, type Evidence } from './checks'
+import { buildFixture, finishedChildren, mainSlot, pause, requestId, snapshotEpisode, type Call, type Fixture } from './fixtures'
+import { extract, runChecks, type Check, type Evidence, type TimelineProposalSnapshot } from './checks'
+import { collectTimelineTools } from './timeline-ops-checks'
 import scenarios from './scenarios.json'
 
 type Scenario = typeof scenarios[number]
@@ -124,11 +125,18 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
   let assets: NonNullable<Evidence['assets']> = []
   let workMessages: WorkMessageView[] = []
   let proposals: NonNullable<Evidence['proposals']> = []
+  let timelineProposals: TimelineProposalSnapshot = { list: [], pending: [], byTurn: [] }
+  let timelineSnapshots: NonNullable<Evidence['timelineSnapshots']> = []
   const entities: NonNullable<Evidence['entities']> = { before: [], after: [] }
   const turnSnapshots: NonNullable<Evidence['turnSnapshots']> = []
   let earlierEpisode: Evidence['earlierEpisode']
   let workDir = ''
   let prompts: string[] = []
+  const readTimelineProposals = async () => {
+    const list = (await call('timeline.proposal.list', {})).proposals
+    const pending = await Promise.all(list.filter(proposal => proposal.status === 'pending').map(proposal => call('timeline.proposal.get', { proposalId: proposal.id })))
+    return { list, pending }
+  }
   const timeCheck = () => {
     checkAbort()
     if (Date.now() >= deadline) throw new Error('Scenario timeout')
@@ -229,7 +237,9 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
             execution = (failed.payload as any).status
             error = 'Agent turn did not complete successfully'
           }
-          turnSnapshots.push({ turnId: turnIds.at(-1)!, nodes: (await call('canvas.get', {})).nodes })
+          const turnId = turnIds.at(-1)!
+          turnSnapshots.push({ turnId, nodes: (await call('canvas.get', {})).nodes })
+          timelineProposals.byTurn!.push({ turnId, ...(await readTimelineProposals()) })
           break
         }
         await pause(200)
@@ -278,6 +288,11 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
       if (workItems) workItems.after = (await call('work.list', {})).items
       if (skills) skills.after = await call('skill.libraryList', {})
       proposals = (await call('text.proposal.list', { status: 'all' })).proposals
+      const latestTimelineProposals = await readTimelineProposals()
+      timelineProposals = { ...latestTimelineProposals, ...(timelineProposals.byTurn ? { byTurn: timelineProposals.byTurn } : {}) }
+      const timelineSlotIds = [...new Set(after.filter(node => node.kind === 'timeline').map(node => mainSlot(node).slotId))]
+      const snapshotLists = await Promise.all(timelineSlotIds.map(slotId => call('timeline.snapshotList', { slotId })))
+      timelineSnapshots = await Promise.all(snapshotLists.flatMap(entry => entry.snapshots).map(summary => call('timeline.snapshotGet', { snapshotId: summary.snapshotId })))
       entities.after = (await call('entity.list', { includeDeleted: true })).items
       if (fixture.earlierEpisode) {
         const inspector = await openStudiodLink({ socketPath: studiodEndpoint(options.dataDir), tokenPath: join(options.dataDir, 'run/studiod.token') })
@@ -316,10 +331,11 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
       json(join(path, 'transcript.json'), { items, hasMore: false })
       throw new Error(`${agent}/${scenario.id}: the agent ran in the read-only sandbox fallback; results would not reflect normal sessions`)
     }
-    const evidence: Evidence = { before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
+    const evidence: Evidence = { before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, timelineProposals, timelineSnapshots, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
     const checks = runChecks(scenario.checks, evidence)
     if (execution !== 'completed') checks.push({ id: 'execution', result: 'fail', detail: error ?? execution })
     const extracted = extract(items)
+    const timelineTools = collectTimelineTools(extracted.calls, evidence)
     json(join(path, 'transcript.json'), { items, hasMore: false })
     json(join(path, 'canvas.json'), { before: { nodes: before }, after: { nodes: after } })
     json(join(path, 'jobs.json'), jobs)
@@ -329,6 +345,9 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
     json(join(path, 'events.json'), evidence.events)
     json(join(path, 'work-messages.json'), workMessages)
     json(join(path, 'extracted.json'), extracted)
+    json(join(path, 'timeline-tools.json'), timelineTools)
+    json(join(path, 'timeline-proposals.json'), timelineProposals)
+    json(join(path, 'timeline-snapshots.json'), timelineSnapshots)
     json(join(path, 'proposal-attempts.json'), extracted.calls.filter(call => call.name === 'text_propose'))
     json(join(path, 'proposals.json'), proposals)
     json(join(path, 'entities.json'), entities)

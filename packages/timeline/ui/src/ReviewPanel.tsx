@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TimelineAgentEdit, TimelineDoc, TimelineProposalView } from '@vis/protocol'
+import type { TimelineAgentEdit, TimelineCommentThread, TimelineDoc, TimelineProposalView } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { TimelineDraft, TimelineEditorHost, TimelineReviewHost } from './types'
 import { reviewMessages } from './review-messages'
+import type { TimelineCommentList } from './TimelineComments'
+import { citedComments, commentTimecode } from './model/comments'
 import { acceptInput, draftDirty, revertInput, reviewFailure } from './model/review'
 
 export type ReviewList = { proposals: readonly TimelineProposalView[]; edits: readonly TimelineAgentEdit[]; loaded: boolean; error: unknown; reload(): Promise<ReviewList | null> }
@@ -245,8 +247,14 @@ function sessionLabel(host: TimelineReviewHost, sessionId: string | null, fallba
   return host.sessionTitle?.(sessionId) ?? fallback
 }
 
+type CitedSource = { list: TimelineCommentList; seek(thread: TimelineCommentThread): void; fps: number }
+
 /** The header popover: this timeline's open proposals and its Agent edit history (slot history) */
-export function ReviewPanel({ review, list, flow, onClose }: { review: TimelineReviewHost; list: ReviewList; flow: ReviewFlow; onClose(): void }) {
+export function ReviewPanel({ review, list, flow, onClose, comments }: {
+  review: TimelineReviewHost; list: ReviewList; flow: ReviewFlow; onClose(): void
+  /** RFC 0058 2.6: resolves the notes a proposal cites; one that is not in the list was deleted */
+  comments?: CitedSource
+}) {
   const m = useMessages(reviewMessages)
   const format = useFormat()
   const { locale } = useLocale()
@@ -269,6 +277,7 @@ export function ReviewPanel({ review, list, flow, onClose }: { review: TimelineR
               <span className={`vis-tl-review-chip${proposal.status === 'stale' ? ' is-stale' : ''}`}>{proposal.status === 'stale' ? m.stale : m.pending}</span>
             </div>
             <p className="vis-tl-review-meta">{m.from(sessionLabel(review, proposal.sessionId, m.agent))} · <time dateTime={new Date(proposal.createdAt).toISOString()}>{format.dateTime(proposal.createdAt)}</time></p>
+            {comments?.list.supported && proposal.commentThreadIds?.length ? <CitedComments ids={proposal.commentThreadIds} comments={comments} /> : null}
             <div className="vis-tl-snapshot-actions">
               <button className="is-primary" disabled={flow.busy} onClick={() => { onClose(); flow.start({ kind: 'proposal', proposalId: proposal.id }) }}>{m.open}</button>
               <button disabled={flow.busy} onClick={() => void flow.reject(proposal.id)}>{m.reject}</button>
@@ -290,6 +299,25 @@ export function ReviewPanel({ review, list, flow, onClose }: { review: TimelineR
           </li>)}
         </ul>}
     </section>
+  </div>
+}
+
+/** The author's notes a proposal answers. Only the author resolves them: accepting the proposal leaves each as it is. */
+function CitedComments({ ids, comments }: { ids: readonly string[]; comments: CitedSource }) {
+  const m = useMessages(reviewMessages)
+  const format = useFormat()
+  const { list, seek, fps } = comments
+  if (!list.loaded) return null
+  return <div className="vis-tl-cited">
+    <p>{m.cited}</p>
+    <ul aria-label={m.cited}>{citedComments(ids, list.threads).map(({ threadId, thread }) => {
+      // A list that failed to load proves nothing about a note missing from it
+      if (!thread) return <li key={threadId} className="vis-tl-cited-deleted">{list.error ? m.citedUnread : m.citedDeleted}</li>
+      const time = commentTimecode(thread, fps, format.number)
+      return <li key={threadId}><button type="button" aria-label={m.goToComment(time, thread.body)} title={thread.body} onClick={() => seek(thread)}>
+        <b>{time}</b><span>{thread.body}</span>{thread.resolvedAt !== null ? <i>{m.citedResolved}</i> : null}
+      </button></li>
+    })}</ul>
   </div>
 }
 

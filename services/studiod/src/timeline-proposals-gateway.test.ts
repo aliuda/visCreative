@@ -217,3 +217,35 @@ it('cancels a review render when the UI connection closes', async () => {
     expect(signals[0]!.reason).toMatchObject({ details: { reason: 'media.cancelled' } })
   } finally { c.close(); a.close() }
 })
+
+it('lets an Agent read and cite the author\'s review notes but never write one (RFC 0058 2.6)', async () => {
+  const { c, a, host, slotId, sessionId, doc } = await setup()
+  const notices = () => host.db.select().from(s.transcriptEntries).where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'notice'))).all()
+  try {
+    const { thread } = await c.call('timeline.comment.create', { requestId: rid(), slotId, timeMs: 700, body: 'Hold this longer' })
+    // The author's own reads never add the notice
+    expect((await c.call('timeline.comment.list', { slotId })).threads).toEqual([thread])
+    expect(notices()).toHaveLength(0)
+    expect(await a.call('timeline.comment.list', { slotId })).toMatchObject({ status: 'ready', revision: doc(slotId).revision, threads: [thread] })
+    await a.call('timeline.comment.list', { slotId })
+    expect(notices()).toHaveLength(1)
+
+    const { threadId } = thread
+    for (const [method, params] of [
+      ['timeline.comment.create', { slotId, timeMs: 0, body: 'x' }], ['timeline.comment.edit', { threadId, expectedRevision: 1, body: 'x' }],
+      ['timeline.comment.setResolved', { threadId, expectedRevision: 1, resolved: true }], ['timeline.comment.delete', { threadId, expectedRevision: 1 }],
+    ] as const) await expect(a.call(method, { requestId: rid(), ...params }), method).rejects.toMatchObject({ code: 'forbidden', reason: 'runtime.caller_forbidden' })
+
+    const { revision, doc: current } = doc(slotId)
+    const propose = (commentThreadIds?: string[]) => a.call('timeline.propose', { requestId: rid(), slotId, baseRevision: revision, summary: 'Held the shot', doc: current, ...(commentThreadIds ? { commentThreadIds } : {}) })
+    await expect(propose(['missing'])).rejects.toMatchObject({ code: 'not_found', reason: 'timeline.comment_not_found', params: { threadId: 'missing' } })
+    expect((await c.call('timeline.proposal.list', { slotId })).proposals).toEqual([])
+    const { proposalId } = await propose([threadId])
+    expect((await c.call('timeline.proposal.list', { slotId, open: true })).proposals).toMatchObject([{ id: proposalId, commentThreadIds: [threadId] }])
+
+    // The author deletes the note: the proposal still reads, still names it, and can still be accepted
+    await c.call('timeline.comment.delete', { requestId: rid(), threadId, expectedRevision: 1 })
+    expect((await c.call('timeline.proposal.get', { proposalId })).proposal.commentThreadIds).toEqual([threadId])
+    expect((await c.call('timeline.proposal.resolve', { requestId: rid(), proposalId, action: 'accept', expectedRevision: revision })).proposal).toMatchObject({ status: 'accepted', commentThreadIds: [threadId] })
+  } finally { c.close(); a.close() }
+})

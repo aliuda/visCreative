@@ -58,7 +58,9 @@ Export copies the open `space.db` with the SQLite online backup API, then strips
 - Live nodes and frames with position, size, `z`, frame membership, inputs, titles, categories, purposes, formats, shot links, export links and generation settings.
 - Every live slot, including prompt slots, with its current content.
 - Slot version history (on by default). Older versions keep their content and writer kind; the links to local generation jobs, providers, models and the prompt actually sent are not carried, because the jobs stay local.
-- All assets with their versions, blobs, author labels (display name, category, tags, which fields the author set) and media metadata. Fonts the author installed are font assets and move with them; the checklist lists them and marks the ones timelines use.
+- All assets with their versions, blobs, author labels (display name, category, tags, which fields the author set) and media metadata, including the name of the imported file, never its folder, and its start timecode (RFC 0058 2.4). Fonts the author installed are font assets and move with them; the checklist lists them and marks the ones timelines use.
+- Shot labels of video versions (RFC 0058 2.2) with their time range, text and whether the author or an Agent wrote them last. The writing session is cleared.
+- The author's timeline comments (RFC 0058 2.6) with their time, text and resolved state, with or without history. The table holds no person or session.
 - Live settings (characters, scenes, props, styles) and their member assets. A setting linked from a series already holds project copies of its media; the package keeps it as a standalone setting and drops the series link.
 
 **Stays local**
@@ -66,10 +68,10 @@ Export copies the open `space.db` with the SQLite online backup API, then strips
 - Agent sessions, their work directories, messages and transcripts; agent instances and turns.
 - Work items, work messages and the board.
 - Generation jobs, attempts, outputs, delivery bindings, input snapshots, media tasks and script batches.
-- Pending Agent proposals of every kind (settings, text, scene, organize) and library organize runs.
+- Pending Agent proposals of every kind (settings, text, scene, organize, timeline) and library organize runs.
 - The event log, undo stack, idempotency keys and contract migration markers.
 - Deleted nodes, slots and settings (they only serve the local undo stack), operation descriptions, and series links.
-- Cached previews (waveforms, filmstrips, posters); they are rebuilt from the blobs on demand.
+- Cached previews (waveforms, filmstrips, posters), preview proxies, detected shots and the media search index; they are rebuilt from the blobs on demand.
 
 **Actor normalization.** Operations keep only the writer kind. `actor_session_id` and `actor_user_id` become `NULL` on export and again on import, and so does `slot_revisions.actor_user_id`: an imported local project has one author (RFC 0053 `null` stack), and Agent writes stay marked as Agent without a local session. A script's owning `sessionId` becomes `null`.
 
@@ -86,7 +88,7 @@ Export copies the open `space.db` with the SQLite online backup API, then strips
 
 Windows paths match with either slash; an address with a very long domain is shortened to the 80-character excerpt limit.
 
-The scan covers node titles, categories, frame titles and generation settings, every moving slot revision (text bodies and every string inside script, timeline, previz and scene documents, walked to a depth of 64), setting names and descriptions, and asset labels. The list stops at 200 entries and says so.
+The scan covers node titles, categories, frame titles and generation settings, every moving slot revision (text bodies and every string inside script, timeline, previz and scene documents, walked to a depth of 64), setting names and descriptions, asset labels, imported file names, shot labels and timeline comments. The list stops at 200 entries and says so.
 
 ## Untrusted import
 

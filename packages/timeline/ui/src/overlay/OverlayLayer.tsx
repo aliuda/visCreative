@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { isOverlayTrack, type OverlayPlacement, type TimelineClip, type TimelineOutput, type TimelineTrack } from '@vis/protocol'
-import { useFormat, useMessages } from '@vis/ui-kit'
+import { isPaletteOpen, useFormat, useMessages } from '@vis/ui-kit'
 import type { EditorPartProps } from '../types'
 import { timelineEditorMessages } from '../messages'
 import { createOverlayMediaPlayer, type OverlayPreviewState } from './media'
@@ -190,6 +190,7 @@ export function OverlayLayer({ onStateChange, ...props }: EditorPartProps & { ou
     // Only editing input clears a missing-clip notice; focus and assistive navigation preserve it.
     const clearMissing = () => setNotice(previous => previous?.reason === 'missing' ? null : previous)
     const key = (event: KeyboardEvent) => {
+      if (isPaletteOpen()) return
       const target = event.target as HTMLElement | null
       if (target?.closest('input:not([type="range"]):not([type="checkbox"]):not([type="button"]), textarea, select, [contenteditable="true"]')) return
       if (event.altKey) return

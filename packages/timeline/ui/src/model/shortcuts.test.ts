@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyTransport, clipboardAction, focusEditor, isTextEntry, rangeAction, transportAction, type TransportClock } from './shortcuts'
+import { applyTransport, clipboardAction, editCommand, focusEditor, isTextEntry, markerShortcut, rangeAction, sourceMonitorOwns, transportAction, trimToolKey, type TransportClock } from './shortcuts'
 import type { MonitorRate } from './monitor-rate'
 
 // A stand-in element: matches() decides which selector parts it satisfies, the way Element.closest would
@@ -152,5 +152,63 @@ describe('clipboard keys', () => {
     expect(clipboardAction({ key: 'v', metaKey: true, target: plainButton }, 'selected label')).toBeNull()
     // Sliders take no text, so the timeline still owns the key there
     expect(clipboardAction({ key: 'c', metaKey: true, target: input('range') }, '')).toBe('copy')
+  })
+})
+
+describe('RFC 0058 2.1 edit commands and trim tools', () => {
+  it('maps W, D, ; and \' to the three-point and range commands', () => {
+    expect(editCommand({ key: 'w' })).toBe('insert')
+    expect(editCommand({ key: 'D' })).toBe('overwrite')
+    expect(editCommand({ key: ';', code: 'Semicolon' })).toBe('lift')
+    expect(editCommand({ key: "'", code: 'Quote' })).toBe('extract')
+  })
+  it('maps V, N, Y and U to the tools', () => {
+    expect(['v', 'N', 'y', 'u', 's'].map(key => trimToolKey({ key }))).toEqual(['select', 'roll', 'slip', 'slide', null])
+  })
+  it('leaves modified keys alone: Cmd+D duplicates, Cmd+V pastes, Shift+; is a colon', () => {
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey'] as const) {
+      for (const key of ['w', 'd', ';', "'"]) expect(editCommand({ key, [modifier]: true })).toBeNull()
+      for (const key of ['v', 'n', 'y', 'u']) expect(trimToolKey({ key, [modifier]: true })).toBeNull()
+    }
+  })
+  it('never fires while typing', () => {
+    for (const target of [input(), textarea, editable]) {
+      expect(editCommand({ key: 'w', target })).toBeNull()
+      expect(trimToolKey({ key: 'v', target })).toBeNull()
+    }
+    expect(editCommand({ key: 'w', target: input('range') })).toBe('insert')
+  })
+  it('follows the physical punctuation keys without taking a letter or a frame step', () => {
+    // German: the Semicolon key types an umlaut, Quote another one
+    expect(editCommand({ key: '\u00f6', code: 'Semicolon' })).toBe('lift')
+    expect(editCommand({ key: 'Dead', code: 'Quote' })).toBe('extract')
+    // AZERTY: Semicolon types M, the marker key, and ; sits on Comma, which steps a frame
+    expect(editCommand({ key: 'm', code: 'Semicolon' })).toBeNull()
+    expect(markerShortcut({ key: 'm', code: 'Semicolon' })).toBe(true)
+    expect(editCommand({ key: ';', code: 'Comma' })).toBeNull()
+  })
+  it('gives no key to two owners: transport, range and marker keys stay free', () => {
+    for (const key of [' ', 'j', 'k', 'l', ',', '.', 'i', 'o', 'm', 's', 'ArrowLeft', 'Delete']) {
+      expect(editCommand({ key })).toBeNull()
+      expect(trimToolKey({ key })).toBeNull()
+    }
+  })
+})
+
+describe('RFC 0058 2.1 source monitor keys', () => {
+  const inside = element(part => part === '.vis-tl-source-monitor')
+  it('keeps every key pressed in the source monitor from the timeline, except W, D, undo and redo', () => {
+    for (const key of ['s', 'm', 'Delete', 'Backspace', ' ', 'j', 'i', 'o', 'v', 'n', ';', "'", 'Escape', 'ArrowLeft']) expect(sourceMonitorOwns({ key, target: inside }), key).toBe(true)
+    expect(sourceMonitorOwns({ key: 'w', target: inside })).toBe(false)
+    expect(sourceMonitorOwns({ key: 'D', target: inside })).toBe(false)
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) for (const shiftKey of [false, true]) expect(sourceMonitorOwns({ key: shiftKey ? 'Z' : 'z', shiftKey, ...modifier, target: inside })).toBe(false)
+    // A bare Z means nothing on the timeline; duplicate and nudges are edits of its selection, not of the source
+    expect(sourceMonitorOwns({ key: 'z', target: inside })).toBe(true)
+    expect(sourceMonitorOwns({ key: 'd', metaKey: true, target: inside })).toBe(true)
+    expect(sourceMonitorOwns({ key: 'ArrowRight', altKey: true, target: inside })).toBe(true)
+  })
+  it('owns nothing elsewhere', () => {
+    expect(sourceMonitorOwns({ key: 's', target: plainButton })).toBe(false)
+    expect(sourceMonitorOwns({ key: 's', target: null })).toBe(false)
   })
 })

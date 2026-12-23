@@ -1,0 +1,25 @@
+/* RFC 0060: a search field above one list; the surface, border and shadow come from .vis-dialog */
+dialog.vis-command-palette {
+  width: min(640px, calc(100vw - 32px)); max-width: none;
+  max-height: min(480px, calc(100vh - 112px)); margin: 96px auto 0; overflow: hidden;
+}
+/* Only while open: a display value would also show the closed dialog */
+dialog.vis-command-palette[open] { display: flex; flex-direction: column; }
+.vis-command-palette > input {
+  flex: none; width: 100%; height: 48px; padding: 0 16px; border: 0; border-bottom: 2px solid var(--vis-focus); outline: 0;
+  background: transparent; color: var(--vis-text); font: inherit; font-size: 15px;
+}
+.vis-command-list { min-height: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; }
+.vis-command-list:empty { display: none; }
+.vis-command-group { padding: 8px 10px 4px; color: var(--vis-text-faint); font-size: 11px; }
+.vis-command-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  height: 36px; padding: 0 10px; border-radius: var(--vis-radius-sm); color: var(--vis-text); cursor: pointer;
+}
+.vis-command-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-command-row > kbd { flex: none; color: var(--vis-text-dim); font: inherit; font-size: 12px; }
+/* The bar at the edge marks the row without relying on the tint alone */
+.vis-command-row[aria-selected="true"] { background: var(--vis-accent-soft); box-shadow: inset 3px 0 0 var(--vis-focus); }
+.vis-command-row[aria-disabled="true"] { color: var(--vis-text-dim); font-style: italic; cursor: default; }
+.vis-command-empty { margin: 0; padding: 24px 16px; color: var(--vis-text-dim); text-align: center; }
+@media (max-height: 420px) { dialog.vis-command-palette { margin-top: 16px; max-height: calc(100vh - 32px); } }

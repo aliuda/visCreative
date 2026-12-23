@@ -80,6 +80,18 @@
 - 设置里的「护栏」改名为「安全与额度」。
 - 看板：去掉底部常驻的操作提示（拖动时出现的放置区和卡片菜单「移到…」已经说明）；列不再描边，只靠浅底色区分，拖动时的可放置 / 悬停状态仍显示边框。
 
+## Amendment: undo and redo controls (2026-12-23)
+
+Undo and redo had only keyboard shortcuts and said nothing when they worked. They now have buttons and a short notice.
+
+- **Two histories, kept apart.** The canvas history lives on the server (`canvas.undo` / `canvas.redo`). The timeline editor undoes its own draft and never calls those methods.
+- **Canvas:** two buttons in their own panel at the top left. They are always clickable, because the client cannot know whether anything is left. Roles that cannot edit a cloud project get no buttons. Canvas error messages start below the panel.
+- **Timeline:** the first group of the toolbar. A button with nothing to do uses `aria-disabled`, not `disabled`, so the last undo keeps the keyboard focus. Both are off during a save conflict and while a read-only version is compared.
+- **Notice:** "Undone" or "Redone" for 2.4 seconds, with one button for the way back. Quick steps replace the same notice. "Nothing to undo" has no button.
+- **Order:** canvas steps run one at a time, so notices follow the results. The server's description of a step is always Chinese and is not shown.
+- **Way back:** it does nothing after the project changed or the editor closed. On the timeline it also does nothing after a later edit. On the canvas, a later edit makes Redo answer "Nothing to redo", but Undo reverts that later edit.
+- Local and cloud projects share `useCanvasHistory`. `Notice` has optional `action` and `durationMs`.
+
 ## 不做
 
 - 亮色主题。

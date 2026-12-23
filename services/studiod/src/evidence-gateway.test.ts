@@ -1,10 +1,11 @@
 // RFC 0058 1.1/1.2 through the real gateway: callers, turns, the delivery recheck, the notice and shutdown order.
 // The picture runner and the source probe are stubbed; everything else (host, flights, cache, sessions) is real.
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { analyzeShots, extractShotKeyframes } from '@vis/assets'
 import { newId } from '@vis/domain'
 import { createMockProvider } from '@vis/generation'
 import { PROTOCOL_VERSION } from '@vis/protocol'
@@ -12,21 +13,26 @@ import { and, eq, spaceSchema as s } from '@vis/storage'
 import type { DispatchInput } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
 import * as filesystem from './filesystem'
+import { createInspectCache } from './inspect-cache'
 import { inspectFrames } from './inspect-picture'
 import type { AgentRuntimeFactory } from './space-host'
 import { startStudiod, type Studiod } from './studiod'
 
 // Tests hold the source probe to keep an export running
 const probeGate = vi.hoisted(() => ({ wait: Promise.resolve() as Promise<void> }))
+vi.mock('./inspect-cache', { spy: true })
 vi.mock('./inspect-picture', () => ({ inspectFrames: vi.fn(), inspectSheet: vi.fn() }))
 vi.mock('@vis/assets', async original => ({
   ...await original<typeof import('@vis/assets')>(),
+  analyzeShots: vi.fn(), extractShotKeyframes: vi.fn(),
   probeTimelineSource: async () => {
     await probeGate.wait
     return { video: { codec: 'h264', width: 64, height: 48, pixelFormat: 'yuv420p', frameRate: '30/1', timeBase: '1/15360' } }
   },
 }))
 const frames = vi.mocked(inspectFrames)
+const detector = vi.mocked(analyzeShots)
+const keyframes = vi.mocked(extractShotKeyframes)
 
 let dir: string
 let studiod: Studiod
@@ -58,6 +64,9 @@ beforeEach(async () => {
   vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
   dispatched = []
   frames.mockReset()
+  detector.mockReset()
+  keyframes.mockReset()
+  vi.mocked(createInspectCache).mockClear()
   studiod = await start()
   spaceId = studiod.spaces.create('Evidence').spaceId
 })
@@ -72,6 +81,7 @@ async function client(credential: object) {
   await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject) })
   socket.setEncoding('utf8')
   const pending = new Map<number, (msg: { result?: any; error?: { message: string; data?: { code: string; reason?: string } } }) => void>()
+  const events: { method: string; params: unknown }[] = []
   let buffer = ''
   let nextId = 0
   socket.on('data', (chunk: string) => {
@@ -80,6 +90,7 @@ async function client(credential: object) {
       const msg = JSON.parse(buffer.slice(0, nl))
       buffer = buffer.slice(nl + 1)
       if ('id' in msg) pending.get(msg.id)?.(msg)
+      else events.push(msg)
     }
   })
   const call = async (method: string, params: unknown = {}) => {
@@ -92,7 +103,7 @@ async function client(credential: object) {
     return res.result
   }
   await call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential })
-  return { call, close: () => socket.destroy() }
+  return { call, events, close: () => socket.destroy() }
 }
 
 const until = async (check: () => boolean, ms = 3000) => {
@@ -122,7 +133,8 @@ async function setup(sessions = 1) {
   const notices = (sessionId: string) => host.db.select({ payload: s.transcriptEntries.payload }).from(s.transcriptEntries)
     .where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'notice'))).all()
     .filter(row => (row.payload as { code?: string }).code === 'agent_evidence_shared')
-  return { c, host, nodeId, slotId, agents, notices, source }
+  const clip = { nodeId: source, slotId: host.canvas.get({ nodeIds: [source] }).nodes[0]!.slots[0]!.slotId }
+  return { c, host, nodeId, slotId, agents, notices, source, shot, clip }
 }
 
 /** A frames runner the test releases; it reports the signal it ran under */
@@ -308,4 +320,77 @@ it('opens the folder of a succeeded editable export by task ID only, for the aut
     c.close(); a!.a.close()
     rmSync(target, { recursive: true, force: true })
   }
+})
+
+const analysis = { durationMs: 2000, unavailable: [], truncated: false, shots: [0, 1000].map(startMs => ({ startMs, endMs: startMs + 1000, keyframeMs: startMs + 500, blackMs: 0, blur: 1, shakePercent: 0 })) }
+
+it('serves shots with keyframe paths to the Agent and without them to the UI, from the one inspection cache (RFC 0058 2.2)', async () => {
+  const { c, clip, agents: [a], notices } = await setup()
+  try {
+    detector.mockResolvedValue(analysis)
+    keyframes.mockImplementation(async (_path, atMs, { dir }) => atMs.map((ms, i) => { writeFileSync(join(dir, `${i}.jpg`), String(ms)); return `${i}.jpg` }))
+    const request = { operation: 'video.shots', ...clip, params: { keyframes: true } }
+    const fromUi = await c.call('media.analyze', request)
+    expect(fromUi).toMatchObject({ status: 'ready', shots: [{ flags: [] }, { flags: [] }] })
+    expect(JSON.stringify(fromUi)).not.toContain('keyframePath')
+    expect(keyframes).not.toHaveBeenCalled()
+    expect(notices(a!.sessionId)).toHaveLength(0)
+    const fromAgent = await a!.a.call('media.analyze', request)
+    for (const shot of fromAgent.shots) expect(existsSync(shot.keyframePath)).toBe(true)
+    await a!.a.call('media.analyze', request)
+    expect(notices(a!.sessionId)).toHaveLength(1)
+    expect(detector).toHaveBeenCalledTimes(1)
+    expect(createInspectCache).toHaveBeenCalledTimes(1)
+  } finally { c.close(); a!.a.close() }
+})
+
+it('withholds shots and search results from a turn that ended while the call waited', async () => {
+  const { c, host, clip, agents: [a], notices } = await setup()
+  try {
+    let finish!: () => void
+    detector.mockReturnValue(new Promise(resolve => { finish = () => resolve(analysis) }))
+    const waiting = a!.a.call('media.analyze', { operation: 'video.shots', ...clip }).catch((error: unknown) => error)
+    await until(() => detector.mock.calls.length === 1)
+    await c.call('session.stop', { requestId: rid(), sessionId: a!.sessionId, turnId: a!.turnId })
+    finish()
+    expect(await waiting).toMatchObject({ code: 'forbidden', reason: 'runtime.turn_inactive' })
+    const search = vi.spyOn(host.mediaSearch, 'search')
+    await expect(a!.a.call('media.search', { query: 'pier' })).rejects.toMatchObject({ code: 'forbidden', reason: 'runtime.turn_inactive' })
+    expect(search).not.toHaveBeenCalled()
+    expect(notices(a!.sessionId)).toHaveLength(0)
+  } finally { c.close(); a!.a.close() }
+})
+
+it("takes the label's writer from the connection, protects the author's edit and tells the UI (RFC 0058 2.2)", async () => {
+  const { c, host, shot, agents: [a] } = await setup()
+  try {
+    const before = host.canvas.get({}).nodes
+    const { labels: [label] } = await a!.a.call('media.labelShots', { requestId: rid(), assetVersionId: shot, ops: [{ op: 'add', startMs: 0, endMs: 1000, text: 'Gulls' }] })
+    expect(label).toMatchObject({ editedBy: 'agent', revision: 1 })
+    await until(() => JSON.stringify(c.events).includes('media.labelsChanged'))
+    const update = (text: string, expectedRevision: number) => ({ requestId: rid(), assetVersionId: shot, ops: [{ op: 'update', labelId: label.labelId, expectedRevision, text }] })
+    // A caller cannot name itself the author
+    await expect(a!.a.call('media.labelShots', { ...update('x', 1), actor: 'user' })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await c.call('media.labelShots', update('Terns', 1))).toMatchObject({ labels: [{ editedBy: 'user', revision: 2 }] })
+    for (const revision of [1, 2]) await expect(a!.a.call('media.labelShots', update('Gulls', revision))).rejects.toMatchObject({ code: 'forbidden', reason: 'media.label_author_owned' })
+    expect(await c.call('media.shotLabels', { assetVersionId: shot })).toMatchObject({ labels: [{ text: 'Terns' }] })
+    await expect(a!.a.call('media.shotLabels', { assetVersionId: shot })).rejects.toMatchObject({ code: 'forbidden', reason: 'runtime.caller_forbidden' })
+    expect(host.canvas.get({}).nodes).toEqual(before)
+    await c.call('session.stop', { requestId: rid(), sessionId: a!.sessionId, turnId: a!.turnId })
+    await expect(a!.a.call('media.labelShots', { requestId: rid(), assetVersionId: shot, ops: [{ op: 'add', startMs: 1000, endMs: 2000, text: 'Late' }] })).rejects.toMatchObject({ code: 'forbidden', reason: 'runtime.turn_inactive' })
+  } finally { c.close(); a!.a.close() }
+})
+
+it('searches this project only and gives the first-use notice once, to Agents (RFC 0058 2.2)', async () => {
+  const { c, shot, clip, agents: [a], notices } = await setup()
+  try {
+    await c.call('media.labelShots', { requestId: rid(), assetVersionId: shot, ops: [{ op: 'add', startMs: 0, endMs: 1000, text: 'Gulls over the pier' }] })
+    const found = { status: 'ready', truncated: false, hits: [{ kind: 'label', assetVersionId: shot, ...clip, snippet: 'Gulls over the pier' }] }
+    expect(await c.call('media.search', { query: 'the pier' })).toMatchObject(found)
+    expect(notices(a!.sessionId)).toHaveLength(0)
+    expect(await a!.a.call('media.search', { query: 'the pier' })).toMatchObject(found)
+    await a!.a.call('media.search', { query: 'nothing like it' })
+    expect(notices(a!.sessionId)).toHaveLength(1)
+    await expect(a!.a.call('media.search', { query: 'the pier', spaceId: 'space_other' })).rejects.toMatchObject({ code: 'forbidden', reason: 'runtime.agent_project_forbidden' })
+  } finally { c.close(); a!.a.close() }
 })

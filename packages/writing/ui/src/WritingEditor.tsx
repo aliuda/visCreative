@@ -4,23 +4,25 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
-import { closeSearchPanel, getSearchQuery, searchPanelOpen } from '@codemirror/search'
+import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
+import { closeSearchPanel, getSearchQuery, openSearchPanel, searchPanelOpen } from '@codemirror/search'
 import { FindPanel, manuscriptSearch, replaceAfterFlush, type FindBridge } from './search'
-import { formattingKeymap } from './formatting'
+import { formattingKeymap, toggleBold, toggleItalic } from './formatting'
 import { applyTextEdits, textEditAnchor, writingChapters, writingWordCount, type SlotVersionView } from '@vis/protocol'
-import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, commandMessages, COVERS_APP_ATTRIBUTE, commandSynonyms, commandText, describeError, useCommands, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import { reviewDecorations, reviewEdits, type ReviewEdit } from './review'
 import { containDialogFocus } from './focus'
 import { blockInsert, useWritingDraft } from './draft'
 import { SplitDialog } from './SplitDialog'
-import { sourceDecorations, type PassageShot } from './sources'
-import { SourceMarkers } from './SourceMarkers'
-import { SelectionActions, type WritingAction } from './SelectionActions'
+import { anchorsIn, nextAnchors, quoteDecorations, replaceChange, sameShots, setAnchors, shotAnchors, type PassageShot, type ShotAnchor } from './sources'
+import { DriftList, SourceMarkers } from './SourceMarkers'
+import { NoSession, SelectionActions, type WritingAction } from './SelectionActions'
 import type { SelectionRange } from './geometry'
 import { WritingImportDialog } from './ImportDialog'
 import { writingMessages } from './messages'
 import type { WritingHost } from './types'
+
+const NO_SHOTS: readonly PassageShot[] = []
 
 // Locking must stop search replacements too, and those check readOnly rather than editability.
 const lockedState = (locked: boolean) => [EditorView.editable.of(!locked), EditorState.readOnly.of(locked)]
@@ -52,9 +54,16 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
   const [reviewPosition, setReviewPosition] = useState(-1)
   const edits = useMemo(() => reviewEdits(host.proposals ?? []), [host.proposals])
   const readOnly = !!host.readOnly
+  const { agentPanel } = host
   const locked = draft.conflict || draft.pendingReview || reviewing || readOnly
   const [position, setPosition] = useState(0)
   const [measured, setMeasured] = useState(draft.body)
+  // Counts pauses, not texts: an edit undone within one pause ends on the same text but still needs a pass
+  const [settled, setSettled] = useState(0)
+  const stableShots = useRef(NO_SHOTS)
+  if (!sameShots(stableShots.current, host.shots ?? NO_SHOTS)) stableShots.current = host.shots ?? NO_SHOTS
+  const shots = stableShots.current
+  const [anchors, setPassAnchors] = useState<readonly ShotAnchor[]>([])
   const [importing, setImporting] = useState(false)
   const importPosition = useRef({ from: 0, to: 0 })
   const [showHistory, setShowHistory] = useState(false)
@@ -76,7 +85,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     openReplace: () => setReplacing(true),
   }
   // Statistics never scan the whole manuscript on the keystroke's critical path.
-  useEffect(() => { const timer = setTimeout(() => setMeasured(draft.body), 250); return () => clearTimeout(timer) }, [draft.body])
+  useEffect(() => { const timer = setTimeout(() => { setMeasured(draft.body); setSettled(count => count + 1) }, 250); return () => clearTimeout(timer) }, [draft.body])
   const chapters = useMemo(() => writingChapters(measured), [measured])
   const words = useMemo(() => writingWordCount(measured), [measured])
   const current = [...chapters].reverse().find(chapter => chapter.from <= position)
@@ -87,6 +96,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       parent: mount.current,
       state: EditorState.create({ doc: latest.current.body, extensions: [
         sources.of(EditorView.decorations.of(Decoration.none)),
+        shotAnchors,
         review.of(EditorView.decorations.of(Decoration.none)),
         manuscriptMarkdown(m.editTable),
         manuscriptSearch(findBridge, { 'current match': m.phraseCurrentMatch, 'on line': m.phraseOnLine, 'replaced $ matches': m.phraseReplacedMatches, 'replaced match on line $': m.phraseReplacedLine }),
@@ -111,7 +121,9 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
   }, [draft.generation, editable, review, sources, m.manuscript, m.editTable, m.phraseCurrentMatch, m.phraseOnLine, m.phraseReplacedMatches, m.phraseReplacedLine])
   useEffect(() => {
     const editor = view.current
-    if (editor && editor.state.doc.toString() !== draft.body) editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: draft.body } })
+    if (!editor) return
+    const text = editor.state.doc.toString()
+    if (text !== draft.body) editor.dispatch({ changes: replaceChange(text, draft.body) })
   }, [draft.body])
   useEffect(() => { view.current?.dispatch({ effects: editable.reconfigure(lockedState(locked)) }) }, [locked, editable, draft.generation])
   const bindFlush = host.bindFlush
@@ -127,17 +139,30 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
   useEffect(() => {
     const editor = view.current
     if (!editor) return
-    editor.dispatch({ effects: sources.reconfigure(EditorView.decorations.of(sourceDecorations(draft.body, host.shots ?? [], host.sourceQuote))) })
-  }, [draft.body, draft.generation, host.shots, host.sourceQuote, sources])
+    editor.dispatch({ effects: sources.reconfigure(EditorView.decorations.of(quoteDecorations(draft.body, host.sourceQuote))) })
+  }, [draft.body, draft.generation, host.sourceQuote, sources])
+  // Shot quotes are searched here only: after a pause, for a new editor, or when the shots change. In between, the
+  // editor state maps the last result through each edit.
+  const passedFor = useRef<EditorView | null>(null)
+  useEffect(() => {
+    if (!editorView || view.current !== editorView) return
+    const text = editorView.state.doc.toString()
+    // Mid-typing: the pause that follows runs the pass on the newer text
+    if (passedFor.current === editorView && measured !== text) return
+    passedFor.current = editorView
+    const next = nextAnchors(text, shots, anchorsIn(editorView.state))
+    editorView.dispatch({ effects: setAnchors.of(next) })
+    setPassAnchors(next)
+  }, [settled, shots, editorView])
   useEffect(() => {
     const editor = view.current
     if (!editor) return
     const protectedRanges = [...edits.map(item => textEditAnchor(draft.body, item.edit)),
-      ...(host.shots ?? []).map(shot => textEditAnchor(draft.body, { find: shot.quote })),
+      ...anchorsIn(editor.state).map(anchor => anchor.status === 'unique' ? { from: anchor.from, to: anchor.to } : null),
       host.sourceQuote ? textEditAnchor(draft.body, { find: host.sourceQuote }) : null,
     ].filter((range): range is { from: number; to: number } => range !== null)
     editor.dispatch({ effects: markdownProtected.of(protectedRanges) })
-  }, [draft.body, draft.generation, edits, host.shots, host.sourceQuote])
+  }, [draft.body, draft.generation, edits, anchors, host.sourceQuote])
   useEffect(() => {
     const editor = view.current
     const range = host.sourceQuote ? textEditAnchor(latest.current.body, { find: host.sourceQuote }) : null
@@ -156,7 +181,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
         const next = applyTextEdits(body, applicable.map(item => item.edit))
         if (next === null) { setError(new Error(m.overlap)); return }
         // CodeMirror owns local undo; the draft controller owns serialized revision-checked saves.
-        view.current?.dispatch({ changes: { from: 0, to: view.current.state.doc.length, insert: next } })
+        view.current?.dispatch({ changes: replaceChange(view.current.state.doc.toString(), next) })
         await latest.current.accept(next, applicable)
       }
     } catch (cause) { setError(cause) }
@@ -194,7 +219,8 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     else void send(action, target)
   }
   const openSource = (shot: PassageShot) => {
-    void latest.current.flush().then(saved => { if (saved) return host.openShot?.(shot) }).catch(setError)
+    // A conflict keeps the draft here, and an editor closed during the save no longer decides where the author goes
+    void latest.current.flush().then(saved => { if (saved && view.current) return host.openShot?.(shot) }).catch(setError)
   }
   /** Replace all is one revision of its own: earlier typing is saved first and the replacement is saved at once. */
   const replaceAllMatches = async () => {
@@ -224,9 +250,41 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     } catch (cause) { setError(cause) }
     finally { setBusy(false) }
   }
-  return <section className={`vis-writing-editor${host.embedded ? ' is-embedded' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', 'aria-modal': true })} aria-label={m.title} onKeyDown={event => {
+  const startImport = () => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }
+  const startSplit = () => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }
+  const startWork = () => { void draft.flush().then(saved => { if (saved) host.turnIntoWork?.(latest.current.body, latest.current.revision) }).catch(setError) }
+  const toggleHistory = () => { setShowHistory(!showHistory); setChosen(null); if (!showHistory) void loadHistory() }
+  const canAccept = edits.some(item => item.edit.status === 'pending' && textEditAnchor(draft.body, item.edit))
+  // RFC 0060: what the page's buttons and keys already do, for the command palette
+  const command = (id: string, text: Pick<Command, 'label' | 'keywords'>, run: () => void, options: { shortcut?: string; enabled?: () => boolean } = {}): Command =>
+    ({ id: `writing.${id}`, scope: 'writing', ...text, ...(options.shortcut ? { shortcut: options.shortcut } : {}), enabled: options.enabled ?? (() => true), run })
+  const unlocked = () => !locked
+  const inEditor = (action: (editor: EditorView) => unknown) => () => { if (view.current) action(view.current) }
+  useCommands([
+    command('undo', commandText(commandMessages, 'undo', locale, commandSynonyms.undo), inEditor(undo), { shortcut: 'Mod Z', enabled: () => !locked && !!view.current && undoDepth(view.current.state) > 0 }),
+    command('redo', commandText(commandMessages, 'redo', locale, commandSynonyms.redo), inEditor(redo), { shortcut: 'Mod ⇧ Z', enabled: () => !locked && !!view.current && redoDepth(view.current.state) > 0 }),
+    command('find', commandText(writingMessages, 'find', locale, commandSynonyms.find), inEditor(openSearchPanel), { shortcut: 'Mod F' }),
+    command('replace', commandText(writingMessages, 'replace', locale, commandSynonyms.replace), inEditor(editor => { openSearchPanel(editor); findBridge.current.openReplace() }), { enabled: unlocked }),
+    command('bold', commandText(commandMessages, 'bold', locale), inEditor(toggleBold), { shortcut: 'Mod B', enabled: unlocked }),
+    command('italic', commandText(commandMessages, 'italic', locale), inEditor(toggleItalic), { shortcut: 'Mod I', enabled: unlocked }),
+    ...(host.sendSelection ? (['rewrite', 'continue', 'expand', 'ask', ...(host.embedded ? [] : ['shots', 'extract'] as const)] as const).map(action =>
+      command(action, commandText(writingMessages, action, locale, commandSynonyms.agent), () => { if (selection) chooseAction(action, selection) }, { enabled: () => !!selection && !!host.session && !locked && !sending })) : []),
+    ...(edits.length ? [
+      command('next-edit', commandText(writingMessages, 'nextEdit', locale, commandSynonyms.review), () => nextEdit(1)),
+      command('previous-edit', commandText(writingMessages, 'previousEdit', locale, commandSynonyms.review), () => nextEdit(-1)),
+      command('accept-all', commandText(writingMessages, 'acceptAll', locale, commandSynonyms.review), () => void resolve('accept', edits), { enabled: () => !locked && canAccept }),
+      command('reject-all', commandText(writingMessages, 'rejectAll', locale, commandSynonyms.review), () => void resolve('reject', edits), { enabled: unlocked }),
+    ] : []),
+    ...(agentPanel ? [command('agent', commandText(writingMessages, 'agentPanel', locale, commandSynonyms.sessions), agentPanel.toggle)] : []),
+    command('history', commandText(writingMessages, 'history', locale, commandSynonyms.history), toggleHistory),
+    ...(host.upload ? [command('import', commandText(writingMessages, 'import', locale, commandSynonyms.importText), startImport, { enabled: unlocked })] : []),
+    ...(host.split ? [command('split', commandText(writingMessages, 'split', locale, commandSynonyms.splitText), startSplit, { enabled: () => !locked && chapters.length > 0 })] : []),
+    ...(host.turnIntoWork ? [command('turn-into-work', commandText(writingMessages, 'turnIntoWork', locale, commandSynonyms.newWork), startWork, { enabled: () => !locked && !busy })] : []),
+    ...(host.embedded ? [] : [command('close', commandText(writingMessages, 'close', locale, commandSynonyms.close), () => void close(), { shortcut: 'Esc', enabled: () => !busy && (!locked || readOnly) })]),
+  ])
+  return <section data-command-scope="writing" className={`vis-writing-editor${host.embedded ? ' is-embedded' : agentPanel ? ' is-beside' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', ...(agentPanel ? { [COVERS_APP_ATTRIBUTE]: '' } : { 'aria-modal': true }) })} aria-label={m.title} onKeyDown={event => {
     event.stopPropagation()
-    if (!host.embedded) containDialogFocus(event)
+    if (!host.embedded && !agentPanel) containDialogFocus(event)
     // Escape during composition cancels the candidate; it must not close the page.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key !== 'Escape' || importing || showHistory || splitting || actionRequest) return
@@ -240,14 +298,15 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       <span className={`vis-writing-save is-${draft.state}`} role="status"><i aria-hidden="true" />{draft.state === 'saved' ? m.saved : draft.state === 'unsaved' ? m.unsaved : draft.state === 'conflict' ? '' : m.saving}</span>
       {draft.error ? <button onClick={() => void draft.flush().catch(setError)}>{m.retry}</button> : null}
       {headerActions}
-      {host.upload ? <button disabled={locked} onClick={() => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }}>{m.import}</button> : null}
-      {host.split ? <button disabled={locked || !chapters.length} onClick={() => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }}>{m.split}</button> : null}
-      {host.turnIntoWork ? <button disabled={locked || busy} onClick={() => { void draft.flush().then(saved => { if (saved) host.turnIntoWork?.(latest.current.body, latest.current.revision) }).catch(setError) }}>{m.turnIntoWork}</button> : null}
-      <button aria-pressed={showHistory} onClick={() => { setShowHistory(!showHistory); setChosen(null); if (!showHistory) void loadHistory() }}>{m.history}</button>
+      {host.upload ? <button disabled={locked} onClick={startImport}>{m.import}</button> : null}
+      {host.split ? <button disabled={locked || !chapters.length} onClick={startSplit}>{m.split}</button> : null}
+      {host.turnIntoWork ? <button disabled={locked || busy} onClick={startWork}>{m.turnIntoWork}</button> : null}
+      <button aria-pressed={showHistory} onClick={toggleHistory}>{m.history}</button>
+      {agentPanel ? <button className="vis-writing-agent" aria-label={m.agentPanel} title={m.agentPanel} aria-expanded={agentPanel.open} onClick={agentPanel.toggle}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 2.75h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.25L4.5 13.25v-2.5h-1a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" /></svg>{m.agentShort}</button> : null}
     </header>
     {host.readOnly ? <div className="vis-writing-review-bar" role="note"><span>{host.readOnly.reason}</span>{host.readOnly.action ? <button onClick={host.readOnly.action.run}>{host.readOnly.action.label}</button> : null}</div> : null}
     {edits.length > 0 && <div className="vis-writing-review-bar"><span>{m.reviewCount(f.number(edits.length))}</span>
-      <button className="is-primary" disabled={locked || !edits.some(item => item.edit.status === 'pending' && textEditAnchor(draft.body, item.edit))} onClick={() => void resolve('accept', edits)}>{m.acceptAll}</button>
+      <button className="is-primary" disabled={locked || !canAccept} onClick={() => void resolve('accept', edits)}>{m.acceptAll}</button>
       <button disabled={locked} onClick={() => void resolve('reject', edits)}>{m.rejectAll}</button>
       <button aria-label={m.previousEdit} onClick={() => nextEdit(-1)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m15 5-7 7 7 7" /></svg></button>
       <button aria-label={m.nextEdit} onClick={() => nextEdit(1)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m9 5 7 7-7 7" /></svg></button>
@@ -265,10 +324,10 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
         if (!editor) return
         const from = Math.min(chapter.from, editor.state.doc.length)
         editor.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 28 }) }); editor.focus()
-      }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <span>{m.noSession}</span>}</div></details> : null}</div>} />}
+      }}>{chapter.title}</button>{host.sendSelection ? <details><summary aria-label={m.chapterMenu(chapter.title)}>···</summary><div>{(['shots', 'extract'] as const).map(action => <button key={action} disabled={!host.session || locked || sending} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); chooseAction(action, { from: chapter.from, to: chapter.to, text: latest.current.body.slice(chapter.from, chapter.to) }) }}>{m[action]}</button>)}{!host.session && <NoSession open={agentPanel?.show} />}</div></details> : null}</div>} />}
     <main className="vis-writing-main">
-      {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} canvasActions={!host.embedded} />}
-      <SourceMarkers editor={editorView} body={draft.body} shots={host.shots ?? []} open={openSource} />
+      {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} canvasActions={!host.embedded} openAgent={agentPanel?.show} />}
+      <SourceMarkers editor={editorView} body={draft.body} anchors={anchors} shots={shots} open={openSource} />
       <div ref={mount} className="vis-writing-codemirror" />
       {findDom && editorView && createPortal(<FindPanel view={editorView} replacing={replacing} setReplacing={setReplacing} locked={locked} close={closeFind} replaceAll={replaceAllMatches} />, findDom)}</main>
       {showHistory && <aside className="vis-writing-history" aria-label={m.history}><header><h2>{m.history}</h2><button aria-label={m.cancel} onClick={() => setShowHistory(false)}><CloseIcon /></button></header>
@@ -285,8 +344,8 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     </div>
     {/* Embedded, the document is one chapter: its own headings are sections, and text before them needs no name */}
     {host.embedded
-      ? <footer className="vis-writing-footer"><span>{chapters.length ? current?.title ?? '' : ''}</span>{chapters.length && chapterWords !== words ? <span>{m.sectionWords(f.number(chapterWords))}</span> : null}<span>{m.words(f.number(words))}</span></footer>
-      : <footer className="vis-writing-footer"><span>{current?.title ?? m.preamble}</span><span>{m.chapterWords(f.number(chapterWords))}</span><span>{m.documentWords(f.number(words))}</span></footer>}
+      ? <footer className="vis-writing-footer"><span>{chapters.length ? current?.title ?? '' : ''}</span><DriftList anchors={anchors} shots={shots} open={openSource} />{chapters.length && chapterWords !== words ? <span>{m.sectionWords(f.number(chapterWords))}</span> : null}<span>{m.words(f.number(words))}</span></footer>
+      : <footer className="vis-writing-footer"><span>{current?.title ?? m.preamble}</span><DriftList anchors={anchors} shots={shots} open={openSource} /><span>{m.chapterWords(f.number(chapterWords))}</span><span>{m.documentWords(f.number(words))}</span></footer>}
     {actionRequest && <div className="vis-writing-import-backdrop" onKeyDown={event => { event.stopPropagation(); containDialogFocus(event); if (event.key === 'Escape' && !sending) { event.preventDefault(); setActionRequest(null); view.current?.focus() } }}>
       <section role="dialog" aria-modal="true" aria-label={m[actionRequest.action]} className="vis-writing-import vis-writing-action-dialog">
         <h2>{m[actionRequest.action]}</h2>

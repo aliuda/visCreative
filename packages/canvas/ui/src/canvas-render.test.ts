@@ -4,7 +4,8 @@ import { ReactFlowProvider, useReactFlow, useStore, useStoreApi, type NodeChange
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { NodeView } from '@vis/protocol'
 import { createSnapshotStore, shallowEqual, usePublishedStore, useStoreSelector, type SnapshotStore } from './render-state'
-import { frameHeaderZoomSelector, keptNodeChanges, pointerAt, sameCanvasNode, selectCanvasNode, textDetailSelector, zoomSelector } from './CanvasView'
+import { CanvasDetailProvider, useCanvasDetail, useTextSummary, useZoomTrackers, zoomSelector } from './canvas-detail'
+import { keptNodeChanges, pointerAt, sameCanvasNode, selectCanvasNode } from './CanvasView'
 import { createFrameScheduler } from './gesture'
 import type { VisNode } from './flow-nodes'
 
@@ -129,32 +130,45 @@ describe('Canvas store subscriptions', () => {
 
 describe('Zoom subscriptions', () => {
   async function zoomProbes() {
-    const renders = { root: 0, frame: 0, hud: 0 }
+    const renders = { root: 0, frame: 0, card: 0, hud: 0 }
     let api: ReturnType<typeof useStoreApi> | undefined
-    function Root() { renders.root++; useStore(textDetailSelector); api = useStoreApi(); return null }
-    function Frame() { renders.frame++; useStore(frameHeaderZoomSelector); return null }
+    // The hooks CanvasView, FrameHeader and TextDisplay read; their children stay the same elements, as memoized cards do.
+    function Root({ children }: { children?: ReactNode }) { renders.root++; api = useStoreApi(); return createElement(CanvasDetailProvider, { detail: useCanvasDetail() }, children) }
+    function Frame() { renders.frame++; useZoomTrackers(); return null }
+    function Card() { renders.card++; useTextSummary(); return null }
     function Hud() { renders.hud++; useStore(zoomSelector); return null }
-    await mount(createElement(ReactFlowProvider, null, createElement(Root), createElement(Frame), createElement(Hud)))
+    await mount(createElement(ReactFlowProvider, null, createElement(Root, null, createElement(Frame), createElement(Card)), createElement(Hud)))
     const zoom = (value: number) => act(async () => api!.setState({ transform: [0, 0, value] }))
     return { renders, zoom }
   }
 
-  it('zoom ticks re-render the HUD only; the canvas root re-renders once per text-detail crossing', async () => {
+  it('zoom ticks re-render the HUD only; the canvas root re-renders once per detail crossing', async () => {
     const { renders, zoom } = await zoomProbes()
     const start = { ...renders }
     for (const value of [1.1, 1.05, 0.9, 0.8, 0.7, 0.6, 0.5, 0.45]) await zoom(value)
-    expect(renders.root - start.root).toBe(0)
+    // Crossing 0.70 switches the text cards to their summary.
+    expect(renders.root - start.root).toBe(1)
+    expect(renders.card - start.card).toBe(1)
     expect(renders.frame - start.frame).toBe(0)
     expect(renders.hud - start.hud).toBe(8)
+    // Crossing 0.40 hides the word bar through a class on the canvas, which no card reads.
     await zoom(0.39)
-    expect(renders.root - start.root).toBe(1)
-    for (const value of [0.38, 0.37, 0.36]) await zoom(value)
-    expect(renders.root - start.root).toBe(1)
-    // Frame headers scale only below 0.35, so they track zoom only there.
+    expect(renders.root - start.root).toBe(2)
+    for (const value of [0.38, 0.37, 0.36, 0.3, 0.25]) await zoom(value)
+    expect(renders.root - start.root).toBe(2)
+    expect(renders.card - start.card).toBe(1)
+    // Frame headers scale through --vis-zoom, so no zoom level renders them.
     expect(renders.frame - start.frame).toBe(0)
-    await zoom(0.3)
-    await zoom(0.25)
-    expect(renders.frame - start.frame).toBe(2)
+  })
+
+  it('renders nothing while the zoom moves between 0.70 and 0.73', async () => {
+    const { renders, zoom } = await zoomProbes()
+    await zoom(0.69)
+    const start = { ...renders }
+    for (const value of [0.7, 0.72, 0.701, 0.729, 0.71]) await zoom(value)
+    expect([renders.root - start.root, renders.card - start.card]).toEqual([0, 0])
+    await zoom(0.73)
+    expect([renders.root - start.root, renders.card - start.card]).toEqual([1, 1])
   })
 
   it('counterexample: subscribing to the raw zoom re-renders on every tick', async () => {

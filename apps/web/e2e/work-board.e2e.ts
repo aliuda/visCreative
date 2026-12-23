@@ -285,7 +285,8 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
           await overview.screenshot({ path: join(shots, `board-${locale}-1600.png`) })
           if (locale === 'en') {
             await overview.setViewportSize({ width: 1024, height: 1000 })
-            await checkHeading(true)
+            // The board moves once more after the resize; reads on both sides of that move do not line up
+            await expect.poll(() => checkHeading(true).then(() => 'settled', (error: Error) => error.message), { timeout: 10_000 }).toBe('settled')
             await overview.screenshot({ path: join(shots, 'board-en-1024.png') })
           }
         } finally { await overview.close() }

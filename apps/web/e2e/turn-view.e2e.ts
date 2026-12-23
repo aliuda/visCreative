@@ -220,7 +220,7 @@ describe.skipIf(!ready)('RFC 0032 turn view, Send now and child documents', () =
     await expect.poll(() => linked.count()).toBe(0)
     await codeCard.getByRole('button', { name: 'Render', exact: true }).click()
     await expect.poll(async () => (await nodes()).find(node => node.kind === 'video' && node.slots.some(slot => slot.source?.inputNodeIds.includes(code.nodeId)))?.purpose, { timeout: 30_000 }).toBe('artifact')
-    await page.locator('.react-flow__pane').click({ position: { x: 30, y: 30 } })
+    await page.locator('.react-flow__pane').click({ position: { x: 30, y: 80 } })
     await expect.poll(() => codeCard.count()).toBe(0)
     await page.getByRole('tab', { name: 'Board', exact: true }).click()
     await page.getByRole('listitem', { name: /^Child report,/ }).press('Enter')

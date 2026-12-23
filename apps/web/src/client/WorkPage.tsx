@@ -3,7 +3,7 @@ import type { MethodParams, NodeView, SessionSummary, TextProposal, WorkItemView
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RpcError } from './rpc'
-import { useChapterAdaptations } from './source-copies'
+import { useChapterAdaptations, type ShotTarget } from './source-copies'
 import type { ProjectSummary, SpaceConnection, SpaceView } from './space'
 import { workChapters, workDocuments } from './work-docs'
 import { BackupDialog, ExportDialog } from './work-export'
@@ -12,9 +12,12 @@ import { workDocHost } from './writing-editor'
 
 type ChapterUpdate = Omit<MethodParams<'writing.chapterUpdate'>, 'requestId' | 'nodeId' | 'expectedRevision'>
 
+/** Shot -> Work: the chapter to open and the passage to show in it. */
+export type PassageTarget = { workId: string; chapterId: string; quote: string }
+
 const openKey = (workId: string) => `vis.work.open.${workId}`
 
-type Adaptation = { conn: SpaceConnection; workId: string; chapter: { nodeId: string; title: string; revision: number } | null; projects: readonly ProjectSummary[]; flush(): Promise<boolean>; openProject(spaceId: string): void }
+type Adaptation = { conn: SpaceConnection; workId: string; chapter: { nodeId: string; title: string; revision: number } | null; projects: readonly ProjectSummary[]; flush(): Promise<boolean>; openProject(spaceId: string, target?: ShotTarget): void }
 
 /**
  * The open document with a chapter's adaptations folded into the editor header, so the page keeps one bar. Documents
@@ -22,8 +25,13 @@ type Adaptation = { conn: SpaceConnection; workId: string; chapter: { nodeId: st
  */
 function ChapterEditor({ host, adaptation }: { host: WritingHost; adaptation: Adaptation }) {
   const parts = useChapterAdaptations(adaptation)
+  const { openProject } = adaptation
+  const linked = useMemo((): WritingHost => ({
+    ...host, shots: parts.shots,
+    async openShot(shot) { if (shot.projectSpaceId) openProject(shot.projectSpaceId, { scriptNodeId: shot.scriptNodeId, shotId: shot.shotId }) },
+  }), [host, parts.shots, openProject])
   return <>
-    <WritingEditor host={host} headerMeta={parts.meta} headerActions={parts.action} />
+    <WritingEditor host={linked} headerMeta={parts.meta} headerActions={parts.action} />
     {parts.dialog}
   </>
 }
@@ -32,7 +40,7 @@ function ChapterEditor({ host, adaptation }: { host: WritingHost; adaptation: Ad
  * RFC 0059 §2.4: one chapter at a time in the Phase 0 editor. Switching saves the draft first; a conflict holds the
  * switch with the conflict bar showing, so a draft is never dropped.
  */
-export function WorkPage({ conn, view, proposals, updateProposals, session, items, queuePositions, release, openProject }: {
+export function WorkPage({ conn, view, proposals, updateProposals, session, items, queuePositions, release, openProject, passage, passageShown }: {
   conn: SpaceConnection
   view: SpaceView
   proposals: readonly TextProposal[]
@@ -43,7 +51,10 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
   queuePositions: Readonly<Record<string, number>>
   release(item: WorkItemView): Promise<unknown>
   /** RFC 0059 1B: Break into shots in… and the adaptations list lead into a project */
-  openProject(spaceId: string): void
+  openProject(spaceId: string, target?: ShotTarget): void
+  /** RFC 0059 W2-1: a shot's passage to show, handed over once */
+  passage?: PassageTarget | undefined
+  passageShown(): void
 }) {
   const m = useMessages(workMessages)
   const f = useFormat()
@@ -77,7 +88,16 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
     try { if (flush.current && !await flush.current()) return }
     catch (cause) { setError(cause); return }
     setOpenId(nodeId)
+    setSource(previous => previous?.chapterId === nodeId ? previous : null)
   }, [current])
+  const [source, setSource] = useState<PassageTarget | null>(null)
+  useEffect(() => {
+    if (!passage || passage.workId !== workId) return
+    setSource(passage)
+    void open(passage.chapterId)
+    passageShown()
+  }, [passage, workId, open, passageShown])
+  const sourceQuote = source && source.chapterId === node?.nodeId ? source.quote : undefined
 
   const call = useCallback(<M extends 'writing.chapterCreate' | 'writing.chapterPromote' | 'writing.chapterUpdate' | 'writing.chapterMove' | 'writing.chapterPublish' | 'writing.chapterDelete'>(method: M, params: Omit<MethodParams<M>, 'requestId'>) =>
     conn.rpc.call(method, { requestId: `writing-chapter-${crypto.randomUUID()}`, ...params } as MethodParams<M>), [conn])
@@ -112,8 +132,8 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
     async remove(nodeId) { await call('writing.chapterDelete', { nodeId }) },
   }
 
-  const editorHost = useMemo(() => node ? workDocHost(conn, node, locale, bindFlush, proposals.filter(proposal => proposal.nodeId === node.nodeId), session, updateProposals) : null,
-    [conn, node, locale, bindFlush, proposals, session, updateProposals])
+  const editorHost = useMemo(() => node ? workDocHost(conn, node, locale, bindFlush, proposals.filter(proposal => proposal.nodeId === node.nodeId), session, updateProposals, sourceQuote) : null,
+    [conn, node, locale, bindFlush, proposals, session, updateProposals, sourceQuote])
   const busyItems = items.filter(item => item.status === 'in_progress')
   const chapter = current ? docs.get(current) : undefined
   const saveOpen = useCallback(async () => !flush.current || await flush.current(), [])

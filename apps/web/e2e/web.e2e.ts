@@ -389,7 +389,7 @@ describe.skipIf(!ready)('Web UI', () => {
     await admin.call('canvas.apply', { requestId: `admin-${Date.now()}`, ops: [{ op: 'slot.setText', slotId: node.slots[0].slotId, body: '别人改的', expectedRevision: node.slots[0].revision }] })
     await page.keyboard.press('ControlOrMeta+Enter')
     await page.waitForSelector('.app-notice.is-error')
-    expect(await page.textContent('.app-notice')).toContain('刚被其他人修改')
+    expect(await page.textContent('.app-notice.is-error')).toContain('刚被其他人修改')
     await expect.poll(() => conflictToast.count()).toBe(earlierToasts + 1)
     // RFC 0053: the draft stays in the editor next to the version that won; discarding it shows the latest content.
     const notice = page.getByRole('alert').filter({ hasText: '你的草稿已保留' })
@@ -1004,7 +1004,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const resize = page.getByRole('separator', { name: '调整 Dock 宽度' })
     for (let i = 0; i < 4; i++) await resize.press('ArrowLeft')
     try {
-      await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
+      await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
       await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(0)
       const nodes = await admin.nodes()
       const referenceText = '雨后的城市街道，橙色灯光映在湿润路面。\n保留安静、克制的镜头节奏。'

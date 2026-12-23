@@ -198,3 +198,17 @@ A symmetric preview left a red cast halfway through a red-to-blue white fade. FF
 - **Cause:** the renderer does not round every boundary the same way. Main-track clips advance by whole frame spans and a transition re-anchors at the next clip's rounded start, overlays start at `ceil`, and the program length is `ceil`. A source that runs out inside a transition handle is held on its last frame.
 - **Instead:** take every frame from the shared helpers in `packages/assets/src/frame-grid.ts` and replay the same fold in the mapping. Compare the mapping with `planTimelineRender` output (xfade offsets, overlay first frames) at the NTSC rates, and report a held tail instead of shortening the clip.
 - **Found in:** [RFC 0058 Phase 1.4](../rfc/0058-timeline-editor-roadmap.md#phase-14-implementation), `packages/assets/src/interchange/ir.ts` and `interchange.test.ts`.
+
+## A caption's font size is not its em size
+
+- **Symptom (avoided):** estimating caption width as font size times glyph advance came out 13 to 23% too wide in four fonts, which would report overflows that do not exist.
+- **Cause:** libass scales a font so that `usWinAscent + usWinDescent` from its OS/2 table equals the ASS font size. The em is smaller than that.
+- **Instead:** multiply advances by `unitsPerEm / (usWinAscent + usWinDescent)`, and check against a real render. Without readable metrics, say so; do not guess.
+- **Found in:** [RFC 0058 2.3](../rfc/0058-timeline-editor-roadmap.md), `packages/assets/src/font-metrics.ts` and `timeline-qc-captions.test.ts`.
+
+## freezedetect never closes a freeze that runs to the end
+
+- **Symptom (avoided):** a still picture at the end of an export would be missing from its frozen spans.
+- **Cause:** FFmpeg logs `freeze_start` but no `freeze_end` when the file ends first. `blackdetect` does log its last span.
+- **Instead:** close an open freeze at the file's duration.
+- **Found in:** [RFC 0058 2.3](../rfc/0058-timeline-editor-roadmap.md), `packages/assets/src/timeline-qc-log.ts`.

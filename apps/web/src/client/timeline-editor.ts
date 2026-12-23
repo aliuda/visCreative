@@ -5,10 +5,15 @@ import { messagesFor, type Locale } from '@vis/ui-kit'
 import { useMemo, useRef } from 'react'
 import type { SpaceConnection } from './space'
 import { mainWriterName } from './writers'
+import type { Notice } from './actions'
+import { historyNotice } from './canvas-history'
 import { actionMessages } from './messages'
 import { RpcError } from './rpc'
 import { timelineReviewHost } from './timeline-review'
 import { timelineInterchangeHost } from './timeline-interchange'
+import { timelineShotsHost } from './timeline-shots'
+import { timelineRelinkHost } from './timeline-relink'
+import { timelineCommentsHost } from './timeline-comments'
 
 type AssetInfo = Awaited<ReturnType<TimelineEditorHost['assetInfo']>>
 const metadata = new WeakMap<SpaceConnection, Map<string, Promise<AssetInfo>>>()
@@ -211,9 +216,13 @@ export function timelineEditorHost(options: {
   close(): void
   focus(nodeId: string): void
   upload(): void
+  /** Shows an undo or redo of the timeline draft; never touches the canvas history */
+  notify?(notice: Omit<Notice, 'id'>): void
   reviewRequest?: TimelineReviewRequest | undefined
+  /** RFC 0058 2.6: from a timed comment, local or hosted */
+  seekRequest?: TimelineEditorHost['seekRequest']
 }): TimelineEditorHost {
-  const { conn, node, nodes, actions, locale } = options
+  const { conn, node, nodes, actions, locale, notify } = options
   const spaceId = conn.getView().space!.spaceId
   const token = encodeURIComponent(conn.token)
   const { hosted, scrubUrl, ...media } = timelineMedia(conn, spaceId)
@@ -228,6 +237,7 @@ export function timelineEditorHost(options: {
   return {
     node, nodes, exportTask: exportTasks[0], exportTasks,
     ...media,
+    ...(notify ? { onHistory: (direction: 'undo' | 'redo', reverse: () => void) => notify(historyNotice(direction, reverse, locale)) } : {}),
     listFonts: async () => {
       assertProject()
       return (await conn.rpc.call<MethodResult<'font.list'>>('font.list', {})).fonts
@@ -335,6 +345,10 @@ export function timelineEditorHost(options: {
         return conn.rpc.call<MethodResult<'media.transcribeEngines'>>('media.transcribeEngines', {})
       },
     }),
+    // RFC 0058 2.2: shot detection, labels and footage search run in the local studiod; a hosted relay serves none of them
+    ...(hosted ? {} : { shots: timelineShotsHost(conn, spaceId, assertProject, locale) }),
+    // RFC 0058 2.4: sources and proxies are files on the machine running studiod
+    ...(hosted ? {} : { relink: timelineRelinkHost(conn, spaceId, node, assertProject, locale) }),
     assetInfo(assetVersionId) {
       assertProject()
       const key = `${spaceId}:${assetVersionId}`
@@ -397,6 +411,9 @@ export function timelineEditorHost(options: {
     ...(!hosted && timelineSlot ? { snapshots: timelineSnapshotsHost(conn, spaceId, timelineSlot.slotId, assertProject, locale) } : {}),
     // RFC 0058 1.3 review runs against the local studiod; a hosted relay has no proposals or Agent edit history
     ...(!hosted && timelineSlot ? { review: timelineReviewHost(conn, spaceId, node.nodeId, timelineSlot.slotId, assertProject), reviewRequest: options.reviewRequest } : {}),
+    // RFC 0058 2.6: a hosted project keeps its comments with the collaboration host
+    ...(!hosted && timelineSlot ? { comments: timelineCommentsHost(conn, spaceId, timelineSlot.slotId, assertProject) } : {}),
+    seekRequest: options.seekRequest,
     // RFC 0058 1.4: the bundle is written to a folder on the machine running studiod, so a hosted project has none
     ...(!hosted && timelineSlot ? { interchange: timelineInterchangeHost(conn, node.nodeId, locale, assertProject) } : {}),
     showOnCanvas(nodeId) { options.close(); options.focus(nodeId) },

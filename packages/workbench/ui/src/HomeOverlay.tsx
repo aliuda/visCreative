@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AgentKind, JobView, NodeView, WorkItemView, WorkSlotsView } from '@vis/protocol'
-import { CloseIcon, IconButton, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, COVERS_APP_ATTRIBUTE, IconButton, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { ProjectDialog, useModal, type DirectoryPicker, type ProjectOption } from './WorkspaceDialog'
 import { groupProjects, type ProjectSeriesInput, type SeriesProjectHost } from './series-model'
 import { homeMessages } from './messages'
@@ -176,7 +176,7 @@ export function isHomeShortcut(event: ShortcutEvent): boolean {
 
 /** Another modal surface is open. Full-screen editors and some dialogs are aria-modal sections rather than <dialog>s. */
 function modalOpen(): boolean {
-  return [...document.querySelectorAll<HTMLElement>('dialog[open], [aria-modal="true"]')].some(element => !element.classList.contains('vis-home')
+  return [...document.querySelectorAll<HTMLElement>(`dialog[open], [aria-modal="true"], [${COVERS_APP_ATTRIBUTE}]`)].some(element => !element.classList.contains('vis-home')
     && (element instanceof HTMLDialogElement ? element.matches(':modal') : element.getClientRects().length > 0))
 }
 

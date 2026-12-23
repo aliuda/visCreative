@@ -135,6 +135,8 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     await choice.getByRole('button', { name: exampleDescriptor.label, exact: true }).click()
     await choice.getByRole('button', { name: 'Activate', exact: true }).click()
     await expect.poll(async () => (await admin.call('work.get', { spaceId, workItemId: item.workItemId })).item.sessions[0]?.agentKind).toBe('example')
+    // The server has the session before the page opens it; the next case must not look at the session list in between
+    await page.getByRole('button', { name: 'Back to list', exact: true }).waitFor()
     expect(errors).toEqual([])
   })
 

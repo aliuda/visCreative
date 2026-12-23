@@ -293,6 +293,6 @@ Library and Sessions share one dock on the right; this replaces the separate Lib
 - **Layout.** Two tabs, one visible at a time. A pane is 400px wide in windows from 1440px and 360px below that, so the canvas keeps 1040px at 1440 and 920px at 1280. From 1520px both panes can be shown side by side on request.
 - **Resizing.** Dragging the edge sets 320–560px and never takes the canvas below 720px; a double-click restores the default. Collapsed, the dock is a 44px rail that still shows sessions that are running or waiting on the author. Open state, tab, width and side-by-side are remembered per project in this browser.
 - **Small windows.** Below 1040px the open dock floats over the canvas and only its rail takes room. The board and a written work reflow, so the dock stays beside them down to 800px.
-- **Keyboard.** ⌘/Ctrl+\ collapses and expands the dock; ⌥⌘L / Ctrl+Alt+L opens the Library and focuses its search. Neither acts behind an open dialog or full-screen editor.
+- **Keyboard.** ⌘/Ctrl+\ collapses and expands the dock; ⌥⌘L / Ctrl+Alt+L opens the Library and focuses its search. Neither acts behind an open dialog or full-screen editor. The writing page leaves the dock in view, so there both work ([RFC 0031](0031-manuscript.md#agent-sessions-beside-the-page-2026-12-23)).
 - **State.** Hidden panes stay mounted, so search text, scroll positions and unsent messages survive tab switches and collapsing.
 - **Alignment.** Top bar actions are 30px high and 8px apart; every row in the dock starts 16px from the pane edge.

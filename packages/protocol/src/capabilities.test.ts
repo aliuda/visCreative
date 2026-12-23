@@ -92,7 +92,9 @@ describe('capabilities', () => {
       'writing.outline',
       'writing.pinChapter',
       'session.setTitle',
-      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'timeline.inspect', 'timeline.validate', 'timeline.propose', 'font.list',
+      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'media.labelShots', 'media.search', 'timeline.inspect', 'timeline.validate', 'timeline.propose',
+      // RFC 0058 2.6: Agents read the author's review notes and never write them
+      'timeline.comment.list', 'font.list',
       // The gateway additionally checks work item API permissions by workspace relationships.
       'work.list', 'work.get', 'work.dispatch', 'work.agentOptions', 'work.setAgentConfig', 'work.activate', 'work.recall', 'work.requestDelete', 'work.report', 'work.reply', 'work.review',
       'skill.proposeDraft',

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { Id, Revision } from './common'
 import { TextClip, TimelineClip, TimelineDoc, TimelineOutput, TimelineTrack, TimelineTransition } from './timeline'
 import { RequestId } from './common'
+import { TIMELINE_COMMENT_LIMITS } from './timeline-comments'
 
 // 0024f: granular, atomic timeline edits (canvas.apply timeline.patch) and a render-free dry run (timeline.validate).
 // Purely additive next to timeline.set: the stored TimelineDoc and its slot revisions keep their shape.
@@ -157,6 +158,8 @@ export const TimelineProposalView = z.object({
   id: Id, slotId: Id, nodeId: Id, sessionId: Id.nullable(), baseRevision: Revision, summary: z.string(),
   status: z.enum(['pending', 'stale', 'accepted', 'rejected', 'superseded']),
   createdAt: z.int(), resolvedAt: z.int().nullable(), operationId: Id.nullable(),
+  // RFC 0058 2.6: review notes it answers. A note deleted since is still listed; absent from older backends
+  commentThreadIds: z.array(Id).max(TIMELINE_COMMENT_LIMITS.cited).optional(),
 })
 export type TimelineProposalView = z.infer<typeof TimelineProposalView>
 // One Agent operation on one timeline slot, with whether the author can undo it now and why not
@@ -208,7 +211,7 @@ export const timeline = {
     }),
   },
   propose: {
-    params: z.object({ requestId: RequestId, slotId: z.string(), baseRevision: z.int().positive(), summary: z.string().min(1).max(TIMELINE_PROPOSAL_LIMITS.summaryChars), doc: TimelineDoc.optional(), ops: z.array(z.unknown()).optional(), linkCaptions: z.boolean().optional() }).superRefine((p, ctx) => {
+    params: z.object({ requestId: RequestId, slotId: z.string(), baseRevision: z.int().positive(), summary: z.string().min(1).max(TIMELINE_PROPOSAL_LIMITS.summaryChars), doc: TimelineDoc.optional(), ops: z.array(z.unknown()).optional(), linkCaptions: z.boolean().optional(), commentThreadIds: z.array(Id).min(1).max(TIMELINE_COMMENT_LIMITS.cited).optional() }).superRefine((p, ctx) => {
       if ((p.doc === undefined) === (p.ops === undefined)) ctx.addIssue({ code: 'custom', path: ['doc'], message: 'pass exactly one of doc or ops' })
     }),
     result: z.object({ proposalId: z.string(), baseRevision: z.int().positive(), supersededProposalId: z.string().optional(), issues: z.array(TimelineIssue).max(TIMELINE_PATCH_LIMITS.issues), summary: TimelineSummary }),

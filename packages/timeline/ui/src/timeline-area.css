@@ -27,7 +27,7 @@
 .vis-tl-track-header { position: sticky; left: 0; z-index: 5; width: 168px; flex: 0 0 168px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 4px; padding: 0 8px; background: var(--vis-panel); }
 /* Name on the first row, the track's toggles on the second, so solo and lock never squeeze the name */
 .vis-tl-track-controls { display: flex; flex: 0 0 100%; justify-content: flex-end; gap: 2px; }
-.vis-tl-track-controls .vis-tl-track-mute { width: 22px; height: 20px; padding: 2px; }
+.vis-tl-track-controls .vis-tl-track-mute { width: 24px; height: 24px; padding: 2px; }
 .vis-tl-track-controls .vis-tl-track-mute svg { width: 14px; height: 14px; }
 .vis-tl-track-solo { font-size: 11px; font-weight: 700; line-height: 1; color: var(--vis-text-dim); border-radius: var(--vis-radius-sm); }
 .vis-tl-track-mute.vis-tl-track-solo[aria-pressed="true"] { color: var(--vis-bg); background: var(--vis-warn); }
@@ -38,12 +38,12 @@
 .vis-tl-menu-note { margin: 2px 10px 6px; font-size: 11px; color: var(--vis-text-faint); }
 .vis-tl-locked-note { margin: 0 0 8px; font-size: 12px; color: var(--vis-text-dim); }
 .vis-tl-track-header > svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--vis-text-dim); }
-.vis-tl-track-name { width: 78px; min-width: 0; flex: 1; padding: 3px 1px; color: var(--vis-text); font: inherit; font-size: 12px; border: 0; background: transparent; text-overflow: ellipsis; }
+.vis-tl-track-name { width: 78px; min-width: 0; flex: 1; padding: 2px 1px; color: var(--vis-text); font: inherit; font-size: 12px; border: 0; background: transparent; text-overflow: ellipsis; }
 .vis-tl-track-name:focus { background: var(--vis-bg); }
 .vis-tl-track-mute { display: grid; place-items: center; width: 24px; height: 24px; padding: 3px; border: 0; background: transparent; }
 .vis-tl-track-mute svg { width: 16px; height: 16px; }
 .vis-tl-track-mute[aria-pressed="true"] { color: var(--vis-text-faint); }
-.vis-tl-track-handle { color: var(--vis-text-faint); cursor: grab; width: 8px; padding: 4px 0; }
+.vis-tl-track-handle { color: var(--vis-text-faint); cursor: grab; width: 24px; margin-left: -8px; padding: 2px 0; text-align: center; }
 /* Volume opens from the controls row and covers the name row, never the toggles beside it; typing a name keeps it closed */
 .vis-tl-track-gain { position: absolute; z-index: 10; left: 8px; right: 8px; top: 2px; display: none; padding: 4px; border-radius: var(--vis-radius-sm); background: var(--vis-surface-hud); box-shadow: var(--vis-shadow); }
 .vis-tl-track-header:has(.vis-tl-track-controls:hover, .vis-tl-track-controls :focus-visible) .vis-tl-track-gain, .vis-tl-track-gain:hover, .vis-tl-track-gain:focus-within { display: flex; }
@@ -57,7 +57,7 @@
 .vis-tl-drop-hint { position: absolute; top: 50%; left: 24px; transform: translateY(-50%); color: var(--vis-text-faint); font-size: 11px; pointer-events: none; }
 .vis-tl-lane.is-drop-target { outline: 1px dashed var(--vis-accent); outline-offset: -3px; background: var(--vis-accent-soft); }
 .vis-tl-lane.is-invalid-drop { cursor: not-allowed; outline: 1px dashed var(--vis-danger); outline-offset: -3px; }
-.vis-tl-clip { position: absolute; top: 1px; bottom: 1px; overflow: hidden; border-radius: var(--vis-radius-sm); border: 1px solid var(--vis-input-edge); background-color: var(--vis-node); background-repeat: repeat-x; background-origin: border-box; cursor: grab; user-select: none; touch-action: none; transition: left 120ms ease-out; }
+.vis-tl-clip { position: absolute; top: 1px; bottom: 1px; container-type: inline-size; overflow: hidden; border-radius: var(--vis-radius-sm); border: 1px solid var(--vis-input-edge); background-color: var(--vis-node); background-repeat: repeat-x; background-origin: border-box; cursor: grab; user-select: none; touch-action: none; transition: left 120ms ease-out; }
 .vis-tl-clip.is-audio { background-color: color-mix(in srgb, var(--vis-tl-track-color) 18%, var(--vis-bg)); border-color: color-mix(in srgb, var(--vis-tl-track-color) 45%, transparent); }
 .vis-tl-clip.is-overlay { border-color: color-mix(in srgb, var(--vis-tl-track-color) 60%, var(--vis-input-edge)); }
 .vis-tl-clip.is-unavailable { background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--vis-danger) 20%, transparent) 8px 16px) !important; }
@@ -85,17 +85,20 @@
 .vis-tl-transition-popover label { display: grid; gap: 6px; font-size: 11px; color: var(--vis-text-dim); }
 .vis-tl-transition-popover input { width: 100%; padding: 5px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-input-edge); border-radius: 4px; }
 .vis-tl-output-frame { isolation: isolate; }
-.vis-tl-trim { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; opacity: 0; background: var(--vis-accent); z-index: 3; }
+.vis-tl-trim { position: absolute; top: 0; bottom: 0; width: min(24px, 33.34%); cursor: ew-resize; opacity: 0; background: linear-gradient(var(--vis-accent) 0 0) left / 3px 100% no-repeat; z-index: 3; }
 .vis-tl-trim.is-in { left: 0; }
-.vis-tl-trim.is-out { right: 0; }
+.vis-tl-trim.is-out { right: 0; background-position: right; }
 .vis-tl-clip.is-selected .vis-tl-trim, .vis-tl-clip:hover .vis-tl-trim { opacity: .85; }
-.vis-tl-fade { position: absolute; top: 0; height: 60%; max-width: 100%; opacity: 0; z-index: 2; pointer-events: none; }
+.vis-tl-fade { position: absolute; top: 0; height: 60%; max-width: 100%; opacity: 0; z-index: 4; pointer-events: none; }
 .vis-tl-fade.is-fadeIn { left: 0; }
 .vis-tl-fade.is-fadeOut { right: 0; }
 .vis-tl-fade-ramp { position: absolute; inset: 0; background: var(--vis-scrim); clip-path: polygon(0 0, 100% 0, 0 100%); }
 .vis-tl-fade.is-fadeOut .vis-tl-fade-ramp { transform: scaleX(-1); }
 .vis-tl-fade-handle { position: absolute; top: 2px; right: -4px; width: 8px; height: 8px; border: 1px solid var(--vis-text-dim); border-radius: 50%; background: var(--vis-text); pointer-events: auto; cursor: ew-resize; }
 .vis-tl-fade.is-fadeOut .vis-tl-fade-handle { right: auto; left: -4px; }
+@container (min-width: 72px) {
+  .vis-tl-fade-handle::before { content: ''; position: absolute; inset: -3px -8px -13px; }
+}
 .vis-tl-clip:hover .vis-tl-fade, .vis-tl-clip.is-selected .vis-tl-fade { opacity: 1; }
 /* Muted and hidden tracks: a 60% veil leaves the picture and waveform at 40%, while labels and badges stay readable above it */
 .vis-tl-track:is(.is-muted, .is-hidden) .vis-tl-clip { border-color: var(--vis-input-edge); }
@@ -256,8 +259,11 @@
 .vis-tl-timeline-key svg { max-width: 100% }
 
 /* Issues #27–#29: ruler markers, beat ticks, beat tools and library audio */
-.vis-tl-marker { position: absolute; z-index: 8; top: 0; width: 11px; height: 12px; margin-left: -5px; padding: 0; border: 0; border-radius: 0; cursor: pointer; background: var(--vis-tl-marker-color, var(--vis-frame-amber)); clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
+/* Cue markers use a 24x12 hit box in the top half of the ruler so lower-half comment pins and beats stay unobstructed */
+.vis-tl-marker { position: absolute; z-index: 8; top: 0; width: 24px; height: 12px; margin-left: -12px; padding: 0; border: 0; border-radius: 0; cursor: pointer; background: transparent; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+.vis-tl-marker::before { content: ''; position: absolute; top: 0; left: 50%; width: 11px; height: 12px; transform: translateX(-50%); background: var(--vis-tl-marker-color, var(--vis-frame-amber)); clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
 .vis-tl-marker.is-beat { top: 14px; width: 7px; height: 8px; margin-left: -3px; background: var(--vis-tl-marker-color, var(--vis-frame-teal)); opacity: .8; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.vis-tl-marker.is-beat::before { display: none; }
 .vis-tl-marker[aria-expanded="true"] { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
 .vis-tl-marker-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: fixed; z-index: 40; display: grid; gap: 8px; width: 260px; padding: 10px; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-tl-marker-popover input { min-width: 0; padding: 5px 7px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); font: inherit; font-size: 12px; }
@@ -280,3 +286,88 @@
 .vis-tl-adjustment output { color: var(--vis-text-dim); font-variant-numeric: tabular-nums; }
 .vis-tl-color fieldset { display: grid; gap: 8px; margin-bottom: 10px; }
 .vis-tl-inspector .vis-tl-adjustment input { padding: 0; grid-column: 1 / -1; min-width: 0; width: 100%; margin: 0; accent-color: var(--vis-accent); }
+
+/* RFC 0058 2.1: trim tools, three-point commands, track targets and the source button of the media bin */
+.vis-tl-edit-tools { display: flex; flex: none; gap: 2px; }
+.vis-tl-toolbar .vis-tl-edit-tools button { display: grid; place-items: center; width: 26px; height: 26px; padding: 4px; }
+.vis-tl-edit-tools svg { width: 16px; height: 16px; }
+.vis-tl-edit-tools + .vis-tl-edit-tools { margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--vis-panel-border); }
+.vis-tl-track-mute.vis-tl-track-target { color: var(--vis-text-dim); }
+.vis-tl-track-mute.vis-tl-track-target[aria-pressed="true"] { color: var(--vis-accent-text); background: var(--vis-accent-soft); border-radius: var(--vis-radius-sm); }
+/* With a trim tool the edges and bodies are the only handles: fades and transition buttons would take the drag */
+.vis-tl-sheet.has-trim-tool .vis-tl-fade { display: none; }
+.vis-tl-sheet.has-trim-tool .vis-tl-cut { pointer-events: none; opacity: .35; }
+.vis-tl-sheet.is-tool-roll .vis-tl-trim { cursor: col-resize; }
+.vis-tl-sheet.is-tool-roll .vis-tl-clip:not(.is-text) { cursor: default; }
+.vis-tl-sheet:is(.is-tool-slip, .is-tool-slide) :is(.vis-tl-clip, .vis-tl-trim):not(.is-text) { cursor: ew-resize; }
+.vis-tl-sheet.is-trimming .vis-tl-clip { transition: none; }
+.vis-tl-trim-readout { position: absolute; z-index: 6; margin: 4px 0 0 4px; padding: 2px 6px; color: var(--vis-text); font: 11px var(--vis-mono); background: var(--vis-surface-hud); border: 1px solid var(--vis-accent); border-radius: var(--vis-radius-sm); pointer-events: none; white-space: nowrap; }
+.vis-tl-trim-readout.is-bound { border-color: var(--vis-warn); }
+.vis-tl-trim-readout.is-invalid { color: var(--vis-danger); border-color: var(--vis-danger); }
+.vis-tl-media-item { position: relative; min-width: 0; }
+.vis-tl-media-item > .vis-tl-media-card { display: block; width: 100%; }
+.vis-tl-media-bin .vis-tl-open-source { position: absolute; top: 3px; right: 3px; display: grid; place-items: center; width: 24px; height: 24px; padding: 4px; color: var(--vis-text); background: var(--vis-panel); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); }
+.vis-tl-media-bin .vis-tl-open-source:hover { border-color: var(--vis-accent); }
+.vis-tl-open-source svg { width: 14px; height: 14px; }
+/* Below the supported 1280 px layout the toolbar takes a second row instead of running past the edge */
+@media (max-width: 1239px) {
+  .vis-tl-toolbar { height: auto; min-height: 36px; flex-wrap: wrap; }
+}
+
+/* RFC 0058 2.2: shots beside the picture of the source monitor, and footage search in the media bin */
+.vis-tl-source-body { flex: 1; min-height: 0; display: flex; }
+.vis-tl-source-body > .vis-tl-source-stage { min-width: 0; }
+.vis-tl-shots { flex: 0 0 264px; display: flex; flex-direction: column; min-width: 0; min-height: 0; color: var(--vis-text); font-size: 12px; background: var(--vis-panel); border-left: 1px solid var(--vis-panel-border); }
+.vis-tl-shots.is-closed { flex-basis: auto; }
+.vis-tl-shots button, .vis-tl-footage button { font-size: 12px; }
+.vis-tl-shots :focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+.vis-tl-shots-heading { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 2px 10px 2px 6px; color: var(--vis-text-dim); }
+.vis-tl-shots-heading button { display: flex; align-items: center; gap: 4px; padding: 4px; color: var(--vis-text); background: transparent; border-color: transparent; }
+.vis-tl-shots-heading svg { width: 14px; height: 14px; }
+.vis-tl-shots-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px; overflow: auto; overscroll-behavior: contain; }
+.vis-tl-shots-body > * { flex: none; }
+.vis-tl-shots p, .vis-tl-footage p { margin: 0; color: var(--vis-text-dim); line-height: 1.45; overflow-wrap: anywhere; }
+.vis-tl-shots p.vis-tl-shots-note { color: var(--vis-text); }
+.vis-tl-shots p.is-error, .vis-tl-footage p.is-error { color: var(--vis-danger); }
+.vis-tl-shots-start { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.vis-tl-shot-list, .vis-tl-shot-flags, .vis-tl-footage ul { margin: 0; padding: 0; list-style: none; }
+.vis-tl-shot-list > li { display: flex; flex-direction: column; gap: 5px; padding: 7px 0; border-top: 1px solid var(--vis-panel-border); cursor: pointer; }
+.vis-tl-shot-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.vis-tl-shots .vis-tl-shot-go { padding: 3px 4px; color: var(--vis-text); font: 11px var(--vis-mono); font-variant-numeric: tabular-nums; white-space: nowrap; background: transparent; border-color: transparent; }
+.vis-tl-shot-list > li:hover .vis-tl-shot-go { background: var(--vis-node); }
+.vis-tl-shots .vis-tl-shot-add, .vis-tl-shot-actions > button { padding: 2px 7px; color: var(--vis-text); background: transparent; border: 1px solid var(--vis-input-edge); border-radius: 4px; white-space: nowrap; }
+.vis-tl-shot-actions > button:disabled { opacity: .5; }
+.vis-tl-shot-flags { display: flex; flex-wrap: wrap; gap: 4px; padding-left: 4px; }
+.vis-tl-shot-flags li { padding: 1px 6px; color: var(--vis-text); font-size: 11px; font-variant-numeric: tabular-nums; border: 1px solid var(--vis-border-strong); border-radius: 4px; }
+.vis-tl-shot-label, .vis-tl-shot-form { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding-left: 4px; }
+.vis-tl-shots .vis-tl-shot-label > p, .vis-tl-shots .vis-tl-shot-theirs { color: var(--vis-text); }
+.vis-tl-shot-theirs { padding-left: 8px; border-left: 2px solid var(--vis-border-strong); }
+.vis-tl-shot-span { color: var(--vis-text-dim); font: 11px var(--vis-mono); font-variant-numeric: tabular-nums; }
+.vis-tl-shot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.vis-tl-shot-agent { margin-right: auto; color: var(--vis-text-dim); font-size: 11px; }
+.vis-tl-shot-form { cursor: default; }
+.vis-tl-shot-form input { width: 100%; min-width: 0; padding: 5px 7px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: 4px; font: inherit; }
+.vis-tl-shot-removed { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; background: var(--vis-node); border-radius: var(--vis-radius-sm); }
+.vis-tl-footage { flex: 0 1 auto; display: flex; flex-direction: column; gap: 5px; min-height: 96px; max-height: 50%; margin-bottom: 10px; padding: 2px 2px 8px; overflow: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--vis-panel-border); }
+/* No card matches the search: the hits take the room the grid would have used */
+.vis-tl-footage:has(+ .vis-tl-media-grid:empty) { max-height: none; }
+.vis-tl-footage > * { flex: none; }
+.vis-tl-footage h3 { margin: 0; color: var(--vis-text); font-size: 12px; font-weight: 600; }
+.vis-tl-footage p { font-size: 11px; }
+.vis-tl-media-bin .vis-tl-footage-hit { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 6px; text-align: left; white-space: normal; overflow-wrap: anywhere; background: transparent; border: 1px solid transparent; border-radius: var(--vis-radius-sm); }
+.vis-tl-media-bin .vis-tl-footage-hit:hover:enabled { background: var(--vis-node); }
+/* Readable although nothing can be opened: the found words are still the answer */
+.vis-tl-media-bin .vis-tl-footage-hit:disabled { opacity: 1; cursor: default; }
+.vis-tl-media-bin .vis-tl-footage-hit:focus-visible { outline-offset: -2px; }
+.vis-tl-footage-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; color: var(--vis-text-dim); font-size: 11px; }
+.vis-tl-footage-time { font-family: var(--vis-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vis-tl-footage-text { color: var(--vis-text); line-height: 1.4; }
+.vis-tl-footage-title { color: var(--vis-text-dim); font-size: 11px; }
+
+/* Coarse pointers widen clip trim and fade targets to 32 px; header controls stay 24 px so 5 overlay buttons fit */
+@media (pointer: coarse) {
+  .vis-tl-trim { width: min(32px, 33.34%); }
+  @container (min-width: 72px) {
+    .vis-tl-fade-handle::before { inset: -3px -13px -23px; }
+  }
+}

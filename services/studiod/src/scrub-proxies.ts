@@ -7,7 +7,7 @@ import {
   scrubEstimateBytes, scrubLut, scrubLutName, scrubSize, SCRUB_KEY_LOOKAHEAD_S, SCRUB_RECIPE, type AssetStore, type MediaTools, type ScrubStream, type VideoEncoder,
 } from '@vis/assets'
 import { VisError } from '@vis/domain'
-import type { MethodParams, MethodResult, ScrubProxy } from '@vis/protocol'
+import { RELINK_LIMITS, type MethodParams, type MethodResult, type ScrubProxy } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
 import { createMediaLimiter, MediaScheduler } from './media-tasks'
 
@@ -33,7 +33,7 @@ type Ready = ScrubProxy & { assetVersionId: string; path: string; sidecar: strin
 type Job = { key: string; assetVersionId: string; source: string; stream: ScrubStream; rangeStartMs: number; rangeEndMs: number; width: number; height: number; requested: number }
 
 /** Every open project's ready files, for the total cap and least-recently-used eviction */
-const index = new Set<{ file: Ready; evict(): Promise<void> }>()
+const index = new Set<{ file: Ready; evict(): Promise<unknown> }>()
 let stamp = 0
 
 const sidecarOf = (path: string) => path.replace(/\.mp4$/, '.json')
@@ -57,7 +57,7 @@ export function createScrubProxyService(deps: {
   const limiter = createMediaLimiter(scheduler, owner, () => closed, interrupted)
   const probe = { ...deps.paths?.ffmpegPath ? { ffmpegPath: deps.paths.ffmpegPath } : {}, ...deps.paths?.ffprobePath ? { ffprobePath: deps.paths.ffprobePath } : {}, signal: controller.signal }
   const ready = new Map<string, Ready[]>()
-  const entries = new Map<Ready, { file: Ready; evict(): Promise<void> }>()
+  const entries = new Map<Ready, { file: Ready; evict(): Promise<unknown> }>()
   /** The stream probe per version, and the verdict per version and used range: keyframe spacing can change along a file */
   const streams = new Map<string, Promise<ScrubStream | undefined>>()
   const verdicts = new Map<string, Promise<{ state: 'fast' | 'slow' | 'excluded'; stream?: ScrubStream }>>()
@@ -76,14 +76,14 @@ export function createScrubProxyService(deps: {
     index.add(entry)
   }
   /** Never served again at once; its bytes stay in the index until the removal succeeds, because a file held open
-   * (EBUSY on Windows) still occupies the disk, and a later eviction retries it */
+   * (EBUSY on Windows) still occupies the disk, and a later eviction retries it. False when another removal was first. */
   async function remove(file: Ready) {
     ready.set(file.assetVersionId, (ready.get(file.assetVersionId) ?? []).filter(other => other !== file))
     await rm(file.sidecar, { force: true })
     await rm(file.path, { force: true })
     const entry = entries.get(file)
     if (entry) index.delete(entry)
-    entries.delete(file)
+    return entries.delete(file)
   }
   const touch = (file: Ready) => {
     file.accessedAt = now()
@@ -267,6 +267,32 @@ export function createScrubProxyService(deps: {
       if (!file) throw VisError.of('not_found', 'media.scrub_not_found', {}, 'The scrub proxy does not exist')
       touch(file)
       return { path: file.path }
+    },
+    /** RFC 0058 2.4: proxies as derived files of their original. A read: nothing is probed or queued for it. */
+    async status(p: MethodParams<'media.proxyStatus'>): Promise<MethodResult<'media.proxyStatus'>> {
+      await indexed
+      return { proxies: p.assetVersionIds.map(assetVersionId => {
+        // A file whose removal failed still takes up space but is never served again, so it counts only as bytes
+        const files = ready.get(assetVersionId) ?? []
+        const held = [...entries.keys()].filter(file => file.assetVersionId === assetVersionId)
+        const has = (jobs: Iterable<string>) => [...jobs].some(key => key.startsWith(`${assetVersionId}/`))
+        const state = has(running) ? 'generating' as const : has(pending.keys()) ? 'queued' as const : files.length ? 'ready' as const : 'none' as const
+        return {
+          assetVersionId, state, bytes: held.reduce((sum, file) => sum + file.bytes, 0),
+          ranges: files.map(file => ({ startMs: file.rangeStartMs, endMs: file.rangeEndMs, height: file.height }))
+            .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.height - b.height).slice(0, RELINK_LIMITS.proxyRanges),
+        }
+      }) }
+    },
+    /** RFC 0058 2.4: the author's own clear. A file that is held open stays indexed for a later eviction and is not counted. */
+    async clearFor(p: MethodParams<'media.proxyClear'>): Promise<MethodResult<'media.proxyClear'>> {
+      await indexed
+      let freedBytes = 0
+      for (const file of [...entries.keys()]) {
+        if (p.assetVersionIds && !p.assetVersionIds.includes(file.assetVersionId)) continue
+        if (await remove(file).catch(() => false)) freedBytes += file.bytes
+      }
+      return { freedBytes }
     },
     /** Removes every proxy of this project; call after close */
     async clear() {

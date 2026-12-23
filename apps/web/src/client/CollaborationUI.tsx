@@ -1,5 +1,5 @@
 import type { CanvasCollaboration, CollaboratorIdentity, CommentPinView } from '@vis/canvas-ui'
-import type { CommentAnchor, NodeView, PresenceState } from '@vis/protocol'
+import { anchorStartMs, type CommentAnchor, type NodeView, type PresenceState } from '@vis/protocol'
 import { useFormat, useMessages } from '@vis/ui-kit'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { collabMessages } from './collab-messages'
@@ -31,6 +31,15 @@ export function viewRequestFor(tagged: TaggedViewRequest | undefined, spaceId: s
   return spaceId !== undefined && tagged?.spaceId === spaceId ? tagged.request : undefined
 }
 
+/** The timeline moment a jump to this anchor opens, or undefined when the jump only shows the node on the canvas */
+export function timelineJump(anchor: CommentAnchor, nodes: ReadonlyMap<string, NodeView>): { nodeId: string; ms: number } | undefined {
+  const ms = anchorStartMs(anchor)
+  if (anchor.kind !== 'node' || ms === undefined) return undefined
+  // The editor opens the main slot; a time on any other slot belongs to another clock
+  const slot = nodes.get(anchor.nodeId)?.slots.find(slot => slot.slotId === anchor.slotId)
+  return slot?.slotKey === 'main' && slot.contentType === 'timeline' ? { nodeId: anchor.nodeId, ms } : undefined
+}
+
 /** A deep link into the comments: one thread, or the review list when threadId is null and review is set. */
 export type CommentTarget = { threadId: string | null; review: boolean; seq: number }
 
@@ -44,7 +53,7 @@ export function gatedCommentActions(actions: CommentActions, permissions: { comm
   }
 }
 
-export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, onFocusNode, onError, permissions, refused, target, onTargetChange }: {
+export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, onFocusNode, onOpenTimeline, onError, permissions, refused, target, onTargetChange }: {
   conn: SpaceConnection
   view: SpaceView
   selected: readonly string[]
@@ -52,6 +61,8 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
   editing: { nodeId: string; slotId?: string } | null
   nodeLabel(node: NodeView): string
   onFocusNode(nodeId: string): void
+  /** RFC 0058 2.6: opens the timeline editor at a moment; without it a timed comment jumps to its node */
+  onOpenTimeline?: ((nodeId: string, ms: number) => void) | undefined
   onError(text: string): void
   /**
    * Hosted projects only (W4 §6.6); local projects and older hosts leave every comment action to the host. `revert`
@@ -207,13 +218,15 @@ export function useCollaborationUI({ conn, view, selected, editing, nodeLabel, o
 
   const versionAuthor = useMemo(() => enabled ? (userId: string) => person(userId).name : undefined, [enabled, person])
 
+  const nodes = view.state.nodes
   const onJump = useCallback((anchor: CommentAnchor) => {
-    if (anchor.kind === 'node') onFocusNode(anchor.nodeId)
+    const moment = onOpenTimeline && timelineJump(anchor, nodes)
+    if (moment) onOpenTimeline(moment.nodeId, moment.ms)
+    else if (anchor.kind === 'node') onFocusNode(anchor.nodeId)
     else setViewRequest(previous => ({ spaceId, request: { x: anchor.x, y: anchor.y, seq: (previous?.request.seq ?? 0) + 1 } }))
-  }, [onFocusNode, spaceId])
+  }, [onFocusNode, onOpenTimeline, nodes, spaceId])
 
   const selectedNodeId = selected.length === 1 ? selected[0]! : null
-  const nodes = view.state.nodes
   const changeNodeLabel = useCallback((nodeId: string) => {
     const node = nodes.get(nodeId)
     return node ? nodeLabel(node) : undefined

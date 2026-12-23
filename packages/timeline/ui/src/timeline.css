@@ -104,6 +104,25 @@ code.vis-tl-interchange-path { white-space: normal; overflow-wrap: anywhere; use
 .vis-tl-review-dialog p.vis-tl-interchange-error { color: var(--vis-danger); }
 .vis-tl-interchange-progress { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .vis-tl-interchange-progress progress { flex: 1; height: 6px; accent-color: var(--vis-accent); }
+/* RFC 0058 2.3 export measurements: neutral text only, no colour that reads as a verdict */
+.vis-tl-qc { width: min(640px, calc(100% - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; }
+/* minmax(0, 1fr): a long quoted caption is cut short instead of widening the report past the dialog */
+.vis-tl-qc-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; padding: 2px 4px; }
+.vis-tl-qc section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.vis-tl-qc h3, .vis-tl-qc h4 { margin: 0; font-size: 13px; }
+.vis-tl-qc h3 { padding-top: 10px; border-top: 1px solid var(--vis-panel-border); }
+.vis-tl-qc h4 { font-weight: 500; }
+.vis-tl-qc small { font-size: 12px; font-weight: 400; color: var(--vis-text-dim); }
+.vis-tl-qc dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin: 0; font-size: 13px; }
+.vis-tl-qc dl > div { display: flex; justify-content: space-between; gap: 8px; }
+.vis-tl-qc dt { color: var(--vis-text-dim); }
+.vis-tl-qc dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.vis-tl-qc ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.vis-tl-qc li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.vis-tl-qc q { flex: 1 1 100%; min-width: 0; overflow: hidden; color: var(--vis-text-dim); text-overflow: ellipsis; white-space: nowrap; }
+.vis-tl-qc-time { padding: 2px 8px; font: 12px var(--vis-mono); }
+.vis-tl-review-dialog p.vis-tl-qc-notice { padding: 8px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); color: var(--vis-text); }
+.vis-tl-qc-copied { margin-right: auto; align-self: center; font-size: 12px; color: var(--vis-text-dim); }
 .vis-tl-contents { display: contents; }
 .vis-tl-workspace.is-viewing-snapshot .vis-tl-bottom { opacity: .9; }
 .vis-tl-export-progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vis-text-dim); white-space: nowrap; }
@@ -134,7 +153,31 @@ code.vis-tl-interchange-path { white-space: normal; overflow-wrap: anywhere; use
 .vis-tl-splitter::after { content: ''; width: 40px; height: 2px; border-radius: 2px; background: var(--vis-border-strong); position: absolute; top: 2px; left: calc(50% - 20px); }
 .vis-tl-bottom { flex: 0 0 auto; min-height: 200px; overflow: hidden; }
 .vis-tl-bottom > * { height: 100%; }
-.vis-tl-preview { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--vis-bg); }
+/* RFC 0058 2.1: the source monitor covers the timeline preview, which stays mounted behind it */
+.vis-tl-monitor, .vis-tl-monitor-body, .vis-tl-monitor-timeline { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.vis-tl-monitor-body, .vis-tl-monitor-timeline { flex: 1; }
+.vis-tl-monitor-body { position: relative; }
+/* Keeps the preview's own layers, such as the crop editor, below the source */
+.vis-tl-monitor-timeline[inert] { isolation: isolate; }
+.vis-tl-monitor-tabs { flex: 0 0 32px; display: flex; align-items: center; gap: 4px; padding: 0 12px; background: var(--vis-panel); border-bottom: 1px solid var(--vis-panel-border); }
+.vis-tl-monitor-tabs button { height: 24px; padding: 0 10px; font-size: 12px; color: var(--vis-text-dim); background: transparent; border-color: transparent; }
+.vis-tl-monitor-tabs button[aria-selected="true"] { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
+.vis-tl-source-monitor { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; background: var(--vis-bg); }
+.vis-tl-source-monitor[hidden] { display: none; }
+.vis-tl-source-monitor:focus-visible { outline-offset: -2px; }
+.vis-tl-source-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; padding: 16px 24px 8px; color: var(--vis-text-faint); }
+.vis-tl-source-stage > img, .vis-tl-source-stage > video { position: absolute; inset: 16px 24px 8px; width: calc(100% - 48px); height: calc(100% - 24px); object-fit: contain; }
+.vis-tl-source-stage > svg { width: 40px; height: 40px; }
+.vis-tl-source-wave { width: 100%; }
+.vis-tl-source-status { position: absolute; inset: auto 0 12px; text-align: center; font-size: 12px; color: var(--vis-danger); }
+/* The space below keeps the slider's focus ring off the text */
+.vis-tl-source-hint { flex: none; margin: 0; padding: 0 16px 9px; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vis-text-dim); }
+.vis-tl-source-scrub { flex: none; padding: 0 24px; }
+.vis-tl-source-scrub input { display: block; width: 100%; margin: 0; padding: 0; accent-color: var(--vis-accent); }
+/* Inset by half a slider thumb, so the marked span lines up with the positions it names */
+.vis-tl-source-marks { position: relative; height: 4px; margin: 6px 8px 0; border-radius: 2px; background: var(--vis-panel-border); }
+.vis-tl-source-marks span { position: absolute; top: 0; bottom: 0; min-width: 2px; border-radius: 2px; background: var(--vis-accent); }
+.vis-tl-preview { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--vis-bg); }
 .vis-tl-stage { min-height: 0; flex: 1; display: grid; place-items: center; overflow: hidden; padding: 24px; }
 .vis-tl-output-frame { position: relative; width: 100%; max-height: 100%; height: auto; overflow: hidden; background: color-mix(in srgb, var(--vis-bg), black 100%); }
 @supports (width: 1cqw) {

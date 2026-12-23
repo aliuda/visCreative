@@ -10,6 +10,7 @@ export const seriesProjectMessages = defineMessages({
   failed: (name: string, code: string) => `${name}未能发布：${code}`,
   joinedWithFailures: '已加入系列，但以下设定未能发布。请在设定编辑器中重试。',
   save: '保存', cancel: '取消', close: '关闭', loading: '加载中…',
+  gather: '汇集为作品…',
   delete: '删除系列', deleteTitle: '删除系列？', deleteNote: '所有集和设定都会保留，各集将成为独立项目。',
 }, {
   standalone: 'Standalone project', newEpisode: 'New episode of a series', series: 'Series', newSeries: 'New series…',
@@ -21,5 +22,6 @@ export const seriesProjectMessages = defineMessages({
   failed: (name: string, code: string) => `Could not publish ${name}: ${code}`,
   joinedWithFailures: 'Joined the series, but some settings could not be published. Retry in the setting editor.',
   save: 'Save', cancel: 'Cancel', close: 'Close', loading: 'Loading…',
+  gather: 'Gather into a work…',
   delete: 'Delete series', deleteTitle: 'Delete this series?', deleteNote: 'All episodes and their settings are kept. Episodes become standalone projects.',
 })

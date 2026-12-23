@@ -323,7 +323,7 @@ describe.skipIf(!ready)('Viewport culling and canvas gesture invariants', () => 
     // Someone else writes first, so leaving the editor keeps the draft unsaved behind a conflict notice.
     const current = await slot()
     await apply([{ op: 'slot.setText', slotId: current.slotId, expectedRevision: current.revision, body: 'Their body' }])
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
+    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
     await card.getByRole('alert').waitFor()
 
     // Panning away unmounts the card with that draft still unsaved; a pane drag also blurs whatever had focus.
@@ -359,7 +359,7 @@ describe.skipIf(!ready)('Viewport culling and canvas gesture invariants', () => 
 
     // Leaving the editor sends the save; the test holds it until the card has left the viewport.
     await watchRpc('"slot.setText"')
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
+    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
     await expect.poll(heldRpc).toBe(1)
     await centerFlowPoint(far.x + far.w / 2, far.y + far.h / 2)
     await expect.poll(() => card.count()).toBe(0)
@@ -549,7 +549,7 @@ describe.skipIf(!ready)('Viewport culling and canvas gesture invariants', () => 
     }).toBe(true)
 
     await fitCanvas()
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } })
+    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
     await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(0)
     await selectPair()
     await toolbar().waitFor({ state: 'visible' })

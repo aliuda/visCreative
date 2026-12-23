@@ -11,6 +11,8 @@ Before writing, call timeline_validate (vis timeline validate) with { slotId, ex
 
 Read the timeline and note its revision, then run timeline_validate with the same candidate and inspect it with timeline_inspect before committing. If writable, use canvas_apply. If the result has reviewRequired, submit the same doc or ops with timeline_propose and baseRevision equal to the revision. Do not poll or re-propose unchanged work. The author decides whether to accept it.
 
+The author can leave timed review comments on a timeline. When asked to address feedback, read them with timeline_comment_list and pass the threadId of each one you handled as commentThreadIds in timeline_propose. You cannot resolve a comment; the author does.
+
 ## Verify a cut
 
 Validate with returnDoc, then call timeline_inspect on the candidate doc before writing. Compare it with the saved { nodeId, slotId, revision } or a snapshotId. After an authorized edit, inspect the revision returned by canvas_apply at the same times. Inspection uses the export graph and creates no nodes.

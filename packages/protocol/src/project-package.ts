@@ -6,8 +6,11 @@ import { EntityKind, EntityMemberRole, EntityRef } from './entity'
 import { AnchorFrozen, MEMORY_LIMITS, MemoryAnchorRole, MemoryLinkRelation, MemoryAnchorStale, MemoryAnchorTarget, MemoryEntrySnapshot, MemoryKind, MemoryOrigin, MemoryQuote, MemoryStaleReason, MemoryStatus, RejectedOption } from './memory'
 import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
+import { SHOT_LIMITS } from './media-shots'
+import { SourceFilename, StoredTimecode } from './media-relink'
+import { COMMENT_BODY_MAX } from './collaboration'
 import { ScriptDoc, ShotLink } from './script'
-import { ExportOf, TimelineDoc } from './timeline'
+import { ExportOf, TIMELINE_LIMITS, TimelineDoc } from './timeline'
 import { TIMELINE_SNAPSHOT_LIMITS, TimelineSnapshotActor } from './timeline-snapshots'
 import { PROJECT_NAME_MAX, SpaceSummary } from './runtime'
 
@@ -148,7 +151,7 @@ export const PROJECT_PACKAGE_REASONS = ['space.package_invalid', 'space.package_
 // Import validates every row of a package against these before rebuilding it; RFC 0054 "Untrusted import".
 
 /** Portable content; every other space.db table stays local and must be empty in a package. */
-export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'timeline_snapshots', 'entities', 'entity_assets', 'memory_entries', 'memory_revisions', 'memory_anchors', 'memory_links'] as const
+export const PACKAGE_CONTENT_TABLES = ['operations', 'blobs', 'assets', 'asset_versions', 'asset_tags', 'media_shot_labels', 'nodes', 'node_inputs', 'slots', 'slot_revisions', 'timeline_snapshots', 'timeline_comments', 'entities', 'entity_assets', 'memory_entries', 'memory_revisions', 'memory_anchors', 'memory_links'] as const
 export type PackageContentTable = (typeof PACKAGE_CONTENT_TABLES)[number]
 
 const int = z.number().int().refine(Number.isSafeInteger)
@@ -208,8 +211,15 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
   asset_versions: {
     id: Id, asset_id: Id, version: int.min(1), blob_hash: Sha256, mime: Mime, width: nullable(nat), height: nullable(nat), duration_ms: nullable(nat),
     fps: nullable(real), has_alpha: nullable(bool), font_family: nullable(text(200)), source_job_id: localNull, created_at: nat,
+    // RFC 0058 2.4: portable, so sources can be relinked in the imported project too
+    source_filename: nullable(SourceFilename), start_timecode: nullable(StoredTimecode),
   },
   asset_tags: { asset_id: Id, tag: text(200).min(1), normalized: text(200).min(1) },
+  // RFC 0058 2.2: shot descriptions keep who edited them, so an imported author label stays locked for Agents
+  media_shot_labels: {
+    id: Id, asset_version_id: Id, start_ms: nat, end_ms: int.min(1), text: text(SHOT_LIMITS.labelChars).min(1), edited_by: z.enum(['user', 'agent']),
+    session_id: localNull, revision: int.min(1), created_at: nat, updated_at: nat,
+  },
   nodes: {
     id: Id, kind: PACKAGE_NODE_KIND, x: real, y: real, w: real.positive(), h: real.positive(), z: real, layout_revision: int.min(1),
     generation: nullableJson(NodeGeneration, PROJECT_PACKAGE_LIMITS.maxGenerationBytes), shot: nullableJson(ShotLink), export_of: nullableJson(ExportOf), frame: nullableJson(FrameView),
@@ -229,6 +239,11 @@ export const PACKAGE_COLUMNS: Record<PackageContentTable, Record<string, z.ZodTy
   timeline_snapshots: {
     id: Id, slot_id: Id, name: text(TIMELINE_SNAPSHOT_LIMITS.nameMax).min(1), note: nullable(text(TIMELINE_SNAPSHOT_LIMITS.noteMax)), timeline_doc: json(TimelineDoc),
     source_revision: nat, actor_kind: TimelineSnapshotActor, created_at: nat, updated_at: nat,
+  },
+  // RFC 0058 2.6: the author's review notes move with or without history. The table holds no person or session
+  timeline_comments: {
+    id: Id, slot_id: Id, start_ms: nat.max(TIMELINE_LIMITS.maxDurationMs), end_ms: nullable(int.min(1).max(TIMELINE_LIMITS.maxDurationMs)), body: text(COMMENT_BODY_MAX).min(1),
+    content_revision: nat, resolved_at: nullable(nat), revision: int.min(1), created_at: nat, updated_at: nat,
   },
   entities: {
     id: Id, kind: EntityKind, name: text(200).min(1), description: text(64 * 1024), refs: json(z.array(EntityRef)), pending_source_node_id: nullable(Id),
