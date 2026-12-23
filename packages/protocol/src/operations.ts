@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { mediaShots, ShotsParams, ShotsReady } from './media-shots'
+import { mediaRelink } from './media-relink'
 import { Id, MediaKind, NodeKind, RequestId, Revision } from './common'
 import { TimelineExportRange } from './timeline'
 
@@ -181,6 +183,56 @@ export const InterchangeOutput = z.strictObject({
 })
 export type InterchangeOutput = z.infer<typeof InterchangeOutput>
 
+// RFC 0058 2.3: what an exported file measures. Facts only: no verdicts, scores or platform names, and thresholds that
+// decide what is acceptable belong to the author.
+export const QC_LIMITS = { items: 50, blackMinMs: 100, freezeMinMs: 500, gapMaxMs: 1000, safeWidthPct: 90 } as const
+
+const QcMs = z.int().nonnegative()
+// total counts everything found; items holds the first QC_LIMITS.items in time order
+const qcList = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item).max(QC_LIMITS.items), total: QcMs })
+
+// All times are on the exported file's clock, starting at 0 even for an In/Out export
+export const QcSpan = z.strictObject({ startMs: QcMs, endMs: z.int().positive() })
+export type QcSpan = z.infer<typeof QcSpan>
+export const QcFrozenSpan = QcSpan.extend({ overlapsStill: z.boolean(), overlapsBlack: z.boolean() })
+export type QcFrozenSpan = z.infer<typeof QcFrozenSpan>
+export const QcCaptionOverflow = z.strictObject({
+  trackId: Id, clipId: Id, startMs: QcMs, endMs: z.int().positive(),
+  axis: z.enum(['width', 'height']),
+  // 0-based line for width; null for height, which concerns the whole caption
+  lineIndex: QcMs.nullable(),
+  sizePx: QcMs, limitPx: z.int().positive(),
+  // Past the picture edge, not only past the reference line
+  beyondFrame: z.boolean(),
+})
+export type QcCaptionOverflow = z.infer<typeof QcCaptionOverflow>
+export const QcGap = QcSpan.extend({
+  trackId: Id, trackKind: z.enum(['overlay', 'audio', 'text']), previousClipId: Id, nextClipId: Id,
+})
+export type QcGap = z.infer<typeof QcGap>
+
+export const TimelineExportQcReport = z.strictObject({
+  version: z.literal(1),
+  timelineRevision: Revision,
+  durationMs: QcMs,
+  // The reference values used, so a reader can compare against their own
+  settings: z.strictObject({
+    blackMinMs: z.int().positive(), freezeMinMs: z.int().positive(), gapMaxMs: z.int().positive(), safeWidthPct: z.number().positive().max(100),
+  }),
+  // null: no audio stream, or not measured (then listed in unavailable)
+  audio: z.strictObject({
+    integratedLufs: z.number().nullable(), loudnessRangeLu: z.number().nullable(),
+    maxShortTermLufs: z.number().nullable(), truePeakDbtp: z.number().nullable(),
+  }).nullable(),
+  // null: audio-only file, or neither detector ran
+  video: z.strictObject({ black: qcList(QcSpan).nullable(), frozen: qcList(QcFrozenSpan).nullable() }).nullable(),
+  // null: audio-only export
+  captions: qcList(QcCaptionOverflow).nullable(),
+  gaps: qcList(QcGap),
+  unavailable: z.array(z.enum(['audio', 'truePeak', 'black', 'frozen', 'captionMetrics'])).max(5),
+})
+export type TimelineExportQcReport = z.infer<typeof TimelineExportQcReport>
+
 export const MediaTaskStatus = z.enum(['queued', 'running', 'succeeded', 'failed'])
 export type MediaTaskStatus = z.infer<typeof MediaTaskStatus>
 
@@ -210,7 +262,10 @@ export const MediaTaskView = z.object({
   exportOptions: TimelineExportParams.optional(),
   // timeline.exportInterchange only, once it succeeded: the bundle folder, its files and the report counts
   interchange: InterchangeOutput.optional(),
+  // timeline.export only, once it succeeded: measurements of the exported file; absent on tasks from older builds
+  qcReport: TimelineExportQcReport.optional(),
 }).refine(task => !task.interchange || task.operation === 'timeline.exportInterchange', { message: 'interchange belongs to timeline.exportInterchange tasks', path: ['interchange'] })
+  .refine(task => !task.qcReport || task.operation === 'timeline.export', { message: 'qcReport belongs to timeline.export tasks', path: ['qcReport'] })
 export type MediaTaskView = z.infer<typeof MediaTaskView>
 
 // #44 Part B: speech transcription of a node's audio, or a video's soundtrack, with word timing. Times are source
@@ -286,13 +341,14 @@ const AnalyzeParams = z.discriminatedUnion('operation', [
   z.object({ ...analyzeSource, operation: z.literal('audio.silence'), params: SilenceParams.optional() }),
   z.strictObject({ ...analyzeSource, operation: z.literal('audio.beats'), params: BeatsParams.optional() }),
   z.strictObject({ ...analyzeSource, operation: z.literal('speech.transcript'), params: TranscriptParams.optional() }),
+  z.strictObject({ ...analyzeSource, operation: z.literal('video.shots'), params: ShotsParams.optional() }),
 ])
 
 // MCP clients require an object at the root. The runtime union also checks which options belong to each operation.
 export const AnalyzeToolParams = z.strictObject({
   ...analyzeSource,
-  operation: z.enum(['audio.silence', 'audio.beats', 'speech.transcript']),
-  params: z.union([SilenceParams, TranscriptParams]).optional(),
+  operation: z.enum(['audio.silence', 'audio.beats', 'speech.transcript', 'video.shots']),
+  params: z.union([SilenceParams, TranscriptParams, ShotsParams]).optional(),
 })
 
 const page = { status: z.literal('ready'), assetVersionId: Id, nextCursor: Cursor.optional() }
@@ -315,13 +371,16 @@ const AnalyzeResult = z.union([
       .refine(items => items.reduce((n, item) => n + (item.words?.length ?? 0), 0) <= 3000, 'Too many words in transcript page')
       .refine(items => items.reduce((n, item) => n + item.text.length, 0) <= 48000, 'Too much text in transcript page'),
   }),
+  ShotsReady,
   z.strictObject({
-    operation: z.enum(['audio.beats', 'speech.transcript']), status: z.literal('pending'),
+    operation: z.enum(['audio.beats', 'speech.transcript', 'video.shots']), status: z.literal('pending'),
     assetVersionId: Id, retryAfterMs: Ms, progress: z.number().optional(),
   }),
 ])
 
 export const media = {
+  ...mediaShots,
+  ...mediaRelink,
   // edit-perf Phase 2: scrub proxies for slow-to-seek footage. A read plus a request: a ready covering file comes
   // back, a slow clip without one is queued. Missing just means the drag uses the original.
   scrub: {

@@ -31,4 +31,12 @@ describe('createProjectNotices', () => {
     notices.dismiss(notices.getSnapshot()[0]!.id)
     expect(notices.getSnapshot()).toEqual([])
   })
+
+  it('keeps a notice only as long as it asks', () => {
+    const delays: number[] = []
+    const notices = createProjectNotices({ ended: () => false, setTimeout: (_callback, ms) => delays.push(ms) })
+    notices.notify({ kind: 'info', text: 'Saved' })
+    notices.notify({ kind: 'info', text: 'Undone', key: 'history', durationMs: 2400 })
+    expect(delays).toEqual([6000, 2400])
+  })
 })

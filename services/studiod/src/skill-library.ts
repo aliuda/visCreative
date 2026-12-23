@@ -4,14 +4,16 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { basename, dirname, join } from 'node:path'
 import { replaceFileSync } from '@vis/assets'
 import { VisError } from '@vis/domain'
-import { containsSecretLike, MEMORY_REASONS, SkillContent, SkillOrigin, type LibrarySkill, type MethodParams, type MethodResult, type SkillDraft, type SkillView } from '@vis/protocol'
+import { containsSecretLike, MEMORY_REASONS, SkillContent, SkillOrigin, type LibrarySkill, type MethodParams, type MethodResult, type ReferenceSkill, type SkillDraft, type SkillView } from '@vis/protocol'
 import { and, appSchema as a, asc, desc, eq, fingerprint, isNull, type AppDb } from '@vis/storage'
 import { parseSkillMetadata } from './filesystem'
+import { REFERENCE_SKILLS } from './reference-skills'
 import { listSkills } from './skills'
 
 type Tx = Parameters<Parameters<AppDb['transaction']>[0]>[0]
 const fail = (code: 'not_found' | 'revision_conflict' | 'invalid_params' | 'idempotency_conflict', message: string): never => { throw VisError.of(code, `skill.library_${code}`, {}, message) }
 const hash = (content: string | Buffer) => createHash('sha256').update(content).digest('hex')
+const normalized = (name: string) => name.normalize('NFC').toLowerCase()
 const render = (content: { name: string; description: string; body: string }) => `---\nname: ${JSON.stringify(content.name)}\ndescription: ${JSON.stringify(content.description)}\n---\n${content.body}`
 const view = (row: typeof a.authorSkills.$inferSelect): LibrarySkill => ({ skillId: row.id, revision: row.revision, version: row.version, contentHash: row.version, name: row.name, description: row.description, createdAt: row.createdAt, updatedAt: row.updatedAt, addToNewProjects: row.addToNewProjects })
 const draftView = ({ id, status: _status, ...row }: typeof a.authorSkillDrafts.$inferSelect): SkillDraft => ({ draftId: id, ...row })
@@ -112,7 +114,6 @@ export function createSkillLibrary(db: AppDb, dataDir: string, now = Date.now) {
       const found = checkedCopy(rootPath, params)
       const version = update ? live(found.origin.skillId).version : found.origin.version
       const { row: versionRow, content } = readVersion(found.origin.skillId, version)
-      const normalized = (name: string) => name.normalize('NFC').toLowerCase()
       if (listSkills(rootPath).skills.some(skill => skill.path !== params.path && normalized(skill.name) === normalized(versionRow.name))) {
         throw VisError.of('invalid_params', 'skill.library_name_conflict', { name: versionRow.name }, 'A different project skill already uses the target name')
       }
@@ -136,6 +137,26 @@ export function createSkillLibrary(db: AppDb, dataDir: string, now = Date.now) {
     sequence() { return db.select().from(a.authorSkillEvents).orderBy(desc(a.authorSkillEvents.seq)).limit(1).get()?.seq ?? 0 },
     list(): MethodResult<'skill.libraryList'> {
       return { skills: db.select().from(a.authorSkills).where(isNull(a.authorSkills.deletedAt)).orderBy(asc(a.authorSkills.createdAt), asc(a.authorSkills.id)).all().map(view), drafts: db.select().from(a.authorSkillDrafts).where(eq(a.authorSkillDrafts.status, 'draft')).orderBy(asc(a.authorSkillDrafts.createdAt), asc(a.authorSkillDrafts.id)).all().map(draftView) }
+    },
+    // Kept out of list(), whose other callers handle only what the author owns
+    references(): ReferenceSkill[] {
+      const { skills } = service.list()
+      return REFERENCE_SKILLS.map(source => {
+        const own = skills.find(skill => normalized(skill.name) === normalized(source.name))
+        return { ...source, ...(own ? { shadowedBy: own.skillId } : {}) }
+      })
+    },
+    installReference(params: MethodParams<'skill.installReference'>): MethodResult<'skill.installReference'> {
+      return request('skill.installReference', params, tx => {
+        const source = REFERENCE_SKILLS.find(source => source.referenceId === params.referenceId)
+        if (!source) return fail('not_found', 'Reference skill does not exist')
+        const content = SkillContent.parse(source)
+        const names = tx.select({ name: a.authorSkills.name }).from(a.authorSkills).where(isNull(a.authorSkills.deletedAt)).all()
+        if (names.some(({ name }) => normalized(name) === normalized(content.name))) {
+          throw VisError.of('invalid_params', 'skill.library_name_conflict', { name: content.name }, 'My skills already has a skill with this name; it was left unchanged')
+        }
+        return persist(tx, content, render(content))
+      })
     },
     listProject(rootPath: string): MethodResult<'skill.list'> {
       const result = listSkills(rootPath)
@@ -270,7 +291,6 @@ export function createSkillLibrary(db: AppDb, dataDir: string, now = Date.now) {
         if (lstatSync(skills, { throwIfNoEntry: false })?.isSymbolicLink()) fail('invalid_params', 'Project skills directory cannot be a symlink')
         mkdirSync(skills, { recursive: true })
         const target = join(skills, row.name)
-        const normalized = (name: string) => name.normalize('NFC').toLowerCase()
         if (lstatSync(target, { throwIfNoEntry: false }) || readdirSync(skills).some(name => normalized(name) === normalized(row.name)) || listSkills(rootPath).skills.some(skill => normalized(skill.name) === normalized(row.name))) {
           throw VisError.of('invalid_params', 'skill.library_name_conflict', { name: row.name }, 'A skill with this name already exists; choose another name in My skills or remove the project copy first')
         }

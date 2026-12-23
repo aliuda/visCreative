@@ -133,3 +133,47 @@ export function markerShortcut(event: KeyInput & { target?: unknown }): boolean 
   if (isTextEntry(event.target)) return false
   return event.key.toLowerCase() === 'm'
 }
+
+/** RFC 0058 2.1 three-point and range commands */
+export type EditCommand = 'insert' | 'overwrite' | 'lift' | 'extract'
+/** RFC 0058 2.1 pointer tools; Select is the editor's ordinary dragging */
+export type TrimTool = 'select' | 'roll' | 'slip' | 'slide'
+
+const plainKey = (event: KeyInput & { target?: unknown }) => !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !isTextEntry(event.target)
+
+// Punctuation moves between layouts, so the physical key counts too, but never when it types a letter there (AZERTY has
+// M on Semicolon) and never on the Comma and Period keys, which step frames.
+const punctuation = (event: KeyInput, key: string, code: string) =>
+  event.code === code ? !/^[a-z]$/i.test(event.key) : event.key === key && event.code !== 'Comma' && event.code !== 'Period'
+
+/** W inserts and D overwrites from the source monitor; ; lifts and ' extracts the sequence range. Never while typing. */
+export function editCommand(event: KeyInput & { target?: unknown }): EditCommand | null {
+  if (!plainKey(event)) return null
+  const key = event.key.toLowerCase()
+  if (key === 'w') return 'insert'
+  if (key === 'd') return 'overwrite'
+  if (punctuation(event, ';', 'Semicolon')) return 'lift'
+  if (punctuation(event, "'", 'Quote')) return 'extract'
+  return null
+}
+
+export function trimToolKey(event: KeyInput & { target?: unknown }): TrimTool | null {
+  if (!plainKey(event)) return null
+  const key = event.key.toLowerCase()
+  return key === 'v' ? 'select' : key === 'n' ? 'roll' : key === 'y' ? 'slip' : key === 'u' ? 'slide' : null
+}
+
+export const SOURCE_MONITOR = '.vis-tl-source-monitor'
+
+/**
+ * True when a key belongs to the source monitor it was pressed in. The timeline listens on window before the monitor
+ * sees the key, so it must let go of everything there except W and D, which put the source on the timeline, and undo and
+ * redo: the focus stays in the monitor after W or D, and the monitor has no history of its own.
+ */
+export function sourceMonitorOwns(event: KeyInput & { target?: unknown }): boolean {
+  const target = event.target as KeyTarget | null | undefined
+  if (typeof target?.closest !== 'function' || !target.closest(SOURCE_MONITOR)) return false
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') return false
+  const command = editCommand(event)
+  return command !== 'insert' && command !== 'overwrite'
+}

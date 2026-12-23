@@ -269,6 +269,41 @@ describe.skipIf(!ready)('Right dock', () => {
     expect(errors).toEqual([])
   })
 
+  it('draws Library photos from cached thumbnails while the dock is resized', async () => {
+    await open(second, { width: 1440, height: 900 })
+    if (await button('Expand dock').isVisible()) await button('Expand dock').click()
+    await tab('Library').click()
+    const originals: string[] = []
+    page.on('request', request => { if (request.resourceType() === 'image' && new URL(request.url()).pathname.startsWith('/assets/')) originals.push(request.url()) })
+    await library().locator('input[type=file]').setInputFiles([1600, 1700, 1800].map(size => ({ name: `photo-${size}.png`, mimeType: 'image/png', buffer: png(size) })))
+    const photos = library().locator('.library-media-card img')
+    const sources = () => photos.evaluateAll(images => images.map(image => {
+      const { currentSrc, naturalWidth } = image as HTMLImageElement
+      return { route: currentSrc && new URL(currentSrc).pathname.replace(/^\/(\w+)\/.*\/(\w+)$/, '$1 $2'), small: naturalWidth > 0 && naturalWidth <= 960 }
+    }))
+    // Decoding an original again at every width is what made this drag stutter, so none may be drawn before, during or after it
+    const thumbnails = Array(3).fill({ route: 'previews thumbnail', small: true })
+    await expect.poll(sources, { timeout: 15_000 }).toEqual(thumbnails)
+    const before = await width(dock())
+    const box = (await divider().boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + 200)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 - 120, box.y + 200, { steps: 12 })
+    await expect.poll(() => width(dock())).toBe(before + 120)
+    expect(await sources()).toEqual(thumbnails)
+    await page.mouse.up()
+    await expect.poll(() => width(dock())).toBe(before + 120)
+    expect(await sources()).toEqual(thumbnails)
+    expect(originals).toEqual([])
+
+    // A thumbnail that cannot be made gives way to the original
+    await page.route('**/thumbnail?*', route => route.fulfill({ status: 404 }))
+    await page.reload()
+    await library().waitFor()
+    await expect.poll(() => photos.evaluateAll(images => images.map(image => new URL((image as HTMLImageElement).currentSrc || location.href).pathname.startsWith('/assets/') && (image as HTMLImageElement).naturalWidth >= 1600)), { timeout: 15_000 }).toEqual([true, true, true])
+    expect(errors).toEqual([])
+  })
+
   it('lines up the top bar at 30px and every dock row at 16px', async () => {
     await open(first, { width: 1440, height: 900 })
     await tab('Sessions').click()

@@ -21,6 +21,7 @@ import { timelineSnapshot } from './timeline-snapshots'
 import { writing, writingWork, writingExport, text, seriesText } from './writing'
 import { scene } from './scene'
 import { timeline } from './timeline-patch'
+import { timelineComments } from './timeline-comments'
 import { timelineInspect, timelineReviewImages } from './timeline-inspect'
 import { comment, presence, review } from './collaboration'
 import { projectPackage } from './project-package'
@@ -87,6 +88,7 @@ const CORE_METHODS = {
   'writing.split': { ...writing.split, callers: ui, summary: '按章节拆分为系列分集', description: '逐章创建项目并复制正文。requestId 固定本轮章节快照和选择，重试跳过已成功章节并返回逐章结果。原稿始终保留。' },
   'writing.importPreview': { ...writing.importPreview, callers: ui, summary: '预览文稿导入，不修改画布' },
   'writing.createWork': { ...writingWork.createWork, callers: ui, summary: '新建作品：空白、导入文件或由文稿生成', description: 'requestId 让重试返回同一部作品。由文稿生成时只读取指定版本，原文稿不变。' },
+  'writing.seriesPreview': { ...writingWork.seriesPreview, callers: ui, summary: '预览系列各集中可汇集为作品的正文，不修改任何项目' },
   'writing.chapterCreate': { ...writingWork.chapterCreate, callers: ui, summary: '在作品中新建章节' },
   'writing.chapterPromote': { ...writingWork.chapterPromote, callers: ui, summary: '把工作文档设为章节' },
   'writing.chapterUpdate': { ...writingWork.chapterUpdate, callers: ui, summary: '修改章节标题、状态或目标字数' },
@@ -282,7 +284,7 @@ const CORE_METHODS = {
     ...media.get,
     callers: both,
     summary: 'Read a local media processing task',
-    description: 'Reads the status, progress and outputs of a media.process task. waitMs waits for a status change, up to 30000 ms; call again to keep waiting.',
+    description: 'Reads the status, progress and outputs of a media.process task. waitMs waits for a status change, up to 30000 ms; call again to keep waiting. A finished timeline.export task carries qcReport when its output could be measured: loudness, true peak, black and frozen spans, oversized captions and short track gaps.',
   },
   'script.batch.plan': {
     ...scriptBatch.plan,
@@ -315,14 +317,33 @@ const CORE_METHODS = {
   'media.analyze': {
     ...media.analyze,
     callers: both,
-    summary: 'Find silences, beats or timed speech in audio or video',
-    description: 'Read source milliseconds from an audio or video slot. Pin assetVersionId for a timeline clip. audio.silence returns split points and intervals (minSilenceMs 500, thresholdDb -35). audio.beats and speech.transcript take range and cursor, plus language for speech only. Pass nextCursor as cursor for another page. Speech reuses cached text or runs locally for up to ten minutes. On pending, repeat with positive waitMs (default 20000). No edits or charges.',
+    summary: 'Find silences, beats, timed speech or shots in audio or video',
+    description: 'Read source milliseconds from an audio or video slot. Pin assetVersionId for a timeline clip. audio.silence returns split points and intervals (minSilenceMs 500, thresholdDb -35). audio.beats and speech.transcript take range and cursor, plus language for speech only. Pass nextCursor as cursor for another page. Speech reuses cached text or runs locally for up to ten minutes. video.shots takes range, cursor and keyframes (true adds a local image path per shot); it returns shots with black, blur and shake measures, flags against the stated reference values and existing labels. On pending, repeat with positive waitMs (default 20000). No edits or charges.',
+  },
+  'media.labelShots': {
+    ...media.labelShots,
+    callers: both,
+    summary: 'Write time-ranged shot descriptions on a video version',
+    description: 'Ops apply in order, all or none, in source milliseconds. Describe what is visible, not whether it is good. The author sees and can edit labels. You cannot change, delete or overlap a label with editedBy user (media.label_author_owned), or add over an existing one (media.label_overlap); update that label instead. Read labels and revisions with media_analyze video.shots.',
+  },
+  'media.shotLabels': { ...media.shotLabels, callers: ui, summary: '读取视频素材的镜头描述' },
+  'media.search': {
+    ...media.search,
+    callers: both,
+    summary: 'Search transcripts, shot labels and timeline captions',
+    description: 'Case-insensitive text search in this project. transcript and label hits are in source milliseconds with the nodeId, slotId and assetVersionId to cut from; caption hits are in sequence milliseconds of the current timeline. Only text already transcribed or labelled is found, so no hits does not prove absence.',
   },
   'media.transcribe': { ...media.transcribe, callers: ui, summary: '转写片段语音（含逐词时间）' },
   'media.transcribeEngines': { ...media.transcribeEngines, callers: ui, summary: '查询可用的语音转写引擎' },
   'media.preview': { ...media.preview, callers: ui, summary: '读取媒体波形、缩略图条、视频封面和节拍' },
   'media.scrub': { ...media.scrub, callers: ui, summary: '读取或排队时间线拖动用的低清代理' },
   'media.scrubFile': { ...media.scrubFile, callers: ui, summary: '本机网页宿主读取拖动代理文件' },
+  // RFC 0058 2.4: relinking changes the author's cut and reads the author's disk, so none of it is offered to Agents
+  'media.sourceStatus': { ...media.sourceStatus, callers: ui, summary: '检查剪辑素材文件是否在线' },
+  'media.relinkScan': { ...media.relinkScan, callers: ui, summary: '为离线素材查找可替换的文件' },
+  'media.restoreSource': { ...media.restoreSource, callers: ui, summary: '用内容相同的文件恢复离线素材' },
+  'media.proxyStatus': { ...media.proxyStatus, callers: ui, summary: '读取素材的预览代理状态' },
+  'media.proxyClear': { ...media.proxyClear, callers: ui, summary: '清除预览代理文件' },
   'timeline.inspect': {
     ...timelineInspect,
     callers: agent,
@@ -336,6 +357,15 @@ const CORE_METHODS = {
     description: 'This read-only check never runs ffmpeg. Pass doc for a full timeline.set candidate or slotId and ops for a timeline.patch preview. Include expectedRevision to detect stale edits (timeline.revision_conflict). Use the same linkCaptions setting for both calls. The response includes valid, writable, issues, the current slot revision when available and a summary of duration and clip counts for a parsed document. Each issue carries severity, stage (write or export), code, message and where available a path, zero-based opIndex, clipId and trackId. Write errors block saving. Export errors include missing local files or fonts and zero duration. Warnings such as a deleted source node with a pinned version block neither. returnDoc: true includes the writable document with provisional generated IDs. Stream and filter availability still require export.',
   },
   'timeline.propose': { ...timeline.propose, callers: agent, summary: 'Propose a whole timeline candidate for the author to review', description: 'Read the timeline guide first. Use when timeline_validate reports reviewRequired. Pass the same doc or ops you validated and the slot current revision as baseRevision. A newer proposal from this session replaces its pending proposal. Proposals never change the timeline. The author decides whether to accept it.' },
+  // RFC 0058 2.6: local review notes. Agents read and cite them; writing, resolving and deleting are the author's
+  'timeline.comment.list': {
+    ...timelineComments.list, callers: both, summary: 'Read the author’s timed review comments on a timeline',
+    description: 'Open comments in time order, in sequence milliseconds; includeResolved adds resolved ones. If contentRevision is below revision, the cut may have changed since: inspect contentRevision to see what the author meant. Only the author writes or resolves comments. Name the ones you address in timeline_propose commentThreadIds. Pass nextCursor as cursor for more.',
+  },
+  'timeline.comment.create': { ...timelineComments.create, callers: ui, summary: '在剪辑时间点或范围添加批注' },
+  'timeline.comment.edit': { ...timelineComments.edit, callers: ui, summary: '修改剪辑批注' },
+  'timeline.comment.setResolved': { ...timelineComments.setResolved, callers: ui, summary: '解决或重新打开剪辑批注' },
+  'timeline.comment.delete': { ...timelineComments.delete, callers: ui, summary: '删除剪辑批注' },
   'timeline.proposal.list': { ...timeline.proposalList, callers: ui, summary: '列出剪辑审阅提案' },
   'timeline.proposal.get': { ...timeline.proposalGet, callers: ui, summary: '读取剪辑审阅提案' },
   'timeline.proposal.resolve': { ...timeline.proposalResolve, callers: ui, summary: '接受或拒绝剪辑提案' },
@@ -475,6 +505,7 @@ const CORE_METHODS = {
     summary: 'Draft a working habit only when the author asks to keep one',
     description: 'Creates only a draft in Settings > Working habits; it has no effect until the author saves it. Use it only when the author asks you to remember how they like to work across projects: report language and detail, offering options, confirmations, naming, delegation to child sessions or budget reminders. Never for the look, tone, style or story of a project: that is project memory (memory.propose). category is one of language, reporting, options, confirmation, naming, delegation or budget; text is the author\'s wish in their words, one line of at most 280 characters, without advice of your own. Text that looks like a key or token is refused (memory.secret_like). Tell the author where the draft is. requestId is required.',
   },
+  'skill.installReference': { ...skill.installReference, callers: ui, summary: '把示例 Skill 复制到我的 Skill' },
   'skill.use': { ...skill.use, callers: ui, summary: '将固定版本的 Skill 复制到项目，不覆盖已有内容' },
   'skill.list': { ...skill.list, callers: ui, summary: '列出项目 skill 与无法识别的目录' },
   'skill.stage': { ...skill.stage, callers: ui, summary: '把本机文件夹、压缩包或其他项目的 skill 放进暂存区' },

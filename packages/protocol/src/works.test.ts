@@ -3,7 +3,7 @@ import { METHODS, type MethodName } from './methods'
 import { GLOBAL_METHODS, WORK_ADMITTED, WORK_ONLY, admits, methodScope } from './method-scopes'
 import { describeCapability, listCapabilities } from './capabilities'
 import { SpaceSummary, space } from './runtime'
-import { CHAPTER_TITLE_MAX, defaultSplitLevel, quoteStatus, splitWork, writingWork } from './writing'
+import { ADAPTATION_LIMITS, AdaptationShot, CHAPTER_TITLE_MAX, defaultSplitLevel, quoteStatus, splitWork, writingWork } from './writing'
 import { PACKAGE_COLUMNS } from './project-package'
 import { NOTIFICATIONS } from './events'
 
@@ -155,5 +155,39 @@ describe('RFC 0059 slice 1C contract', () => {
     expect(download.parse({ exportId: 'a'.repeat(32) }).consume).toBe(true)
     expect(download.safeParse({ exportId: '../etc/passwd' }).success).toBe(false)
     expect(download.safeParse({ exportId: 'a'.repeat(32), path: '/tmp/x' }).success).toBe(false)
+  })
+})
+
+describe('RFC 0059 W2-1 reverse adaptation contract', () => {
+  const result = METHODS['writing.adaptations'].result
+  const copy = { projectSpaceId: 'project', projectName: 'Pilot', nodeId: 'copy', sourceRevision: 2 }
+  const shot = { scriptNodeId: 'script', scriptTitle: null, shotId: 'shot', shotNumber: 1, quote: 'Two.' }
+
+  it('still reads copies from a daemon that sends no shots', () => {
+    expect(result.parse({ copies: [copy] })).toEqual({ copies: [copy] })
+  })
+
+  it('carries quoting shots, omitted counts and unreadable projects on each copy', () => {
+    const copies = [
+      { ...copy, shots: [shot, { ...shot, shotId: 'other', scriptTitle: 'Scene one', shotNumber: 2 }], shotsOmitted: 3 },
+      { ...copy, nodeId: 'unquoted', shots: [] },
+      { ...copy, nodeId: 'unreadable', shotsUnavailable: true },
+    ]
+    expect(result.parse({ copies })).toEqual({ copies })
+  })
+
+  it('refuses values that would read as a real position, quote or count', () => {
+    for (const bad of [{ ...shot, shotNumber: 0 }, { ...shot, shotNumber: 1.5 }, { ...shot, quote: '' }, { ...shot, scriptTitle: undefined }]) {
+      expect(AdaptationShot.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
+    }
+    // Absent means none or readable, so the zero and false forms do not exist
+    expect(result.safeParse({ copies: [{ ...copy, shotsOmitted: 0 }] }).success).toBe(false)
+    expect(result.safeParse({ copies: [{ ...copy, shotsUnavailable: false }] }).success).toBe(false)
+  })
+
+  it('stays an author read in works, with pinned limits', () => {
+    expect(METHODS['writing.adaptations'].callers).toEqual(['ui'])
+    expect(methodScope('writing.adaptations')).toEqual({ kind: 'space', spaceKinds: ['work'] })
+    expect(ADAPTATION_LIMITS).toEqual({ shots: 500, quoteUnits: 1_000_000 })
   })
 })

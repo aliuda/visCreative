@@ -1,5 +1,5 @@
 import type { PlacementGestures } from './overlay/gesture'
-import type { AssetKind, FontRef, FontView, InterchangeFormat, MediaBeats, MediaPreview, MediaTaskView, NodeView, ScrubProxy, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineAgentEdit, TimelineProposalView, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
+import type { AssetKind, FontRef, FontView, InterchangeFormat, MediaBeats, MediaKind, MediaPreview, MediaProxyView, MediaSearchHit, MediaSearchKind, MediaSourceView, MediaTaskView, NodeView, RelinkMatch, ScrubProxy, ShotLabel, ShotLabelOp, ShotsReady, TimelineDoc, TimelineExportParams, TimelineExportRange, TimelineAgentEdit, TimelineCommentThread, TimelineProposalView, TimelineSnapshotSummary, TimelineSnapshotView, Transcript } from '@vis/protocol'
 import type { TrackModes } from './model/tracks'
 
 /**
@@ -53,6 +53,11 @@ export type TimelineEditorHost = {
   showOnCanvas(nodeId: string): void
   /** Name of the session that wrote the current revision, when the host can tell; the banner falls back to generic copy */
   lastWriter?(): string | undefined
+  /**
+   * An undo or redo of the timeline draft went through; the host shows it briefly with `reverse` as the way back. Only for
+   * steps that changed the document. The canvas history is another one and must not be touched.
+   */
+  onHistory?(direction: 'undo' | 'redo', reverse: () => void): void
   /** 0024d: font.list — built-in fonts and the project's font assets (D2) */
   listFonts?(): Promise<FontView[]>
   /** 0024d: URL of a font file for FontFace in the preview, the same file export uses (D2) */
@@ -96,7 +101,67 @@ export type TimelineEditorHost = {
   transcribe?(source: { nodeId: string; assetVersionId: string }, options: { engine: TranscribeChoice; refresh?: boolean; range: { startMs: number; endMs: number } }): Promise<Transcript>
   /** Engines that can run now; absent means unknown, and the editor offers Auto only */
   transcribeEngines?(): Promise<{ openai: boolean; local: boolean }>
+  /** RFC 0058 2.2: shots and labels of a video source, and search over timed text. Absent hides both, as on a hosted project. */
+  shots?: TimelineShotsHost
+  /** RFC 0058 2.4: offline sources, relinking and preview proxies; absent on hosted projects, which then show none of it */
+  relink?: TimelineRelinkHost | undefined
+  /** RFC 0058 2.6: the author's timed review notes; absent on hosted projects, whose comments live beside the canvas */
+  comments?: TimelineCommentsHost | undefined
+  /** RFC 0058 2.6: a timed comment opened the editor; each new seq seeks once */
+  seekRequest?: { ms: number; seq: number } | undefined
   onClose(): void
+}
+
+/**
+ * RFC 0058 2.4. Hosts keep one object while the editor is open. None of these calls changes the timeline: the editor
+ * does that once, through its draft. Proxies are named by their original version and have no id of their own.
+ */
+export type TimelineRelinkHost = {
+  status(assetVersionIds: readonly string[]): Promise<MediaSourceView[]>
+  /** Files or folders by absolute path; none compares only versions already in the project. pending: ask again. */
+  scan(assetVersionIds: readonly string[], paths: readonly string[]): Promise<{ status: 'ready'; matches: RelinkMatch[]; files: number; truncated: boolean } | { status: 'pending'; retryAfterMs: number }>
+  /** Puts back identical bytes; resolves to every version that is online again */
+  restore(assetVersionId: string, path: string): Promise<string[]>
+  /** Registers a file as a new version. It has no canvas node yet, so no clip can use it before place. */
+  importFile(path: string): Promise<{ assetVersionId: string; kind: MediaKind; durationMs?: number }>
+  /** Canvas nodes beside the timeline for versions that no live node shows, all in one canvas step; ids in order */
+  place(items: readonly { assetVersionId: string; kind: MediaKind; title: string }[]): Promise<string[]>
+  /** The system folder dialog; undefined when closed without choosing, unsupported where none can open */
+  pickFolder(): Promise<string | undefined | { unsupported: true }>
+  proxies(assetVersionIds: readonly string[]): Promise<MediaProxyView[]>
+  /** Without ids, every proxy of the project */
+  clearProxies(assetVersionIds?: readonly string[]): Promise<{ freedBytes: number }>
+  /** Fires with versions whose file came back, here or elsewhere; returns the unsubscribe */
+  subscribe(listener: (assetVersionIds: readonly string[]) => void): () => void
+}
+
+/**
+ * RFC 0058 2.6 for one timeline slot. Hosts keep one object while the editor is open. Every write is the author's. The
+ * calls that change a note carry the revision the author saw; a refusal means reread and keep what was typed.
+ */
+export type TimelineCommentsHost = {
+  /** Every note, resolved ones included, in time order; the host follows nextCursor */
+  list(): Promise<{ threads: TimelineCommentThread[]; revision: number }>
+  create(input: ({ timeMs: number } | { range: { startMs: number; endMs: number } }) & { body: string }): Promise<TimelineCommentThread>
+  edit(threadId: string, expectedRevision: number, body: string): Promise<TimelineCommentThread>
+  setResolved(threadId: string, expectedRevision: number, resolved: boolean): Promise<TimelineCommentThread>
+  delete(threadId: string, expectedRevision: number): Promise<void>
+  /** Fires when a note of this timeline changes, here or elsewhere; returns the unsubscribe */
+  subscribe(listener: () => void): () => void
+}
+
+/**
+ * RFC 0058 2.2. Hosts keep one object while the editor is open. analyze answers one page of media.analyze video.shots;
+ * pending asks for the same call again after retryAfterMs. Every write made here is the author's.
+ */
+export type TimelineShotsHost = {
+  analyze(source: { nodeId: string; assetVersionId: string }, cursor?: string): Promise<ShotsReady | { status: 'pending'; retryAfterMs: number }>
+  labels(assetVersionId: string): Promise<ShotLabel[]>
+  /** The labels this call wrote, not every label of the version */
+  write(assetVersionId: string, ops: ShotLabelOp[]): Promise<{ labels: ShotLabel[]; deletedLabelIds: string[] }>
+  search(query: string, kinds?: MediaSearchKind[]): Promise<{ hits: MediaSearchHit[]; truncated: boolean }>
+  /** Fires with the asset version whose labels changed, here or elsewhere; returns the unsubscribe */
+  subscribe(listener: (assetVersionId: string) => void): () => void
 }
 
 export type TranscribeChoice = 'auto' | 'openai' | 'local'

@@ -429,7 +429,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
           ? await link.call('writing.importPreview', { path: file })
           : url.searchParams.get('kind') === 'skill'
           ? await link.call('skill.stage', { spaceId, path: file })
-          : await link.call('asset.import', { requestId: requestId ?? `web-${randomUUID()}`, path: file, displayName: name, ...(contentHash ? { contentHash } : {}) })
+          : await link.call('asset.import', { requestId: requestId ?? `web-${randomUUID()}`, path: file, displayName: name, sourceFilename: name, ...(contentHash ? { contentHash } : {}) })
       } finally {
         // Staging or import has copied the source; clean uploaded files before both success and failure acknowledgments
         await rm(dir, { recursive: true, force: true })

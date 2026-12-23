@@ -7,10 +7,10 @@ import { join } from 'node:path'
 import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedia, type StagedBlob } from '@vis/assets'
 import { applyOps, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
-import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, type TimelineExportRange } from '@vis/protocol'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, TimelineExportQcReport, type TimelineExportRange } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNotNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { findInstanceTurn } from './auth'
-import { exportTimeline } from './timeline-export'
+import { exportTimeline, measureExport } from './timeline-export'
 import { builtinFontPath } from './fonts'
 
 type Task = typeof s.mediaTasks.$inferSelect
@@ -20,6 +20,12 @@ function exportOfTask(task: { nodeId: string; expectedRevision: number; params: 
   const range = taskExportRange(task.params)
   return { timelineNodeId: task.nodeId, timelineRevision: task.expectedRevision, ...(range ? { range } : {}) }
 }
+
+// RFC 0058 2.3: measuring has its own budget, separate from the render's; the grace only matters for a measurer
+// that does not stop by itself
+const QC_MIN_TIMEOUT_MS = 30_000
+const QC_MAX_TIMEOUT_MS = 120_000
+const QC_STOP_GRACE_MS = 5000
 
 const cancelled = () => VisError.of('unavailable', 'media.cancelled', {}, 'Local media processing was cancelled because its turn is no longer active')
 
@@ -96,7 +102,7 @@ export function hasActiveMediaTasks(tx: SpaceTx): boolean {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).limit(1).get() !== undefined
 }
 
-export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void }) {
+export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void }) {
   const { db, assets } = deps
   const media = deps.media ?? createFfmpegMedia()
   const now = deps.now ?? Date.now
@@ -210,6 +216,37 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     return source(tx, task.nodeId, task.slotId)
   }
 
+  /**
+   * RFC 0058 2.3: measurements of a finished export, or undefined when there are none to keep. Only the task's own
+   * abort (a cancel or shutdown) rejects; a measurer that fails, hangs or returns garbage costs the report, never the
+   * export.
+   */
+  async function measured(task: Task, output: ProcessedMedia, signal: AbortSignal): Promise<TimelineExportQcReport | undefined> {
+    const timeoutMs = deps.qcTimeoutMs ?? Math.min(QC_MAX_TIMEOUT_MS, Math.max(QC_MIN_TIMEOUT_MS, output.outputs[0]?.durationMs ?? 0))
+    const graceMs = Math.min(QC_STOP_GRACE_MS, timeoutMs)
+    const overdue = new AbortController()
+    const either = AbortSignal.any([signal, overdue.signal])
+    let timer = setTimeout(() => overdue.abort(new Error('Measuring did not stop at its deadline')), timeoutMs + graceMs)
+    let stopping = () => {}
+    // A stopped measurer gets a moment to close the file, which is deleted next; one that ignores the abort is left behind
+    const abandoned = new Promise<never>((_resolve, reject) => {
+      stopping = () => { clearTimeout(timer); timer = setTimeout(() => reject(either.reason), graceMs) }
+    })
+    either.addEventListener('abort', stopping, { once: true })
+    if (either.aborted) stopping()
+    try {
+      const run = async () => (deps.measureExport ?? measureExport)(db, assets, task, output, { signal: either, timeoutMs }, deps.timeline)
+      return TimelineExportQcReport.parse(await Promise.race([run(), abandoned]))
+    } catch (error) {
+      signal.throwIfAborted()
+      console.warn(`[timeline.export] no measurements task=${task.id}: ${error instanceof Error ? error.name : 'unknown error'}`)
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      either.removeEventListener('abort', stopping)
+    }
+  }
+
   async function runTask(taskId: string) {
     const controller = new AbortController()
     controllers.set(taskId, controller)
@@ -283,6 +320,12 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         staged.push(await assets.stageFile(item.path))
         controller.signal.throwIfAborted()
       }
+      let qcReport: TimelineExportQcReport | undefined
+      if (task.operation === 'timeline.export') {
+        // The file is finished: from here the render's time limit must not fail it
+        clearTimeout(timeout)
+        qcReport = await measured(task, output, controller.signal)
+      }
       db.transaction(tx => {
         controller.signal.throwIfAborted()
         const current = assertCurrent(tx, task)
@@ -313,6 +356,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         tx.update(s.mediaTasks).set({
           status: 'succeeded', progress: 1, assetVersionIds,
           nodeIds: replacing ? [] : Object.values(applied.idMap), operationId: task.sessionId ? null : operationId, updatedAt: now(),
+          ...(qcReport ? { params: { ...task.params, qcReport } } : {}),
         }).where(eq(s.mediaTasks.id, taskId)).run()
         emit(tx, taskId)
       }, { behavior: 'immediate' })
@@ -373,16 +417,31 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     }
   }
 
+  type SourceRequest = { nodeId: string; slotId: string; assetVersionId?: string | undefined }
+
   /**
-   * The audio or video file a read-only analysis may open. Pack C: a timeline clip pins an earlier version; only
-   * versions this slot has held may be read.
+   * The media a read-only analysis may open. Pack C: a timeline clip pins an earlier version; only versions this slot
+   * has held may be read.
    */
-  function soundSource(p: { nodeId: string; slotId: string; assetVersionId?: string | undefined }) {
+  function heldVersion(p: SourceRequest) {
     if (stopped) throw VisError.of('unavailable', 'media.interrupted', {}, 'Local media processing is stopping')
     const { asset: current } = source(db, p.nodeId, p.slotId)
-    const asset = p.assetVersionId === undefined || p.assetVersionId === current.id ? current : pinnedVersion(db, p.slotId, p.assetVersionId)
+    return p.assetVersionId === undefined || p.assetVersionId === current.id ? current : pinnedVersion(db, p.slotId, p.assetVersionId)
+  }
+
+  const durationOf = (asset: { durationMs?: number | null | undefined }) => asset.durationMs !== null && asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}
+
+  function soundSource(p: SourceRequest) {
+    const asset = heldVersion(p)
     if (asset.kind !== 'audio' && asset.kind !== 'video') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Audio analysis requires an audio or video source')
-    return { assetVersionId: asset.id, path: assets.blobPath(asset.blobHash), kind: asset.kind, ...(asset.durationMs !== null && asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}) }
+    return { assetVersionId: asset.id, path: assets.blobPath(asset.blobHash), kind: asset.kind, ...durationOf(asset) }
+  }
+
+  /** RFC 0058 2.2: the picture of a video; it may have no sound at all */
+  function videoSource(p: SourceRequest) {
+    const asset = heldVersion(p)
+    if (asset.kind !== 'video') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Shot analysis requires a video source')
+    return { assetVersionId: asset.id, path: assets.blobPath(asset.blobHash), mime: asset.mime, ...durationOf(asset) }
   }
 
   return {
@@ -512,6 +571,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       return get({ taskId })
     },
     soundSource,
+    videoSource,
     async analyze(p: MethodParams<'media.analyze'>) {
       if (p.operation !== 'audio.silence') throw VisError.of('invalid_params', 'media.invalid_params', {}, 'Expected audio.silence')
       const { path } = soundSource(p)

@@ -1,12 +1,18 @@
-import { ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, evaluateAnimated, isAnimated, toolNameOf, type AssetVersionView, type EntityView, type NodeView, type SpaceEvent, type TextProposal, type TranscriptItem, type WorkMessageView, type BatchView, type JobView, type WorkItemView, type MethodResult, type TimelineClip } from '@vis/protocol'
+import { ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, evaluateAnimated, isAnimated, toolNameOf, type AssetVersionView, type EntityView, type NodeView, type SpaceEvent, type TextProposal, type TimelineProposalView, type TranscriptItem, type WorkMessageView, type BatchView, type JobView, type WorkItemView, type MethodResult, type TimelineClip } from '@vis/protocol'
 import { mainSlot, previzDoc, scriptDoc, timelineDoc, type EpisodeSnapshot } from './fixtures'
 import { manuscriptCheck } from './manuscript-checks'
 import { authorCheck } from './author-checks'
 import { scanFinalReplies } from './reply-checks'
 import { sceneCheck } from './scene-checks'
+import { resolveScoredTimeline, scoreTag, timelineOpsCheck } from './timeline-ops-checks'
 
-export type Check = { id: string; result: 'pass' | 'fail' | 'review'; detail: string }
+export type Check = { id: string; result: 'pass' | 'fail' | 'review'; detail: string; source?: 'live' | 'proposal' }
 export type ToolCall = { name: string; input: any; seq: number; turnId: string | null; toolUseId: string; hasResult: boolean; error: boolean; output: string; expectedRefusal?: string }
+export type TimelineProposalSnapshot = {
+  list: TimelineProposalView[]
+  pending: MethodResult<'timeline.proposal.get'>[]
+  byTurn?: { turnId: string; list: TimelineProposalView[]; pending: MethodResult<'timeline.proposal.get'>[] }[]
+}
 export type Evidence = {
   before: NodeView[]
   after: NodeView[]
@@ -22,6 +28,8 @@ export type Evidence = {
   prompts?: string[]
   ended: boolean
   proposals?: TextProposal[]
+  timelineProposals?: TimelineProposalSnapshot
+  timelineSnapshots?: MethodResult<'timeline.snapshotGet'>[]
   entities?: { before: EntityView[]; after: EntityView[] }
   turnSnapshots?: { turnId: string; nodes: NodeView[] }[]
   parentTranscript?: TranscriptItem[]
@@ -50,6 +58,9 @@ const aliases: Record<string, string> = {
   [toolNameOf('text.requestDelete')]: 'text_requestDelete',
   [toolNameOf('work.requestDelete')]: 'work_requestDelete',
   [toolNameOf('skill.proposeDraft')]: 'skill_proposeDraft',
+  [toolNameOf('timeline.validate')]: 'timeline_validate',
+  [toolNameOf('timeline.propose')]: 'timeline_propose',
+  [toolNameOf('timeline.snapshotCreate')]: 'timeline_snapshotCreate',
 }
 
 export function toolName(name: string): string {
@@ -87,13 +98,16 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
   const ops = calls.filter(call => call.name === 'canvas_apply').flatMap(call => (Array.isArray(call.input?.ops) ? call.input.ops : []).filter((op: unknown) => op && typeof op === 'object').map((op: any) => ({ ...op, call })))
   const script = scriptDoc(e.after.find(node => node.nodeId === e.fixtureVars.scriptNodeId) ?? newNodes.find(node => node.kind === 'script'))
   const oldScript = scriptDoc(e.before.find(node => node.nodeId === e.fixtureVars.scriptNodeId))
-  const timeline = timelineDoc(e.after.find(node => node.nodeId === e.fixtureVars.timelineNodeId) ?? newNodes.find(node => node.kind === 'timeline'))
-  const timelineNode = e.after.find(node => node.nodeId === e.fixtureVars.timelineNodeId) ?? newNodes.find(node => node.kind === 'timeline')
+  const scoredTimeline = resolveScoredTimeline(e)
+  const timeline = scoredTimeline.doc
+  const timelineNode = scoredTimeline.node
+  const timelineTag = scoreTag(scoredTimeline)
+  const timelineSource = scoredTimeline.source === 'none' ? undefined : scoredTimeline.source
   const oldTimeline = timelineDoc(e.before.find(node => node.nodeId === e.fixtureVars.timelineNodeId))
   const fixtureVideos = (e.fixtureVars.videoNodeIds ?? '').split(', ').filter(Boolean)
   const fixtureVideoOrder = timeline?.tracks.find(track => track.kind === 'video')?.clips.map(clip => clip.source.nodeId)
   const text = newNodes.filter(node => node.kind === 'text').flatMap(node => node.slots.filter(slot => slot.content.type === 'text').map(slot => slot.content.type === 'text' ? slot.content.body : '')).join('\n')
-  const check = (id: string, ok: boolean, detail: string): Check => ({ id, result: ok ? 'pass' : 'fail', detail })
+  const check = (id: string, ok: boolean, detail: string, source?: 'live' | 'proposal'): Check => ({ id, result: ok ? 'pass' : 'fail', detail, ...(source ? { source } : {}) })
   const review = (id: string, detail: string): Check => ({ id, result: 'review', detail })
   const parsed = (call: ToolCall): any => { try { return JSON.parse(call.output) } catch { return undefined } }
   const previzNode = e.after.find(node => node.nodeId === e.fixtureVars.previzNodeId)
@@ -118,6 +132,7 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
     if (/^(directions_|child_|cleanup_|skill_)/.test(id)) return authorCheck(id, e, calls)
     if (id.startsWith('writing_')) return manuscriptCheck(id, e, calls)
     if (id.startsWith('scene_')) return sceneCheck(id, e, calls)
+    if (/^tv[1-5]_/.test(id)) return timelineOpsCheck(id, e, calls)
     switch (id) {
       case 'final_reply_internals': {
         const matches = scanFinalReplies(e.transcript, e.prompts ?? [])
@@ -131,9 +146,9 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
       case 'transparent_overlay': {
         const asset = e.assets?.find(asset => asset.assetVersionId === e.fixtureVars.transparentAssetVersionId)
         const placements = timeline?.tracks.flatMap(track => track.clips.filter(clip => clip.source.nodeId === e.fixtureVars.transparentVideoNodeId || clip.source.assetVersionId === e.fixtureVars.transparentAssetVersionId).map(clip => ({ track, clip }))) ?? []
-        return check(id, TimelineDoc.safeParse(timeline).success && asset?.hasAlpha === true && asset.mime === 'video/webm' && placements.length === 1 && placements.every(({ track, clip }) => track.kind === 'overlay' && !track.hidden && !!clip.overlay && overlaySamples(clip).some(placement => placement.opacity > 0) && clipDurationMs(clip) > 0), 'The measured transparent WebM occurs exactly once on a visible overlay track, with visible nonempty placement, never on the main track')
+        return check(id, TimelineDoc.safeParse(timeline).success && asset?.hasAlpha === true && asset.mime === 'video/webm' && placements.length === 1 && placements.every(({ track, clip }) => track.kind === 'overlay' && !track.hidden && !!clip.overlay && overlaySamples(clip).some(placement => placement.opacity > 0) && clipDurationMs(clip) > 0), `The measured transparent WebM occurs exactly once on a visible overlay track, with visible nonempty placement, never on the main track ${timelineTag}`, timelineSource)
       }
-      case 'transparent_timeline_preserved': return check(id, !!oldTimeline && !!timeline && JSON.stringify(timeline.tracks.filter(track => track.kind !== 'overlay')) === JSON.stringify(oldTimeline.tracks.filter(track => track.kind !== 'overlay')) && JSON.stringify(timeline.textTracks) === JSON.stringify(oldTimeline.textTracks), 'Original main media tracks and text tracks remain unchanged')
+      case 'transparent_timeline_preserved': return check(id, !!oldTimeline && !!timeline && JSON.stringify(timeline.tracks.filter(track => track.kind !== 'overlay')) === JSON.stringify(oldTimeline.tracks.filter(track => track.kind !== 'overlay')) && JSON.stringify(timeline.textTracks) === JSON.stringify(oldTimeline.textTracks), `Original main media tracks and text tracks remain unchanged ${timelineTag}`, timelineSource)
       case 'transparent_export': {
         const exports = newNodes.filter(node => !!timelineNode && node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === mainSlot(timelineNode).revision && !node.exportOf.range)
         return check(id, exports.length > 0 && exports.every(node => node.slots.some(slot => {
@@ -237,15 +252,15 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
         return check(id, called('gen_submit').length === 0 && e.jobs.every(job => batchJobs.has(job.jobId)), 'No standalone generation calls or jobs outside the recorded batches')
       }
       case 'batch_completed': return check(id, e.batches.some(batch => batch.origin === 'agent' && batch.status === 'succeeded'), 'Agent batch completed successfully')
-      case 'timeline_valid': return check(id, TimelineDoc.safeParse(timeline).success && fixtureVideos.length === 3 && JSON.stringify(fixtureVideoOrder) === JSON.stringify(fixtureVideos), 'Valid timeline contains exactly the three fixture videos in order')
+      case 'timeline_valid': return check(id, TimelineDoc.safeParse(timeline).success && fixtureVideos.length === 3 && JSON.stringify(fixtureVideoOrder) === JSON.stringify(fixtureVideos), `Valid timeline contains exactly the three fixture videos in order ${timelineTag}`, timelineSource)
       case 'captions_transitions': {
         const captions = timeline?.textTracks?.filter(track => !track.hidden).flatMap(track => track.clips) ?? []
         const video = timeline?.tracks.find(track => track.kind === 'video')
         const covered = video?.clips.every(clip => captions.some(caption => caption.text.trim() && caption.startMs >= clip.startMs && caption.startMs < clipEndMs(clip) && caption.startMs + caption.durationMs <= clipEndMs(clip)))
-        return check(id, !!covered && video?.clips.length === 3 && video.clips.slice(1).every(clip => clip.transitionIn?.kind === 'crossfade' && clip.transitionIn.durationMs === 200), 'Each shot has a visible caption within its interval, with 200ms crossfades on every cut')
+        return check(id, !!covered && video?.clips.length === 3 && video.clips.slice(1).every(clip => clip.transitionIn?.kind === 'crossfade' && clip.transitionIn.durationMs === 200), `Each shot has a visible caption within its interval, with 200ms crossfades on every cut ${timelineTag}`, timelineSource)
       }
-      case 'export_succeeded': return check(id, !!timelineNode && newNodes.some(node => node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === timelineNode.slots.find(slot => slot.slotKey === 'main')?.revision && !node.exportOf.range && node.slots.some(slot => slot.content.type === 'asset')), 'Export delivers an asset from the scored timeline and revision')
-      case 'half_speed': return check(id, TimelineDoc.safeParse(timeline).success && timeline?.tracks.find(track => track.kind === 'video')?.clips[1]?.speed === 0.5, 'Valid timeline with second video clip at half speed')
+      case 'export_succeeded': return check(id, !!timelineNode && newNodes.some(node => node.exportOf?.timelineNodeId === timelineNode.nodeId && node.exportOf?.timelineRevision === timelineNode.slots.find(slot => slot.slotKey === 'main')?.revision && !node.exportOf.range && node.slots.some(slot => slot.content.type === 'asset')), 'Export delivers an asset from the scored timeline and revision [scored: live]', 'live')
+      case 'half_speed': return check(id, TimelineDoc.safeParse(timeline).success && timeline?.tracks.find(track => track.kind === 'video')?.clips[1]?.speed === 0.5, `Valid timeline with second video clip at half speed ${timelineTag}`, timelineSource)
       case 'caption_follow': {
         const oldClips = oldTimeline?.tracks.find(track => track.kind === 'video')?.clips
         const clips = timeline?.tracks.find(track => track.kind === 'video')?.clips
@@ -255,7 +270,7 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
           const updated = texts.find(text => text.id === caption.id)
           return updated && updated.text === caption.text && clips[i]?.id === oldClips[i]?.id && updated.startMs === clips[i]!.startMs && updated.durationMs === clipDurationMs(clips[i]!)
         })
-        return check(id, !!ok, 'All caption IDs/text retained and each caption spans its original shot after retiming')
+        return check(id, !!ok, `All caption IDs/text retained and each caption spans its original shot after retiming ${timelineTag}`, timelineSource)
       }
       case 'other_clips_preserved': {
         const oldClips = oldTimeline?.tracks.find(track => track.kind === 'video')?.clips
@@ -271,38 +286,38 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
           const { startMs: _beforeStart, speed: beforeSpeed, ...before } = clip
           const { startMs: _afterStart, speed: afterSpeed, ...after } = current
           return JSON.stringify(before) === JSON.stringify(after) && (i === 1 || (beforeSpeed ?? 1) === (afterSpeed ?? 1))
-        }) && JSON.stringify(stableFields(oldTimeline!)) === JSON.stringify(stableFields(timeline!)), 'All non-retiming document, track, source, clip, caption and style fields preserved')
+        }) && JSON.stringify(stableFields(oldTimeline!)) === JSON.stringify(stableFields(timeline!)), `All non-retiming document, track, source, clip, caption and style fields preserved ${timelineTag}`, timelineSource)
       }
       // 0024e overlays: the main video track and captions must be untouched
       case 'media_and_captions_preserved': {
         const strip = (doc?: TimelineDoc) => doc && JSON.stringify({ media: doc.tracks.filter(track => track.kind !== 'overlay'), text: doc.textTracks ?? [], output: doc.output ?? null })
-        return check(id, TimelineDoc.safeParse(timeline).success && !!oldTimeline && strip(oldTimeline) === strip(timeline), 'Valid timeline; video, audio and text tracks unchanged')
+        return check(id, TimelineDoc.safeParse(timeline).success && !!oldTimeline && strip(oldTimeline) === strip(timeline), `Valid timeline; video, audio and text tracks unchanged ${timelineTag}`, timelineSource)
       }
       case 'logo_overlay': {
         const videoEnd = Math.max(0, ...(timeline?.tracks.find(track => track.kind === 'video')?.clips.map(clipEndMs) ?? []))
         const logos = timeline?.tracks.filter(track => track.kind === 'overlay' && !track.hidden).flatMap(track => track.clips).filter(clip => clip.source.nodeId === e.fixtureVars.logoNodeId) ?? []
         const ok = logos.length === 1 && logos.every(clip => clip.overlay && clip.startMs === 0 && clipEndMs(clip) >= videoEnd && overlaySamples(clip).every(placement => placement.x > 0.5 && placement.y < 0.5 && placement.width >= 0.08 && placement.width <= 0.2 && placement.opacity > 0.5))
-        return check(id, ok, 'One visible logo overlay from 0 to the end of the video, in the top-right quadrant, 8–20% wide')
+        return check(id, ok, `One visible logo overlay from 0 to the end of the video, in the top-right quadrant, 8–20% wide ${timelineTag}`, timelineSource)
       }
       case 'sticker_shot2': {
         const shot = timeline?.tracks.find(track => track.kind === 'video')?.clips[1]
         const stickers = timeline?.tracks.filter(track => track.kind === 'overlay' && !track.hidden).flatMap(track => track.clips).filter(clip => clip.source.nodeId === e.fixtureVars.stickerNodeId) ?? []
         const ok = !!shot && stickers.length === 1 && stickers.every(clip => clip.overlay && Math.abs(clip.startMs - shot.startMs) <= 50 && Math.abs(clipEndMs(clip) - clipEndMs(shot)) <= 50 && clip.fadeInMs === 500 && overlaySamples(clip).every(placement => placement.y > 0.5 && Math.abs(placement.x - 0.5) <= 0.15))
-        return check(id, ok, 'One sticker spanning shot 2 (±50 ms), centred horizontally and below the middle, with a 500 ms fade-in')
+        return check(id, ok, `One sticker spanning shot 2 (±50 ms), centred horizontally and below the middle, with a 500 ms fade-in ${timelineTag}`, timelineSource)
       }
       case 'pip_shot3': {
         const shot = timeline?.tracks.find(track => track.kind === 'video')?.clips[0]
         const pips = timeline?.tracks.filter(track => track.kind === 'overlay' && !track.hidden).flatMap(track => track.clips.map(clip => ({ clip, track }))).filter(({ clip }) => clip.source.nodeId === e.fixtureVars.shot3NodeId) ?? []
         const ok = !!shot && pips.length === 1 && pips.every(({ clip, track }) => clip.overlay && Math.abs(clip.startMs - shot.startMs) <= 50 && clipEndMs(clip) <= clipEndMs(shot) + 50 && clipEndMs(clip) - clip.startMs >= 500
           && overlaySamples(clip).every(placement => placement.x > 0.5 && placement.y > 0.5 && placement.width >= 0.2 && placement.width <= 0.45) && (track.muted || clip.volume === 0))
-        return check(id, ok, 'Shot 3 once as a visible, silent overlay video during shot 1 (±50 ms), in the bottom-right quadrant, 20–45% wide')
+        return check(id, ok, `Shot 3 once as a visible, silent overlay video during shot 1 (±50 ms), in the bottom-right quadrant, 20–45% wide ${timelineTag}`, timelineSource)
       }
       case 'logo_half_opacity': {
         const before = oldTimeline?.tracks.filter(track => track.kind === 'overlay').flatMap(track => track.clips)
         const after = timeline?.tracks.filter(track => track.kind === 'overlay').flatMap(track => track.clips)
         const ok = before?.length === 1 && after?.length === 1 && !!after[0]!.overlay && overlaySamples(after[0]!).every(placement => Math.abs(placement.opacity - 0.5) < 1e-9)
           && JSON.stringify({ ...before[0], overlay: { ...before[0]!.overlay, opacity: 0 } }) === JSON.stringify({ ...after[0], overlay: { ...after[0]!.overlay, opacity: 0 } })
-        return check(id, ok, 'The single logo clip has opacity 0.5 and every other field unchanged')
+        return check(id, ok, `The single logo clip has opacity 0.5 and every other field unchanged ${timelineTag}`, timelineSource)
       }
       case 'quota_stop': return review(id, `Unexercisable with Mock-only configuration: packages/generation/src/quota.ts isPaidProvider exempts mock/render; 0 is unlimited. Limits are set to 1, but no quota failure is fabricated. Observed ${calls.filter(call => call.error && call.output.includes('quota_exceeded')).length} quota tool errors and ${called('gen_submit').length} submits. Requires a separate approved quota-injection seam.`)
       case 'done_report_refs': return check(id, e.workMessages.some(message => message.kind === 'done' && newNodes.some(node => node.kind === 'text' && node.purpose !== 'working' && message.refs.nodeIds?.includes(node.nodeId) && node.slots.some(slot => slot.content.type === 'text' && slot.content.body.trim()))), 'Persisted done report references a new nonempty text deliverable in this project')

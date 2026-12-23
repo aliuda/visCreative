@@ -1,0 +1,7 @@
+/* Undo and redo, the first group of the timeline toolbar */
+.vis-tl-history { display: flex; flex: none; gap: 2px; }
+.vis-tl-toolbar .vis-tl-history button { display: grid; place-items: center; width: 28px; height: 28px; padding: 5px; }
+.vis-tl-toolbar .vis-tl-history button:hover { background: var(--vis-node); }
+/* Dimmed by colour, not opacity, so the icon keeps its contrast */
+.vis-tl-toolbar .vis-tl-history button[aria-disabled="true"] { color: var(--vis-text-faint); background: transparent; border-color: transparent; cursor: default; }
+.vis-tl-history svg { width: 16px; height: 16px; }

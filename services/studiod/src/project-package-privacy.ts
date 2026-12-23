@@ -143,6 +143,11 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
       const label = labels.get(row.nodeId) ?? row.nodeId
       for (const text of [row.name, row.note, ...strings(parse(row.doc))]) report('node', row.nodeId, label, true, text)
     }
+    // Review notes travel with their timeline (RFC 0058 2.6)
+    for (const row of client.prepare(`SELECT n.id AS nodeId, c.body FROM timeline_comments c JOIN slots s ON s.id = c.slot_id JOIN nodes n ON n.id = s.node_id
+      WHERE s.deleted_at IS NULL AND n.deleted_at IS NULL ORDER BY n.created_at, c.start_ms, c.id`).iterate() as Iterable<{ nodeId: string; body: string }>) {
+      report('node', row.nodeId, labels.get(row.nodeId) ?? row.nodeId, false, row.body)
+    }
     for (const entity of client.prepare(`SELECT id, name, description FROM entities WHERE deleted_at IS NULL ORDER BY created_at, id`).all() as { id: string; name: string; description: string }[]) {
       report('entity', entity.id, entity.name, false, entity.name)
       report('entity', entity.id, entity.name, false, entity.description)
@@ -153,6 +158,16 @@ export function scanProjectForExport(db: SpaceDb, input: { projectName: string; 
       report('asset', asset.id, label, false, asset.name)
       report('asset', asset.id, label, false, asset.category)
       report('asset', asset.id, label, false, asset.tags)
+    }
+    // File names travel so sources can be relinked (RFC 0058 2.4). They often name people and clients
+    for (const row of client.prepare(`SELECT a.id, a.kind, a.display_name AS name, v.source_filename AS file FROM asset_versions v JOIN assets a ON a.id = v.asset_id
+      WHERE v.source_filename IS NOT NULL ORDER BY a.created_at, a.id, v.version`).iterate() as Iterable<{ id: string; kind: string; name: string | null; file: string }>) {
+      report('asset', row.id, row.name ?? row.kind, false, row.file)
+    }
+    // Shot labels travel with their video version (RFC 0058 2.2)
+    for (const row of client.prepare(`SELECT a.id, a.kind, a.display_name AS name, l.text FROM media_shot_labels l JOIN asset_versions v ON v.id = l.asset_version_id
+      JOIN assets a ON a.id = v.asset_id ORDER BY a.created_at, a.id, l.start_ms, l.id`).iterate() as Iterable<{ id: string; kind: string; name: string | null; text: string }>) {
+      report('asset', row.id, row.name ?? row.kind, false, row.text)
     }
     // Memory travels as project content (RFC 0057): current text, frozen anchor labels and quotes, then every revision
     // snapshot, the current one included, since the package carries it and import does not prove it repeats the row.

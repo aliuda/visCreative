@@ -119,7 +119,7 @@ Considered and rejected: a `works/<id>/work.db` library database like `series/<i
 
 - Shots keep the existing `source: { nodeId, quote }`, pointing at a **source copy**. Because a copy never changes, a shot stays bound to the exact revision it was written from, and every quote that resolved then keeps resolving. RFC 0031's navigation from shot to passage and back works unchanged inside the project.
 - The copy's `work_revision` is the record of which text a storyboard came from. No change to `ShotSource` is needed.
-- From the work side, each chapter lists its adaptations (project, script, pinned revision, latest revision). Passage-level markers in the work editor, matching quotes against the current chapter text, come in Phase 2.
+- From the work side, each chapter lists its adaptations (project, script, pinned revision, latest revision). Passage-level markers in the work editor match quotes against the current chapter text ([Phase 2](#phase-2-writer-comfort-continuity-and-wider-adaptation), implemented).
 
 ### When the text changes
 
@@ -134,7 +134,7 @@ Considered and rejected: a `works/<id>/work.db` library database like `series/<i
 - **Today's manuscripts stay valid.** A text node on a canvas keeps its editor, proposals, history and adaptation. Nothing is migrated automatically.
 - **Turn into a work** (UI-only, idempotent `requestId`) on a manuscript node creates a work and one chapter per selected top-level heading range, using the existing outline ranges. The resolved manuscript revision is bound to the request, and the snapshot and per-chapter receipts live in the new work's `space.db`, not in `app.db`. Text before the first heading becomes its own opening chapter, and a manuscript without headings becomes one chapter. Titles come from the heading text in full, one title source for migration and export (`writing.split` truncates titles to 60 characters today, `writing-split.ts:52`). Each chapter's first revision is the selected text, written by the user. The original node and its shots are untouched, and existing shot sources keep pointing at it. Re-pointing old shots to new source copies would mean guessing, so it is not offered.
 - **New work from a file** reuses the TXT, Markdown and DOCX import preview, split at headings with the same rules.
-- **Collect series episodes into a work** (Phase 2): episode text nodes from an earlier `writing.split` are copied into chapters in episode order. The episodes keep their own text and stay editable ([decision D3](#decisions-2026-12-19)).
+- **Gather series episodes into a work** ([Phase 2](#phase-2-writer-comfort-continuity-and-wider-adaptation), implemented): episode texts, such as those from an earlier `writing.split`, are copied into chapters in episode order. The episodes keep their own text and stay editable ([decision D3](#decisions-2026-12-19)).
 
 ### Invariants
 
@@ -208,7 +208,17 @@ Slice 1A delivers items 1–4 of the [Phase 1 scope](#phase-1-scope) on the work
 - Search and replace across the whole work, with replacements in chapters applied per chapter as reviewable hunks.
 - Side-by-side revision diff and restoring a single hunk.
 - **Check this chapter**: an author-started task that reads the chapter with memory entries and settings and reports contradictions with quotes on both sides. Fixes arrive only as proposals. The criteria are whatever the author wrote down, through memory and skills.
-- Passage markers in the work editor for adaptations, `writing.chapterRead`, collecting series episodes into a work, and work packages, transfer and series membership once their rules are written.
+- **Passage markers in the work editor (implemented).** `writing.adaptations` also returns the shots that quote each copy, up to 500 shots and 1,000,000 quote characters per chapter, with a count of any left out.
+  - *Reading.* A closed project is read without being opened or migrated. One that cannot be read keeps its index row and is labelled instead of dropped.
+  - *Positions.* One editor field maps highlights through every edit; quotes are searched again only after a 250 ms pause. A quote that no longer matches exactly once loses its highlight and is listed as changed, with its original text.
+  - *Jumps.* A marker saves the draft and opens the shot's row; a save conflict keeps the author where they are. From a shot's source copy, **Edit in work** returns to the quoted paragraph. Shots added elsewhere appear when the chapter is reopened or the window regains focus.
+- **Gathering a series into a work (implemented).** "Gather into a work…" on a series heading lists every episode text in episode order (`writing.seriesPreview`) and creates one chapter per selected text (`writing.createWork` with a `series` source).
+  - *Reading.* Gathering never opens, migrates or writes an episode, though the daemon opens every local project itself when it starts. An episode that cannot be read is labelled and does not hide the others.
+  - *Titles.* The text's full opening heading becomes the chapter title and leaves the body, so an export prints it once. A chapter the author retitles keeps its heading in the body. After a reload, edited titles stay and untouched ones follow the text.
+  - *Source copies* start unselected and name the work they came from, because their prose already lives there.
+  - *Retries.* Each text is pinned at a revision, so a retry copies the same prose, and `app.db` stores none. If a selected text is no longer available, nothing is created, and the author reloads the preview.
+  - *Limits.* A gathered work keeps no link to the series, and gathering again creates another work. If an episode is deleted between a crash and the retry, the new work stays empty until that episode is restored.
+- `writing.chapterRead`, and work packages, transfer and series membership once their rules are written.
 
 ### Phase 3: when evidence asks for it
 

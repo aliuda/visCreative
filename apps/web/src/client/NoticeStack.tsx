@@ -47,8 +47,10 @@ export function NoticeStack({ notices, copyLabel, closeLabel, closeName, onDismi
   const host = useModalHost()
   const stack = <div className="app-notices" aria-live="polite">
     {notices.map(n => (
-      <div key={n.id} className={`app-notice is-${n.kind}`}>
+      // A notice replaced under the same key keeps its element, so the keyboard stays on its action
+      <div key={n.key ?? n.id} className={`app-notice is-${n.kind}`}>
         <span>{n.text}</span>
+        {n.action ? <button type="button" className="is-action" onClick={n.action.run}>{n.action.label}</button> : null}
         {n.copy ? <button type="button" onClick={() => void navigator.clipboard.writeText(n.copy!)}>{copyLabel}</button> : null}
         <button type="button" aria-label={closeName} onClick={() => onDismiss(n.id)}>{closeLabel}</button>
       </div>

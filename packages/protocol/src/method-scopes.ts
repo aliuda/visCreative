@@ -23,7 +23,7 @@ export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'fs.pickDirectory', 'fs.validateDirectory', 'fs.listSkills', 'fs.reveal',
   'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts',
   'skill.draftState', 'skill.proposeDraft', 'skill.libraryList', 'skill.libraryGet', 'skill.librarySave', 'skill.discardDraft',
-  'skill.use', 'skill.list', 'skill.stage', 'skill.import', 'skill.discard', 'skill.remove',
+  'skill.installReference', 'skill.use', 'skill.list', 'skill.stage', 'skill.import', 'skill.discard', 'skill.remove',
   'habit.list', 'habit.create', 'habit.update', 'habit.delete', 'habit.discardDraft', 'habit.draftState', 'habit.proposeDraft',
   'teamInbox.list', 'teamInbox.markRead', 'teamInbox.setDone', 'teamInbox.markAllRead', 'teamInbox.setProjectMuted',
   // Global usage across every project; the header reads it whichever space is open
@@ -36,7 +36,7 @@ export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'cloud.uploadStart', 'cloud.uploadStatus', 'cloud.transferPreview', 'cloud.transferStart', 'cloud.downloadStart', 'cloud.transferStatus',
   'cloud.transferResume', 'cloud.transferCancel', 'cloud.downloadImport', 'cloud.transferTrashSource', 'cloud.status', 'cloud.signInStart',
   'cloud.signInPoll', 'cloud.signInCancel', 'cloud.signOut', 'cloud.listProjects', 'cloud.canvasTicket',
-  'writing.importPreview', 'writing.createWork',
+  'writing.importPreview', 'writing.createWork', 'writing.seriesPreview',
   // Both sides are named in the params and checked by the service; neither is the caller's host
   'writing.attach', 'writing.detach', 'writing.adaptTargets',
   // Restore creates a new work from a file; it has no host

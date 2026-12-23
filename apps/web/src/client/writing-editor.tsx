@@ -80,21 +80,21 @@ export function hostedWritingHost(conn: SpaceConnection, node: NodeView, locale:
   return host
 }
 
-/** RFC 0059: a work's chapter or working document, embedded in the work page. Splits, series and shots belong to projects. */
-export function workDocHost(conn: SpaceConnection, node: NodeView, locale: Locale, bindFlush: (flush: (() => Promise<boolean>) | null) => void, proposals: readonly TextProposal[], session?: SessionSummary, update?: (proposals: TextProposal[]) => void): WritingHost {
+/** RFC 0059: a work's chapter or working document, embedded in the work page. Splits and series belong to projects. */
+export function workDocHost(conn: SpaceConnection, node: NodeView, locale: Locale, bindFlush: (flush: (() => Promise<boolean>) | null) => void, proposals: readonly TextProposal[], session?: SessionSummary, update?: (proposals: TextProposal[]) => void, sourceQuote?: string): WritingHost {
   const { seriesList: _series, split: _split, series: _of, ...host } = writingEditorHost(conn, node, locale, () => {}, proposals, session, update)
-  return { ...host, embedded: true, bindFlush }
+  return { ...host, embedded: true, bindFlush, sourceQuote }
 }
 
-export function WritingEditorMount({ conn, node, nodes, sourceQuote, openShot, close, proposals, session, update, turnIntoWork, readOnly }: { conn: SpaceConnection; node: NodeView; nodes: NodeView[]; sourceQuote?: string | undefined; openShot(shot: PassageShot): Promise<void>; close(): void; proposals: readonly TextProposal[]; session?: SessionSummary; update(proposals: TextProposal[]): void; turnIntoWork?(body: string, revision: number): void; readOnly?: WritingHost['readOnly'] }) {
+export function WritingEditorMount({ conn, node, nodes, sourceQuote, openShot, close, proposals, session, update, turnIntoWork, readOnly, agentPanel, bindFlush }: { conn: SpaceConnection; node: NodeView; nodes: NodeView[]; sourceQuote?: string | undefined; openShot(shot: PassageShot): Promise<void>; close(): void; proposals: readonly TextProposal[]; session?: SessionSummary; update(proposals: TextProposal[]): void; turnIntoWork?(body: string, revision: number): void; readOnly?: WritingHost['readOnly']; agentPanel?: WritingHost['agentPanel']; bindFlush: NonNullable<WritingHost['bindFlush']> }) {
   const { locale } = useLocale()
   const format = useFormat()
   const host = useMemo(() => {
     const m = messagesFor(writingMessages, locale)
-    return { ...writingEditorHost(conn, node, locale, close, proposals, session, update), sourceQuote, openShot, ...(turnIntoWork ? { turnIntoWork } : {}), ...(readOnly ? { readOnly } : {}),
+    return { ...writingEditorHost(conn, node, locale, close, proposals, session, update), sourceQuote, openShot, agentPanel, bindFlush, ...(turnIntoWork ? { turnIntoWork } : {}), ...(readOnly ? { readOnly } : {}),
       scripts: [...new Set(nodes.filter(node => node.kind === 'script' && node.title).map(node => node.title!))],
       shots: nodes.flatMap(script => script.slots.flatMap(slot => slot.content.type === 'script' ? slot.content.doc.shots.flatMap((shot, index) => shot.source?.nodeId === node.nodeId ? [{ scriptNodeId: script.nodeId, shotId: shot.id, quote: shot.source.quote, label: m.shotMarker(script.title ?? script.nodeId, format.number(index + 1)) }] : []) : [])) }
-  }, [conn, node, nodes, locale, close, proposals, session, update, sourceQuote, openShot, format, turnIntoWork, readOnly])
+  }, [conn, node, nodes, locale, close, proposals, session, update, sourceQuote, openShot, format, turnIntoWork, readOnly, agentPanel, bindFlush])
   return <WritingEditor host={host} />
 }
 

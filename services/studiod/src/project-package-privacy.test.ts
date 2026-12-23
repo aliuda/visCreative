@@ -149,6 +149,64 @@ describe('export privacy checklist (RFC 0054)', () => {
     }
   })
 
+  it('scans the file names of sources, which travel so they can be relinked (RFC 0058 2.4)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
+    const db = openSpaceDb(join(dir, 'space.db'))
+    try {
+      const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
+      const { assetId } = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('clip')), kind: 'video', mime: 'video/mp4', origin: 'import', displayName: 'Pier take', sourceFilename: 'me@example.com interview.mov' })
+      assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('other')), kind: 'video', mime: 'video/mp4', origin: 'import', displayName: 'Gulls', sourceFilename: 'A001_C002.mov' })
+      expect(scanProjectForExport(db, { projectName: 'Demo', series: false }).warnings).toEqual([
+        expect.objectContaining({ source: 'asset', id: assetId, label: 'Pier take', history: false, kind: 'email' }),
+      ])
+    } finally {
+      db.$client.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('scans review notes of live timelines (RFC 0058 2.6)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
+    const db = openSpaceDb(join(dir, 'space.db'))
+    try {
+      for (const [id, deletedAt] of [['cut', null], ['gone', 5]] as const) {
+        db.insert(s.nodes).values({ id, kind: 'timeline', title: 'Rough cut', x: 0, y: 0, w: 1, h: 1, z: 0, createdAt: 1, deletedAt }).run()
+        db.insert(s.slots).values({ id: `slot-${id}`, nodeId: id, slotKey: 'main', contentType: 'timeline' }).run()
+        db.insert(s.timelineComments).values({ id: `note-${id}`, slotId: `slot-${id}`, startMs: 0, body: `Ask me@example.com about ${githubLike}`, contentRevision: 0, revision: 1, createdAt: 1, updatedAt: 1 }).run()
+      }
+      const { warnings } = scanProjectForExport(db, { projectName: 'Demo', series: false })
+      const place = { source: 'node', id: 'cut', label: 'Rough cut', history: false }
+      expect(warnings).toEqual([expect.objectContaining({ ...place, kind: 'secret_like' }), expect.objectContaining({ ...place, kind: 'email' })])
+      expect(JSON.stringify(warnings)).not.toContain(githubLike)
+    } finally {
+      db.$client.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('scans shot labels, which travel with their video, without returning a secret (RFC 0058 2.2)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
+    const db = openSpaceDb(join(dir, 'space.db'))
+    try {
+      const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
+      const { assetId, assetVersionId } = assets.registerVersion(db, { staged: await assets.stageBytes(Buffer.from('clip')), kind: 'video', mime: 'video/mp4', origin: 'import' })
+      db.update(s.assets).set({ displayName: 'Pier take' }).where(eq(s.assets.id, assetId)).run()
+      const texts = ['Slate reads me@example.com', 'Screen shows /home/alice/renders/final.mp4', `Sticker says ${githubLike}`, 'Gulls over the pier']
+      db.insert(s.mediaShotLabels).values(texts.map((text, i) => ({ id: `label-${i}`, assetVersionId, startMs: i * 1000, endMs: (i + 1) * 1000, text, editedBy: i % 2 ? 'user' as const : 'agent' as const, revision: 1, createdAt: 1, updatedAt: 1 }))).run()
+      const preview = scanProjectForExport(db, { projectName: 'Demo', series: false })
+      const place = { source: 'asset', id: assetId, label: 'Pier take', history: false }
+      expect(preview.warnings).toEqual([
+        { ...place, kind: 'email', excerpt: 'm…@example.com' },
+        { ...place, kind: 'path', excerpt: '/home/alice/renders/final.mp4' },
+        { ...place, kind: 'secret_like', excerpt: `${githubLike.slice(0, 4)}… (${githubLike.length})` },
+      ])
+      expect(JSON.stringify(preview)).not.toContain(githubLike)
+    } finally {
+      db.$client.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('scans named timeline snapshots as history and counts the ones that move (RFC 0024 #45)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vis-privacy-'))
     const db = openSpaceDb(join(dir, 'space.db'))

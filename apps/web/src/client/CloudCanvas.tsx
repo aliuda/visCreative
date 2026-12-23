@@ -4,19 +4,21 @@ import { PrevizEditor } from '@vis/previz-ui'
 import type { AssetVersionView, NodeView } from '@vis/protocol'
 import { TimelineEditor } from '@vis/timeline-ui'
 import { WritingEditor } from '@vis/writing-ui'
-import { describeError, messagesFor, useLocale, useMessages } from '@vis/ui-kit'
+import { CommandPaletteProvider, messagesFor, useLocale, useMessages } from '@vis/ui-kit'
 // The workspace brings its editors' styles, so a host that mounts only it (the browser host) renders them too. The
 // scene editor loads its own with its lazy chunk.
 import '@vis/library-ui/library.css'
 import '@vis/previz-ui/previz.css'
 import '@vis/timeline-ui/timeline.css'
 import '@vis/writing-ui/writing.css'
+import '@vis/ui-kit/command-palette.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ImportFile, Notice } from './actions'
 import { useCanvasCallbacks } from './canvas-callbacks'
+import { useCanvasHistory } from './canvas-history'
 import { deriveCloudCapabilities, type CloudCapabilities, type CloudHostFlags } from './cloud-capabilities'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
-import { actionMessages, messages } from './messages'
+import { actionMessages } from './messages'
 import { useCollaborationUI, type CommentTarget } from './CollaborationUI'
 import { RpcError } from './rpc'
 import { type CloudCanvasEnd, type SpaceConnection, useSpaceView } from './space'
@@ -188,7 +190,6 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   onOpenTeams?: (() => void) | undefined
 }) {
   const m = useMessages(cloudCanvasMessages)
-  const shell = useMessages(messages)
   const libraryCopy = useMessages(libraryShellMessages)
   const { locale } = useLocale()
   const view = useSpaceView(conn)
@@ -238,6 +239,8 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   const editableRef = useRef(false)
   editableRef.current = editable && !ended
   const [timelineId, setTimelineId] = useState<string | null>(null)
+  // RFC 0058 2.6: where a timed comment opened the editor; any other way of opening it has none
+  const [timelineSeek, setTimelineSeek] = useState<{ ms: number; seq: number }>()
   const [previzRequest, setPrevizRequest] = useState<{ nodeId: string; panelId?: string | undefined } | null>(null)
   const [writingId, setWritingId] = useState<string | null>(null)
   const [sceneId, setSceneId] = useState<string | null>(null)
@@ -254,7 +257,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   }, [notify])
   const bindings = useMemo(() => ({
     agents: [], locale, openSession: unsupported, focus, reference: unsupported, record: noop, importFile,
-    openTimeline: (nodeId: string) => openEditor(() => setTimelineId(nodeId)),
+    openTimeline: (nodeId: string) => openEditor(() => { setTimelineSeek(undefined); setTimelineId(nodeId) }),
     openPreviz: (nodeId: string, panelId?: string) => openEditor(() => setPrevizRequest({ nodeId, panelId })),
     openWriting: (nodeId: string) => openEditor(() => setWritingId(nodeId)),
     openScene: (nodeId: string) => openEditor(() => setSceneId(nodeId)),
@@ -282,7 +285,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   const timelinePicker = useRef<HTMLInputElement>(null)
   const timelineReady = useMemo(() => {
     if (!timelineNode || !view.ready) return null
-    const host = timelineEditorHost({ conn, node: timelineNode, nodes: timelineNodes, actions, locale, close: closeTimeline, focus, upload: () => timelinePicker.current?.click() })
+    const host = timelineEditorHost({ conn, node: timelineNode, nodes: timelineNodes, actions, locale, notify, seekRequest: timelineSeek, close: closeTimeline, focus, upload: () => timelinePicker.current?.click() })
     // Fonts come only through the local host's import route; media goes through the media bin while uploads are allowed.
     delete host.uploadFont
     // Silence analysis runs on the local studiod only; the editor explains its absence (Pack C)
@@ -299,7 +302,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
     // RFC 0058 1.4: an editable export writes a folder on the machine running studiod; a shared project has none
     delete host.interchange
     return host
-  }, [conn, timelineNode, timelineNodes, actions, locale, closeTimeline, focus, uploadsAllowed, caps.timelineExport, view.ready, view.state.mediaTasks])
+  }, [conn, timelineNode, timelineNodes, actions, locale, notify, closeTimeline, focus, uploadsAllowed, caps.timelineExport, view.ready, view.state.mediaTasks, timelineSeek])
   const previzNode = previzRequest && editable ? view.state.nodes.get(previzRequest.nodeId) : undefined
   const previzReady = useMemo(() => {
     if (!previzNode || !view.ready) return null
@@ -341,6 +344,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
       sendLibraryTask: async () => { unsupported(); throw new Error(text.current.unsupported) },
       assetUrl: id => conn.mediaUrl?.(id) ?? '',
       posterUrl: id => (view.cloudCapabilities !== undefined ? conn.previewUrl?.(id, 'poster') : undefined) || (conn.mediaUrl?.(id) ?? ''),
+      thumbnailUrl: id => (view.cloudCapabilities !== undefined ? conn.previewUrl?.(id, 'thumbnail') : undefined) || (conn.mediaUrl?.(id) ?? ''),
       ...(uploadsAllowed ? { importFiles: async (files: File[]) => { for (const file of files) await importFile(file, spaceId) } } : {}),
     }
   }, [conn, view.ready, view.cloudCapabilities, ended, spaceId, closeLibrary, focus, unsupported, caps.edit, uploadsAllowed, importFile])
@@ -348,29 +352,13 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   const loader = callbacks.onPreview
   useEffect(() => () => releaseAudioPeaks(loader), [loader])
   useEffect(() => { if (ended === 'access_ended') releaseAudioPeaks(loader) }, [ended, loader])
-  // Undo and redo are writes too; read-only roles never send them.
-  const live = writable
-  // Undo and redo go to this project's host; App's local handler stands down while a cloud project is open.
-  useEffect(() => {
-    if (!live) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return
-      const target = event.target
-      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea') || target.closest('.vis-comments-panel'))) return
-      const key = event.key.toLowerCase()
-      const method = (event.metaKey || event.ctrlKey) && key === 'z'
-        ? event.shiftKey ? 'canvas.redo' : 'canvas.undo'
-        : event.ctrlKey && key === 'y' && !event.shiftKey ? 'canvas.redo' : null
-      if (!method) return
-      event.preventDefault()
-      const label = method === 'canvas.undo' ? shell.undo : shell.redo
-      conn.rpc.call<{ operationId: string } | { nothing: true }>(method, { requestId: rid() }).then(result => {
-        if ('nothing' in result) notify({ kind: 'info', text: shell.nothingTo(label) })
-      }, error => notify({ kind: 'error', text: shell.failed(label, describeError(error, locale)) }))
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [live, conn, notify, shell, locale])
+  // Undo and redo go to this project's host; App's local history stands down while a cloud project is open. They are
+  // writes too, so read-only roles never send them. The timeline has a history of its own and lets some keys through
+  // (during a save conflict), which must not undo the canvas behind it.
+  const canvasHistory = useCanvasHistory({
+    conn, notify, enabled: writable && !timelineId,
+    ignores: target => target instanceof HTMLElement && !!target.closest('.vis-comments-panel'),
+  })
   // Media comes from the cloud host with this connection's key. Hosts with the capability handshake also serve cached
   // posters and thumbnails (R12); older ones have none, so images fall back to the media itself.
   const previews = view.cloudCapabilities !== undefined
@@ -384,20 +372,23 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   const refused = useCallback(() => new Error(m.readOnly), [m.readOnly])
   const collaboration = useCollaborationUI({
     conn, view, selected, editing, nodeLabel, onFocusNode: focus,
+    // A role that cannot open the editor still gets to the node
+    onOpenTimeline: editable ? (nodeId, ms) => { setTimelineSeek(previous => ({ ms, seq: (previous?.seq ?? 0) + 1 })); setTimelineId(nodeId) } : undefined,
     onError: text => notify({ kind: 'error', text }),
     permissions, refused, target, onTargetChange,
   })
   // A dropped or expired connection keeps the last snapshot visible, dimmed and inert, so the author sees nothing was
   // lost. Lost access or a lost account hides the content: this device may no longer show it.
   const keepsSnapshot = ended === 'disconnected' || ended === 'expired'
-  return <>
+  // The app around it has a palette already; on the website this workspace brings the only one
+  return <CommandPaletteProvider>
     <div className="app-workspace" data-canvas-surface>
       {ended ? <CloudEndedCard ended={ended} reconnecting={reconnecting} signedIn={signedIn} onReconnect={onReconnect} onReturnLocal={onReturnLocal} onSignIn={onSignIn} signIn={signIn} onOpenTeams={onOpenTeams} /> : null}
       {view.ready && (!ended || keepsSnapshot)
         ? <div className={`app-canvas${ended ? ' app-cloud-snapshot' : ''}`} style={{ display: 'flex', flex: 1, minWidth: 0 }} inert={ended ? true : undefined} aria-hidden={ended ? true : undefined}>
           <GenerationSettingsContext.Provider value={generationSettings}>
             <CanvasView key={spaceId} nodes={nodes} historySource={historySource} decorations={deco.byNode} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask}
-              assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions}
+              assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} history={caps.edit ? canvasHistory : undefined}
               collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
           </GenerationSettingsContext.Provider>
         </div>
@@ -414,7 +405,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
       if (files.length) actions.onDropFiles(files, { x: 40, y: 40 })
       event.currentTarget.value = ''
     }} /> : null}
-  </>
+  </CommandPaletteProvider>
 }
 
 const WarnIcon = () => <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3.5 2.5 20h19L12 3.5Z" /><path d="M12 10v4.5M12 17.2v.3" /></svg>

@@ -247,6 +247,6 @@ export async function importLocalImage(host: Host & Parameters<typeof importAsse
   try {
     const path = join(dir, `image${EXTENSIONS[mime]}`)
     writeFileSync(path, bytes)
-    return await importAsset(host, media, { requestId: p.requestId, path, contentHash, displayName: basename(file.path) }, 'asset.importLocal', 'author', reuse)
+    return await importAsset(host, media, { requestId: p.requestId, path, contentHash, displayName: basename(file.path), sourceFilename: basename(file.path) }, 'asset.importLocal', 'author', reuse)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }

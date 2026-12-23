@@ -1,4 +1,4 @@
-import { TimelineDoc, TIMELINE_LIMITS, DEFAULT_DUCKING_DB, clipDurationMs, clipEndMs, effectiveFades, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, textClipEndMs, type TimelineClip, type TimelineTrack, type TrackDucking } from '@vis/protocol'
+import { TimelineDoc, TIMELINE_LIMITS, DEFAULT_DUCKING_DB, clipDurationMs, clipEndMs, effectiveFades, fitClipFades, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, textClipEndMs, type TimelineClip, type TimelineTrack, type TrackDucking } from '@vis/protocol'
 import { canPlace, locateClip, newId, ripple } from './edit'
 
 /**
@@ -24,11 +24,6 @@ const finish = <T extends object>(doc: TimelineDoc, extra: T): PolishResult<T> =
 
 // Four decimals keep stored levels readable; the difference is far below audibility
 const gain = (value: number) => Number(value.toFixed(4))
-
-function fitFades(clip: TimelineClip) {
-  clip.fadeInMs = Math.min(clip.fadeInMs, clipDurationMs(clip), TIMELINE_LIMITS.maxFadeMs)
-  clip.fadeOutMs = Math.min(clip.fadeOutMs, clipDurationMs(clip) - clip.fadeInMs, TIMELINE_LIMITS.maxFadeMs)
-}
 
 /** Whether the editor can offer Detach audio for this clip before the source's sound has been checked. */
 export function canDetachAudio(doc: TimelineDoc, clipId: string, sourceKind: 'video' | 'audio' | 'image' | undefined): boolean {
@@ -59,7 +54,7 @@ export function detachAudio(doc: TimelineDoc, clipId: string, source: { kind: 'v
     volume: 1, fadeInMs: fades.fadeInMs, fadeOutMs: fades.fadeOutMs,
     ...(clip.speed !== undefined ? { speed: clip.speed } : {}),
   }
-  fitFades(sound)
+  fitClipFades(sound)
   const length = clipDurationMs(sound)
   // A muted track would silence the voice and a ducked one would lower it under other sound; a locked one refuses edits
   let target = next.tracks.find(candidate => isAudioTrack(candidate) && !candidate.muted && candidate.volume > 0 && !candidate.ducking?.enabled && !source.locked?.has(candidate.id) &&
@@ -221,7 +216,7 @@ export function rippleCutClip(doc: TimelineDoc, clipId: string, plan: readonly C
     const piece: TimelineClip = { ...structuredClone(original), id: index === 0 ? original.id : newId(next), inMs: range.from, outMs: range.to,
       fadeInMs: index === 0 ? original.fadeInMs : 0, fadeOutMs: index === kept.length - 1 ? original.fadeOutMs : 0 }
     if (index > 0) delete piece.transitionIn
-    fitFades(piece)
+    fitClipFades(piece)
     return piece
   })
   let start = original.startMs

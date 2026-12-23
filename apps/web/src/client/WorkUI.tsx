@@ -2,7 +2,7 @@ import type { MethodResult, WorkChange, WorkInboxGroup, WorkItemView, WorkMessag
 import type { AgentKind } from '@vis/protocol'
 import { AgentChoiceDialog, DeleteWorkDialog, InboxPopover, NewTodoDialog, RejectDialog, SlotsPopover, WorkBoard, WorkStatusDropBar, actionLabels, runningNotice, statusLabels, type DropResult, type WorkCardAction, type WorkTreeDrag, type WorkTreeProps } from '@vis/workbench-ui'
 import { useEffect, useRef, useState } from 'react'
-import { RunningIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { appCovered, commandMessages, commandSynonyms, commandText, RunningIcon, describeError, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import type { Notice } from './actions'
 import { RpcError } from './rpc'
 import { type SpaceConnection, type SpaceView } from './space'
@@ -71,6 +71,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
     const key = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'b') {
         event.preventDefault()
+        // As its command: under the writing page the sessions beside it keep the focus, and the switch would run out of sight
+        if (appCovered()) return
         setMainView(value => value === 'canvas' ? 'board' : 'canvas')
       }
     }
@@ -232,8 +234,17 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   }
   const latestReview = review ? view.work.items.get(review.workItemId) ?? review : null
   const closeDialog = () => setDialog(null)
+  const openInbox = () => { setInboxFocus(undefined); setInbox([]); setInboxOpen(true) }
+  // RFC 0060: the header buttons and the main view tabs. Under a full-screen editor they would act out of sight.
+  const commands: Command[] = [
+    mainView === 'canvas'
+      ? { id: 'app.board', scope: 'global', ...commandText(commandMessages, 'showBoard', locale, commandSynonyms.board), shortcut: 'Mod ⇧ B', enabled: () => !appCovered(), run: () => setMainView('board') }
+      : { id: 'app.canvas', scope: 'global', ...commandText(commandMessages, 'showCanvas', locale, commandSynonyms.canvas), shortcut: 'Mod ⇧ B', enabled: () => !appCovered(), run: () => setMainView('canvas') },
+    { id: 'app.running', scope: 'global', ...commandText(commandMessages, 'running', locale, commandSynonyms.running), enabled: () => !!slots && !appCovered(), run: () => setSlotsOpen(true) },
+    { id: 'app.inbox', scope: 'global', ...commandText(commandMessages, 'inbox', locale, commandSynonyms.inbox), enabled: () => !appCovered(), run: openInbox },
+  ]
   return {
-    mainView, tree, selectedId,
+    mainView, tree, selectedId, commands,
     /** RFC 0059 work page: Release is the existing recall, which stops the turn and frees the slot */
     release: (item: WorkItemView) => mutate('recall', item),
     async reopenQueue(sessionId: string) {
@@ -247,7 +258,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
     locateRef(nodeId: string) { setMainView('canvas'); focusNode(nodeId) },
     tabs: <div role="tablist" aria-label={t.workMainView}>{(['canvas', 'board'] as const).map(value => <button key={value} role="tab" aria-selected={mainView === value} onClick={() => setMainView(value)}>{value === 'canvas' ? t.workCanvas : t.workBoard}</button>)}</div>,
     runningButton: <button className={`app-toolbar-button app-running${slots && slots.used >= slots.limit ? ' is-full' : ''}`} aria-label={t.workRunningCount(slots ? `${format.number(slots.used)}/${format.number(slots.limit)}` : '…')} title={slots ? `${t.workRunningCount(`${format.number(slots.used)}/${format.number(slots.limit)}`)} · ${t.workSlotsLimit(format.number(slots.limit))}` : undefined} onClick={() => setSlotsOpen(true)}><RunningIcon active={Boolean(slots?.used)} /></button>,
-    inboxButton: <button className="app-toolbar-button" title={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} aria-label={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} onClick={() => { setInboxFocus(undefined); setInbox([]); setInboxOpen(true) }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>{counts?.unread ? <span className="app-toolbar-badge">{format.number(counts.unread)}</span> : counts?.unresolved ? <span className="app-toolbar-badge vis-work-project-dot">●</span> : null}</button>,
+    inboxButton: <button className="app-toolbar-button" title={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} aria-label={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} onClick={openInbox}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>{counts?.unread ? <span className="app-toolbar-badge">{format.number(counts.unread)}</span> : counts?.unresolved ? <span className="app-toolbar-badge vis-work-project-dot">●</span> : null}</button>,
     board: slots && view.space ? <WorkBoard {...(selectedId ? { selectedId } : {})} items={items} spaceId={view.space.spaceId} spaceName={view.space.name} projects={view.projects} slots={slots} onAction={action} onSelect={item => { if (item.status === 'in_review') void showReview(target(item)).catch(fail); else void session(item).catch(fail) }} onSession={(item, agent) => { void session(item, agent).catch(fail) }} onTransition={(item, result) => transition(item, result.action, result.action === 'pin', result.status)} onCreate={() => setNewTodo(true)} onSlots={() => setSlotsOpen(true)} onScopeChange={setScope} cardDetails={item => ({ reportChangeCount: item.changeCount, hasCompletionReport: !!item.reviewReportId, thumbnails: changes[item.workItemId]?.revision === item.revision ? changedThumbnails(changes[item.workItemId]!.changes, view.state.nodes, id => `/assets/${encodeURIComponent(item.spaceId)}/${encodeURIComponent(id)}?t=${encodeURIComponent(conn.token)}`) : [] })} /> : null,
     overlays: <>
       {deleting ? <WorkDelete key={`${deleting.spaceId}/${deleting.workItemId}`} conn={conn} item={deleting} onClose={() => setDeleting(null)} onDeleted={result => {

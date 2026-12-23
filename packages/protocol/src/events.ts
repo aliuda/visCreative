@@ -56,7 +56,13 @@ export const EVENT_TYPES = [
   'memory.runChanged',
   // 0024 named snapshots (#45): a timeline snapshot was saved, renamed or deleted; payload { slotId, snapshotId, deleted? }
   'timeline.snapshotChanged',
+  // 0058 2.2: shot labels of an asset version were written or deleted; payload { assetVersionId }
+  'media.labelsChanged',
+  // 0058 2.4: the file of offline versions is back; payload { assetVersionIds }
+  'media.sourceRestored',
 
+  // 0058 2.6: a review note of a timeline was written, resolved or deleted; payload { slotId }
+  'timeline.commentsChanged',
   // 0058 1.3: timeline proposals changed state; payload { proposalId, slotId, status }
   'timeline.proposalChanged',
   // 0058 1.3: Undo Agent edit reverted an Agent operation; entityId is that operation; payload { operationId, slotId, nodeId }

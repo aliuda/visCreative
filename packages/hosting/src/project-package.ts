@@ -8,7 +8,7 @@ import { Transform } from 'node:stream'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { VisError } from '@vis/domain'
 import {
-  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, TIMELINE_SNAPSHOT_LIMITS, UserId,
+  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, SHOT_LIMITS, TIMELINE_COMMENT_LIMITS, TIMELINE_SNAPSHOT_LIMITS, UserId,
   type AssetKind, type EntityRef, type PrevizDoc, type SceneDoc, type TimelineDoc,
 } from '@vis/protocol'
 import { latestSpaceMigration, openSpaceDbReadOnly, openSpaceDb, openSpaceDbAtMigration, openSqliteFile, type SpaceDb, type SqliteClient } from '@vis/storage'
@@ -16,7 +16,7 @@ import { latestSpaceMigration, openSpaceDbReadOnly, openSpaceDb, openSpaceDbAtMi
 export const PACKAGE_LOCAL_TABLES = [
   'work_items', 'sessions', 'work_messages', 'agent_instances', 'messages', 'message_refs', 'turns', 'transcript_entries',
   'library_state', 'library_runs', 'library_run_changes', 'entity_proposals', 'input_snapshots', 'snapshot_items',
-  'generation_jobs', 'media_tasks', 'media_transcripts', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
+  'generation_jobs', 'media_tasks', 'media_transcripts', 'media_shot_analyses', 'job_inputs', 'generation_attempts', 'generation_outputs', 'delivery_bindings',
   'idempotency_keys', 'contract_migrations', 'script_batches', 'events', 'undo_entries', 'text_proposals', 'scene_proposals', 'organize_proposals',
   // RFC 0058 1.3: timeline proposals cite local sessions and are never portable content
   'timeline_proposals',
@@ -78,6 +78,7 @@ function stripStatements(includeHistory: boolean): string[] {
     `DELETE FROM slot_revisions WHERE slot_id IN (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL)`,
     // Foreign keys are off here, so the snapshot cascade does not fire: snapshots of a deleted timeline go first.
     `DELETE FROM timeline_snapshots WHERE slot_id IN (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL)`,
+    `DELETE FROM timeline_comments WHERE slot_id IN (SELECT s.id FROM slots s JOIN nodes n ON n.id = s.node_id WHERE s.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL)`,
     `DELETE FROM slots WHERE deleted_at IS NOT NULL OR node_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `UPDATE nodes SET frame_id = NULL WHERE frame_id IN (SELECT id FROM nodes WHERE deleted_at IS NOT NULL)`,
     `DELETE FROM nodes WHERE deleted_at IS NOT NULL`,
@@ -101,6 +102,7 @@ function stripStatements(includeHistory: boolean): string[] {
     `DELETE FROM operations WHERE id NOT IN (SELECT operation_id FROM slot_revisions UNION SELECT operation_id FROM memory_revisions)`,
     `UPDATE operations SET actor_session_id = NULL, actor_user_id = NULL, description = NULL`,
     `UPDATE asset_versions SET source_job_id = NULL`,
+    `UPDATE media_shot_labels SET session_id = NULL`,
     `DELETE FROM entity_assets WHERE entity_id IN (SELECT id FROM entities WHERE deleted_at IS NOT NULL)`,
     `DELETE FROM entities WHERE deleted_at IS NOT NULL`,
     // Linked series settings already hold project copies of their media; the package keeps them as standalone settings.
@@ -518,6 +520,19 @@ function checkRelations(db: SqliteClient) {
   if (tablesOf(db).has('timeline_snapshots')) {
     if (any("SELECT 1 FROM timeline_snapshots t JOIN slots s ON s.id = t.slot_id WHERE s.content_type <> 'timeline'")) refuse('rows', 'timeline_snapshots.slot')
     if (any('SELECT 1 FROM timeline_snapshots GROUP BY slot_id HAVING count(*) > ' + TIMELINE_SNAPSHOT_LIMITS.perTimeline)) refuse('rows', 'timeline_snapshots.limit')
+  }
+  // RFC 0058 2.6: notes belong to timeline slots, span forward, name a revision that existed and stay within the cap
+  if (tablesOf(db).has('timeline_comments')) {
+    if (any("SELECT 1 FROM timeline_comments c JOIN slots s ON s.id = c.slot_id WHERE s.content_type <> 'timeline'")) refuse('rows', 'timeline_comments.slot')
+    if (any('SELECT 1 FROM timeline_comments WHERE end_ms <= start_ms')) refuse('rows', 'timeline_comments.end_ms')
+    if (any('SELECT 1 FROM timeline_comments c JOIN slots s ON s.id = c.slot_id WHERE c.content_revision > s.current_revision')) refuse('rows', 'timeline_comments.content_revision')
+    if (any('SELECT 1 FROM timeline_comments GROUP BY slot_id HAVING count(*) > ' + TIMELINE_COMMENT_LIMITS.perTimeline)) refuse('rows', 'timeline_comments.limit')
+  }
+  // Level 45 (RFC 0058 2.2): labels span time on a video version and stay within the per-version cap
+  if (tablesOf(db).has('media_shot_labels')) {
+    if (any('SELECT 1 FROM media_shot_labels WHERE end_ms <= start_ms')) refuse('rows', 'media_shot_labels.end_ms')
+    if (any("SELECT 1 FROM media_shot_labels l JOIN asset_versions v ON v.id = l.asset_version_id JOIN assets a ON a.id = v.asset_id WHERE a.kind <> 'video'")) refuse('rows', 'media_shot_labels.asset_version_id')
+    if (any('SELECT 1 FROM media_shot_labels GROUP BY asset_version_id HAVING count(*) > ' + SHOT_LIMITS.labelsPerVersion)) refuse('rows', 'media_shot_labels.limit')
   }
 }
 

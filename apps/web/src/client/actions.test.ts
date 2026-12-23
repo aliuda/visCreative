@@ -772,6 +772,13 @@ describe('Notices', () => {
     expect(list.map(n => n.id)).toEqual([5, 6, 7, 8])
   })
 
+  it('replaces a history notice together with its action', () => {
+    const run = () => {}
+    let list: Notice[] = [notice(1, { kind: 'info', text: 'Undone', key: 'history', durationMs: 2400, action: { label: 'Redo', run } })]
+    list = pushNotice(list, notice(2, { kind: 'info', text: 'Nothing to undo', key: 'history', durationMs: 2400 }))
+    expect(list).toEqual([{ id: 2, kind: 'info', text: 'Nothing to undo', key: 'history', durationMs: 2400 }])
+  })
+
   it('keys text conflict notices by slot and clears them when the author resolves the conflict (RFC 0053)', async () => {
     const call = vi.fn().mockRejectedValue(new RpcError('revision_conflict', 'changed'))
     const notify = vi.fn()

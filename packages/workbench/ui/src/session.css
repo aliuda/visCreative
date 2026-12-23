@@ -223,7 +223,8 @@
 .vis-create-tooltip { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: none; position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; padding: 6px 9px; white-space: nowrap; background: var(--vis-panel); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); font-size: 12px; }
 .vis-workspace-create:hover .vis-create-tooltip, .vis-workspace-new:focus + .vis-create-tooltip { display: block; }
 .vis-project-menu { left: 0; right: auto; width: min(330px, calc(100vw - 40px)); }
-.vis-project-menu button { flex-direction: column; align-items: flex-start; gap: 3px; }
+/* Stacked, so centering a label in the shared 34px row height is justify-content's job */
+.vis-project-menu button { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
 .vis-project-menu button > span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vis-text-dim); font-size: 11px; }
 .vis-project-menu [aria-current=true] { background: var(--vis-accent-soft); }
 .vis-project-menu .vis-project-create { border-top: 1px solid var(--vis-panel-border); margin-top: 4px; padding-top: 10px; }
@@ -231,9 +232,10 @@
 .vis-project-menu .vis-project-shelf button { flex: 1; align-items: center; padding: 5px 8px; border: 0; background: transparent; color: var(--vis-text-dim); font-size: 12px; }
 .vis-project-menu .vis-project-shelf [aria-selected=true] { background: var(--vis-panel); color: var(--vis-text); }
 .vis-project-empty { margin: 8px 10px; color: var(--vis-text-faint); font-size: 12px; }
-.vis-project-menu-choice { display: flex; align-items: center; }
-.vis-project-menu-choice > button:first-child { flex: 1; min-width: 0; }
-.vis-project-menu .vis-project-more { flex: none; width: 30px; align-items: center; opacity: 0; }
+/* The more button sits over the row's end instead of beside it, so the highlight reaches the menu's edge */
+.vis-project-menu-choice { position: relative; }
+.vis-project-menu-choice > button:not(:last-child) { padding-inline-end: 36px; }
+.vis-project-menu .vis-project-more { position: absolute; inset-block: 0; inset-inline-end: 0; width: 30px; min-height: 0; padding-inline: 0; align-items: center; opacity: 0; }
 .vis-project-menu-row:hover .vis-project-more, .vis-project-menu-row:focus-within .vis-project-more { opacity: 1; }
 .vis-project-actions { margin: 0 4px 4px 16px; }
 .vis-project-actions hr { border: 0; border-top: 1px solid var(--vis-panel-border); margin: 4px 0; }
@@ -351,7 +353,7 @@
 .vis-plan li.is-completed svg { color: var(--vis-ok); }
 @media (prefers-reduced-motion: reduce) { .vis-activity-dot { animation: none; } }
 
-.vis-agent-config { position: fixed; margin: 0; transform: translateY(-100%); width: min(300px, calc(100vw - 40px)); padding: 12px; font-size: 12px; }
+.vis-agent-config { position: fixed; margin: 0; transform: translateY(-100%); width: min(320px, calc(100vw - 40px)); padding: 12px; font-size: 12px; }
 .vis-agent-config label { display: grid; gap: 6px; margin-bottom: 12px; }
 .vis-agent-config select { width: 100%; padding: 7px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-node-border); border-radius: 4px; font: inherit; }
 .vis-agent-config p { margin: 6px 0 0; }
@@ -427,12 +429,22 @@
 .vis-series-fields label { display: grid; gap: 6px; }
 .vis-series-check { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .vis-project-series-group { border-bottom: 1px solid var(--vis-node-border); padding-bottom: 6px; margin-bottom: 6px; }
-.vis-project-series-heading { display: flex; align-items: center; gap: 8px; padding: 8px 10px; color: var(--vis-text-dim); }
+.vis-project-series-heading { position: relative; display: flex; min-height: 40px; align-items: center; gap: 8px; padding: 8px 10px; color: var(--vis-text-dim); }
 .vis-project-series-heading strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A destructive action should not sit in plain view on every open of the switcher; reveal it like the per-project ⋯ */
-.vis-project-menu .vis-project-series-heading button { flex: none; width: auto; margin: 0; padding: 2px 6px; align-self: center; font-size: 11px; color: var(--vis-danger); opacity: 0; }
-.vis-project-series-heading:hover button, .vis-project-series-heading:focus-within button { opacity: 1; }
-@media (hover: none) { .vis-project-menu .vis-project-series-heading button { opacity: 1; } }
+/* A destructive action should not sit in plain view on every open of the switcher; reveal the actions like the
+   per-project ⋯. Until then they are out of the flow, so the name keeps the row; shown, they replace the count and the
+   name shortens instead of running under them. */
+.vis-project-series-actions { position: absolute; inset-inline-end: 10px; display: flex; flex: none; gap: 2px; opacity: 0; }
+.vis-project-menu .vis-project-series-actions button { flex: none; width: auto; min-height: 24px; justify-content: center; margin: 0; padding: 2px 6px; font-size: 11px; white-space: nowrap; color: var(--vis-text); }
+.vis-project-menu .vis-project-series-actions button:focus-visible { outline: 2px solid var(--vis-accent); outline-offset: -1px; }
+.vis-project-menu .vis-project-series-actions .is-danger { color: var(--vis-danger); }
+.vis-project-series-heading:is(:hover, :focus-within) .vis-project-series-actions { position: static; opacity: 1; }
+.vis-project-series-heading:is(:hover, :focus-within):has(.vis-project-series-actions) small { display: none; }
+@media (hover: none) {
+  .vis-project-series-heading { flex-wrap: wrap; }
+  .vis-project-series-actions, .vis-project-series-heading:focus-within .vis-project-series-actions { position: static; flex-basis: 100%; justify-content: flex-end; opacity: 1; }
+  .vis-project-series-heading:is(:hover, :focus-within):has(.vis-project-series-actions) small { display: inline; }
+}
 .vis-project-episode { display: inline-block; margin-right: 8px; color: var(--vis-text-dim); font-weight: 400; }
 
 

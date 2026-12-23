@@ -17,7 +17,7 @@ export function dockShortcut(event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKe
   return event.key.toLowerCase() === 'l' || (!/^[a-z]$/i.test(event.key) && event.code === 'KeyL') ? 'library' : null
 }
 
-/** Dialogs and full-screen editors cover the dock, so its shortcuts must not act behind them. */
+/** Dialogs and full-screen editors cover the dock, so its shortcuts must not act behind them. The writing page leaves it in view and is not modal. */
 const modalOpen = () => [...document.querySelectorAll('dialog:modal, [aria-modal="true"]')].some(element => element.checkVisibility())
 
 export function LibraryIcon() {
@@ -90,7 +90,8 @@ export function RightDock({ layout, onLayoutChange, reserved = 0, contentMin, li
     if (!action || (action === 'library' && !hasLibrary) || modalOpen()) return
     event.preventDefault()
     if (event.repeat) return
-    if (action === 'toggle') toggle()
+    // Pressed while writing beside the dock, the focus stays in the text
+    if (action === 'toggle') { if (document.activeElement === document.body || dock.current?.contains(document.activeElement)) toggle(); else onLayoutChange({ open: !open }) }
     else if (libraryShown) focusSearch()
     else { pendingFocus.current = 'search'; onLayoutChange({ open: true, tab: 'library' }) }
   }

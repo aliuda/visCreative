@@ -13,7 +13,13 @@ import { scriptMessages } from './script-messages'
 import { writerName } from './writers'
 
 /** `key` names what a notice is about (such as one slot's conflict) so a newer notice replaces it and resolving it can clear it. */
-export type Notice = { id: number; kind: 'info' | 'error'; text: string; copy?: string; key?: string }
+export type Notice = {
+  id: number; kind: 'info' | 'error'; text: string; copy?: string; key?: string
+  /** One button beside the text, such as the reverse of an undo */
+  action?: { label: string; run(): void }
+  /** How long it stays, instead of the usual six seconds */
+  durationMs?: number
+}
 
 const conflictKey = (slotId: string, part?: string) => part ? `conflict:${slotId}:${part}` : `conflict:${slotId}`
 const MAX_NOTICES = 4

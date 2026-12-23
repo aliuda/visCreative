@@ -3,7 +3,7 @@ import { closeSync, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync,
 import { mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { newId, VisError } from '@vis/domain'
-import { Id, type AssetKind } from '@vis/protocol'
+import { Id, sourceFilenameOf, StoredTimecode, type AssetKind } from '@vis/protocol'
 import { appendEvent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { videoFrameRate } from './frame-rate'
 
@@ -28,6 +28,10 @@ export type RegisterVersionInput = {
   hasAlpha?: boolean
   // 0024d: family name read from a font file's name table
   fontFamily?: string
+  /** RFC 0058 2.4: name of the imported file; anything before the last separator is dropped */
+  sourceFilename?: string
+  /** RFC 0058 2.4: '' when the file was read and states none */
+  startTimecode?: string
   operationId?: string
 }
 export type RegisteredVersion = { assetId: string; assetVersionId: string; version: number }
@@ -163,6 +167,8 @@ export function createAssetStore(opts: {
       fps: input.kind === 'video' ? videoFrameRate(input.fps?.toString()) ?? null : null,
       hasAlpha: input.hasAlpha ?? null,
       fontFamily: input.fontFamily ?? null,
+      sourceFilename: input.sourceFilename === undefined ? null : sourceFilenameOf(input.sourceFilename) ?? null,
+      startTimecode: StoredTimecode.safeParse(input.startTimecode).data ?? null,
       sourceJobId: input.sourceJobId ?? null, createdAt,
     }).run()
     appendEvent(tx, {

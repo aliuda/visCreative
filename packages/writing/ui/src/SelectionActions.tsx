@@ -6,8 +6,14 @@ import { writingMessages } from './messages'
 
 export type WritingAction = 'rewrite' | 'continue' | 'expand' | 'ask' | 'shots' | 'extract'
 
+/** Why the Agent actions are off. Where the host has a sessions panel, it is also the way there. */
+export function NoSession({ open }: { open?: (() => void) | undefined }) {
+  const m = useMessages(writingMessages)
+  return open ? <button type="button" className="vis-writing-hint" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); open() }}>{m.noSession}</button> : <span className="vis-writing-hint">{m.noSession}</span>
+}
+
 /** canvasActions: Break into shots and extraction write a project canvas, so a work (RFC 0059) leaves them out */
-export function SelectionActions({ editor, selection, hasSession, sending, action, canvasActions = true }: { editor: EditorView | null; selection: SelectionRange; hasSession: boolean; sending: boolean; action(action: WritingAction, selection: SelectionRange): void; canvasActions?: boolean }) {
+export function SelectionActions({ editor, selection, hasSession, sending, action, canvasActions = true, openAgent }: { editor: EditorView | null; selection: SelectionRange; hasSession: boolean; sending: boolean; action(action: WritingAction, selection: SelectionRange): void; canvasActions?: boolean; openAgent?: (() => void) | undefined }) {
   const m = useMessages(writingMessages)
   const bar = useRef<HTMLDivElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -44,7 +50,7 @@ export function SelectionActions({ editor, selection, hasSession, sending, actio
       {hasSession ? <>
         {(['rewrite', 'continue', 'expand', 'ask'] as const).map(name => <button key={name} disabled={sending} onMouseDown={event => event.preventDefault()} onClick={() => choose(name)}>{m[name]}</button>)}
         {canvasActions ? <button ref={moreButton} aria-expanded={more} aria-haspopup="menu" disabled={sending} onMouseDown={event => event.preventDefault()} onClick={() => setMore(!more)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setMore(true) } }}>{m.moreActions}<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button> : null}
-      </> : <span>{m.noSession}</span>}
+      </> : <NoSession open={openAgent} />}
     </div>
     {more && <div ref={menu} role="menu" aria-label={m.moreActions} className="vis-writing-selection-menu" style={{ left: placed?.menu?.left ?? 0, top: placed?.menu?.top ?? 0, visibility: placed?.menu ? 'visible' : 'hidden' }} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); setMore(false); moreButton.current?.focus() }

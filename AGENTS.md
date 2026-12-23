@@ -4,7 +4,7 @@ For AI agents (Codex, Claude Code, …) and humans working in this repository. D
 
 ## What this is
 
-A multi-agent creative space: one shared canvas per project, several agent sessions (Codex, DeepSeek Harness/dsh) that read and write the canvas and submit image/video generation jobs through formal interfaces. Since RFC 0009 there are also work items, dispatch from root workspaces, a board and an inbox.
+A multi-agent creative space: one shared canvas per project, several agent sessions (Codex, Claude, DeepSeek Harness/dsh, Antigravity, MiniMax Code, CodeBuddy) that read and write the canvas and submit generation jobs through formal interfaces. Work is organized as work items, dispatched from root workspaces, with a board and an inbox.
 
 ## Product principle
 
@@ -24,25 +24,30 @@ pnpm monorepo, Node 24+, TypeScript, zod 4, drizzle + better-sqlite3, React 19 +
 | Path | Contents |
 |---|---|
 | `packages/protocol` | **The single contract**: zod schemas for RPC methods, events, error codes and views. `methods.ts` registers each method's callers (`ui` / `agent`) |
-| `packages/domain`, `storage` | Domain ports; SQLite schema and drizzle migrations (one `space.db` per project, one global `app.db`) |
-| `packages/canvas/{core,ui}` | Canvas service and canvas UI |
-| `packages/workbench/{core,ui,codex,deepseek,claude}` | Sessions, turns, message queue, approvals; session and work-item UI; agent adapters and their developer instructions (`prompt.ts`) |
-| `packages/generation`, `assets` | Generation jobs and providers (mock, render, Volcengine Ark); assets |
+| `packages/domain`, `storage` | Domain ports; SQLite schema and drizzle migrations (one `space.db` per project, one global `app.db`, plus series databases) |
+| `packages/canvas/{core,layout,ui}` | Canvas service, shared layout logic and canvas UI |
+| `packages/{timeline,previz,writing}/ui`, `packages/{scene,library}/{core,ui}` | Timeline, shot previz and writing editors; interactive scenes; asset library and settings |
+| `packages/ui-kit` | Shared UI components and i18n helpers |
+| `packages/workbench/{core,ui}` | Sessions, turns, message queue, approvals, shared ACP runtime; session and work-item UI |
+| `packages/workbench/{codex,deepseek,claude,agy,minimax,codebuddy}` | Agent adapters; Codex, DeepSeek and Claude keep developer instructions in `prompt.ts` |
+| `packages/generation`, `assets`, `hosting` | Generation jobs and providers (mock, render and vendors under `src/providers`); assets; server-only package builds and timeline exports for hosted projects |
 | `services/studiod` | Background daemon: gateway (`gateway.ts`), work-item service and global execution slots |
-| `apps/web` | Local web UI (`src/client`) and browser e2e (`e2e/`). `apps/cli` is the `vis` command and MCP server agents use |
+| `apps/web` | Local web UI (`src/client`) and browser e2e (`e2e/`) |
+| `apps/cli`, `desktop`, `devcli` | `vis` command and MCP server agents use; desktop app; development client |
 
-Layering is enforced by `scripts/check-boundaries.mjs`: UI packages talk to the backend only through `protocol` and never depend on a core package.
+Layering is enforced by `scripts/check-boundaries.mjs`: UI packages talk to the backend only through `protocol` and never depend on a backend core package (`scene-core` and `canvas-layout` are shared pure logic).
 
 ## Commands
 
 ```bash
 pnpm install
-pnpm check                               # boundary check + typecheck + all unit tests
+pnpm check                               # agent-literal, boundary, i18n, English and privacy checks + typecheck + all unit tests
 pnpm build                               # required before e2e
 pnpm --filter @vis/web test:e2e          # browser e2e: real studiod + fake Codex, no models or paid services
-pnpm --filter @vis/web perf              # timeline (RFC 0024 §8) and canvas media (RFC 0025) reports under /tmp/vis-perf; measures only, not part of check or e2e
+pnpm --filter @vis/web perf              # timeline, canvas media, Library dock, memory, works and writing measurements; not part of check or e2e
 pnpm --filter @vis/storage db:generate   # after schema changes; never hand-write migrations
-pnpm dev:studiod && pnpm dev:web         # run locally; data lives in ~/.vis-dev
+pnpm dev:studiod                         # run locally; stays in the foreground; data lives in ~/.vis-dev
+pnpm dev:web                             # run in a second terminal
 ```
 
 **Definition of done**: `pnpm check` passes, and after `pnpm build` the full e2e suite passes **twice in a row**. Under heavy machine load e2e can hit timing failures; rerun the case alone to confirm. Never weaken an assertion to get green — if it is genuinely a timing issue, wait for the condition (`expect.poll`) and keep the assertion's intent.
@@ -71,7 +76,7 @@ pnpm dev:studiod && pnpm dev:web         # run locally; data lives in ~/.vis-dev
 
 **Cost**
 - Expensive things never repeat by accident: generation jobs are idempotent by `requestId`. Cancelling is not a refund — report `providerCancelled` honestly.
-- Tests and development never call real Ark. Any end-to-end run with real generation or real agents needs the maintainer's explicit approval, an isolated data directory, and tightened daily limits in `providers.json`.
+- Tests and development never call a real vendor API. Any end-to-end run with real generation or real agents needs the maintainer's explicit approval, an isolated data directory, and tightened daily limits in `providers.json`.
 
 **Data**
 - SQLite is the source of truth. State changes happen in transactions and emit events; clients deduplicate by `seq`.
@@ -87,7 +92,7 @@ pnpm dev:studiod && pnpm dev:web         # run locally; data lives in ~/.vis-dev
 
 - A work item is a workspace with its own directory and sessions. Sessions have no agent role; only root work items can dispatch direct children. Agent work writes require a linked, unarchived session and work-item relationships are checked in the gateway.
 - States: todo → in_progress → in_review → done, plus reject, recall and reopen. Agents must follow these arrows (illegal transitions return `invalid_transition`); the user is never blocked — `work.move` lets the board move a card to any status with no reason or confirmation. A move only changes status: it never stops a running turn, cancels generation, or cascades to children (the UI just warns that work is still running); recall is the action that stops agents.
-- Execution slots are global (default 6); when full, activations queue in cross-project FIFO order.
+- Execution slots are global (default 6), with an optional lower limit per project; activations that cannot get a slot queue in cross-project FIFO order.
 - Canvas nodes and assets belong to the project. Frames are ordinary organizational nodes, never work-item ownership or permission boundaries; deleting a work item keeps all canvas nodes. Adapters auto-accept vis tool confirmations in every session, including sessions without a work item. Other command/file approvals and security/cost limits remain in force; a session's `auto` approval mode (RFC 0015) only auto-approves commands and file writes whose canonical paths stay inside the session workDir or project dir, and asks for everything else.
 - Reports from child work items route to the parent’s main session: the first unarchived session ordered by `createdAt` ascending (then ID). Replies and review feedback route to the child’s main session. Root work items reply directly to the user instead of calling `work.report`.
 - `work.changes` uses this activation’s canvas events from the work item’s own sessions, sorted by per-node `lastSeq` descending; `changeCount` counts distinct changed nodes.
@@ -101,5 +106,4 @@ pnpm dev:studiod && pnpm dev:web         # run locally; data lives in ~/.vis-dev
 - Attribution trailer: Codex uses `Co-Authored-By: Codex <noreply@openai.com>`; Claude Code uses the trailer its environment provides.
 - Before touching an area, read its file in `docs/lessons/`; when you hit a non-obvious pitfall, add an entry there in the same change (symptom, cause, what to do instead, link).
 - When behavior or a contract changes, update the relevant RFC and both READMEs (English and Chinese) in the same change, including the roadmap.
-- When several workers run in parallel, scope is split by directory. If you need to touch another worker's files or the contract, explain why to the coordinator first instead of widening your own scope.
 - Screenshots (1600×1000, deviceScaleFactor 2) and scratch reports go under `/tmp`, not into the repo (`artifacts/` is gitignored).

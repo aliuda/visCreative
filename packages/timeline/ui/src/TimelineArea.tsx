@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { clipDurationMs, clipEndMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, TIMELINE_LIMITS, TimelineTransition, timelineDurationMs, type TimelineClip, type TimelineDoc, type TimelineTrack } from '@vis/protocol'
-import { PeaksWaveform, useFormat, useMessages } from '@vis/ui-kit'
+import { clipDurationMs, clipEndMs, editTimeline, isAudioTrack, isMainVideoTrack, isOverlayTrack, resolveThreePoint, resolveTrackTargets, sourceTimeAt, TIMELINE_LIMITS, TimelineTransition, timelineDurationMs, type EditMarks, type TimelineClip, type TimelineCommentThread, type TimelineDoc, type TimelineEdit, type TimelineEditOptions, type TimelineTrack } from '@vis/protocol'
+import { commandMessages, commandSynonyms, commandText, isPaletteOpen, PeaksWaveform, useCommands, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import type { EditorPartProps } from './types'
 import { TextLanes } from './text/TextLanes'
 import { SubtitleMenu } from './text/SubtitleMenu'
@@ -18,8 +18,13 @@ import { KeyLane } from './KeyLane'
 import { mergedKeys, visibleTransformKeys } from './model/keys'
 import { Diamond } from './TransformInspector'
 import { planSplit, playheadMoved } from './model/playhead'
-import { clipboardAction, focusEditor, innerModal, isTextEntry, markerShortcut } from './model/shortcuts'
-import { activeSpan, type ReviewRange } from './model/review-range'
+import { clipboardAction, editCommand, focusEditor, innerModal, isTextEntry, markerShortcut, sourceMonitorOwns, trimToolKey, type EditCommand, type TrimTool } from './model/shortcuts'
+import { activeSpan, NO_RANGE, type ReviewRange } from './model/review-range'
+import { beginTrim, endTrim, isTarget, moveTrim, placeTarget, previewClips, readTrackTargets, refusalKey, toggleTrackTarget, trimEdit, trimStale, writeTrackTargets, type EditSource, type TrimGesture } from './model/edit-session'
+import { EditTools, TargetButton } from './EditTools'
+import { HistoryControls, undoRedoState, useTimelineHistory } from './HistoryControls'
+import { historyMessages } from './history-messages'
+import { editMessages } from './edit-messages'
 import { DuckingBadge, mediaKind, useAvPolish } from './AvPolish'
 import { avPolishMessages } from './av-polish-messages'
 import { canDetachAudio } from './model/av-polish'
@@ -27,6 +32,7 @@ import { copyClips, pasteClips, type TimelineClipboard } from './model/clipboard
 import { TrackModeButtons } from './TrackModeButtons'
 import { BeatTicks } from './Beats'
 import { MarkerPins, MarkerPopover, type MarkerEdit } from './Markers'
+import { CommentPins, type TimelineCommentList } from './TimelineComments'
 import { markerMessages } from './marker-messages'
 import { addMarker } from './model/markers'
 import { useLibraryAdd } from './LibraryAudio'
@@ -53,6 +59,8 @@ type ClipViewProps = {
   changeFade(mode: 'fadeIn' | 'fadeOut', deltaMs: number): void
   /** Only compared, so toggling a track lock redraws the clip with a startDrag that sees the new lock */
   locked: boolean
+  /** Only compared, like locked: startDrag has to see the tool in hand */
+  tool: TrimTool
 }
 const ClipView = memo(function ClipView({ clip, track, host, color, selected, zoom, fps, viewport, startDrag, selectClip, context, boundHit, changeFade }: ClipViewProps) {
   const m = useMessages(timelineEditorMessages)
@@ -65,7 +73,7 @@ const ClipView = memo(function ClipView({ clip, track, host, color, selected, zo
   const preview = cache.previews.get(`${kind}:${clip.source.assetVersionId}`)
   // Issue #28: beats appear once the author detected them for this version (Inspector), never fetched on their own
   const beats = cache.previews.get(`beats:${clip.source.assetVersionId}`)
-  const unavailable = cache.errors.has(`info:${clip.source.assetVersionId}`)
+  const unavailable = cache.errors.has(`info:${clip.source.assetVersionId}`) || cache.offline(clip.source.assetVersionId)
   const currentAsset = source ? nodeAsset(source) : null
   const newer = currentAsset && currentAsset.assetVersionId !== clip.source.assetVersionId
   const title = source?.title ?? (image ? m.image : isAudioTrack(track) ? m.audioKind : m.video)
@@ -105,11 +113,22 @@ const ClipView = memo(function ClipView({ clip, track, host, color, selected, zo
 }, (a, b) => {
   // Pointer moves only redraw the ghost; callbacks stay current when their document or selection changes.
   return a.clip === b.clip && a.track === b.track && a.host === b.host && a.color === b.color && a.selected === b.selected &&
-    a.zoom === b.zoom && a.fps === b.fps && a.viewport.fromMs === b.viewport.fromMs && a.viewport.toMs === b.viewport.toMs && a.boundHit === b.boundHit && a.selectionKey === b.selectionKey && a.locked === b.locked
+    a.zoom === b.zoom && a.fps === b.fps && a.viewport.fromMs === b.viewport.fromMs && a.viewport.toMs === b.viewport.toMs && a.boundHit === b.boundHit && a.selectionKey === b.selectionKey && a.locked === b.locked && a.tool === b.tool
 })
 
-export function TimelineArea({ host, draft, clock, selection, select, tracks, followPlayhead, onFollowPlayhead, reviewRange }: EditorPartProps & { followPlayhead?: boolean; onFollowPlayhead?(on: boolean): void; reviewRange?: ReviewRange }) {
+/** RFC 0058 2.1: what three-point commands need from the editor shell; without it they say that no source is open */
+export type ThreePointHost = {
+  source: EditSource | null
+  marks: EditMarks
+  /** Clears the sequence marks */
+  clearRange(): void
+  /** Seeks in a document that was just edited and may be longer than the one the clock knows */
+  seekIn(doc: TimelineDoc, ms: number): void
+}
+
+export function TimelineArea({ host, draft, clock, selection, select, holdFollow, tracks, followPlayhead, onFollowPlayhead, reviewRange, threePoint, comments }: EditorPartProps & { followPlayhead?: boolean; onFollowPlayhead?(on: boolean): void; reviewRange?: ReviewRange; threePoint?: ThreePointHost; comments?: { list: TimelineCommentList; active: string | null; onOpen(thread: TimelineCommentThread): void } }) {
   const m = useMessages(timelineEditorMessages)
+  const em = useMessages(editMessages)
   const transformEditor = useTransformEditor()
   const f = useFormat()
   const scroller = useRef<HTMLDivElement>(null)
@@ -121,6 +140,11 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
   const [viewport, setViewport] = useState({ left: 0, width: 800 })
   const [drag, renderDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)
+  const [tool, setTool] = useState<TrimTool>('select')
+  const [trim, renderTrim] = useState<TrimGesture | null>(null)
+  const trimRef = useRef<TrimGesture | null>(null)
+  const setTrim = (next: TrimGesture | null) => { trimRef.current = next; renderTrim(next) }
+  const [savedTargets, setSavedTargets] = useState(() => readTrackTargets(host.node.nodeId))
   const [marquee, setMarquee] = useState<Marquee | null>(null)
   const marqueeRef = useRef<Marquee | null>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; at: number } | null>(null)
@@ -194,6 +218,78 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
   }
   // Edits on a locked track are refused by the draft as well; checking first keeps the gesture from starting at all.
   const lockedClip = (id: string) => isLocked(locateClip(doc, id)?.track.id)
+  const targets = resolveTrackTargets(doc, savedTargets)
+  const toggleTarget = (track: TimelineTrack) => {
+    const next = toggleTrackTarget(doc, savedTargets, track)
+    setSavedTargets(next)
+    writeTrackTargets(host.node.nodeId, next)
+  }
+  const editOptions: TimelineEditOptions = {
+    boundsOf: source => {
+      const info = cache.info.get(source.assetVersionId)
+      const kind = mediaKind(info?.kind ?? host.nodes.find(node => node.nodeId === source.nodeId)?.kind)
+      return kind && { kind, durationMs: info?.durationMs }
+    },
+    newId: () => newId(draft.doc),
+    linkCaptions: draft.captionLinkage,
+  }
+  /** The shared edits apply their own caption rules, so the draft must not link a second time (a roll would shift text) */
+  const commitEdit = (next: TimelineDoc, message = '') => {
+    const refused = draft.edit(next, { immediate: true, captionsLinked: true })
+    setNotice(refused ? m[refused] : message)
+    return !refused
+  }
+  /** Runs one shared edit on the live document; undefined when it was refused, which leaves the reason as a notice */
+  const runEdit = (edit: TimelineEdit, message: (boundHit: boolean) => string = () => '') => {
+    const result = editTimeline(draft.doc, edit, editOptions)
+    if (!result.ok) { setNotice(em[refusalKey(edit.kind, result.reason)]); return }
+    return commitEdit(result.doc, message(result.boundHit)) ? result : undefined
+  }
+  const place = (mode: 'insert' | 'overwrite') => {
+    const source = threePoint?.source
+    if (!source) { setNotice(em.noSource); return }
+    // A clip pins a live canvas node, so a source deleted since it was opened cannot be placed
+    if (!host.nodes.some(node => node.nodeId === source.nodeId)) { setNotice(em.sourceGone); return }
+    const durationMs = cache.info.get(source.assetVersionId)?.durationMs
+    if (source.kind !== 'image' && durationMs === undefined) { setNotice(cache.errors.has(`info:${source.assetVersionId}`) ? em.sourceUnavailable : em.sourceLoading); return }
+    const target = placeTarget(draft.doc, savedTargets, source.kind)
+    if (target === 'off') { setNotice(em.targetOff); return }
+    const point = resolveThreePoint({ source: { ...threePoint.marks, kind: source.kind, durationMs }, sequence: reviewRange ?? NO_RANGE, playheadMs: clock.now() })
+    if (!point.ok) { setNotice(em[refusalKey('place', point.reason)]); return }
+    const { startMs, inMs, outMs } = point
+    const placed = runEdit({ kind: 'place', mode, trackId: target.trackId, startMs, clip: { source: { nodeId: source.nodeId, assetVersionId: source.assetVersionId }, media: source.kind, inMs, outMs } },
+      joined => [point.ignored && em.sourceOutIgnored, joined && em.joinedEnd].filter(Boolean).join(' '))
+    const clip = placed?.clipId && locateClip(placed.doc, placed.clipId)?.clip
+    if (!placed || !clip) return
+    select([clip.id])
+    threePoint.clearRange()
+    // The playhead ends on the next clip, which Follow playhead would otherwise select instead
+    holdFollow?.()
+    threePoint.seekIn(placed.doc, clipEndMs(clip))
+  }
+  const runCommand = (command: EditCommand) => {
+    if (draft.conflict || draft.readOnly) return
+    if (command === 'insert' || command === 'overwrite') { place(command); return }
+    const range = activeSpan(reviewRange ?? NO_RANGE)
+    if (!range) { setNotice(em.noRange); return }
+    if (command === 'lift') {
+      // The main track is the usual picture target and cannot have a gap; a targeted audio track still lifts
+      const trackIds = draft.doc.tracks.filter(track => !isMainVideoTrack(track) && isTarget(targets, track)).map(track => track.id)
+      if (trackIds.length) runEdit({ kind: 'lift', trackIds, range })
+      else setNotice(targets.picture ? em.liftMain : em.targetOff)
+      return
+    }
+    const extracted = runEdit({ kind: 'extract', range })
+    if (!extracted) return
+    threePoint?.clearRange()
+    threePoint?.seekIn(extracted.doc, range.startMs)
+  }
+  /** Alt+arrows with a trim tool: one frame, in the direction a drag would go */
+  const nudgeTrim = (tool: Exclude<TrimTool, 'select'>, direction: -1 | 1) => {
+    const entry = selection.length === 1 ? locateClip(draft.doc, selection[0]!) : null
+    if (!entry) { setNotice(em.selectOne); return }
+    runEdit(trimEdit(tool, entry.clip.id, direction * Math.round(1000 / fps), entry.clip.speed), bound => bound ? em.trimLimit : '')
+  }
   const copySelection = () => {
     const items = copyClips(doc, selection)
     if (!items.length) return false
@@ -210,6 +306,14 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
     select(result.ids)
     setNotice(m.pasted(f.number(result.ids.length)))
     return true
+  }
+  const addTextClip = () => {
+    const result = addText(doc, clock.now(), m.defaultText)
+    apply(result)
+    if (result.ok) {
+      const added = result.doc.textTracks?.[0]?.clips.find(clip => !locateText(doc, clip.id))
+      if (added) { select([added.id]); clock.seek(added.startMs) }
+    }
   }
   const removeSelection = () => {
     const next = deleteText(doc, selection)
@@ -309,10 +413,52 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
       setNotice(m.locked)
       return
     }
+    if (tool !== 'select') { startTrim(event, tool, id, mode); return }
     event.currentTarget.setPointerCapture(event.pointerId)
     if (mode !== 'move') select(selection.includes(id) ? selection : [id])
     const clip = entry.clip
     setDrag({ id, mode, originX: pointerTime(event.clientX), trackId: entry.track.id, startMs: clip.startMs, inMs: clip.inMs, outMs: clip.outMs, value: 0, guide: null, index: entry.track.clips.indexOf(clip), invalid: false, boundHit: false, moved: false })
+  }
+  function startTrim(event: ReactPointerEvent, tool: Exclude<TrimTool, 'select'>, id: string, mode: DragMode) {
+    if (draft.readOnly) return
+    if (mode !== 'move') select(selection.includes(id) ? selection : [id])
+    // A roll moves a cut; pressing the body of a clip only selects it
+    if (tool === 'roll' && mode === 'move') return
+    const gesture = beginTrim(draft.doc, tool, id, mode === 'out' ? 'out' : 'in', pointerTime(event.clientX))
+    if (!gesture) { setNotice(em[refusalKey(tool, 'missing')]); return }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setTrim(gesture)
+  }
+  function dragTrim(event: ReactPointerEvent) {
+    const active = trimRef.current
+    if (!active) return
+    let delta = pointerTime(event.clientX) - active.originMs
+    if (!active.moved && Math.abs(delta) <= pxToTime(2, zoom)) return
+    let guide: number | null = null
+    // A slip keeps its place on the timeline, so there is nothing to snap
+    if (snap && !event.altKey && active.tool !== 'slip') {
+      // The clip before ends at this very cut; left in, it would hold every short trim in place
+      const clips = active.doc.tracks.find(track => track.id === active.trackId)?.clips ?? []
+      const previous = clips[clips.findIndex(clip => clip.id === active.clipId) - 1]
+      const snapped = snapTime(active.anchorMs + delta, snapCandidates(active.doc, clock.now(), previous ? [active.clipId, previous.id] : [active.clipId]), zoom)
+      if (snapped.guide !== null) { delta = snapped.time - active.anchorMs; guide = snapped.guide }
+    }
+    setTrim(moveTrim(active, delta, editOptions, guide))
+  }
+  function releaseTrim() {
+    const active = trimRef.current
+    if (!active) return
+    setTrim(null)
+    // The live draft, not the rendered one: a revision may have arrived since the last render
+    const live = draft.latest?.() ?? draft
+    if (live.conflict) { setNotice(em.trimChanged); return }
+    const outcome = endTrim(active, live.doc)
+    if (outcome.kind === 'changed') setNotice(em.trimChanged)
+    else if (outcome.kind === 'refused') setNotice(em[refusalKey(active.tool, outcome.reason)])
+    else if (outcome.kind === 'commit' && commitEdit(outcome.doc, outcome.boundHit ? em.trimLimit : '') && outcome.boundHit) {
+      setFlashed(active.clipId); clearTimeout(flashTimer.current)
+      flashTimer.current = setTimeout(() => setFlashed(null), 300)
+    }
   }
   function moveDrag(event: ReactPointerEvent) {
     const active = dragRef.current
@@ -481,11 +627,21 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
   useEffect(() => {
     if (draft.conflict) { setDrag(null); setMenu(null); setCut(null); setTrackMenu(false); setMarkerEdit(null); marqueeRef.current = null; setMarquee(null) }
   }, [draft.conflict])
+  // A trim shows edits of the document it started from; once that changed, going on would only preview a lost edit
+  useEffect(() => {
+    if (!trimRef.current || (!draft.conflict && !draft.readOnly && !trimStale(trimRef.current, draft.doc))) return
+    setTrim(null)
+    setNotice(em.trimChanged)
+  }, [draft.doc, draft.conflict, draft.readOnly, em, setNotice])
+  const stepHistory = useTimelineHistory(draft, host.onHistory)
   useEffect(() => { if (trackMenu) trackMenuPanel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus() }, [trackMenu])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      // RFC 0060: an open palette keeps every key, or its Escape would clear the selection
+      if (isPaletteOpen()) return
       // This listener captures on window, before the dialog sees the key: Escape, Delete, S or undo there is the dialog's
       if (innerModal(scroller.current)) return
+      if (sourceMonitorOwns(event)) return
       if (event.key === 'Escape' && cut) { event.preventDefault(); event.stopImmediatePropagation(); closeCut(); return }
       if (event.key === 'Escape' && markerEdit) { event.preventDefault(); event.stopImmediatePropagation(); setMarkerEdit(null); return }
       if (markerEdit) return
@@ -503,21 +659,29 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
       const key = event.key.toLowerCase()
       // Selected page text (a notice, a label) keeps the browser's own copy and paste.
       const clipboardKey = clipboardAction(event, window.getSelection()?.toString() ?? '')
+      const command = editCommand(event)
+      const nextTool = trimToolKey(event)
       let handled = true
-      if (key === 'escape' && (menu || showDiff)) { setMenu(null); setShowDiff(false) }
+      if (key === 'escape' && trimRef.current) setTrim(null)
+      else if (key === 'escape' && (menu || showDiff)) { setMenu(null); setShowDiff(false) }
       else if (clipboardKey === 'copy') handled = selection.length > 0 && copySelection()
+      else if (key === 'escape' && tool !== 'select') setTool('select')
       else if (key === 'escape' && selection.length) select([])
       else if (modifier && (key === '=' || key === '+')) zoomAt(zoom * 1.25)
       else if (modifier && key === '-') zoomAt(zoom / 1.25)
       else if (modifier && key === '0') fit()
       // A conflict or a read-only snapshot on screen (A/B compare) takes no editing shortcut, so none can claim success
       else if (draft.conflict || draft.readOnly) handled = false
-      else if (modifier && key === 'z') event.shiftKey ? draft.redo() : draft.undo()
+      else if (modifier && key === 'z') stepHistory(event.shiftKey ? 'redo' : 'undo')
       else if (clipboardKey === 'paste') handled = paste()
+      // A held key would place or remove again on every repeat
+      else if (command) { if (!event.repeat) runCommand(command) }
+      else if (nextTool) setTool(nextTool)
       else if (!modifier && key === 's') split()
       else if (markerShortcut(event)) addCue()
       else if ((key === 'delete' || key === 'backspace') && selection.length) removeSelection()
       else if (modifier && key === 'd' && selection.length) transformSelection(duplicateClip)
+      else if (event.altKey && tool !== 'select' && (key === 'arrowleft' || key === 'arrowright')) nudgeTrim(tool, key === 'arrowleft' ? -1 : 1)
       else if (event.altKey && (key === 'arrowleft' || key === 'arrowright')) {
         const delta = (key === 'arrowleft' ? -1 : 1) * Math.round(1000 / fps)
         transformSelection((current, id) => {
@@ -549,6 +713,35 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
     return () => window.removeEventListener('keydown', key, true)
   })
   const audioCount = doc.tracks.filter(isAudioTrack).length
+  const { locale } = useLocale()
+  // RFC 0060: what the toolbar, the header and the shortcuts already do, for the command palette
+  const editable = !draft.conflict && !draft.readOnly
+  const history = undoRedoState(draft)
+  const command = (id: string, text: Pick<Command, 'label' | 'keywords'>, run: () => void, options: { shortcut?: string; enabled?: boolean } = {}): Command =>
+    ({ id: `timeline.${id}`, scope: 'timeline', ...text, ...(options.shortcut ? { shortcut: options.shortcut } : {}), enabled: () => options.enabled ?? true, run })
+  useCommands([
+    command('undo', commandText(historyMessages, 'undo', locale, commandSynonyms.undo), () => stepHistory('undo'), { shortcut: 'Mod Z', enabled: history.canUndo }),
+    command('redo', commandText(historyMessages, 'redo', locale, commandSynonyms.redo), () => stepHistory('redo'), { shortcut: 'Mod ⇧ Z', enabled: history.canRedo }),
+    command('play', commandText(commandMessages, 'playPause', locale, commandSynonyms.play), () => { if (clock.playing()) clock.pause(); else clock.play() }, { shortcut: 'Space' }),
+    command('split', commandText(timelineEditorMessages, 'split', locale, commandSynonyms.split), () => split(), { shortcut: 'S', enabled: editable }),
+    command('delete', commandText(timelineEditorMessages, 'delete', locale, commandSynonyms.delete), removeSelection, { shortcut: 'Delete', enabled: editable && selection.length > 0 }),
+    command('duplicate', commandText(timelineEditorMessages, 'duplicate', locale, commandSynonyms.duplicate), () => transformSelection(duplicateClip), { shortcut: 'Mod D', enabled: editable && selection.length > 0 }),
+    command('insert', commandText(editMessages, 'insert', locale), () => runCommand('insert'), { shortcut: 'W', enabled: editable }),
+    command('overwrite', commandText(editMessages, 'overwrite', locale), () => runCommand('overwrite'), { shortcut: 'D', enabled: editable }),
+    command('lift', commandText(editMessages, 'lift', locale), () => runCommand('lift'), { shortcut: ';', enabled: editable }),
+    command('extract', commandText(editMessages, 'extract', locale), () => runCommand('extract'), { shortcut: "'", enabled: editable }),
+    ...([['select', 'V'], ['roll', 'N'], ['slip', 'Y'], ['slide', 'U']] as const).map(([name, key]) => command(`tool-${name}`, commandText(editMessages, name, locale), () => setTool(name), { shortcut: key, enabled: editable })),
+    command('marker', commandText(markerMessages, 'addMarker', locale, commandSynonyms.marker), addCue, { shortcut: 'M', enabled: editable }),
+    command('add-text', commandText(timelineEditorMessages, 'addText', locale, commandSynonyms.textClip), addTextClip, { enabled: editable }),
+    command('add-audio', commandText(timelineEditorMessages, 'addAudio', locale, commandSynonyms.track), () => { apply(addAudioTrack(doc)) }, { enabled: editable && audioCount < TIMELINE_LIMITS.audioTracks }),
+    command('add-overlay', commandText(timelineEditorMessages, 'addOverlay', locale, commandSynonyms.track), () => { apply(addOverlayTrack(doc)) }, { enabled: editable && overlays.length < TIMELINE_LIMITS.overlayTracks }),
+    command('snap', commandText(timelineEditorMessages, 'snap', locale, commandSynonyms.snap), () => setSnap(on => !on)),
+    ...(onFollowPlayhead ? [command('follow', commandText(timelineEditorMessages, 'followPlayhead', locale, commandSynonyms.follow), () => onFollowPlayhead(!followPlayhead))] : []),
+    command('link-captions', commandText(timelineEditorMessages, 'linkCaptions', locale, commandSynonyms.captions), () => draft.setCaptionLinkage(!draft.captionLinkage)),
+    command('zoom-in', commandText(commandMessages, 'zoomIn', locale, commandSynonyms.zoomIn), () => zoomAt(zoom * 1.25), { shortcut: 'Mod +' }),
+    command('zoom-out', commandText(commandMessages, 'zoomOut', locale, commandSynonyms.zoomOut), () => zoomAt(zoom / 1.25), { shortcut: 'Mod -' }),
+    command('fit', commandText(timelineEditorMessages, 'fit', locale, commandSynonyms.fit), fit, { shortcut: 'Mod 0' }),
+  ])
   const tickMs = zoom > 400 ? 1000 / fps : zoom > 250 ? 200 : zoom > 90 ? 1000 : zoom > 25 ? 5000 : zoom > 5 ? 30_000 : zoom > 1 ? 60_000 : 300_000
   const ticks: number[] = []
   for (let t = Math.floor(windowMs.fromMs / tickMs) * tickMs; t <= Math.min(pxToTime(contentWidth, zoom), windowMs.toMs); t += tickMs) ticks.push(t)
@@ -558,8 +751,15 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
   const contextSource = contextEntry ? host.nodes.find(node => node.nodeId === contextEntry.clip.source.nodeId) : undefined
   const contextAsset = contextSource ? nodeAsset(contextSource) : null
   const differences = draft.conflict ? diffClips(draft.doc, draft.conflict.theirs) : []
+  const trimPreview = trim?.result?.ok ? trim.result.doc : null
+  // Captions a slide takes along move with it; the lanes read text from the draft they are given
+  const textDraft = trimPreview ? { ...draft, doc: { ...draft.doc, ...(trimPreview.textTracks ? { textTracks: trimPreview.textTracks } : {}) } } : draft
+  const trimClipNow = trim ? locateClip(trimPreview ?? trim.doc, trim.clipId)?.clip : undefined
+  const trimText = !trim?.result ? '' : trim.result.ok
+    ? `${em[trim.tool]} ${(trim.result.valueMs ?? 0) < 0 ? '\u2212' : '+'}${timecode(Math.abs(trim.result.valueMs ?? 0), fps, f.number)}${trim.result.boundHit ? ` \u00b7 ${em.trimLimit}` : ''}`
+    : em[refusalKey(trim.tool, trim.result.reason)]
   const liveSplitMiss = noticeState.splitMiss === 'other' ? planSplit(doc, selection, clock.now()) : null
-  return <section className="vis-tl-area" role="application" aria-label={m.timeline}>
+  return <section className="vis-tl-area" data-command-scope="timeline" role="application" aria-label={m.timeline}>
     {draft.conflict && <div className="vis-tl-conflict" role="alert"><span>{host.lastWriter?.() ? m.conflictBanner(host.lastWriter()!) : m.conflictBannerUnknown}</span><button onClick={() => { draft.loadTheirs(); select([]); setShowDiff(false) }}>{m.loadTheirs}</button><button onClick={() => { draft.keepMine(); setShowDiff(false) }}>{m.keepMine}</button><button aria-expanded={showDiff} onClick={() => setShowDiff(!showDiff)}>{m.showDiff}</button></div>}
     {showDiff && draft.conflict && <div className="vis-tl-differences" role="dialog" aria-label={m.showDiff}>
       <button aria-label={m.close} onClick={() => setShowDiff(false)}>&#215;</button>
@@ -573,6 +773,9 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
       </button>) : <p>{m.noDifferences}</p>}
     </div>}
     <div className="vis-tl-toolbar">
+      <HistoryControls draft={draft} onHistory={host.onHistory} />
+      <EditTools tool={tool} disabled={!!draft.conflict || !!draft.readOnly} onTool={setTool} onCommand={runCommand} />
+      <span className="vis-tl-toolbar-divider" />
       <button disabled={!!draft.conflict} title={m.splitTitle} onClick={() => split()}>{m.split}</button>
       <button disabled={!!draft.conflict || !selection.length} onClick={removeSelection}>{m.delete}</button>
       <span className="vis-tl-toolbar-divider" />
@@ -595,14 +798,7 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
           <button role="menuitem" aria-label={m.addOverlay} disabled={overlays.length >= TIMELINE_LIMITS.overlayTracks} onClick={() => { apply(addOverlayTrack(doc)); setTrackMenu(false); trackMenuButton.current?.focus() }}>{m.overlayKind}</button>
         </div></>}
       </div>
-      <button disabled={!!draft.conflict} onClick={() => {
-        const result = addText(doc, clock.now(), m.defaultText)
-        apply(result)
-        if (result.ok) {
-          const added = result.doc.textTracks?.[0]?.clips.find(clip => !locateText(doc, clip.id))
-          if (added) { select([added.id]); clock.seek(added.startMs) }
-        }
-      }}>{m.addText}</button>
+      <button disabled={!!draft.conflict} onClick={addTextClip}>{m.addText}</button>
       <SubtitleMenu draft={draft} tracks={tracks} selection={selection} title={host.node.title} setNotice={setNotice} />
       <button aria-pressed={draft.captionLinkage} onClick={() => draft.setCaptionLinkage(!draft.captionLinkage)}>{m.linkCaptions}</button>
       <label className="vis-tl-zoom"><span>{m.zoom}</span><input aria-label={m.zoom} type="range" min={MIN_ZOOM} max={600} step={0.1} value={zoom} onChange={event => zoomAt(Number(event.target.value))} /></label>
@@ -629,7 +825,7 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
       <button className="vis-tl-notice-dismiss" aria-label={m.close} onClick={event => { const refocus = focusEditor(event.currentTarget); setNotice(''); refocus() }}>&#215;</button>
     </div> : <div className="vis-tl-area-notice" role="status" onClick={() => setNotice('')}>{notice}</div>)}
     <div className={`vis-tl-scroll${draft.conflict ? ' is-conflict' : ''}`} ref={scroller}>
-      <div className="vis-tl-sheet" ref={sheet} style={{ width: HEADER_WIDTH + contentWidth }} onPointerMove={event => { moveDrag(event); updateMarquee(event) }} onPointerUp={() => { endDrag(); marqueeRef.current = null; setMarquee(null) }} onPointerCancel={() => { endDrag(true); marqueeRef.current = null; setMarquee(null) }}>
+      <div className={`vis-tl-sheet${tool === 'select' ? '' : ` has-trim-tool is-tool-${tool}`}${trim ? ' is-trimming' : ''}`} ref={sheet} style={{ width: HEADER_WIDTH + contentWidth }} onPointerMove={event => { moveDrag(event); dragTrim(event); updateMarquee(event) }} onPointerUp={() => { endDrag(); releaseTrim(); marqueeRef.current = null; setMarquee(null) }} onPointerCancel={() => { endDrag(true); setTrim(null); marqueeRef.current = null; setMarquee(null) }}>
         <div className="vis-tl-ruler" onPointerDown={event => {
           if (event.button !== 0 || event.clientX - event.currentTarget.getBoundingClientRect().left < HEADER_WIDTH) return
           clock.seek(clamp(pointerTime(event.clientX), 0, duration))
@@ -640,11 +836,12 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
           {reviewRange ? <RangeMarks range={reviewRange} zoom={zoom} /> : null}
           <MarkerPins doc={draft.doc} zoom={zoom} fromMs={windowMs.fromMs} toMs={windowMs.toMs} fps={fps} open={markerEdit?.id ?? null}
             onOpen={(marker, rect) => { clock.seek(marker.timeMs); setMarkerEdit({ id: marker.id, x: Math.max(8, Math.min(rect.left - 8, window.innerWidth - 268)), y: rect.bottom + 6 }) }} />
+          {comments ? <CommentPins list={comments.list} doc={draft.doc} zoom={zoom} fromMs={windowMs.fromMs} toMs={windowMs.toMs} fps={fps} active={comments.active} onOpen={comments.onOpen} /> : null}
           {ticks.map(t => <span key={t} className="vis-tl-tick" style={{ left: HEADER_WIDTH + timeToPx(t, zoom) }}>{timecode(t, fps, f.number)}</span>)}
           <button ref={head} className="vis-tl-playhead-head" aria-label={m.playhead} onPointerDown={event => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId) }}
             onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) scrubTo(event.clientX) }} onLostPointerCapture={() => clock.scrub?.(false)} />
         </div>
-        <TextLanes host={host} draft={draft} clock={clock} selection={selection} select={select} {...(tracks ? { tracks } : {})} zoom={zoom} contentWidth={contentWidth} viewport={windowMs} fps={fps} setNotice={setNotice} snap={snap} />
+        <TextLanes host={host} draft={textDraft} clock={clock} selection={selection} select={select} {...(tracks ? { tracks } : {})} zoom={zoom} contentWidth={contentWidth} viewport={windowMs} fps={fps} setNotice={setNotice} snap={snap} />
         {showNewOverlay && <div className="vis-tl-track is-new-overlay">
           <div className="vis-tl-track-header"><span>{m.newOverlayTrack}</span></div>
           <div role="group" className={`vis-tl-lane is-empty${dropState?.id === 'new-overlay' ? ' is-drop-target' : ''}`} style={{ width: contentWidth }} aria-label={m.newOverlayTrack}
@@ -658,6 +855,7 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
           const reorder = (id: string, index: number) => apply(overlay ? reorderOverlayTrack(doc, id, index) : reorderAudioTrack(doc, id, index))
           const color = colors[overlay ? 2 + overlayIndex : Math.max(0, audioIndex)]!
           const locked = isLocked(track.id)
+          const clips = previewClips(track, trimPreview)
           return <div className={`vis-tl-track is-${track.kind}${track.muted && !overlay ? ' is-muted' : ''}${overlay && track.hidden ? ' is-hidden' : ''}${locked ? ' is-locked' : ''}`} key={track.id} role="group" aria-label={trackName(track)}>
             <div className="vis-tl-track-header" onDragOver={event => { if (event.dataTransfer.types.includes(TRACK_DRAG_TYPE) && !isMainVideoTrack(track) && !draft.conflict) event.preventDefault() }}
               onDrop={event => { const id = event.dataTransfer.getData(TRACK_DRAG_TYPE); if (!isMainVideoTrack(track) && doc.tracks.some(candidate => candidate.id === id && candidate.kind === track.kind)) { event.preventDefault(); reorder(id, overlay ? overlayIndex : audioIndex) } }}>
@@ -667,6 +865,7 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
               <input className="vis-tl-track-name" aria-label={m.trackName} defaultValue={trackName(track)} key={`${track.id}:${track.name ?? ''}`} maxLength={100} disabled={!!draft.conflict} onBlur={event => { if (event.target.value !== trackName(track)) apply(updateTrack(doc, track.id, { name: event.target.value })) }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
               <DuckingBadge track={track} />
               <div className="vis-tl-track-controls">
+              <TargetButton audio={isAudioTrack(track)} pressed={isTarget(targets, track)} onToggle={() => toggleTarget(track)} />
               {overlay ? <button className="vis-tl-track-mute" aria-label={track.hidden ? m.showTrack : m.hideTrack} aria-pressed={!!track.hidden} disabled={!!draft.conflict} onClick={() => apply(updateTrack(doc, track.id, { hidden: !track.hidden }))}>
                 <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M1 8s3-5 7-5 7 5 7 5-3 5-7 5-7-5Z" /><circle cx="8" cy="8" r="2" />{track.hidden && <path d="m2 2 12 12" />}</svg>
               </button> : null}
@@ -689,7 +888,7 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
               }}
               onDrop={event => dropMedia(event, track)}>
               {!track.clips.length && <span className="vis-tl-drop-hint">{dropState?.id === track.id && dropState.invalid ? isLocked(track.id) ? m.locked : m.invalidDrop : isMainVideoTrack(track) ? m.dropVideo : overlay ? m.dropOverlay : m.dropAudio}</span>}
-              {track.clips.filter(clip => clipEndMs(clip) >= windowMs.fromMs && clip.startMs <= windowMs.toMs).map(clip => <ClipView key={clip.id} clip={clip} track={track} host={host} color={color} selected={selection.includes(clip.id)} zoom={zoom} fps={fps} viewport={windowMs} boundHit={flashed === clip.id} selectionKey={selection.join('\n')} locked={isLocked(track.id)}
+              {clips.filter(clip => clipEndMs(clip) >= windowMs.fromMs && clip.startMs <= windowMs.toMs).map(clip => <ClipView key={clip.id} clip={clip} track={track} host={host} color={color} selected={selection.includes(clip.id)} zoom={zoom} fps={fps} viewport={windowMs} boundHit={flashed === clip.id} selectionKey={selection.join('\n')} locked={isLocked(track.id)} tool={tool}
                 changeFade={(mode, delta) => apply(updateClip(doc, clip.id, mode === 'fadeIn' ? { fadeInMs: clip.fadeInMs + delta } : { fadeOutMs: clip.fadeOutMs + delta }))}
                 selectClip={event => {
                   if (draft.conflict) return
@@ -700,8 +899,8 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
                   event.preventDefault(); if (draft.conflict) return
                   select([clip.id]); setMenu({ id: clip.id, x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 260), at: clamp(pointerTime(event.clientX), clip.startMs + 1, clipEndMs(clip) - 1) })
                 }} />)}
-              {track.clips.filter(clip => selection.includes(clip.id) && clipEndMs(clip) >= windowMs.fromMs && clip.startMs <= windowMs.toMs).map(clip => <KeyLane key={`keys:${clip.id}`} clip={clip} clock={clock} draft={draft} zoom={zoom} fps={fps} onRefused={reason => setNoticeState(previous => reason ? { text: m[reason], owner: clip.id } : previous.owner === clip.id ? { text: '' } : previous)} />)}
-              {isMainVideoTrack(track) && track.clips.slice(1).map((clip, index) => {
+              {clips.filter(clip => selection.includes(clip.id) && clipEndMs(clip) >= windowMs.fromMs && clip.startMs <= windowMs.toMs).map(clip => <KeyLane key={`keys:${clip.id}`} clip={clip} clock={clock} draft={draft} zoom={zoom} fps={fps} onRefused={reason => setNoticeState(previous => reason ? { text: m[reason], owner: clip.id } : previous.owner === clip.id ? { text: '' } : previous)} />)}
+              {isMainVideoTrack(track) && clips.slice(1).map((clip, index) => {
                 const overlap = clip.transitionIn?.durationMs ?? 0
                 const center = clip.startMs + overlap / 2
                 if (center < windowMs.fromMs || center > windowMs.toMs) return null
@@ -723,6 +922,8 @@ export function TimelineArea({ host, draft, clock, selection, select, tracks, fo
         <div className="vis-tl-end-marker" style={{ left: HEADER_WIDTH + timeToPx(duration, zoom) }} />
         <div className="vis-tl-playhead" ref={playhead} />
         {drag?.guide !== null && drag?.guide !== undefined && <div className="vis-tl-snap-guide" style={{ left: HEADER_WIDTH + timeToPx(drag.guide, zoom) }} />}
+        {trim?.guide != null && <div className="vis-tl-snap-guide" style={{ left: HEADER_WIDTH + timeToPx(trim.guide, zoom) }} />}
+        {trim && trimClipNow && trimText && <div className={`vis-tl-trim-readout${trim.result?.ok ? trim.result.boundHit ? ' is-bound' : '' : ' is-invalid'}`} style={{ left: HEADER_WIDTH + timeToPx(trimClipNow.startMs, zoom), top: laneTop(trim.trackId) }}>{trimText}</div>}
         {drag && activeEntry && drag.moved && <div className={`vis-tl-ghost${drag.invalid ? ' is-invalid' : ''}`} style={{ left: HEADER_WIDTH + timeToPx(drag.startMs, zoom), width: Math.max(8, timeToPx(clipDurationMs({ ...activeEntry.clip, inMs: drag.inMs, outMs: drag.outMs }), zoom)), top: laneTop(drag.trackId), height: trackHeight(activeEntry.track) }}>
           {drag.mode === 'fadeIn' || drag.mode === 'fadeOut' ? timecode(drag.value, fps, f.number) : `${timecode(drag.inMs, fps, f.number)} \u2013 ${timecode(drag.outMs, fps, f.number)}`}{drag.boundHit ? ` · ${m.bound}` : ''}{drag.invalid ? ` · ${m.overlap}` : ''}
         </div>}

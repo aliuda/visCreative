@@ -1,4 +1,4 @@
-import { InterchangeOutput, TimelineExportParams, TimelineExportRange, type MediaTaskView } from '@vis/protocol'
+import { InterchangeOutput, TimelineExportParams, TimelineExportQcReport, TimelineExportRange, type MediaTaskView } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import { eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
 
@@ -8,8 +8,10 @@ export function readMediaTask(tx: SpaceTx, taskId: string): MediaTaskView {
   // Issue #35: a range export keeps its window in the view, so the editor can retry it after being reopened
   const range = task.operation === 'timeline.export' ? TimelineExportRange.safeParse(task.params.range) : undefined
   // The same for the author's export options; a grant's other keys (`origin`) read as none
-  const { range: _range, ...rest } = task.params
+  const { range: _range, qcReport: _qcReport, ...rest } = task.params
   const options = task.operation === 'timeline.export' ? TimelineExportParams.safeParse(rest) : undefined
+  // RFC 0058 2.3: measurements of the finished file; a stored report this build cannot read is left out
+  const qcReport = task.operation === 'timeline.export' ? TimelineExportQcReport.safeParse(task.params.qcReport) : undefined
   // RFC 0058 1.4: the bundle a finished editable export wrote; its target and staging keys never leave studiod
   const interchange = task.operation === 'timeline.exportInterchange' ? InterchangeOutput.safeParse(task.params.output) : undefined
   return {
@@ -22,6 +24,7 @@ export function readMediaTask(tx: SpaceTx, taskId: string): MediaTaskView {
     ...(task.error ? { error: task.error } : {}),
     ...(range?.success ? { range: range.data } : {}),
     ...(options?.success && Object.keys(options.data).length ? { exportOptions: options.data } : {}),
+    ...(qcReport?.success ? { qcReport: qcReport.data } : {}),
     ...(interchange?.success ? { interchange: interchange.data } : {}),
   }
 }

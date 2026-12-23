@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { collabMessages } from './collab-messages'
 import { createRequestIds, filterThreads, insertMention, mentionCandidates, mentionQuery, mentionSegments, mentionsIn, personInfo, withRequestId, type ThreadFilter, type Threads } from './collaboration'
 import type { CollaborationStore } from './collab-store'
+import { anchorTimecode } from './timeline-comments'
 import { COMMENT_BODY_MAX } from '@vis/protocol'
 
 // RFC 0053 comments and review requests. Bodies are plain text end to end: they render as React text children,
@@ -66,6 +67,7 @@ const editKey = (commentId: string) => `edit:${commentId}`
 export function CommentsPanel(props: CommentsPanelProps) {
   const m = useMessages(collabMessages)
   const { locale } = useLocale()
+  const format = useFormat()
   const canComment = props.canComment ?? true
   const canRequestReview = props.canRequestReview ?? true
   const [filter, setFilter] = useState<ThreadFilter>({ status: 'open', mentionsMe: false, assignedToMe: props.reviewRequest?.assignedToMe === true && props.me !== undefined })
@@ -98,7 +100,10 @@ export function CommentsPanel(props: CommentsPanelProps) {
   const anchorLabel = (anchor: CommentAnchor) => {
     if (anchor.kind === 'canvas') return m.canvasPoint
     const node = props.nodes.get(anchor.nodeId)
-    return node ? props.nodeLabel(node) : m.deletedNode
+    const label = node ? props.nodeLabel(node) : m.deletedNode
+    // RFC 0058 2.6: a timed anchor is shown and jumped to, never made here; hosts that predate it refuse the time
+    const time = anchorTimecode(anchor, format.number)
+    return time === undefined ? label : m.atTime(label, time)
   }
   // A thread opened from its canvas pin may be filtered out; show its tab so the click lands somewhere. Only opening a
   // thread switches tabs: resolving the open one keeps the author on the tab they were reading.

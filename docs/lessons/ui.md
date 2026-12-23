@@ -456,6 +456,13 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Instead:** reset the exceptions next to the broad rule (`.memory-fields input:is([type=checkbox], [type=radio])` keeps a fixed size; `.memory-options ul.memory-anchors` keeps its flex row), and look at screenshots of every new dialog before calling it done.
 - **Found in:** `packages/library/ui/src/memory/memory.css` and [project-memory-phase2.e2e.ts](../../apps/web/e2e/project-memory-phase2.e2e.ts) screenshots.
 
+## Text that fits on Linux can wrap in the macOS system font
+
+- **Symptom:** the one-line Antigravity hint in the model picker took two lines on macOS 27, while the same browser test passed on Ubuntu.
+- **Cause:** the hint needs 283 px in the macOS system font and about 262 px in Arial. The 300 px picker left 274 px.
+- **Instead:** leave room for the widest platform font when a line must not wrap, and keep the one-line assertion. The picker is 320 px wide, which its left-edge clamp in `AgentConfigPicker.tsx` already allowed for.
+- **Found in:** `packages/workbench/ui/src/session.css` and `apps/web/e2e/agent-registry.e2e.ts`, 2026-12-23.
+
 ## A form inside Settings submits the whole Settings dialog
 
 - **Symptom:** pressing Enter or Save in the Working habits editor would submit the provider settings form around it, or nothing at all, because browsers ignore a nested `<form>`.
@@ -569,6 +576,27 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** `--vis-zoom` was written on `.vis-canvas-wrap` on every zoom frame. Custom properties inherit, so each change restyled every element of every card, although only text summaries read it.
 - **Instead:** write the variable only on the elements whose rules read it. `createZoomScale` in `packages/canvas/ui/src/zoom-scale.ts` tracks them with a React 19 ref callback and writes new values straight to them.
 
+## A card label that grows can push the toolbar off its card
+
+- **Symptom:** after card labels were scaled to stay readable, the version strip covered **Open timeline** on a card near the top of the canvas.
+- **Cause:** `FloatingNodeToolbar` avoids the box of `.vis-node-label`, not its text. The scaled box was 8 px taller, so the toolbar no longer fit above the card and moved below it, where the timeline version strip is not one of its obstacles.
+- **Instead:** let the label give up its spare height as it scales (`.vis-node-label` in `canvas.css`), and run the toolbar specs after changing its size. Collaborators' name tags follow the same height in `collaboration.css`.
+- **Found in:** [readable zoom levels](../rfc/0025-performance.md#readable-zoom-levels-2026-12-23), 2026-12-23.
+
+## A zoomed-out text card holds its title twice
+
+- **Symptom:** `getByText(title)` fails in strict mode after Fit canvas, though it worked at 100%.
+- **Cause:** below zoom 0.70 the card's summary shows the title, and the label above the card holds it too, even while it is hidden.
+- **Instead:** use `getByTitle(title)` for the label, or scope the locator to the part you mean.
+- **Found in:** `apps/web/e2e/canvas-rendering.e2e.ts`, 2026-12-23.
+
+## `clip-path` also clips clicks
+
+- **Symptom:** a wider box or a larger `::before` on a ruler marker does not make it any easier to click.
+- **Cause:** `clip-path` on the button limits its hit area, children and pseudo-elements included, to the drawn shape.
+- **Instead:** keep the button's own clip path at its full box and draw the shape in `::before` with its own clip path. Check hit areas with `elementFromPoint`, not with the bounding box.
+- **Found in:** `.vis-tl-marker` in `packages/timeline/ui/src/timeline-area.css` and `apps/web/e2e/timeline-hit-targets.e2e.ts`, 2026-12-23.
+
 ## A selection-box drag reports through both sets of drag handlers
 
 - **Symptom:** dragging the rectangle of a Shift-marquee selection submitted the move twice, snapped and then raw, so one undo only went back to the snapped layout.
@@ -658,6 +686,13 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the lock set only `EditorView.editable`. That stops typing, but `@codemirror/search` replace commands (and other state commands) check `EditorState.readOnly`.
 - **Instead:** lock with both facets in the same compartment, and keep checking `readOnly` in custom commands such as the formatting shortcuts. Disable the panel's replace controls from the same lock flag.
 - **Found in:** [RFC 0059 Phase 0](../rfc/0059-long-form-writing-roadmap.md#phase-0-implementation-2026-12-19), `WritingEditor.tsx` (`lockedState`) and `writing-input.e2e.ts`.
+
+## Static CodeMirror decorations do not follow edits
+
+- **Symptom (avoided):** recomputing highlights only after a typing pause would leave them at old offsets in between, possibly past the end of the document.
+- **Cause:** `EditorView.decorations.of(set)` is a fixed value. CodeMirror does not map it through changes; it looked right only because the set was rebuilt on every keystroke.
+- **Instead:** keep the ranges in a `StateField` that maps them on `docChanged` and provides the decorations, and replace them with an effect after the pause. When the whole text is replaced, dispatch only the part that differs, or every position collapses.
+- **Found in:** [RFC 0059 Phase 2](../rfc/0059-long-form-writing-roadmap.md#phase-2-writer-comfort-continuity-and-wider-adaptation), `packages/writing/ui/src/sources.ts` (`shotAnchors`, `replaceChange`).
 
 ## A control that disables itself drops keyboard focus
 
@@ -749,3 +784,80 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** Windows reports AltGr as Ctrl and Alt held together. On macOS, Option changes `event.key` instead (`⌥⌘L` arrives as `¬`).
 - **Instead:** return early on `event.getModifierState('AltGraph')`, and compare `event.code` only when `event.key` is not a plain letter, so other layouts keep their own L.
 - **Found in:** `apps/web/src/client/RightDock.tsx` (`dockShortcut`) and `dock-layout.test.ts`, 2026-12-22.
+
+## A memoized timeline clip keeps the callbacks of an old tool
+
+- **Symptom:** after choosing Roll, Slip or Slide, dragging a clip still moved it as with Select.
+- **Cause:** `ClipView` compares selected props and ignores callbacks, so `startDrag` keeps the state it closed over.
+- **Instead:** pass every state that `startDrag` reads as a compared prop, as `locked` and `tool` do, and cover the drag in a browser test.
+- **Found in:** [RFC 0058 2.1](../rfc/0058-timeline-editor-roadmap.md), `packages/timeline/ui/src/TimelineArea.tsx` and `apps/web/e2e/timeline-coordinated-trims.e2e.ts`, 2026-12-22.
+
+## Seeking right after an edit stops at the old end
+
+- **Symptom:** after a clip was inserted at the end, the playhead stopped where the timeline used to end.
+- **Cause:** the playback clock learns a new duration in an effect after the render, and clamps a seek to the duration it knows.
+- **Instead:** update the clock with the edited document before seeking (`seekIn`).
+- **Found in:** `packages/timeline/ui/src/TimelineEditor.tsx`, 2026-12-22.
+
+## A panel that owns its keys must still let undo through
+
+- **Symptom:** Cmd+Z did nothing right after W inserted a clip from the source monitor.
+- **Cause:** the focus stays in the monitor, and the timeline's window listener ignored every key pressed there except the two commands.
+- **Instead:** when a panel keeps keys to itself but can start an edit elsewhere, let undo and redo reach that edit's history, unless the panel has a history of its own. Test the undo without moving the focus first.
+- **Found in:** `sourceMonitorOwns` in `packages/timeline/ui/src/model/shortcuts.ts` and `apps/web/e2e/timeline-three-point.e2e.ts`, 2026-12-22.
+
+## A text field inside a panel that owns its keys needs its own guard
+
+- **Symptom:** typing a label in the source monitor would mark In and Out, play the source or close the monitor.
+- **Cause:** the monitor handles I, O, Space and Escape for everything inside it. `sourceMonitorOwns` keeps the timeline out, not the monitor itself.
+- **Instead:** check `isTextEntry` before Escape and the transport keys, and focus a new field in a layout effect so the next letter cannot reach the monitor.
+- **Found in:** `packages/timeline/ui/src/SourceMonitor.tsx` and `apps/web/e2e/timeline-shots.e2e.ts`, RFC 0058 2.2.
+
+## `aria-modal` was also the app's test for "something covers the canvas"
+
+- **Symptom (avoided):** dropping `aria-modal` from the writing page, so the dock beside it is reachable, would have let Home open over it and enabled the board and canvas commands. With the focus in the dock, `Mod ⇧ B` would also have switched the board behind the page.
+- **Cause:** Home, the dock and the command palette read `aria-modal` to learn what is covered. The page also stops its own key events, which hid that the board shortcut had no such check.
+- **Instead:** mark a covering editor that is not modal with `data-covers-app`, make what lies under it `inert`, and test every global shortcut with the focus in the panel beside it.
+- **Found in:** `packages/ui-kit/src/commands.ts`, `WorkUI.tsx` and `apps/web/e2e/writing-agent-dock.e2e.ts`, [RFC 0031](../rfc/0031-manuscript.md#agent-sessions-beside-the-page-2026-12-23), 2026-12-23.
+
+## A jump needs the project to switch in the same tick
+
+- **Symptom:** after `selectLocalProject` awaited a save, "Edit in work" opened the work but not the passage.
+- **Cause:** `jumpTo` sets the target and switches at once. An effect drops a target whose space is not the current one, so one `await` before the switch loses it.
+- **Instead:** keep `selectLocalProject` synchronous up to `conn.selectProject`. Save first in the caller that needs it, as `selectProjectFromSessions` does.
+- **Found in:** `apps/web/src/client/App.tsx` and `apps/web/e2e/writing-reverse-markers.e2e.ts`, 2026-12-23.
+
+## A new canvas corner panel breaks tests that click "empty" canvas
+
+- **Symptom:** specs far from the feature time out on `.react-flow__pane` clicks at (20, 20).
+- **Cause:** they used the corner as a neutral place to clear the selection, and the undo and redo panel now covers it.
+- **Instead:** click away from every `data-canvas-obstacle`, and run the full e2e suite when adding a panel.
+- **Found in:** `packages/canvas/ui/src/CanvasHistoryControls.tsx` and `apps/web/e2e/web.e2e.ts`, 2026-12-22.
+
+## There are two notice stores
+
+- **Symptom:** a new `Notice` field works in the local app but not on the website host.
+- **Cause:** `App.tsx` and `browser-host/notices.ts` each schedule the dismissal of a notice.
+- **Instead:** change both when the timing of a `Notice` changes, and cover the website host in `notices.test.ts`.
+- **Found in:** `apps/web/src/client/App.tsx` and `apps/web/src/browser-host/notices.ts`, 2026-12-22.
+
+## Giving the focus back to a contenteditable does not give back its caret
+
+- **Symptom:** after the command palette closed, the canvas prompt had the focus but typed letters were lost.
+- **Cause:** the prompt saves on blur and replaces its text nodes, so the browser's selection is gone.
+- **Instead:** remember the selection as character offsets before opening and restore it after `focus()`. Test by typing, not only by checking `document.activeElement`. The field is also read only until the save returns and cannot be focused before that, so wait for `contenteditable` to come back; the e2e test holds the save to cover it.
+- **Found in:** `packages/ui-kit/src/CommandPalette.tsx` and `apps/web/e2e/command-palette.e2e.ts`, RFC 0060, 2026-12-22.
+
+## A stylesheet imported from the ui-kit entry breaks in-memory bundles
+
+- **Symptom:** `viewed-images-render.test.ts` failed with "Cannot import ... into a JavaScript file without an output path configured".
+- **Cause:** tests that bundle the ui-kit with esbuild and no output path cannot take CSS.
+- **Instead:** export the stylesheet from `packages/ui-kit/package.json` and import it in the host, as with `theme.css`.
+- **Found in:** `packages/ui-kit/src/command-palette.css` and `apps/web/src/client/App.tsx`, RFC 0060, 2026-12-22.
+
+## A small image card still pays for its original on every resize
+
+- **Symptom:** dragging the dock edge with the Library open drops to a few frames a second in a photo project, while scripts, layout and React stay cheap in the trace.
+- **Cause:** the cards drew original photos. A new card size makes Chromium decode the full image again, and the main thread waits for that in `WaitForCommitCompletion`. The cost follows the pixels of the source, not of the card.
+- **Instead:** draw the cached `media.preview` thumbnail or poster wherever a picture is shown small, with the original only as a fallback. Look at decode and commit wait in a trace before optimizing renders. A harness that awaits each pointer move slows the hand down with the page and hides the dropped frames; send moves on wall-clock time.
+- **Found in:** [RFC 0025](../rfc/0025-performance.md#thumbnails-in-the-library-2026-12-23), `VirtualMedia.tsx`, `apps/web/perf/library-dock.perf.ts` and `right-dock.e2e.ts`.

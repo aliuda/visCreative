@@ -14,6 +14,11 @@ export type WritingHost = {
   session?: { title: string; working: boolean }
   /** Asks the linked Agent session; without it the editor offers no Agent actions, as on a host without sessions */
   sendSelection?(action: 'rewrite' | 'continue' | 'expand' | 'ask' | 'shots' | 'extract', chapter: string, selection: string, instruction: string): Promise<void>
+  /**
+   * The host's own Agent sessions panel beside the page. With it the page is not modal, since the author moves between
+   * both; without it (a cloud project, or an embedded page that already sits beside the panel) nothing here opens one.
+   */
+  agentPanel?: { open: boolean; toggle(): void; show(): void } | undefined
   rejectEdits?(edits: TextEditRef[]): Promise<void>
   commit(body: string, expectedRevision: number, review?: { requestId: string; edits: TextEditRef[] }): Promise<'ok' | 'conflict'>
   history(beforeRevision?: number): Promise<MethodResult<'slot.history'>>

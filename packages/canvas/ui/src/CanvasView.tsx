@@ -1,10 +1,10 @@
 import { MovExportDialog } from './MovExportDialog'
-import { ChevronRightIcon, CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { ChevronRightIcon, CloseIcon, IconButton, describeError, useCommands, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { messages, controlMessages, organizeProposalMessages } from './messages'
 import { nodeWheel } from './wheel'
 import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
 import { frameSelectionBounds, planOrganize, organizePlanDigest } from '@vis/canvas-layout'
-import { EmptyShortcuts, ShortcutDialog } from './shortcuts'
+import { canvasCommands, canvasVisible, EmptyShortcuts, ShortcutDialog, useCanvasZoomKeys, type CanvasZoomKey } from './shortcuts'
 import { CodeRender } from './CodeRender'
 import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
@@ -22,6 +22,7 @@ import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
 import { CanvasMiniMap } from './CanvasMiniMap'
+import { CanvasHistoryControls, type CanvasHistoryActions } from './CanvasHistoryControls'
 import { CanvasToolbar, type CanvasTool } from './CanvasToolbar'
 import { Icon } from './Icon'
 import { Lightbox, mediaSlot, openPreview } from './Lightbox'
@@ -39,7 +40,7 @@ import { OPERATION_PANELS } from './operations-ui'
 import { NodeOperationsToolbar } from './NodeOperationsToolbar'
 import { SelectionToolbar, SnapGuides } from './SelectionToolbar'
 import { alignTargets, buildSnapCandidates, distributeTargets, matchingSnapLines, querySnap, sameSnapLines, selectionBounds, type Align, type LayoutTarget, type SnapCandidates, type SnapLines } from './selectionLayout'
-import { NodeTitle } from './NodeTitle'
+import { NodeLabel } from './NodeLabel'
 import { toolbarMessages } from './toolbar-messages'
 import type { ToolbarEntry } from './toolbar'
 import { ScriptNodeContent } from './ScriptNode'
@@ -59,8 +60,10 @@ import { numberedReferences } from './prompt-references'
 import { moveFlowNodes, selectFlowNodes, toFlowNode, type VisNode, type VisNodeData } from './flow-nodes'
 import { shallowEqual, usePublishedStore, useShallowValue, useStableCallback, useStoreSelector, type SnapshotStore } from './render-state'
 import { nodeTitleNumbers } from './node-title'
-import { MarkdownBody } from './MarkdownBody'
-import { lowTextDetail, markdownOpening, textOverview } from './text-detail'
+import { CanvasDetailProvider, useCanvasDetail, zoomSelector } from './canvas-detail'
+import { FrameHeader } from './FrameHeader'
+import { TextDisplay } from './TextDisplay'
+import { markdownOpening } from './text-detail'
 import { zoomedViewport } from './viewport'
 import { frameRunningStates } from './frame-running'
 import { historySelection, type CanvasHistorySource } from './history-state'
@@ -68,7 +71,7 @@ import type { PreviewLoader } from './peaks'
 import { DraftConflictNotice } from './DraftConflictNotice'
 import { CollaborationLayer, type CanvasCollaboration } from './Collaboration'
 import { createFrameScheduler } from './gesture'
-import { createZoomScale, ZoomScaleContext } from './zoom-scale'
+import { ZoomScaleContext } from './zoom-scale'
 import { createNodeStateStore, NodeStateContext, useForgetNodeState, useNodeRef, useNodeState } from './node-state'
 import { watchModalDialogs } from './modal-dialogs'
 import { OPERATION_STATE } from './OperationPromptPanel'
@@ -83,6 +86,8 @@ export type TextCommitResult = 'ok' | 'conflict'
 
 // 0023: script node actions are defined in script-ui.ts
 export type CanvasActions = ScriptActions & {
+  /** Undo and redo of the host's canvas history. Absent where the author cannot edit, which hides the buttons. Keep the object stable. */
+  history?: CanvasHistoryActions | undefined
   onPreview?: PreviewLoader | undefined
   onOpenPreviz?(nodeId: string, panelId?: string): void
   onOpenScene?(nodeId: string): void
@@ -285,11 +290,6 @@ export function useCanvasSelector<S>(select: (state: CanvasContext) => S, depend
 const actionsSelector = (state: CanvasContext) => state.actions
 const useCanvasActions = () => useCanvasSelector(actionsSelector, [])
 const EMPTY_NODES: NodeView[] = []
-export const zoomSelector = (state: { transform: [number, number, number] }) => state.transform[2]
-export const textDetailSelector = (state: { transform: [number, number, number] }) => lowTextDetail(state.transform[2])
-// Frame headers only scale below 0.35; above it every zoom maps to 1, so frames skip zoom ticks there.
-const FRAME_HEADER_SCALE_BELOW = 0.35
-export const frameHeaderZoomSelector = (state: { transform: [number, number, number] }) => state.transform[2] < FRAME_HEADER_SCALE_BELOW ? state.transform[2] : 1
 const NO_GUIDES: SnapLines = {}
 const NO_MOVES: ReadonlyMap<string, { x: number; y: number }> = new Map()
 const PAN_BUTTONS = [0, 1]
@@ -425,21 +425,13 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [deleteIds])
   const flow = useReactFlow()
   const navigationTarget = useRef<{ viewport: Viewport; expiresAt: number } | null>(null)
-  // Only crossing the text-detail threshold re-renders the canvas; the zoom value itself reaches the HUD and the text
-  // bodies' --vis-zoom directly.
-  const lowDetail = useStore(textDetailSelector)
+  const detail = useCanvasDetail()
   const flowStore = useStoreApi<VisNode>()
   const wrapper = useRef<HTMLDivElement>(null)
-  const [zoomScale] = useState(createZoomScale)
   // Cards outside the viewport are not rendered; what the author was typing in one waits here until it is back, and goes
   // with the card when it is deleted.
   const [nodeStates] = useState(createNodeStateStore)
   useEffect(() => nodeStates.prune(new Set(allNodes.map(node => node.nodeId))), [allNodes, nodeStates])
-  useLayoutEffect(() => {
-    const apply = (zoom: number) => zoomScale.set(lowTextDetail(zoom) ? Math.max(zoom, 0.2) : undefined)
-    apply(flowStore.getState().transform[2])
-    return flowStore.subscribe(state => apply(state.transform[2]))
-  }, [flowStore, zoomScale])
   const upload = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (suspended) return
@@ -913,8 +905,8 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     const rect = wrapper.current!.getBoundingClientRect()
     return flow.screenToFlowPosition({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })
   }
-  const fitCanvas = () => {
-    const targets = flow.getNodes().filter(node => !node.hidden)
+  const fitCanvas = (onlySelected = false) => {
+    const targets = flow.getNodes().filter(node => !node.hidden && (!onlySelected || node.selected))
     if (!targets.length || !wrapper.current) return
     const rect = wrapper.current.getBoundingClientRect()
     // fitView queues a node update; a following zoom can otherwise be overwritten when that queue drains.
@@ -1256,12 +1248,20 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     { id: 'minimap', label: showMinimap ? m.hideMinimap : m.showMinimap, icon: 'map', run: toggleMinimap },
     { id: 'shortcuts', label: m.shortcuts, icon: 'help', run: () => setHelp(true) },
   ]
+  // RFC 0060: the same actions for the zoom keys and the command palette
+  const zoomTo = (key: CanvasZoomKey) => key === 'fit' ? fitCanvas() : key === 'fitSelection' ? fitCanvas(true) : zoomCanvas(key)
+  useCanvasZoomKeys(wrapper, !suspended && !hidden && !previewId, zoomTo)
+  const commandIds = selected.map(node => node.id)
+  useCommands(suspended || hidden ? [] : canvasCommands({
+    tools: [...canvasTools, ...navigationTools], locale, visible: () => canvasVisible(wrapper.current), zoom: zoomTo, history: actions.history,
+    selection: { count: commandIds.length, duplicate: () => duplicate(commandIds), delete: () => requestDelete(commandIds), frame: actions.onApply && (() => frameSelection(commandIds)) },
+  }))
 
   return (
     <Ctx.Provider value={canvasStore}>
-      <ZoomScaleContext.Provider value={zoomScale.track}>
+      <CanvasDetailProvider detail={detail}>
       <NodeStateContext.Provider value={nodeStates}>
-      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${lowDetail ? ' is-low-detail' : ''}`} onKeyDownCapture={event => {
+      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${detail.className ? ` ${detail.className}` : ''}`} onKeyDownCapture={event => {
         if (suspended) { event.stopPropagation(); return }
         const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
         if (!direction || isEditing(event.target) || !(event.target instanceof Element) || !event.target.matches('.react-flow__node')) return
@@ -1336,6 +1336,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
               : !tidyPlan?.ops.length ? m.tidyNoChanges : null}
             onAlign={alignSelection} onDistribute={distributeSelection} onTidy={() => void tidySelection()} /> : null}
           {!allNodes.length ? <EmptyShortcuts /> : null}
+          {actions.history ? <CanvasHistoryControls history={actions.history} /> : null}
           <CanvasToolbar tools={canvasTools} navigation={navigationTools} />
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--vis-canvas-dot)" />
           {showMinimap ? <CanvasMiniMap /> : null}
@@ -1345,7 +1346,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             <button className="is-secondary" aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}>−</button>
             <ZoomValue label={m.resetZoom} title={m.resetZoomHint} onReset={resetZoom} />
             <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}>{m.plus}</button>
-            <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={fitCanvas}><Icon kind="fit" /></button>
+            <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={() => fitCanvas()}><Icon kind="fit" /></button>
           </Panel>
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
           {collaboration && !hidden ? <CollaborationLayer {...collaboration} placing={collaboration.placing && !suspended} /> : null}
@@ -1481,7 +1482,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
         }} />
       </div>
       </NodeStateContext.Provider>
-      </ZoomScaleContext.Provider>
+      </CanvasDetailProvider>
     </Ctx.Provider>
   )
 })
@@ -1549,13 +1550,10 @@ const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versio
         color="var(--vis-accent)"
         onResizeEnd={(_, p) => onResize(id, { x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
       />
-      <div className="vis-node-label">
-        <NodeTitle view={view} ordinal={ordinal} src={mainAsset ? assetUrl(mainAsset.assetVersionId) : undefined} onApply={actions.onApply} />
-        <span className="vis-node-label-end">
-          {deco?.running ? <span className="vis-node-badge is-running" title={concurrencyLimited ? m.concurrencyHint : undefined}>{cancelling ? m.cancelling : concurrencyLimited ? m.concurrencyQueued : queued ? m.queued : m.generating}{deco.running > 1 ? m.generationCount(format.number(deco.running)) : ''}</span> : null}
-          {versionBadge}
-        </span>
-      </div>
+      <NodeLabel view={view} ordinal={ordinal} src={mainAsset ? assetUrl(mainAsset.assetVersionId) : undefined} onApply={actions.onApply}>
+        {deco?.running ? <span className="vis-node-badge is-running" title={concurrencyLimited ? m.concurrencyHint : undefined}>{cancelling ? m.cancelling : concurrencyLimited ? m.concurrencyQueued : queued ? m.queued : m.generating}{deco.running > 1 ? m.generationCount(format.number(deco.running)) : ''}</span> : null}
+        {versionBadge}
+      </NodeLabel>
       <div className={`vis-node vis-node-${view.kind}${selected ? ' is-selected' : ''}${reviewing ? ' is-viewing-version' : ''}${deco?.running ? ' is-generating' : ''}${problems.length ? problems.every(p => p.muted) ? ' has-notice' : ' has-problem' : ''}`}>
         {activeJobs.length && actions.onCancelGeneration ? <button
           className="vis-node-cancel nodrag nopan" aria-label={m.cancelGeneration} title={m.cancelGeneration}
@@ -1794,14 +1792,6 @@ function SourceCopyStrip({ id, revision, status }: { id: string; revision: numbe
   )
 }
 
-const TextDisplay = memo(function TextDisplay({ body, title }: { body: string; title?: string | null | undefined }) {
-  const low = useStore(textDetailSelector)
-  const overview = useMemo(() => low ? textOverview(body, title) : null, [body, title, low])
-  return overview
-    ? <span className="vis-node-text-summary">{overview.title ? <span className="vis-node-text-overview-title">{overview.title}</span> : null}{overview.summary ? <span>{overview.summary}</span> : null}</span>
-    : <MarkdownBody body={body} />
-})
-
 function PromptEditor({ view, slot, source, operation }: { view: NodeView; slot: SlotView | undefined; source: SlotVersionView['source']; operation?: { operation: GenerationOperation; onClose(settled?: GenerationOperation): void } | undefined }) {
   const { actions, nodes, assetUrl, posterUrl, visible, picking, setPickingId } = useCanvasSelector(state => ({
     actions: state.actions, nodes: state.selectedId === view.nodeId ? state.allNodes : EMPTY_NODES, assetUrl: state.assetUrl, posterUrl: state.posterUrl,
@@ -2029,58 +2019,16 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
   )
 })
 
-function FrameTitleEditor({ title, onSave, onCancel }: { title: string; onSave(title: string): Promise<void>; onCancel(): void }) {
-  const m = useMessages(messages)
-  // A typed title outlives the frame leaving the viewport; closing the editor forgets it.
-  const [draft, setDraft, restored] = useNodeState('frame-title', title)
-  const forget = useForgetNodeState()
-  const [busy, setBusy] = useState(false)
-  const input = useRef<HTMLInputElement>(null)
-  const finished = useRef(false)
-  useLayoutEffect(() => { if (restored) return; input.current?.focus(); input.current?.select() }, [])
-  const cancel = () => {
-    finished.current = true
-    forget('frame-title')
-    onCancel()
-  }
-  const save = async () => {
-    if (finished.current) return
-    const value = draft.trim()
-    if (!value || value === title) { cancel(); return }
-    if (value.length > 60) return
-    finished.current = true
-    setBusy(true)
-    try {
-      await onSave(value)
-      forget('frame-title')
-    } catch { finished.current = false; setBusy(false) }
-  }
-  return <input ref={input} className="vis-frame-title-input nodrag nopan" aria-label={m.frameTitle} value={draft} maxLength={60} disabled={busy}
-    onChange={event => setDraft(event.target.value)} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-    onBlur={() => void save()} onKeyDown={event => {
-      event.stopPropagation()
-      if (event.nativeEvent.isComposing) return
-      if (event.key === 'Escape') { event.preventDefault(); cancel() }
-      if (event.key === 'Enter') { event.preventDefault(); void save() }
-      if (event.key === 'Escape' || event.key === 'Enter') event.currentTarget.closest<HTMLElement>('.vis-canvas-wrap')?.focus()
-    }} />
-}
-
 const FrameNode = memo(function FrameNode({ id, data, selected }: NodeProps<VisNode>) {
   const m = useMessages(messages)
   const { running, onResize, editing, editFrameTitle, saveFrameTitle, canRename } = useCanvasSelector(state => ({
     running: state.frameRunning.get(id) ?? false, onResize: state.onResize,
     editing: state.editingFrameId === id, editFrameTitle: state.editFrameTitle, saveFrameTitle: state.saveFrameTitle, canRename: Boolean(state.actions.onApply),
   }), [id])
-  const zoom = useStore(frameHeaderZoomSelector)
   return <div className={`vis-frame${selected ? ' is-selected' : ''}${running ? ' is-generating' : ''}`} style={{ '--frame-color': FRAME_COLORS[data.view.frame?.color ?? 'gray'] } as CSSProperties}>
     <NodeResizer isVisible={selected} minWidth={FRAME_MIN_SIZE.w} minHeight={FRAME_MIN_SIZE.h} color="var(--vis-accent)"
       onResizeEnd={(_, p) => onResize(id, { x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })} />
-    {/* Grow the enlarged title upward, out of the frame: member cards render above frames and would hide its lower part. */}
-    <div className="vis-frame-header" style={zoom < FRAME_HEADER_SCALE_BELOW ? { transform: `scale(${1 / zoom})`, transformOrigin: 'bottom left', width: 'max-content', maxWidth: data.view.w * zoom, background: 'var(--vis-panel)' } : undefined}>
-      {editing ? <FrameTitleEditor title={data.view.frame?.title ?? m.frame} onSave={title => saveFrameTitle(id, title)} onCancel={() => editFrameTitle(null)} />
-        : <strong onDoubleClick={event => { if (!canRename) return; event.stopPropagation(); editFrameTitle(id) }}>{data.view.frame?.title ?? m.frame}</strong>}
-    </div>
+    <FrameHeader title={data.view.frame?.title ?? m.frame} editing={editing} canRename={canRename} onEdit={open => editFrameTitle(open ? id : null)} onSave={title => saveFrameTitle(id, title)} />
   </div>
 })
 

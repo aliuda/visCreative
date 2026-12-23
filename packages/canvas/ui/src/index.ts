@@ -3,6 +3,7 @@ export {
   type CanvasActions, type MediaProcessRequest, CanvasView, type CanvasViewProps, type JobProblem, type Layout, type NodeDecoration, type TextCommitResult,
 } from './CanvasView'
 export type { CanvasHistorySource } from './history-state'
+export type { CanvasHistoryActions } from './CanvasHistoryControls'
 
 export { Lightbox, openPreview } from './Lightbox'
 export { releaseAudioPeaks } from './peaks'

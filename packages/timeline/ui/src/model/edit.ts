@@ -1,11 +1,11 @@
-import { TimelineDoc, TIMELINE_LIMITS, clipDurationMs, clipEndMs, imageMaxMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, sourceTimeAt, type Animated, type CropRect, type OverlayPlacement, type TimelineClip, type TimelineTrack, TimelineTransition } from '@vis/protocol'
+import { DEFAULT_OVERLAY_PLACEMENT, TimelineDoc, TIMELINE_LIMITS, clipDurationMs, clipEndMs, fitClipFades, imageMaxMs, isAudioTrack, isMainVideoTrack, isOverlayTrack, layoutMainTrack, sourceTimeAt, type Animated, type CropRect, type OverlayPlacement, type TimelineClip, type TimelineTrack, TimelineTransition } from '@vis/protocol'
 
 export type EditReason = 'overlap' | 'limit' | 'missing' | 'invalid' | 'kind' | 'duration' | 'captions' | 'locked'
 export type EditResult = { ok: true; doc: TimelineDoc; value?: number; boundHit?: boolean } | { ok: false; reason: EditReason }
 export type SourceBounds = { kind: 'video' | 'audio' | 'image'; durationMs?: number | undefined }
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const copy = (doc: TimelineDoc): TimelineDoc => structuredClone(doc)
-export const DEFAULT_OVERLAY: OverlayPlacement = { x: 0.5, y: 0.5, width: 0.25, opacity: 1 }
+export const DEFAULT_OVERLAY = DEFAULT_OVERLAY_PLACEMENT
 
 export function sameClip(a: TimelineClip, b: TimelineClip) {
   return a.id === b.id && a.source.nodeId === b.source.nodeId && a.source.assetVersionId === b.source.assetVersionId &&
@@ -73,16 +73,7 @@ export function ripple(track: TimelineTrack) {
     if (durationMs < TIMELINE_LIMITS.transitionMinMs) delete clip.transitionIn
     else clip.transitionIn.durationMs = durationMs
   }
-  let start = 0
-  for (const clip of track.clips) {
-    clip.startMs = start - (clip.transitionIn?.durationMs ?? 0)
-    start = clipEndMs(clip)
-  }
-}
-
-function fitFades(clip: TimelineClip) {
-  clip.fadeInMs = Math.min(clip.fadeInMs, clipDurationMs(clip), TIMELINE_LIMITS.maxFadeMs)
-  clip.fadeOutMs = Math.min(clip.fadeOutMs, clipDurationMs(clip) - clip.fadeInMs, TIMELINE_LIMITS.maxFadeMs)
+  layoutMainTrack(track)
 }
 
 export function insertVideo(doc: TimelineDoc, clips: readonly TimelineClip[], index: number): EditResult {
@@ -156,7 +147,7 @@ export function placeOverlay(doc: TimelineDoc, trackId: string, clip: TimelineCl
   const duration = Math.min(clipDurationMs(clip), end - start, image ? imageMaxMs(track) : bounds.durationMs ?? clip.outMs)
   if (duration < (image ? TIMELINE_LIMITS.imageMinMs : 1)) return { ok: false, reason: 'duration' }
   const inserted = { ...structuredClone(clip), startMs: start, outMs: duration, overlay: structuredClone(clip.overlay ?? DEFAULT_OVERLAY) }
-  fitFades(inserted)
+  fitClipFades(inserted)
   track.clips.push(inserted)
   track.clips.sort((a, b) => a.startMs - b.startMs)
   return finish(next)
@@ -216,7 +207,7 @@ export function trimClip(doc: TimelineDoc, id: string, edge: 'in' | 'out', reque
       value = clip.inMs
     }
   } else clip.outMs = value
-  fitFades(clip)
+  fitClipFades(clip)
   if (isMainVideoTrack(track)) ripple(track)
   return finish(next, { value, boundHit: value !== Math.round(requested) })
 }
@@ -240,7 +231,7 @@ export function trimImageClip(doc: TimelineDoc, id: string, edge: 'in' | 'out', 
   clip.startMs = start
   clip.inMs = 0
   clip.outMs = end - start
-  fitFades(clip)
+  fitClipFades(clip)
   return finish(next, { value: clip.outMs, boundHit: start !== Math.round(atMs) })
 }
 
@@ -269,8 +260,8 @@ export function splitClip(doc: TimelineDoc, id: string, atMs: number, bounds?: S
     while (clipEndMs(clip) > second.startMs && clip.outMs > clip.inMs) clip.outMs--
     if (clipDurationMs(clip) < 1 || clipDurationMs(second) < 1) return { ok: false, reason: 'duration' }
   }
-  fitFades(clip)
-  fitFades(second)
+  fitClipFades(clip)
+  fitClipFades(second)
   track.clips.splice(track.clips.indexOf(clip) + 1, 0, second)
   if (isMainVideoTrack(track)) ripple(track)
   return finish(next)
@@ -402,7 +393,7 @@ export function useNewVersion(doc: TimelineDoc, id: string, assetVersionId: stri
     clip.inMs = Math.min(clip.inMs, bounds.durationMs! - 1)
     clip.outMs = Math.min(clip.outMs, bounds.durationMs!)
   }
-  fitFades(clip)
+  fitClipFades(clip)
   if (isMainVideoTrack(entry.track)) ripple(entry.track)
   return finish(next)
 }
@@ -422,7 +413,7 @@ export function setSpeed(doc: TimelineDoc, id: string, speed: number, bounds?: S
     if (chosen > TIMELINE_LIMITS.maxSpeed) return { ok: false, reason: 'overlap' }
   }
   clip.speed = chosen
-  fitFades(clip)
+  fitClipFades(clip)
   if (isMainVideoTrack(track)) ripple(track)
   return finish(next, { boundHit: chosen !== speed })
 }

@@ -1,6 +1,6 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
-import type { Transcript } from '@vis/protocol'
+import type { ShotAnalysis, Transcript } from '@vis/protocol'
 import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
@@ -293,6 +293,22 @@ export const timelineSnapshots = sqliteTable(
   t => [index('timeline_snapshots_slot_created').on(t.slotId, t.createdAt)],
 )
 
+// RFC 0058 2.6: the author's timed review notes, portable content like snapshots. No person or session is stored: a
+// local project has one author, and Agents cannot write here. end_ms null is a moment.
+export const timelineComments = sqliteTable('timeline_comments', {
+  id: text('id').primaryKey(),
+  slotId: text('slot_id').notNull().references(() => slots.id, { onDelete: 'cascade' }),
+  startMs: integer('start_ms').notNull(),
+  endMs: integer('end_ms'),
+  body: text('body').notNull(),
+  // Timeline revision the note was written on; it may have been pruned from a package without history
+  contentRevision: integer('content_revision').notNull(),
+  resolvedAt: integer('resolved_at'),
+  revision: integer('revision').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, t => [index('timeline_comments_slot_start').on(t.slotId, t.startMs, t.id)])
+
 // -- Assets ---------------------------------------------------------
 
 export const blobs = sqliteTable('blobs', {
@@ -371,6 +387,10 @@ export const assetVersions = sqliteTable(
     hasAlpha: integer('has_alpha', { mode: 'boolean' }),
     // 0024d: family name from a font asset's name table
     fontFamily: text('font_family'),
+    // RFC 0058 2.4: what an offline source is recognized by once its file is gone. The file name only, never a folder
+    sourceFilename: text('source_filename'),
+    // As the file states it; '' when it states none, null when nobody read it (versions from before 0046)
+    startTimecode: text('start_timecode'),
     sourceJobId: text('source_job_id').references((): AnySQLiteColumn => generationJobs.id),
     createdAt: integer('created_at').notNull(),
   },
@@ -505,6 +525,30 @@ export const mediaTranscripts = sqliteTable('media_transcripts', {
   uniqueIndex('media_transcripts_source').on(t.assetVersionId, t.engine, t.languageHint, t.startMs, t.endMs),
   index('media_transcripts_range').on(t.assetVersionId, t.startMs, t.endMs),
 ])
+
+// RFC 0058 2.2: detected shots of a whole source. Derived and local only, like transcripts; one row per version.
+export const mediaShotAnalyses = sqliteTable('media_shot_analyses', {
+  assetVersionId: text('asset_version_id').primaryKey().references(() => assetVersions.id, { onDelete: 'cascade' }),
+  // Raised when detection changes; a row of another version is a cache miss and is replaced
+  schemaVersion: integer('schema_version').notNull(),
+  analysis: text('analysis', { mode: 'json' }).$type<ShotAnalysis>().notNull(),
+  createdAt: integer('created_at').notNull(),
+})
+
+// RFC 0058 2.2: descriptions the author sees and edits, so portable content. edited_by user locks a label for Agents.
+export const mediaShotLabels = sqliteTable('media_shot_labels', {
+  id: text('id').primaryKey(),
+  assetVersionId: text('asset_version_id').notNull().references(() => assetVersions.id, { onDelete: 'cascade' }),
+  startMs: integer('start_ms').notNull(),
+  endMs: integer('end_ms').notNull(),
+  text: text('text').notNull(),
+  editedBy: text('edited_by', { enum: ['user', 'agent'] }).notNull(),
+  // The Agent session of the last write; null for the author, and cleared in packages
+  sessionId: text('session_id').references(() => sessions.id),
+  revision: integer('revision').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, t => [index('media_shot_labels_version').on(t.assetVersionId, t.startMs)])
 
 // Actual inputs used for this generation: snapshot inputs use snapshot revisions; other inputs are pinned at submission (0003).
 export const jobInputs = sqliteTable(
@@ -673,6 +717,8 @@ export const timelineProposals = sqliteTable('timeline_proposals', {
   status: text('status', { enum: ['pending', 'accepted', 'rejected', 'superseded'] }).notNull(),
   createdAt: integer('created_at').notNull(),
   resolvedAt: integer('resolved_at'),
+  // RFC 0058 2.6: review notes the Agent says it answers; not foreign keys, a note may be deleted later
+  commentThreadIds: text('comment_thread_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
   // The author's accept operation; null otherwise
   operationId: text('operation_id').references(() => operations.id),
 }, t => [

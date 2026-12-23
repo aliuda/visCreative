@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { METHODS } from './methods'
 import { NodeView } from './canvas'
 import { EVENT_TYPES } from './events'
-import { exportRangeFits, LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, modelOperations, operationKind, promptRef, promptRefs, SCRUB_MAX_CLIPS, scrubProxySeconds, scrubSourceMs } from './operations'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, LOCAL_OPERATION_PARAMS, LocalOperation, MediaTaskView, modelOperations, operationKind, promptRef, promptRefs, QC_LIMITS, SCRUB_MAX_CLIPS, scrubProxySeconds, scrubSourceMs, TimelineExportQcReport } from './operations'
 
 const base = { requestId: 'r', nodeId: 'n', slotId: 's', expectedRevision: 1 }
 const process = (operation: string, params: unknown) => METHODS['media.process'].params.safeParse({ ...base, operation, params }).success
@@ -230,5 +230,59 @@ describe('issue #35 timeline.export range', () => {
     expect(exportRangeFits({ startMs: 1000, endMs: 3001 }, 3000)).toBe(false)
     expect(exportRangeFits({ startMs: 3000, endMs: 4000 }, 3000)).toBe(false)
     expect(exportRangeFits({ startMs: 0, endMs: 1 }, 0)).toBe(false)
+  })
+})
+
+describe('RFC 0058 2.3 measured export report', () => {
+  const { items: _items, ...settings } = QC_LIMITS
+  const span = { startMs: 0, endMs: 1000 }
+  const report = {
+    version: 1, timelineRevision: 4, durationMs: 7000, settings,
+    audio: { integratedLufs: -21.1, loudnessRangeLu: 0, maxShortTermLufs: -21.036, truePeakDbtp: -13.9 },
+    video: { black: { items: [span], total: 1 }, frozen: { items: [{ ...span, overlapsStill: false, overlapsBlack: true }], total: 1 } },
+    captions: { items: [
+      { trackId: 't', clipId: 'c', ...span, axis: 'width', lineIndex: 0, sizePx: 1756, limitPx: 1728, beyondFrame: false },
+      { trackId: 't', clipId: 'c', ...span, axis: 'height', lineIndex: null, sizePx: 1100, limitPx: 1026, beyondFrame: true },
+    ], total: 2 },
+    gaps: { items: [{ startMs: 1000, endMs: 1040, trackId: 'a', trackKind: 'audio', previousClipId: 'x', nextClipId: 'y' }], total: 1 },
+    unavailable: [],
+  }
+  const task = { taskId: 'task', status: 'succeeded', operation: 'timeline.export', nodeId: 'n', slotId: 's', createdAt: 1 }
+  const accepts = (value: unknown) => TimelineExportQcReport.safeParse(value).success
+
+  it('round-trips a full report and one where nothing could be measured', () => {
+    expect(TimelineExportQcReport.parse(report)).toEqual(report)
+    const empty = { items: [], total: 0 }
+    expect(accepts({ ...report, audio: null, video: null, captions: null, gaps: empty, unavailable: ['audio', 'black', 'frozen', 'captionMetrics'] })).toBe(true)
+    // One detector can be missing while the other ran
+    expect(accepts({ ...report, video: { black: empty, frozen: null }, unavailable: ['frozen'] })).toBe(true)
+    // Silence is measured: its values are null and nothing is unavailable
+    expect(accepts({ ...report, audio: { integratedLufs: null, loudnessRangeLu: null, maxShortTermLufs: null, truePeakDbtp: null } })).toBe(true)
+  })
+
+  it('states measurements only: verdicts and unknown keys are refused at every level', () => {
+    expect(accepts({ ...report, passed: true })).toBe(false)
+    expect(accepts({ ...report, audio: { ...report.audio, verdict: 'too loud' } })).toBe(false)
+    expect(accepts({ ...report, settings: { ...settings, platform: 'any' } })).toBe(false)
+    expect(accepts({ ...report, gaps: { items: [{ ...report.gaps.items[0], severity: 'warning' }], total: 1 } })).toBe(false)
+    expect(accepts({ ...report, version: 2 })).toBe(false)
+    expect(accepts({ ...report, audio: { ...report.audio, truePeakDbtp: -Infinity } })).toBe(false)
+  })
+
+  it('caps listed items while total keeps the full count', () => {
+    const items = (count: number) => Array.from({ length: count }, () => span)
+    const black = (count: number, total: number) => ({ ...report, video: { ...report.video, black: { items: items(count), total } } })
+    expect(accepts(black(QC_LIMITS.items, 400))).toBe(true)
+    expect(accepts(black(QC_LIMITS.items + 1, 400))).toBe(false)
+    expect(QC_LIMITS).toEqual({ items: 50, blackMinMs: 100, freezeMinMs: 500, gapMaxMs: 1000, safeWidthPct: 90 })
+  })
+
+  it('sits on timeline.export tasks beside their range and options, and stays optional', () => {
+    const view = { ...task, range: { startMs: 200, endMs: 800 }, exportOptions: { audioOnly: true }, qcReport: report }
+    expect(MediaTaskView.parse(view)).toEqual(view)
+    expect(MediaTaskView.parse(task)).toEqual(task)
+    const misplaced = MediaTaskView.safeParse({ ...task, operation: 'video.trim', qcReport: report })
+    expect(misplaced.error?.issues.map(issue => issue.path)).toEqual([['qcReport']])
+    expect(METHODS['media.get'].result.safeParse(view).success).toBe(true)
   })
 })

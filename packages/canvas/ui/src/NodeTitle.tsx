@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CanvasOp, NodeView } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { useZoomTrackers } from './canvas-detail'
 import { useNodeState } from './node-state'
 import { Icon } from './Icon'
 import { toolbarMessages } from './toolbar-messages'
@@ -155,6 +156,8 @@ export function NodeTitle({ view, nodes = [], ordinal, src, onApply }: {
     })
     return () => { active = false; stop() }
   }, [key])
+  const { metadata: gate } = useZoomTrackers()
+  const trackMetadata = useCallback((element: HTMLSpanElement | null) => gate(element, view.w), [gate, view.w])
   const save = async () => {
     if (draft === null || saving.current || !editing.current || !onApply) return
     const value = draft.trim() || null
@@ -174,6 +177,6 @@ export function NodeTitle({ view, nodes = [], ordinal, src, onApply }: {
         : <span title={title} onDoubleClick={event => { if (!onApply) return; event.stopPropagation(); editing.current = true; setDraft(view.title ?? '') }}>{title}</span>}
       {error ? <span role="alert">{describeError(error, locale)}</span> : null}
     </span>
-    {metadata ? <span className="vis-node-metadata">{view.kind === 'audio' ? m.duration(format.number(Math.round(metadata.duration * 10) / 10)) : m.dimensions(format.number(metadata.w), format.number(metadata.h))}</span> : null}
+    {metadata ? <span ref={trackMetadata} className="vis-node-metadata">{view.kind === 'audio' ? m.duration(format.number(Math.round(metadata.duration * 10) / 10)) : m.dimensions(format.number(metadata.w), format.number(metadata.h))}</span> : null}
   </>
 }

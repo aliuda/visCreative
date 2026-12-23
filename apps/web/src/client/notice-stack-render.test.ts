@@ -36,6 +36,7 @@ describe.skipIf(!existsSync(chromePath()))('host notice stack', () => {
           const [editor, setEditor] = useState(false)
           const [confirm, setConfirm] = useState(false)
           window.push = (text, copy) => setNotices(list => [...list, { id: list.length + 1, kind: copy ? 'error' : 'info', text, ...(copy ? { copy } : {}) }])
+          window.step = (text, label) => setNotices(list => [{ id: (list[0]?.id ?? 0) + 1, kind: 'info', key: 'history', text, action: { label, run: () => window.step('Redone', 'Undo') } }])
           window.editor = setEditor
           window.confirm = setConfirm
           return <>
@@ -84,6 +85,15 @@ describe.skipIf(!existsSync(chromePath()))('host notice stack', () => {
     await page.getByRole('button', { name: 'Close notice', exact: true }).click()
     await page.locator('.app-notice').waitFor({ state: 'detached' })
     expect(await page.getByRole('dialog', { name: 'Script editor' }).evaluate(dialog => (dialog as HTMLDialogElement).open)).toBe(true)
+  })
+
+  it('runs a notice action from the keyboard and keeps the focus on the action that replaces it', async () => {
+    await page.evaluate(() => (window as any).step('Undone', 'Redo'))
+    await page.getByRole('button', { name: 'Redo', exact: true }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByText('Redone', { exact: true }).waitFor()
+    expect(await page.locator('.app-notice').count()).toBe(1)
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Undo')
   })
 
   it('follows the topmost modal as dialogs open and close', async () => {

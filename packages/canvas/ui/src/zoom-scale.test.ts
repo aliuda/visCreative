@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createZoomScale } from './zoom-scale'
+import { createWidthGate, createZoomScale } from './zoom-scale'
 
 function element() {
   const properties = new Map<string, string>()
@@ -14,7 +14,7 @@ function element() {
   }
 }
 
-describe('Low-detail zoom variable', () => {
+describe('Zoom variable', () => {
   it('writes --vis-zoom only on tracked text bodies, including ones that mount mid-zoom', () => {
     const scale = createZoomScale()
     const body = element()
@@ -40,4 +40,20 @@ describe('Low-detail zoom variable', () => {
     expect(body.properties.has('--vis-zoom')).toBe(false)
     expect(scale.size).toBe(0)
   })
+})
+
+it('touches a gated element only when its card crosses the width limit', () => {
+  let writes = 0
+  let hidden = false
+  const metadata = { get hidden() { return hidden }, set hidden(value: boolean) { writes++; hidden = value } }
+  const gate = createWidthGate(140)
+  const stop = gate.track(metadata, 200)!
+  for (const zoom of [0.9, 0.8, 0.7]) gate.set(zoom)
+  expect(writes).toBe(0)
+  for (const zoom of [0.69, 0.6, 0.5]) gate.set(zoom)
+  expect([writes, hidden]).toEqual([1, true])
+  // Resizing the card attaches the element again with its new width.
+  stop()
+  gate.track(metadata, 400)
+  expect([writes, hidden]).toEqual([2, false])
 })

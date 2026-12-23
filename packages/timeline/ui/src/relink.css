@@ -1,0 +1,51 @@
+/* RFC 0058 2.4: offline notice, relink dialog and preview proxies. Nothing here moves except the badge of a proxy being made. */
+.vis-tl-relink-notice { display: flex; align-items: center; gap: 8px 12px; padding: 6px 16px; font-size: 12px; color: var(--vis-text); background: var(--vis-panel); border-bottom: 1px solid var(--vis-panel-border); }
+.vis-tl-relink-notice svg { flex: none; width: 16px; height: 16px; color: var(--vis-warn); }
+.vis-tl-relink-notice button { min-height: 24px; padding: 2px 10px; font-size: 12px; }
+/* Mounted before the workspace, whose own layers reach 20 */
+.vis-tl-review-backdrop.vis-tl-relink-backdrop { z-index: 30; }
+.vis-tl-review-dialog.vis-tl-relink { width: min(680px, calc(100% - 32px)); max-height: calc(100% - 48px); grid-template-columns: minmax(0, 1fr); overflow: auto; }
+.vis-tl-relink :focus-visible, .vis-tl-relink-notice :focus-visible, .vis-tl-proxy-control :focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+.vis-tl-relink-paths { display: flex; gap: 8px; }
+.vis-tl-relink-paths input { flex: 1; min-width: 0; padding: 4px 8px; color: var(--vis-text); font-family: var(--vis-mono); font-size: 12px; background: transparent; border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); }
+.vis-tl-relink-paths button { flex: none; }
+.vis-tl-relink p.vis-tl-relink-note { font-size: 12px; }
+.vis-tl-relink p.vis-tl-relink-note:empty { display: none; }
+.vis-tl-relink .vis-tl-relink-error, .vis-tl-relink .vis-tl-relink-error p { color: var(--vis-danger); font-size: 12px; line-height: 1.5; }
+.vis-tl-relink-error ul { margin: 4px 0; padding-left: 18px; }
+.vis-tl-relink-exclude { display: flex; flex-wrap: wrap; gap: 6px; }
+.vis-tl-relink-exclude button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.vis-tl-relink-places, .vis-tl-relink-sources { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.vis-tl-relink-places li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vis-tl-relink-places code { flex: 1; min-width: 0; font-family: var(--vis-mono); font-size: 12px; overflow-wrap: anywhere; }
+.vis-tl-relink-places button { flex: none; width: 24px; height: 24px; padding: 0; }
+.vis-tl-relink-sources { max-height: 44vh; overflow: auto; }
+.vis-tl-relink-sources > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
+.vis-tl-relink-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; font-size: 12px; color: var(--vis-text-dim); }
+.vis-tl-relink-source strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--vis-text); }
+.vis-tl-relink-state { margin-left: auto; font-weight: 600; color: var(--vis-text); }
+.vis-tl-relink-state:is(.is-exact, .is-unique) { color: var(--vis-ok); }
+.vis-tl-relink-state.is-ambiguous { color: var(--vis-warn); }
+.vis-tl-relink fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.vis-tl-relink fieldset label { display: flex; align-items: flex-start; gap: 8px; min-height: 24px; padding: 4px; font-size: 12px; line-height: 1.5; border-radius: var(--vis-radius-sm); }
+.vis-tl-relink fieldset input { flex: none; margin: 3px 0 0; accent-color: var(--vis-accent); }
+.vis-tl-relink-candidate { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.vis-tl-relink-candidate > span { overflow-wrap: anywhere; }
+.vis-tl-relink-file { color: var(--vis-text); }
+.vis-tl-relink-path { color: var(--vis-text-dim); }
+.vis-tl-relink-matched b { font-weight: 600; color: var(--vis-ok); }
+.vis-tl-relink-conflicts b { font-weight: 600; color: var(--vis-warn); }
+.vis-tl-relink-done { display: grid; gap: 6px; }
+
+/* An opaque ground of its own, so the words read the same on a white and on a black frame */
+.vis-tl-proxy-badge { position: absolute; top: 3px; left: 3px; display: flex; align-items: center; gap: 2px; height: 14px; padding: 0 3px; font-size: 10px; line-height: 14px; white-space: nowrap; color: var(--vis-text); background: var(--vis-surface-hud); border-radius: 3px; box-shadow: 0 0 0 1px var(--vis-border-strong); }
+.vis-tl-used + .vis-tl-proxy-badge { left: 18px; }
+.vis-tl-proxy-badge i { flex: none; width: 6px; height: 6px; border: 1px solid var(--vis-text-dim); border-radius: 50%; }
+.vis-tl-proxy-badge.is-busy i { border-color: var(--vis-warn); background: var(--vis-warn); animation: vis-tl-proxy-busy 1.4s ease-in-out infinite alternate; }
+.vis-tl-proxy-badge.is-ready i { border-color: var(--vis-ok); background: var(--vis-ok); }
+@keyframes vis-tl-proxy-busy { to { opacity: .35; } }
+.vis-tl-proxy-control { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; padding: 0 16px 8px; font-size: 11px; color: var(--vis-text-dim); }
+.vis-tl-proxy-control button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+@media (prefers-reduced-motion: reduce) {
+  .vis-tl-proxy-badge.is-busy i { animation: none; }
+}

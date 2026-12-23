@@ -117,6 +117,12 @@ function cutTitle(title: string): string {
   return cut.trimEnd()
 }
 
+/** Offset of the line break after a heading. A setext heading's text sits on the line before its underline. */
+function headingEnd(body: string, from: number): number {
+  const lineEnd = (at: number) => { const end = body.indexOf('\n', at); return end === -1 ? body.length : end }
+  return /^ {0,3}#/.test(body.slice(from, from + 10)) ? lineEnd(from) : lineEnd(lineEnd(from) + 1)
+}
+
 /**
  * Split a manuscript into chapters at headings of one level (RFC 0059 D2). Shallower headings directly before a
  * chapter, such as a volume heading, stay at the top of that chapter's body. The chapter's own heading becomes its full
@@ -128,14 +134,11 @@ export function splitWork(body: string, level: number | null): WorkSplitEntry[] 
   const headings = writingChapters(body)
   const cuts = level === null ? [] : headings.filter(heading => heading.level === level)
   if (!cuts.length) return [{ title: null, body, from: 0, to: body.length, titleCut: false }]
-  const lineEnd = (from: number) => { const end = body.indexOf('\n', from); return end === -1 ? body.length : end }
-  // A setext heading's text sits on the line before its underline; the underline ends the heading.
-  const headingEnd = (heading: typeof headings[number]) => /^ {0,3}#/.test(body.slice(heading.from, heading.from + 10)) ? lineEnd(heading.from) : lineEnd(lineEnd(heading.from) + 1)
   const starts = cuts.map(cut => {
     let start = cut.from
     for (let index = headings.indexOf(cut) - 1; index >= 0; index--) {
       const heading = headings[index]!
-      if (heading.level >= level! || body.slice(headingEnd(heading), start).trim()) break
+      if (heading.level >= level! || body.slice(headingEnd(body, heading.from), start).trim()) break
       start = heading.from
     }
     return start
@@ -145,7 +148,7 @@ export function splitWork(body: string, level: number | null): WorkSplitEntry[] 
   if (opening.trim()) entries.push({ title: null, body: opening.replace(/\s+$/, ''), from: 0, to: starts[0]!, titleCut: false })
   cuts.forEach((cut, index) => {
     const to = starts[index + 1] ?? body.length
-    const end = Math.min(headingEnd(cut), to)
+    const end = Math.min(headingEnd(body, cut.from), to)
     const prefix = body.slice(starts[index], cut.from)
     const full = cut.title.trim()
     const titleCut = full.length > CHAPTER_TITLE_MAX
@@ -154,6 +157,31 @@ export function splitWork(body: string, level: number | null): WorkSplitEntry[] 
     entries.push({ title: titleCut ? cutTitle(full) : full, body: text, from: starts[index]!, to, titleCut })
   })
   return entries
+}
+
+/** The heading a text opens with, when only blank lines come before it. */
+function openingHeading(body: string): { title: string; end: number } | null {
+  const first = writingChapters(body)[0]
+  return first && !body.slice(0, first.from).trim() ? { title: first.title.trim(), end: headingEnd(body, first.from) } : null
+}
+
+/**
+ * RFC 0059 D3: the chapter title offered for an episode text. writing.split cuts a node title at 60 units, so the full
+ * heading comes first, then the episode name when the node title is only its cut form.
+ */
+export function gatherTitle(text: { body: string; title: string | null }, episodeName: string): string {
+  const title = text.title?.trim()
+  const full = openingHeading(text.body)?.title || (title && !episodeName.startsWith(title) ? title : episodeName.trim())
+  return full.length > CHAPTER_TITLE_MAX ? cutTitle(full) : full
+}
+
+/**
+ * The chapter body for an episode text. As in splitWork, a heading that became the whole title leaves the body, so an
+ * export does not print it twice. With any other title the text is copied unchanged and no words are lost.
+ */
+export function gatherBody(body: string, title: string): string {
+  const heading = openingHeading(body)
+  return heading && heading.title === title.trim() ? body.slice(heading.end).replace(/^\n+/, '').replace(/\s+$/, '') : body
 }
 
 const WorkSplit = z.object({
@@ -189,9 +217,59 @@ export type SourceCopyStatus = z.infer<typeof SourceCopyStatus>
 export const WorkChanged = z.strictObject({ workId: Id, chapterId: Id, revision: Revision.nullable() })
 export type WorkChanged = z.infer<typeof WorkChanged>
 
+/** RFC 0059 W2-1: how much writing.adaptations returns across all copies of a chapter; quotes are never cut short. */
+export const ADAPTATION_LIMITS = { shots: 500, quoteUnits: 1_000_000 } as const
+
+export const AdaptationShot = z.object({
+  scriptNodeId: Id,
+  scriptTitle: z.string().nullable(),
+  shotId: Id,
+  // 1-based position in the script when it was read
+  shotNumber: z.int().positive(),
+  quote: z.string().min(1),
+})
+export type AdaptationShot = z.infer<typeof AdaptationShot>
+
+export const ChapterAdaptation = z.object({
+  projectSpaceId: Id, projectName: z.string(), nodeId: Id, sourceRevision: Revision,
+  // Absent from older daemons; [] when no shot quotes this copy
+  shots: z.array(AdaptationShot).optional(),
+  // Shots left out by ADAPTATION_LIMITS; absent when none
+  shotsOmitted: z.int().positive().optional(),
+  // The project could not be read; the copy itself comes from the pin index
+  shotsUnavailable: z.literal(true).optional(),
+})
+export type ChapterAdaptation = z.infer<typeof ChapterAdaptation>
+
+/** RFC 0059 D3: one episode text as it can be gathered. Metadata only; bodies stay on the server. */
+export const GatherText = z.object({
+  nodeId: Id,
+  // The revision the preview describes; writing.createWork reads exactly this one
+  revision: Revision.min(1),
+  // gatherTitle of the text, editable before creating
+  title: z.string().min(1).max(CHAPTER_TITLE_MAX),
+  words: z.int().nonnegative(),
+  units: z.int().nonnegative(),
+  // A pinned copy of a work's chapter. Its prose already lives in that work, so it starts unselected
+  source: SourceProvenance.optional(),
+})
+export type GatherText = z.infer<typeof GatherText>
+export const GatherEpisode = z.object({
+  spaceId: Id, name: z.string(), episode: Episode,
+  // In creation order; [] for an episode without prose
+  texts: z.array(GatherText),
+  // The project could not be read, which says nothing about whether it has texts
+  unavailable: z.literal(true).optional(),
+})
+export type GatherEpisode = z.infer<typeof GatherEpisode>
+/** A text pinned at an immutable revision, with the title its chapter gets. */
+export const GatherPin = z.object({ spaceId: Id, nodeId: Id, revision: Revision.min(1), title: ChapterTitle })
+export type GatherPin = z.infer<typeof GatherPin>
+
 export const writingWork = {
   // Only the author creates a work. file: a document read by the importer at upload (writing.importPreview);
   // manuscript: Turn into a work, from one revision of a text node in a project, which is never written.
+  // series: one chapter per pinned episode text, in request order; the episodes are never written (D3).
   createWork: {
     params: z.object({
       requestId: RequestId,
@@ -200,10 +278,20 @@ export const writingWork = {
         z.object({ kind: z.literal('empty') }),
         z.object({ kind: z.literal('file'), fileName: z.string().min(1).max(255), body: z.string().max(WRITING_LIMITS.characters) }),
         z.object({ kind: z.literal('manuscript'), spaceId: Id, nodeId: Id, revision: Revision.min(1) }),
+        z.object({
+          kind: z.literal('series'), seriesId: Id,
+          chapters: z.array(GatherPin).min(1).max(WORK_IMPORT_LIMITS.maxChapters)
+            .refine(pins => new Set(pins.map(pin => JSON.stringify([pin.spaceId, pin.nodeId]))).size === pins.length, 'Each episode text can be gathered once'),
+        }),
       ]),
       split: WorkSplit.optional(),
-    }),
+    }).refine(p => p.source.kind !== 'series' || !p.split, { message: 'Gathered episodes are chapters already', path: ['split'] }),
     result: z.object({ workId: Id, chapterIds: z.array(Id) }),
+  },
+  // What a series offers to gather, episodes in order. Reads each project without opening it and writes nothing
+  seriesPreview: {
+    params: z.object({ seriesId: Id }),
+    result: z.object({ seriesId: Id, name: z.string(), episodes: z.array(GatherEpisode) }),
   },
   chapterCreate: {
     params: z.object({ requestId: RequestId, title: ChapterTitle, beforeNodeId: Id.nullable() }),
@@ -285,7 +373,7 @@ export const writingWork = {
   // From the work side: where a chapter is adapted, read from the pin index without opening every project
   adaptations: {
     params: z.object({ chapterId: Id }),
-    result: z.object({ copies: z.array(z.object({ projectSpaceId: Id, projectName: z.string(), nodeId: Id, sourceRevision: Revision })) }),
+    result: z.object({ copies: z.array(ChapterAdaptation) }),
   },
   // Break into shots in…: what the dialog offers in a target project. Reads the project, never writes it
   adaptTargets: {

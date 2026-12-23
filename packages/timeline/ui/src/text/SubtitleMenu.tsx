@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { TIMELINE_LIMITS, visibleTextTracks } from '@vis/protocol'
-import { useFormat, useMessages } from '@vis/ui-kit'
+import { commandSynonyms, commandText, useCommands, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { timelineEditorMessages } from '../messages'
 import type { TimelineDraft } from '../types'
 import type { TrackModes } from '../model/tracks'
@@ -30,6 +30,10 @@ export function SubtitleMenu({ draft, tracks, selection, title, setNotice }: Sub
   latest.current = { draft, tracks, selection }
   useEffect(() => { if (open) panel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus() }, [open])
   useEffect(() => { if (draft.conflict) setOpen(false) }, [draft.conflict])
+
+  const { locale } = useLocale()
+  // RFC 0060: opens the same menu, whose first item then takes the focus
+  useCommands([{ id: 'timeline.subtitles', scope: 'timeline', ...commandText(timelineEditorMessages, 'subtitles', locale, commandSynonyms.subtitles), enabled: () => !draft.conflict, run: () => setOpen(true) }])
 
   const textTracks = draft.doc.textTracks ?? []
   const label = (index: number) => textTracks[index]!.name ?? m.textTrack(f.number(index + 1))

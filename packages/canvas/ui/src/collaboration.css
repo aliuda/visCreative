@@ -35,11 +35,14 @@ button.vis-collab-avatar:disabled { opacity: 0.55; }
   margin: calc(-1 * (var(--vis-collab-gap) + 2px * var(--vis-collab-inverse, 1))) 0 0 calc(-1 * (var(--vis-collab-gap) + 2px * var(--vis-collab-inverse, 1)));
 }
 .vis-collab-outline.is-editing { border-style: dashed; }
-/* Name tags sit above the node's own label row (canvas.css .vis-node-label, 27px above the node in canvas units), so
-   a collaborator selecting or editing a node never hides its title; the extra gap clears the outline rings. */
+/* Name tags sit above the node's own label row, so a collaborator selecting or editing a node never hides its title; the
+   extra gap clears the outline rings. The row starts 7px above the node and grows as the canvas zooms out: its height here
+   is the scaled height of .vis-node-label in canvas.css, so change the two together. The label scales in steps, up to 9%
+   beyond the exact zoom (zoomStep in canvas-detail.ts), so the row is taken at its tallest. */
 .vis-collab-tags {
+  --vis-label-scale: clamp(1, 1.0905 * var(--vis-collab-inverse, 1), 5.2);
   position: absolute; height: 0; margin-left: calc(-5px * var(--vis-collab-inverse, 1));
-  margin-top: calc(-27px - (3px + 4px * var(--vis-collab-ring, 0)) * var(--vis-collab-inverse, 1));
+  margin-top: calc(-7px - max(14px * var(--vis-label-scale), 26px - 6px * var(--vis-label-scale)) - (3px + 4px * var(--vis-collab-ring, 0)) * var(--vis-collab-inverse, 1));
 }
 .vis-collab-tags > div { position: absolute; left: 0; bottom: 0; display: flex; gap: 4px; transform-origin: left bottom; }
 .vis-collab-tag {

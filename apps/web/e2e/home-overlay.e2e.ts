@@ -123,6 +123,34 @@ describe.skipIf(!ready)('Home overlay', () => {
     vi.unstubAllEnvs(); removeTempDir(dir)
   })
 
+  it.each(['en-US', 'zh-CN'] as const)('centres the shelf names and lets the current row reach the menu edge: %s', async locale => {
+    const local = await browser.newPage({ locale, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 })
+    local.setDefaultTimeout(10_000)
+    try {
+      const url = new URL(host.url)
+      url.searchParams.set('space', ids[AURORA]!)
+      await local.goto(url.href, { waitUntil: 'domcontentloaded' })
+      await local.locator('.react-flow__node').first().waitFor()
+      await local.locator('.app-header .vis-project-switcher').click()
+      const menu = local.locator('.vis-project-menu')
+      const offsets = await menu.locator('.vis-project-shelf [role=tab]').evaluateAll(tabs => tabs.map(tab => {
+        const range = document.createRange()
+        range.selectNodeContents(tab)
+        const text = range.getBoundingClientRect(), box = tab.getBoundingClientRect()
+        return [(text.left + text.right - box.left - box.right) / 2, (text.top + text.bottom - box.top - box.bottom) / 2]
+      }))
+      expect(offsets).toHaveLength(2)
+      for (const offset of offsets.flat()) expect(Math.abs(offset)).toBeLessThanOrEqual(0.5)
+      const current = menu.locator('[aria-current=true]')
+      const edges = (target: typeof current) => target.evaluate(element => { const { left, right } = element.getBoundingClientRect(); return [left, right] })
+      expect(await edges(current)).toEqual(await edges(menu.locator('.vis-project-shelf')))
+      // The more button now lies over the row's end and still opens its own menu instead of the project
+      const row = menu.locator('.vis-project-menu-row').filter({ has: local.locator('[aria-current=true]') })
+      await row.locator('.vis-project-more').click()
+      await row.locator('.vis-project-actions').waitFor()
+    } finally { await local.close() }
+  })
+
   it('starts in a project, and in the last one when returning, without showing Home', async () => {
     await page.close()
     await launch()

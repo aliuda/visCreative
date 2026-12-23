@@ -68,6 +68,20 @@ function libraryHarness() {
 }
 
 describe('Timeline editor host', () => {
+  it('reports a timeline undo with its way back and never calls the canvas history', () => {
+    const { conn, call, host } = fixture()
+    // A host without notices leaves the report out
+    expect(host.onHistory).toBeUndefined()
+    const notify = vi.fn()
+    const reverse = vi.fn()
+    const reporting = timelineEditorHost({ conn, node, nodes: [node], actions: {} as CanvasActions, locale: 'en', notify, close: vi.fn(), focus: vi.fn(), upload: vi.fn() })
+    reporting.onHistory!('undo', reverse)
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'info', key: 'history', durationMs: 2400, text: 'Undone', action: { label: 'Redo', run: reverse } })
+    reporting.onHistory!('redo', reverse)
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Redone', action: { label: 'Undo', run: reverse } }))
+    expect(call).not.toHaveBeenCalled()
+  })
+
   it('sends {} for a default export and only the options the author changed (I1)', async () => {
     const { host, onMediaProcess } = fixture()
     expect(host.exportOptions).toBe(true)
@@ -257,6 +271,17 @@ describe('Timeline editor host', () => {
     expect(cloud.detectBeats).toBeUndefined()
     expect(cloud.libraryAudio).toBeUndefined()
     expect(cloud.ensureAudioNode).toBeUndefined()
+  })
+
+  it('RFC 0058 2.2: offers shots locally as one lasting object, and nothing on a hosted project', async () => {
+    const { host, conn, call } = fixture()
+    const build = (conn: SpaceConnection) => timelineEditorHost({ conn, node, nodes: [node], actions: {} as CanvasActions, locale: 'en', close: vi.fn(), focus: vi.fn(), upload: vi.fn() })
+    // Canvas events rebuild the host; unsaved labels in the editor hang on this object staying the same
+    expect(build(conn).shots).toBe(host.shots)
+    call.mockResolvedValueOnce({ labels: [] } as never)
+    expect(await host.shots!.labels('clip')).toEqual([])
+    expect(call).toHaveBeenCalledWith('media.shotLabels', { assetVersionId: 'clip' })
+    expect(build({ ...conn, mediaUrl: (id: string) => `https://cloud.example.com/${id}` } as unknown as SpaceConnection).shots).toBeUndefined()
   })
 
   it('edit-perf Phase 2: scrub proxies come from the local route only; a hosted project has no scrub source', async () => {

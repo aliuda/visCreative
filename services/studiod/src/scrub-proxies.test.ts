@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { detectVideoEncoder, scrubEstimateBytes, type VideoEncoder } from '@vis/assets'
+import { METHODS } from '@vis/protocol'
 import { openSpaceHost, type SpaceHost } from './space-host'
 import { createScrubProxyService, type ScrubProxyService } from './scrub-proxies'
 
@@ -265,6 +266,65 @@ describe.skipIf(!ffmpegAvailable)('scrub proxies', () => {
     const again = await ready(s, clip(slow, 2000, 3000))
     expect(again.file).not.toBe(proxy.file)
     await expect(s.file({ assetVersionId: slow, file: proxy.file })).rejects.toMatchObject({ code: 'not_found' })
+  }, 60_000)
+
+  const view = async (s: ScrubProxyService, ...ids: string[]) => METHODS['media.proxyStatus'].result.parse(await s.status({ assetVersionIds: ids })).proxies
+  const onDisk = async (s: ScrubProxyService, assetVersionId: string, file: string) => (await s.file({ assetVersionId, file })).path
+
+  it('reports the proxies of each original as queued, generating or ready, and asking starts nothing', async () => {
+    const idle = service('status-idle')
+    expect(await view(idle, slow, 'nobody')).toEqual([{ assetVersionId: slow, state: 'none', ranges: [], bytes: 0 }, { assetVersionId: 'nobody', state: 'none', ranges: [], bytes: 0 }])
+    expect(existsSync(join(root, 'status-idle'))).toBe(false)
+
+    const { s, release } = await occupied('status')
+    await s.request({ clips: [clip(small, 4000, 5000)] })
+    expect((await view(s, small, slow, fast)).map(proxy => proxy.state)).toEqual(['queued', 'generating', 'none'])
+    release()
+    await expect.poll(async () => (await view(s, slow, small)).map(proxy => proxy.state), { timeout: 30_000 }).toEqual(['ready', 'ready'])
+    const later = await ready(s, clip(slow, 8000, 9000))
+    const first = await ready(s, clip(slow, 0, 1000))
+    const bytes = statSync(await onDisk(s, slow, first.file)).size + statSync(await onDisk(s, slow, later.file)).size
+    // In source order, whatever order they were made in
+    expect(await view(s, slow)).toEqual([{ assetVersionId: slow, state: 'ready', bytes, ranges: [{ startMs: 0, endMs: 3000, height: 240 }, { startMs: 6000, endMs: 11_000, height: 240 }] }])
+  }, 60_000)
+
+  it('reads what an earlier run left', async () => {
+    const before = service('status-reopen')
+    await ready(before, clip(slow, 0, 1000))
+    const known = await view(before, slow)
+    await before.close()
+    expect(await view(service('status-reopen'), slow)).toEqual(known)
+  }, 60_000)
+
+  it('clears the proxies of the named originals, or all of them, and never touches an original', async () => {
+    const s = service('clear')
+    const paths: string[] = []
+    for (const [id, from] of [[slow, 0], [slow, 8000], [small, 0]] as const) paths.push(await onDisk(s, id, (await ready(s, clip(id, from, from + 1000, id === small ? 120 : 240))).file))
+    const sizes = paths.map(path => statSync(path).size)
+    const originals = [slow, small].map(id => host.assets.blobPath(host.assets.getVersion(host.db, id)!.blobHash))
+    expect(await s.clearFor({ assetVersionIds: [fast, 'nobody'] })).toEqual({ freedBytes: 0 })
+    // Overlapping clears count each file once
+    const freed = await Promise.all([s.clearFor({ assetVersionIds: [slow] }), s.clearFor({ assetVersionIds: [slow] })])
+    expect(freed[0]!.freedBytes + freed[1]!.freedBytes).toBe(sizes[0]! + sizes[1]!)
+    expect(paths.map(path => [existsSync(path), existsSync(path.replace('.mp4', '.json'))])).toEqual([[false, false], [false, false], [true, true]])
+    expect((await view(s, slow, small)).map(proxy => proxy.state)).toEqual(['none', 'ready'])
+    expect(await s.clearFor({})).toEqual({ freedBytes: sizes[2]! })
+    expect(await s.clearFor({})).toEqual({ freedBytes: 0 })
+    expect(originals.every(path => existsSync(path))).toBe(true)
+    // Clearing costs only a new encode
+    await ready(s, clip(slow, 0, 1000))
+  }, 60_000)
+
+  it('does not count a proxy it could not remove, reports only its bytes and clears it later', async () => {
+    const s = service('clear-held')
+    const path = await onDisk(s, slow, (await ready(s, clip(slow, 0, 1000))).file)
+    const bytes = statSync(path).size
+    fsHooks.rm = target => { if (target === path) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' }) }
+    expect(await s.clearFor({ assetVersionIds: [slow] })).toEqual({ freedBytes: 0 })
+    expect(await view(s, slow)).toEqual([{ assetVersionId: slow, state: 'none', ranges: [], bytes }])
+    fsHooks.rm = undefined
+    expect(await s.clearFor({ assetVersionIds: [slow] })).toEqual({ freedBytes: bytes })
+    expect(existsSync(path)).toBe(false)
   }, 60_000)
 
   it('aborts the running encode and drains on close, so a delete clears an empty directory', async () => {

@@ -1,0 +1,50 @@
+/* RFC 0058 2.6: timed review comments on the ruler, in the header panel and under a proposal */
+/* The button is a full 24 px target; the bubble sits in the lower half, so a cue marker (top half, above it) stays clickable.
+   Its left edge, where the tail ends, is the time; it grows to the right, so a comment at 0 never slides under the track headers */
+.vis-tl-comment-pin { position: absolute; z-index: 7; top: 0; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--vis-text); cursor: pointer; }
+.vis-tl-comment-pin svg { position: absolute; left: 0; bottom: 0; width: 16px; height: 13px; fill: currentColor; stroke: var(--vis-bg); stroke-width: 1px; paint-order: stroke; overflow: visible; }
+.vis-tl-comment-pin > span { position: absolute; left: 0; bottom: 3px; width: 16px; color: var(--vis-bg); font: 700 10px/10px var(--vis-font); text-align: center; }
+.vis-tl-comment-pin:hover, .vis-tl-comment-pin.is-active { color: var(--vis-accent-text); }
+.vis-tl-area .vis-tl-comment-pin:focus-visible { outline-offset: -2px; }
+.vis-tl-comment-span { position: absolute; top: 21px; height: 3px; background: var(--vis-text); border-right: 2px solid var(--vis-text); pointer-events: none; }
+.vis-tl-comment-span.is-active { background: var(--vis-accent-text); border-color: var(--vis-accent-text); }
+/* A beat grid is dense enough to cover a bubble, so only beats go below comments */
+.vis-tl-ruler .vis-tl-marker.is-beat { z-index: 6; }
+
+.vis-tl-comments-popover { position: absolute; top: 36px; right: 0; z-index: 8; width: 360px; max-height: min(560px, calc(100vh - 80px)); overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; }
+.vis-tl-comments-popover:focus-visible { outline: none; }
+.vis-tl-comments-popover textarea { width: 100%; min-height: 56px; padding: 6px 8px; resize: vertical; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); font: inherit; font-size: 13px; }
+.vis-tl-comments-popover button { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+.vis-tl-comments-popover p { margin: 0; }
+.vis-tl-comment-new, .vis-tl-comment-edit, .vis-tl-comment-orphan { display: grid; gap: 6px; }
+.vis-tl-comment-new > button { justify-self: end; }
+.vis-tl-comment-time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--vis-text-dim); }
+.vis-tl-comment-error, .vis-tl-comment-notice { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.vis-tl-comment-error { color: var(--vis-danger); }
+.vis-tl-comment-error > span, .vis-tl-comment-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.vis-tl-comment-orphan, .vis-tl-comment-latest { padding: 8px; border: 1px solid var(--vis-warn); border-radius: var(--vis-radius-sm); font-size: 12px; }
+.vis-tl-comment-latest { display: grid; gap: 6px; justify-items: start; }
+.vis-tl-comment-latest > span { color: var(--vis-warn); }
+.vis-tl-comment-latest > p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.vis-tl-comment-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vis-tl-comment-list > li { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
+.vis-tl-comment-list > li[aria-current] { border-color: var(--vis-accent); }
+.vis-tl-comment-head { display: flex; align-items: center; gap: 6px; }
+.vis-tl-comment-head > time { margin-left: auto; font-size: 11px; color: var(--vis-text-dim); }
+.vis-tl-comment-seek { font-family: var(--vis-mono); font-variant-numeric: tabular-nums; }
+.vis-tl-comment-tag { font-size: 11px; color: var(--vis-ok); }
+.vis-tl-comment-body { font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vis-tl-comment-list > .is-resolved .vis-tl-comment-body { color: var(--vis-text-dim); }
+.vis-tl-comment-changed { font-size: 11px; color: var(--vis-warn); }
+.vis-tl-comment-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.vis-tl-comment-resolved-toggle { justify-self: start; }
+.vis-tl-comment-resolved-toggle[aria-pressed="true"] { color: var(--vis-accent-text); background: var(--vis-accent-soft); }
+
+.vis-tl-cited { display: grid; gap: 4px; }
+.vis-tl-cited > p { margin: 0; font-size: 11px; color: var(--vis-text-dim); }
+.vis-tl-cited ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.vis-tl-cited button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 24px; padding: 2px 6px; font-size: 12px; text-align: left; }
+.vis-tl-cited button > b { flex: none; font: 11px var(--vis-mono); }
+.vis-tl-cited button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-tl-cited button > i { flex: none; font-style: normal; font-size: 11px; color: var(--vis-ok); }
+.vis-tl-cited-deleted { padding: 2px 6px; font-size: 12px; color: var(--vis-text-dim); }

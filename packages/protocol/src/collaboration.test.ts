@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
-  BatchView, COLLABORATION_METHOD_NAMES, CommentThreadView, isCollaborationMethod, listCapabilities, METHODS, NOTIFICATIONS, People, runtime, SlotVersionView, SlotView,
+  anchorStartMs, BatchView, COLLABORATION_METHOD_NAMES, CommentAnchor, CommentThreadView, isCollaborationMethod, listCapabilities, METHODS, NOTIFICATIONS, People, runtime, SlotVersionView, SlotView,
 } from './index'
 
 // RFC 0053: the host-agnostic collaboration contract.
@@ -63,6 +64,23 @@ describe('collaboration contract', () => {
     expect(CommentThreadView.parse(thread('complete')).comments[0]?.mentions).toEqual(['user_b'])
     expect(CommentThreadView.safeParse(thread('withdrawn')).success).toBe(true)
     expect(CommentThreadView.safeParse(thread('closed')).success).toBe(false)
+  })
+
+  it('anchors comments to a moment or a span of a slot (RFC 0058 2.6)', () => {
+    const accepts = (extra: object) => CommentAnchor.safeParse({ kind: 'node', nodeId: 'n', slotId: 's', ...extra }).success
+    expect([accepts({}), accepts({ timeMs: 0 }), accepts({ timeMs: 1200, revision: 3 }), accepts({ range: { startMs: 0, endMs: 1 } })]).toEqual([true, true, true, true])
+    expect([accepts({ timeMs: -1 }), accepts({ timeMs: 1.5 }), accepts({ range: { startMs: 5, endMs: 5 } }), accepts({ range: { startMs: 5, endMs: 4 } }), accepts({ timeMs: 1, range: { startMs: 0, endMs: 1 } })]).toEqual([false, false, false, false, false])
+    expect(CommentAnchor.safeParse({ kind: 'node', nodeId: 'n', timeMs: 1 }).error?.issues[0]).toMatchObject({ path: ['slotId'] })
+    expect(CommentAnchor.safeParse({ kind: 'canvas', x: 0, y: 0, timeMs: 1 }).success).toBe(false)
+    // Anchors from before stay exactly as they were
+    const old = { kind: 'node', nodeId: 'n', slotId: 's', slotItemId: 'clip', revision: 2 }
+    expect(CommentAnchor.parse(old)).toEqual(old)
+    expect([anchorStartMs({ kind: 'node', nodeId: 'n', slotId: 's', timeMs: 0 }), anchorStartMs({ kind: 'node', nodeId: 'n', slotId: 's', range: { startMs: 7, endMs: 9 } }), anchorStartMs({ kind: 'node', nodeId: 'n' }), anchorStartMs({ kind: 'canvas', x: 0, y: 0 })]).toEqual([0, 7, undefined, undefined])
+  })
+
+  it('still describes anchors as JSON Schema for hosted MCP clients', () => {
+    const schema = z.toJSONSchema(CommentAnchor, { io: 'input' }) as unknown as { oneOf: { properties: Record<string, unknown> }[] }
+    expect(schema.oneOf.map(option => Object.keys(option.properties))).toEqual([['kind', 'nodeId', 'slotId', 'slotItemId', 'revision', 'timeMs', 'range'], ['kind', 'x', 'y']])
   })
 
   it('defines presence and comment notifications without seq', () => {

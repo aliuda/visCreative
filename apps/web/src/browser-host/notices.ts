@@ -26,7 +26,7 @@ export function createProjectNotices(options: { ended(): boolean; setTimeout?(ca
       const id = ++nextId
       list = pushNotice(list, { ...notice, id })
       // A draft to copy stays until the author closes it; everything else fades.
-      if (!notice.copy) schedule(() => dismiss(id), 6000)
+      if (!notice.copy) schedule(() => dismiss(id), notice.durationMs ?? 6000)
       emit()
     },
     dismiss,

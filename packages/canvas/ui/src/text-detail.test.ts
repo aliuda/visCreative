@@ -1,15 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { lowTextDetail, TEXT_DETAIL_ZOOM, textOverview, textSummary, markdownOpening } from './text-detail'
+import { textOverview, textSummary, markdownOpening } from './text-detail'
 
 describe('Zoomed-out text detail', () => {
-  it('Switches only when crossing the detail threshold and restores Markdown on zooming in', () => {
-    expect(lowTextDetail(TEXT_DETAIL_ZOOM - 0.001)).toBe(true)
-    expect(lowTextDetail(TEXT_DETAIL_ZOOM)).toBe(false)
-    expect(lowTextDetail(1)).toBe(false)
-    expect(lowTextDetail(0.2)).toBe(true)
-    expect(lowTextDetail(1)).toBe(false)
-  })
-
   it('Shows bounded plain text without splitting Unicode characters', () => {
     expect(textSummary('# Heading\n\n**bold** and [link](https://example.test)\n> quoted')).toBe('Heading bold and link quoted')
     expect(textSummary('abcdef', 3)).toBe('abc…')

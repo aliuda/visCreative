@@ -1,10 +1,12 @@
-import type { CommentThreadView, PresenceState } from '@vis/protocol'
+import type { CommentThreadView, NodeView, PresenceState } from '@vis/protocol'
 import { describe, expect, it } from 'vitest'
 import {
   applyCommentChanged, applyPresence, assignColors, createPresenceSender, emptyPresence, filterThreads, FORMER_MEMBER_COLOR, initials, insertMention,
   createRequestIds, isSafeColor, keepsRequestId, mentionCandidates, mentionQuery, mentionSegments, mentionsIn, paletteIndex, parseHostChanged, PERSON_PALETTE, PERSON_PALETTE_HEX, personInfo, personOf, upsertThread, withRequestId,
 } from './collaboration'
 import { collabMessages } from './collab-messages'
+import { timelineJump } from './CollaborationUI'
+import { anchorTimecode } from './timeline-comments'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +16,32 @@ const thread = (threadId: string, patch: Partial<CommentThreadView> = {}): Comme
   threadId, anchor: { kind: 'node', nodeId: 'n1' }, revision: 1,
   comments: [{ commentId: `${threadId}-c1`, authorId: 'alice', body: 'Hello', createdAt: 10, revision: 1 }],
   ...patch,
+})
+
+describe('timed anchors (RFC 0058 2.6)', () => {
+  const cut = { nodeId: 'cut', kind: 'timeline', slots: [
+    { slotId: 'cut-main', slotKey: 'main', contentType: 'timeline' }, { slotId: 'cut-notes', slotKey: 'notes', contentType: 'text' },
+  ] } as unknown as NodeView
+  const nodes = new Map([['cut', cut]])
+
+  it('jumps to the moment, or to where a range starts', () => {
+    expect(timelineJump({ kind: 'node', nodeId: 'cut', slotId: 'cut-main', timeMs: 0 }, nodes)).toEqual({ nodeId: 'cut', ms: 0 })
+    expect(timelineJump({ kind: 'node', nodeId: 'cut', slotId: 'cut-main', range: { startMs: 1500, endMs: 2500 } }, nodes)).toEqual({ nodeId: 'cut', ms: 1500 })
+  })
+  it('leaves every other anchor to the canvas', () => {
+    expect(timelineJump({ kind: 'canvas', x: 1, y: 2 }, nodes)).toBeUndefined()
+    expect(timelineJump({ kind: 'node', nodeId: 'cut' }, nodes)).toBeUndefined()
+    expect(timelineJump({ kind: 'node', nodeId: 'cut', slotId: 'cut-notes', timeMs: 10 }, nodes)).toBeUndefined()
+    expect(timelineJump({ kind: 'node', nodeId: 'gone', slotId: 'cut-main', timeMs: 10 }, nodes)).toBeUndefined()
+  })
+  it('reads the time to the millisecond and none from an untimed anchor', () => {
+    const anchor = { kind: 'node', nodeId: 'cut', slotId: 'cut-main' } as const
+    expect(anchorTimecode({ ...anchor, timeMs: 4070 })).toBe('00:04.070')
+    expect(anchorTimecode({ ...anchor, timeMs: 3_723_004 })).toBe('1:02:03.004')
+    expect(anchorTimecode({ ...anchor, range: { startMs: 0, endMs: 61_500 } })).toBe('00:00.000 – 01:01.500')
+    expect(anchorTimecode(anchor)).toBeUndefined()
+    expect(anchorTimecode({ kind: 'canvas', x: 0, y: 0 })).toBeUndefined()
+  })
 })
 
 describe('runtime.hostChanged', () => {

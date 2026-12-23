@@ -40,6 +40,8 @@ const input = () => editor().getByRole('textbox', { name: 'Manuscript', exact: t
 const find = () => editor().getByRole('search', { name: 'Find and replace', exact: true })
 const findField = () => find().getByRole('textbox', { name: 'Find', exact: true })
 const status = () => find().locator('#vis-writing-find-status')
+// Option+letter types a character on macOS, so the panel's options use Cmd+Option there
+const option = process.platform === 'darwin' ? 'Meta+Alt' : 'Alt'
 async function open() {
   await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
   await page.locator('.react-flow__node').filter({ hasText: '灯塔守望者' }).getByRole('button', { name: 'Open writing page', exact: true }).click()
@@ -55,7 +57,8 @@ const compose = (value: string) => cdp.send('Input.imeSetComposition', { text: v
 const commit = (value: string) => cdp.send('Input.insertText', { text: value })
 const keyDuringComposition = async (key: 'Escape' | 'Enter', modifiers = 0) => {
   const code = key === 'Escape' ? 27 : 13
-  for (const type of ['rawKeyDown', 'keyUp'] as const) await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers })
+  // No nativeVirtualKeyCode: it is a platform code (27 is the minus key on macOS), and Chrome on macOS repeats the key
+  for (const type of ['rawKeyDown', 'keyUp'] as const) await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers })
 }
 
 describe.skipIf(!ready)('Manuscript find, formatting and composition', () => {
@@ -102,17 +105,17 @@ describe.skipIf(!ready)('Manuscript find, formatting and composition', () => {
     await expect.poll(() => status().innerText()).toBe('1 of 5')
     await find().getByRole('button', { name: 'Match case', exact: true }).click()
     await expect.poll(() => status().innerText()).toBe('1 of 4')
-    await page.keyboard.press('Alt+W')
+    await page.keyboard.press(`${option}+W`)
     await expect.poll(() => status().innerText()).toBe('1 of 3')
     expect(await find().getByRole('button', { name: 'Whole word', exact: true }).getAttribute('aria-pressed')).toBe('true')
-    await page.keyboard.press('Alt+R')
+    await page.keyboard.press(`${option}+R`)
     await findField().fill('(')
     await expect.poll(() => status().innerText()).toBe('Invalid regular expression')
     expect(await findField().getAttribute('aria-invalid')).toBe('true')
     await findField().fill('Lamp|lamplight')
     await expect.poll(() => status().innerText()).toBe('1 of 2')
     await page.screenshot({ path: join(shots, 'find-en.png'), animations: 'disabled' })
-    await page.keyboard.press('Alt+R')
+    await page.keyboard.press(`${option}+R`)
     await findField().fill('nothing like this')
     await expect.poll(() => status().innerText()).toBe('No results')
     expect(await find().getByRole('button', { name: 'Next match', exact: true }).isDisabled()).toBe(true)

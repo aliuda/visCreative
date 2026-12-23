@@ -1,7 +1,7 @@
-﻿{
+{
   "version": "6",
   "dialect": "sqlite",
-  "id": "fab48920-d2ed-48e3-9e4c-af342005753f",
+  "id": "42e58ada-b175-42c3-a720-2a44dc8ca4e2",
   "prevId": "8671f42a-6f79-42a4-a8f4-0a4c4060359f",
   "tables": {
     "agent_instances": {

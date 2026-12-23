@@ -9,6 +9,7 @@ import type { SpaceHost } from './space-host'
 import { ACTIVE_TURNS, TERMINAL_JOBS, stopExecution } from './stop-execution'
 import { databaseVersion } from './database-version'
 import { removeHistoryIndex } from './history-search'
+import { removeMediaIndex } from './media-search'
 
 type PurgeRecord = { lifecycle: 'space.purge'; finished: boolean; result: MethodResult<'space.purge'> }
 
@@ -133,6 +134,8 @@ export function createSpaceLifecycle(deps: {
     await deps.close(plan.spaceId)
     // The history index is derived local data: it goes with the project and is rebuilt from space.db after a restore
     removeHistoryIndex(resolve(deps.dataDir, row(plan.spaceId).dir))
+    // So is the media search index
+    removeMediaIndex(resolve(deps.dataDir, row(plan.spaceId).dir))
     // Inspection frames and mix overviews are derived too, and hold the project's pictures
     await rm(resolve(deps.dataDir, row(plan.spaceId).dir, 'cache', 'inspect'), { recursive: true, force: true })
     plan.finished = true
@@ -159,6 +162,7 @@ export function createSpaceLifecycle(deps: {
         const project = db.select().from(a.spaces).where(eq(a.spaces.id, plan.spaceId!)).get()
         if (!project || project.deletedAt !== null) {
           if (project) {
+            removeMediaIndex(resolve(deps.dataDir, project.dir))
             await rm(resolve(deps.dataDir, project.dir, 'cache', 'previews'), { recursive: true, force: true })
             await rm(resolve(deps.dataDir, project.dir, 'cache', 'scrub'), { recursive: true, force: true })
             await rm(resolve(deps.dataDir, project.dir, 'cache', 'exports'), { recursive: true, force: true })

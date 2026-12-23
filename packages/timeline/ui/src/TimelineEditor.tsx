@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isMainVideoTrack, timelineDurationMs, type TimelineDoc, type TimelineExportParams, type TimelineExportQuality, type TimelineSnapshotView } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { isMainVideoTrack, timelineDurationMs, commentSpan, type MediaSearchHit, type TimelineCommentThread, type TimelineDoc, type TimelineExportParams, type TimelineExportQuality, type TimelineSnapshotView } from '@vis/protocol'
+import { commandSynonyms, commandText, describeError, LOCALES, messagesFor, useCommands, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import { useTimelineDraft } from './draft'
 import { subscribePlaybackFrames, usePlaybackClock } from './player'
 import { TimelineArea } from './TimelineArea'
@@ -32,6 +32,15 @@ import { ReviewBanner, ReviewDialog, ReviewNoticeBar, ReviewPanel, useReviewFlow
 import { reviewMessages } from './review-messages'
 import { InterchangeDialog } from './InterchangeDialog'
 import { interchangeMessages } from './interchange-messages'
+import { QcReportDialog } from './QcReportDialog'
+import { qcMessages } from './qc-messages'
+import { SourceMonitor } from './SourceMonitor'
+import { SourceRelink } from './SourceRelink'
+import { CommentsControl, useTimelineComments } from './TimelineComments'
+import { commentMessages } from './comment-messages'
+import { editMessages } from './edit-messages'
+import { marksOf, withMarks, type EditSource, type SourceMarks } from './model/edit-session'
+import { captionTime, createShotLibrary } from './model/shots'
 import { interchangeEnded, interchangeFormats, interchangeOutcome } from './model/interchange'
 import './timeline.css'
 
@@ -95,10 +104,13 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const sm = useMessages(snapshotMessages)
   const rm = useMessages(reviewMessages)
   const im = useMessages(interchangeMessages)
+  const qm = useMessages(qcMessages)
+  const em = useMessages(editMessages)
   const format = useFormat()
   const { locale } = useLocale()
   const root = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const moreToggle = useRef<HTMLButtonElement>(null)
   const exportToggle = useRef<HTMLButtonElement>(null)
   const snapshotsToggle = useRef<HTMLButtonElement>(null)
   const reviewToggle = useRef<HTMLButtonElement>(null)
@@ -111,6 +123,8 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   // on its result until the author has seen it
   const [interchangeFollow, setInterchangeFollow] = useState<string | null>(null)
   const [interchangeToast, setInterchangeToast] = useState<string | null>(null)
+  // RFC 0058 2.3: the export task whose measurements are open
+  const [qcTaskId, setQcTaskId] = useState<string | null>(null)
   const [split, setSplit] = useState(() => {
     try {
       const saved = Number(localStorage.getItem('vis.timeline.split'))
@@ -136,6 +150,39 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const [loop, setLoop] = useState(false)
   // What Retry repeats. A failed task carries its own range, so a retry after reopening the editor keeps the window.
   const [retry, setRetry] = useState<ExportRetry>({})
+  // RFC 0058 2.1: the source monitor and its marks last as long as this editor, never in the document or the browser
+  const [source, setSource] = useState<EditSource | null>(null)
+  const [monitor, setMonitor] = useState<'source' | 'timeline'>('timeline')
+  const [sourceFocus, setSourceFocus] = useState(0)
+  const [sourceSeek, setSourceSeek] = useState<{ ms: number } | null>(null)
+  // RFC 0058 2.2: detections and unsaved labels last as long as this editor, like the source marks
+  const shotsHost = host.shots
+  const latestShots = useRef(shotsHost)
+  latestShots.current = shotsHost
+  const hasShots = !!shotsHost
+  // A host object replaced on the way, as by another interface language, must not take unsaved text with it
+  const shotLibrary = useMemo(() => hasShots ? createShotLibrary(() => latestShots.current!) : undefined, [hasShots])
+  useEffect(() => shotLibrary?.start(), [shotLibrary, shotsHost])
+  const [sourceMarks, setSourceMarks] = useState<SourceMarks>(() => new Map())
+  const sourceTab = useRef<HTMLButtonElement>(null)
+  const timelineTab = useRef<HTMLButtonElement>(null)
+  // A snapshot or proposal is compared in the timeline preview, so it takes the monitor back
+  const sourceActive = !!source && monitor === 'source' && !viewingB
+  useEffect(() => {
+    if (!sourceActive) return
+    clock.pause()
+    // Playing the sequence shows it: it must never run unseen behind the source
+    return clock.subscribe(() => { if (clock.playing()) setMonitor('timeline') })
+  }, [clock, sourceActive])
+  const showSource = () => { editCrop(null); setMonitor('source'); setSourceFocus(count => count + 1) }
+  const openSource = (next: EditSource, atMs?: number) => { setSource(next); setSourceSeek(atMs === undefined ? null : { ms: atMs }); showSource() }
+  const leaveSource = () => { setMonitor('timeline'); root.current?.focus({ preventScroll: true }) }
+  const threePoint = {
+    source, marks: marksOf(sourceMarks, source?.assetVersionId),
+    clearRange: () => setRange(NO_RANGE),
+    // The clock learns the new duration only after a render; without it a seek past the old end would stop there
+    seekIn: (doc: TimelineDoc, ms: number) => { clock.update(doc); clock.seek(ms) },
+  }
   const durationMs = timelineDurationMs(draft.doc)
   useEffect(() => setRange(previous => clampRange(previous, durationMs)), [durationMs])
   // Marks stay the author's; viewing a shorter B only clamps what is shown and looped, never the stored marks.
@@ -255,6 +302,31 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   const close = () => leave()
   const navigate = (nodeId: string) => leave(nodeId)
   const wrappedHost = useMemo(() => ({ ...host, showOnCanvas: (nodeId: string) => { void leave(nodeId) } }), [host, leave])
+  /** A caption found by search: here on the timeline, or its own timeline on the canvas, which saves and closes this one */
+  const seekCaption = (hit: Extract<MediaSearchHit, { kind: 'caption' }>) => {
+    if (hit.nodeId !== host.node.nodeId) { void navigate(hit.nodeId); return }
+    setMonitor('timeline')
+    holdFollow()
+    clock.pause()
+    clock.seek(captionTime(draft.doc, hit))
+  }
+  // RFC 0058 2.6: review notes; opening one shows its moment on the timeline, never in the source monitor
+  const commentList = useTimelineComments(host.comments)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [activeComment, setActiveComment] = useState<string | null>(null)
+  const seekTimeline = (ms: number) => { setMonitor('timeline'); holdFollow(); clock.pause(); clock.seek(ms) }
+  const seekComment = (thread: TimelineCommentThread) => { setActiveComment(thread.threadId); seekTimeline(commentSpan(thread).startMs) }
+  const openComment = (thread: TimelineCommentThread) => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false); setCommentsOpen(true); seekComment(thread) }
+  // Another header popover takes the place of this one
+  useEffect(() => { if (menuOpen || exportMenu || snapshotsOpen || reviewOpen) setCommentsOpen(false) }, [menuOpen, exportMenu, snapshotsOpen, reviewOpen])
+  const seekRequest = host.seekRequest
+  const sought = useRef<number | null>(null)
+  useEffect(() => {
+    if (!seekRequest || sought.current === seekRequest.seq) return
+    sought.current = seekRequest.seq
+    seekTimeline(seekRequest.ms)
+    // seekTimeline only reads the clock and state setters
+  }, [seekRequest?.seq])
   const parts = { host: wrappedHost, draft: shown, clock, placementGestures, selection, select, holdFollow, tracks }
   const compareSnapshot = async (snapshotId: string) => {
     const snapshots = latest.current.host.snapshots
@@ -356,8 +428,13 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
   }
   useEffect(() => {
     if (!root.current?.contains(document.activeElement)) closeButton.current?.focus()
-  }, [busy, draft.conflict, menuOpen, outputOpen, exportMenu, snapshotsOpen, reviewOpen, proposalReview.step, viewingB, interchangeOpen])
+  }, [busy, draft.conflict, menuOpen, outputOpen, exportMenu, snapshotsOpen, reviewOpen, proposalReview.step, viewingB, interchangeOpen, qcTaskId])
   const exported = latestExport(host.nodes, host.node.nodeId)
+  // Newest first; an Agent's export of this timeline counts too. Tasks of older builds have no report.
+  const measuredTask = exportTasks.find(task => task.qcReport)
+  const qcTask = qcTaskId ? exportTasks.find(task => task.taskId === qcTaskId) : undefined
+  const openQc = (taskId: string) => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false); setQcTaskId(taskId) }
+  const closeQc = () => { setQcTaskId(null); moreToggle.current?.focus() }
   const interchangeAvailable = [...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) && !draft.conflict && !viewingB
   // Named for OTIO while it is the only format; neutral once the dialog offers a choice
   const interchangeLabel = interchangeFormats().length > 1 ? im.menuItemAny : im.menuItem
@@ -382,6 +459,30 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     clear: () => setRange(NO_RANGE),
     setRate: rate => clock.setRate(rate as MonitorRate),
   }
+  const canExport = [...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) && !draft.conflict && !viewingB
+  const toggleSnapshots = () => { setMenuOpen(false); setExportMenu(false); setReviewOpen(false); setSnapshotsOpen(!snapshotsOpen) }
+  const toggleReview = () => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(!reviewOpen) }
+  const toggleComments = (open: boolean) => { if (open) { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false) } setCommentsOpen(open) }
+  const toggleExportMenu = () => { setMenuOpen(false); setSnapshotsOpen(false); setReviewOpen(false); setExportMenu(!exportMenu) }
+  // RFC 0060: the header for the command palette; TimelineArea registers the toolbar
+  const command = (id: string, text: Pick<Command, 'label' | 'keywords'>, run: () => void, enabled = true): Command =>
+    ({ id: `timeline.${id}`, scope: 'timeline', ...text, enabled: () => enabled, run })
+  const rangeText = (language: typeof locale) => rangeExport ? messagesFor(timelineShellMessages, language).exportRange(timecode(rangeExport.startMs, fps, format.number), timecode(rangeExport.endMs, fps, format.number)) : ''
+  useCommands([
+    ...(host.export && !busy ? [
+      command('export', commandText(timelineShellMessages, rangeExport ? 'exportFull' : 'export', locale, commandSynonyms.export), () => void runExport(), canExport),
+      ...(rangeExport ? [command('export-range', { label: rangeText(locale), keywords: LOCALES.filter(language => language !== locale).map(rangeText).join(', ') }, () => void runExport(rangeExport), !draft.conflict && !viewingB)] : []),
+      ...(host.exportOptions ? [command('export-options', commandText(timelineShellMessages, 'exportOptions', locale, commandSynonyms.export), toggleExportMenu, !viewingB)] : []),
+    ] : []),
+    ...(busy && host.cancelExport ? [command('cancel-export', commandText(timelineShellMessages, 'cancelExport', locale, commandSynonyms.cancel), () => void cancelExport(), !!cancelTarget && !cancelling)] : []),
+    command('output', commandText(timelineShellMessages, 'output', locale, commandSynonyms.output), () => setOutputOpen(!outputOpen), !viewingB),
+    ...(host.snapshots ? [command('snapshots', commandText(snapshotMessages, 'snapshots', locale, commandSynonyms.snapshots), toggleSnapshots)] : []),
+    ...(host.review ? [command('review', commandText(reviewMessages, 'review', locale, commandSynonyms.review), toggleReview)] : []),
+    ...(host.comments && commentList.supported ? [command('comments', commandText(commentMessages, 'comments', locale, commandSynonyms.comments), () => toggleComments(!commentsOpen))] : []),
+    command('download', commandText(timelineShellMessages, 'download', locale, commandSynonyms.download), () => { if (exported) host.download(exported) }, !!exported),
+    command('show-on-canvas', commandText(timelineShellMessages, 'showOnCanvas', locale, commandSynonyms.canvas), () => { if (exported) void navigate(exported.nodeId) }, !!exported),
+    command('close', commandText(timelineShellMessages, 'closeEditor', locale, commandSynonyms.close), () => void close()),
+  ])
   const resize = (value: number) => {
     const height = Math.max(200, Math.min(window.innerHeight * 0.7, value))
     setSplit(height)
@@ -409,6 +510,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     if (event.key === 'Escape' && snapshotsOpen && !event.nativeEvent.isComposing) { event.preventDefault(); setSnapshotsOpen(false); snapshotsToggle.current?.focus(); return }
     if (event.key === 'Escape' && reviewOpen && !event.nativeEvent.isComposing) { event.preventDefault(); setReviewOpen(false); reviewToggle.current?.focus(); return }
     if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (event.key === 'Escape' && commentsOpen) { event.preventDefault(); setCommentsOpen(false); return }
     if (event.key === 'Escape' && cropId) { event.preventDefault(); editCrop(null); return }
     if (event.key === 'Escape' && document.fullscreenElement) {
       event.preventDefault()
@@ -434,6 +536,10 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     } else if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault()
       clock.seek(event.key === 'Home' ? 0 : timelineDurationMs(shown.doc))
+    } else if (event.key === 'Escape' && sourceActive && !selection.length) {
+      // Also with the focus outside the monitor, as after a click on the ruler: closing here would drop every source mark
+      event.preventDefault()
+      leaveSource()
     } else if (event.key === 'Escape' && compare && !selection.length) {
       event.preventDefault()
       exitCompare()
@@ -457,7 +563,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       </div>
       <span className={`vis-tl-save is-${draft.saveState}`} role="status"><i />{m[draft.saveState]}</span>
       {host.snapshots ? <div className="vis-tl-snapshots-anchor">
-        <button ref={snapshotsToggle} className="vis-tl-snapshots-toggle" title={sm.snapshotsTitle} aria-haspopup="dialog" aria-expanded={snapshotsOpen} onClick={() => { setMenuOpen(false); setExportMenu(false); setReviewOpen(false); setSnapshotsOpen(!snapshotsOpen) }}>
+        <button ref={snapshotsToggle} className="vis-tl-snapshots-toggle" title={sm.snapshotsTitle} aria-haspopup="dialog" aria-expanded={snapshotsOpen} onClick={toggleSnapshots}>
           {sm.snapshots}{snapshotList.snapshots.length ? <span className="vis-tl-snapshots-badge" aria-hidden="true">{format.number(snapshotList.snapshots.length)}</span> : null}
         </button>
         {snapshotsOpen ? <SnapshotsPanel snapshots={host.snapshots} list={snapshotList} current={draft.doc} comparingId={compare?.view.snapshotId}
@@ -467,16 +573,20 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
           onClose={() => { setSnapshotsOpen(false); snapshotsToggle.current?.focus() }} /> : null}
       </div> : null}
       {host.review ? <div className="vis-tl-snapshots-anchor">
-        <button ref={reviewToggle} className="vis-tl-snapshots-toggle" title={rm.reviewTitle} aria-haspopup="dialog" aria-expanded={reviewOpen} onClick={() => { setMenuOpen(false); setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(!reviewOpen) }}>
+        <button ref={reviewToggle} className="vis-tl-snapshots-toggle" title={rm.reviewTitle} aria-haspopup="dialog" aria-expanded={reviewOpen} onClick={toggleReview}>
           {rm.review}{reviewList.proposals.length ? <span className="vis-tl-snapshots-badge is-attention" aria-hidden="true">{format.number(reviewList.proposals.length)}</span> : null}
         </button>
-        {reviewOpen ? <ReviewPanel review={host.review} list={reviewList} flow={proposalReview} onClose={() => { setReviewOpen(false); reviewToggle.current?.focus() }} /> : null}
+        {reviewOpen ? <ReviewPanel review={host.review} list={reviewList} flow={proposalReview} comments={{ list: commentList, seek: seekComment, fps }} onClose={() => { setReviewOpen(false); reviewToggle.current?.focus() }} /> : null}
       </div> : null}
+      {host.comments ? <CommentsControl comments={host.comments} list={commentList} clock={clock} range={shownRange} durationMs={shownDuration} fps={fps} viewOnly={viewingB}
+        open={commentsOpen} onOpen={toggleComments}
+        active={activeComment} onActive={setActiveComment} seek={seekComment} /> : null}
       <div className="vis-tl-more">
-        <button className="vis-icon-button" aria-label={m.more} aria-expanded={menuOpen} onClick={() => { setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false); setMenuOpen(!menuOpen) }}><PlayerIcon kind="more" /></button>
+        <button ref={moreToggle} className="vis-icon-button" aria-label={m.more} aria-expanded={menuOpen} onClick={() => { setExportMenu(false); setSnapshotsOpen(false); setReviewOpen(false); setMenuOpen(!menuOpen) }}><PlayerIcon kind="more" /></button>
         {menuOpen ? <div className="vis-popover" role="menu">
           <button role="menuitem" disabled={!exported} onClick={() => { if (exported) host.download(exported); setMenuOpen(false) }}>{m.download}</button>
           <button role="menuitem" disabled={!exported} onClick={() => { if (exported) void navigate(exported.nodeId) }}>{m.showOnCanvas}</button>
+          {measuredTask ? <button role="menuitem" onClick={() => openQc(measuredTask.taskId)}>{qm.openLatest}</button> : null}
           {/* The editable export lives under Export options; a host without them keeps it here */}
           {host.interchange && !host.exportOptions ? <button role="menuitem" disabled={!interchangeAvailable}
             onClick={() => openInterchange()}>{interchangeLabel}</button> : null}
@@ -494,9 +604,9 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
           {rangeExport ? <button className="vis-tl-export-range" disabled={!!draft.conflict || viewingB} onClick={() => void runExport(rangeExport)}>
             {m.exportRange(timecode(rangeExport.startMs, fps, format.number), timecode(rangeExport.endMs, fps, format.number))}
           </button> : null}
-          <button className="is-primary" disabled={![...draft.doc.tracks, ...(draft.doc.textTracks ?? [])].some(track => track.clips.length) || !!draft.conflict || viewingB} onClick={() => void runExport()}>{rangeExport ? m.exportFull : m.export}</button>
+          <button className="is-primary" disabled={!canExport} onClick={() => void runExport()}>{rangeExport ? m.exportFull : m.export}</button>
           {host.exportOptions ? <>
-            <button ref={exportToggle} className="is-primary vis-tl-export-toggle" aria-label={m.exportOptions} aria-haspopup="dialog" aria-expanded={exportMenu} disabled={viewingB} onClick={() => { setMenuOpen(false); setSnapshotsOpen(false); setReviewOpen(false); setExportMenu(!exportMenu) }}><PlayerIcon kind="chevron" /></button>
+            <button ref={exportToggle} className="is-primary vis-tl-export-toggle" aria-label={m.exportOptions} aria-haspopup="dialog" aria-expanded={exportMenu} disabled={viewingB} onClick={toggleExportMenu}><PlayerIcon kind="chevron" /></button>
             {exportMenu ? <div className="vis-popover vis-tl-export-popover" role="dialog" aria-label={m.exportOptions} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setExportMenu(false); exportToggle.current?.focus() } }}>
               <fieldset><legend>{m.exportFormat}</legend>
                 <label><input type="radio" name="vis-tl-export-format" checked={!audioOnly} onChange={() => setAudioOnly(false)} />{m.exportVideo}</label>
@@ -535,6 +645,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
         <button onClick={exitCompare}>{sm.exitCompare}</button>
       </span>
     </div> : null}
+    {host.relink ? <SourceRelink host={host} relink={host.relink} draft={draft} locked={locked} readOnly={viewingB} /> : null}
     {proposalReview.compare ? <ReviewBanner flow={proposalReview} compare={proposalReview.compare} /> : null}
     {proposalReview.notice ? <ReviewNoticeBar notice={proposalReview.notice} onDismiss={proposalReview.dismiss} /> : null}
     {snapshotNotice ? <div className={`vis-tl-snapshot-notice${snapshotNotice.kind === 'saved' || snapshotNotice.kind === 'restored' || snapshotNotice.kind === 'identical' ? '' : ' is-error'}`}
@@ -549,8 +660,26 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     <div className={`vis-tl-workspace${viewingB ? ' is-viewing-snapshot' : ''}`}>
       <div className={`vis-tl-upper${inspectorOpen ? ' inspector-open' : ''}`}>
         {/* While B is shown, everything but the preview transport is read-only: inert keeps pointer and focus out */}
-        <div className="vis-tl-contents" inert={viewingB}><MediaBin {...parts} /></div>
-        <Preview {...parts} ref={picturePreview} review={review} />
+        <div className="vis-tl-contents" inert={viewingB}><MediaBin {...parts} onOpenSource={openSource} onSeekCaption={seekCaption} /></div>
+        <div className="vis-tl-monitor">
+          {source ? <div className="vis-tl-monitor-tabs" role="tablist" aria-label={em.monitor} onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            const next = sourceActive ? 'timeline' : 'source'
+            if (next === 'source' && viewingB) return
+            setMonitor(next)
+            ;(next === 'source' ? sourceTab : timelineTab).current?.focus()
+          }}>
+            {/* Choosing Source hands it the keyboard, so I and O mark what the author now looks at */}
+            <button ref={sourceTab} role="tab" aria-selected={sourceActive} aria-controls="vis-tl-source-monitor" tabIndex={sourceActive ? 0 : -1} disabled={viewingB} onClick={showSource}>{em.sourceTab}</button>
+            <button ref={timelineTab} role="tab" aria-selected={!sourceActive} tabIndex={sourceActive ? -1 : 0} onClick={() => setMonitor('timeline')}>{em.timelineTab}</button>
+          </div> : null}
+          <div className="vis-tl-monitor-body">
+            <div className="vis-tl-monitor-timeline" inert={sourceActive}><Preview {...parts} ref={picturePreview} review={review} /></div>
+            {source ? <SourceMonitor key={source.assetVersionId} host={host} source={source} active={sourceActive} focusRequest={sourceFocus} seekRequest={sourceSeek} shots={shotLibrary?.of(source)} onLeave={leaveSource}
+              marks={threePoint.marks} onMarks={marks => setSourceMarks(previous => withMarks(previous, source.assetVersionId, marks))} /> : null}
+          </div>
+        </div>
         <aside className="vis-tl-inspector-panel" inert={viewingB}>
           <button className="vis-icon-button vis-tl-panel-toggle" aria-label={m.inspector} aria-expanded={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)}><PlayerIcon kind="panel" /></button>
           <Inspector {...parts} previewPicture={previewPicture} />
@@ -562,11 +691,12 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
           event.currentTarget.setPointerCapture(event.pointerId)
         }} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(window.innerHeight - event.clientY) }}
         onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />
-      <div className="vis-tl-bottom" style={{ height: split }} inert={viewingB}><TimelineArea {...parts} followPlayhead={followPlayhead} onFollowPlayhead={setFollowPlayhead} reviewRange={range} /></div>
+      <div className="vis-tl-bottom" style={{ height: split }} inert={viewingB}><TimelineArea {...parts} followPlayhead={followPlayhead} onFollowPlayhead={setFollowPlayhead} reviewRange={range} threePoint={threePoint} {...(host.comments ? { comments: { list: commentList, active: activeComment, onOpen: openComment } } : {})} /></div>
     </div>
     {toast ? <div className="vis-tl-toast" role={toast === 'failed' ? 'alert' : 'status'}>
       <span>{toast === 'done' ? m.exported : toast === 'cancelled' ? m.exportCancelled : describeError(error, locale)}</span>
       {toast === 'done' ? <button disabled={!justExported} onClick={() => { if (justExported) void navigate(justExported.nodeId) }}>{m.showOnCanvas}</button> : toast === 'failed' && host.export ? <button onClick={() => void runExport(retry.range, retry.options ?? {})}>{m.retry}</button> : null}
+      {toast === 'done' && tracked?.status === 'succeeded' && tracked.qcReport ? <button onClick={() => openQc(tracked.taskId)}>{qm.open}</button> : null}
       <button aria-label={m.dismiss} onClick={() => setToast(null)}>×</button>
     </div> : null}
     {interchangeToastTask && !toast ? <div className="vis-tl-toast" role={interchangeToastTask.status === 'succeeded' ? 'status' : 'alert'}>
@@ -576,6 +706,11 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
       <button aria-label={m.dismiss} onClick={dismissInterchangeToast}>×</button>
     </div> : null}
     <ReviewDialog flow={proposalReview} />
+    {qcTask?.qcReport ? <QcReportDialog report={qcTask.qcReport} range={qcTask.range} doc={draft.doc} openRevision={draft.baseRevision}
+      time={ms => timecode(ms, fps, format.number)}
+      // The dialog covers the picture, so going to a moment also closes it
+      onSeek={ms => { clock.seek(ms); closeQc() }}
+      copyText={text => host.interchange?.copyText ? host.interchange.copyText(text) : navigator.clipboard.writeText(text)} onClose={closeQc} /> : null}
     {interchangeOpen && host.interchange ? <InterchangeDialog host={host.interchange} prepare={prepareInterchange} onClose={closeInterchange} followTaskId={interchangeFollow ?? undefined} /> : null}
   </div></TransformEditorContext>
 })

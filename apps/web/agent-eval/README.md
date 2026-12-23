@@ -11,7 +11,7 @@ Both paths must be new or empty. Remove or choose different scratch paths before
 
 | Flag | Default / meaning |
 | --- | --- |
-| `--agents codex,deepseek` | Both; only these agents are supported. `claude` is deferred and rejected. Dry run requires explicit `--agents codex`. |
+| `--agents codex,deepseek` | Defaults to `codex,deepseek`; supported agents are `codex`, `deepseek`, `minimax-code`, and `codebuddy`. `claude` is deferred and rejected. Dry run requires explicit `--agents codex`. |
 | `--scenarios G1,B2` | All declared scenarios; comma-separated IDs, case sensitive. Prompts and check declarations live in `scenarios.json`. |
 | `--data-dir <path>` | Required, nonexistent or empty. Rejects `~/.vis-dev`, platform `vis-creative` data locations, inherited `VIS_DATA_DIR`, their descendants/ancestors and symlink aliases. |
 | `--out <path>` | `/tmp/vis-agent-eval/<timestamp>/` (OS temporary directory on other platforms), nonexistent or empty. |
@@ -79,3 +79,18 @@ S1 also checks the full persisted body for leading frontmatter. A `skill.draft_f
 Dry T1 uses the existing `transparent-render` probe. Dry T2 uses the added `transparent-overlay` probe, which places the fixture and actually exports it. Dry S1 adds `author-frontmatter-retry` to the existing draft probe, exercising the real gateway refusal followed by a corrected proposal. Probe markers are absent from real author prompts.
 
 Before any approved real run, run the fake-Codex dry scenarios, harness TypeScript/tests and **all four static checks** (`check:agents`, `check:boundaries`, `check:i18n`, `check:english`), in addition to the required build. Freeze harness changes before the one approved real invocation. Preserve unchanged raw evidence and report findings without product, guide or prompt fixes; run `pnpm check` on the final commit. A harness-only evaluation does not need another full browser e2e round when the maintainer waives it.
+
+## RFC 0058 §2.7 timeline schema budget evaluation (TV1–TV5)
+
+Since RFC 0058 item 1.3, UI-seeded timelines are author-owned cuts (`author_edited`), so an Agent's direct `canvas_apply` write is refused and it must submit a review proposal via `timeline_propose`. After every completed turn and at scenario completion, the runner records `timeline.proposal.list` and each pending `timeline.proposal.get` into `timeline-proposals.json`, plus any named snapshots via `timeline.snapshotList`/`timeline.snapshotGet` into `timeline-snapshots.json`. The harness **never** accepts a proposal.
+
+Timeline content checks score a refused author cut on the newest pending proposal for that slot and fall back to the live document otherwise, marking `[scored: proposal <id>]` or `[scored: live]` in the check detail (and `source` field). Because timeline export checks require a live committed revision, **T2**, **O1**, and **O4** stay out of the §2.7 A/B comparison (which runs **TV1–TV5**, **T3**, **T4**, **O2**, and **O3**).
+
+Per scenario, the runner also writes `timeline-tools.json`, recording all calls to `timeline_validate`, `timeline_propose`, `timeline_snapshotCreate`, and `canvas_apply` timeline ops, whether the first call of each succeeded (and ran without a shape error), and failed calls split into **shape errors** (the input breaks the product's own params, document or op schema) vs other errors such as a broken editing rule or a stale revision. Each failed call counts once. The split is judged from the call's input, because error codes do not separate the two and the transcript cuts results at 4000 characters. Calls made through the `vis` command in a shell are not counted.
+
+TV1–TV5 share the `timeline` fixture and test:
+- **TV1**: `timeline_validate` with `ops` before writing; split shot 1 at its midpoint, set the second half to 50% volume, switch output to 9:16 portrait, leave the rest unchanged.
+- **TV2**: dry-run `timeline_validate` with `ops` to remove shot 2 and join shots 1 and 3 with a 300 ms crossfade; no write, no proposal, live document unchanged.
+- **TV3**: move shot 3 first, trim 200 ms off the end of shot 1, keep captions following their shots, and use the same `linkCaptions` setting in validate and submit.
+- **TV4**: add a title caption on a new text track and restyle caption 2 on the existing track while keeping other content unchanged.
+- **TV5**: save one named snapshot without text tracks while leaving the live cut and proposals unchanged.

@@ -20,6 +20,21 @@ export function mediaDuration(ms: number, number: (value: number) => string): st
   return `${number(Math.floor(seconds / 60)).padStart(2, number(0))}:${number(seconds % 60).padStart(2, number(0))}`
 }
 
+/**
+ * A card's still. Resizing the dock redraws every card at a new size on each frame, and a phone photo decoded from its
+ * original each time holds the whole page at a few frames a second, so images draw the cached thumbnail. One that fails
+ * to load is replaced by the original once.
+ */
+function CardImage({ asset, host }: { asset: LibraryAsset; host: LibraryHost }) {
+  const id = asset.latest.assetVersionId
+  const original = host.assetUrl(id)
+  const still = asset.kind === 'video' ? host.posterUrl(id) : host.thumbnailUrl?.(id) || original
+  const [failed, setFailed] = useState<string>()
+  // A video's original is no picture, so a missing poster has nothing to fall back to
+  const fallback = asset.kind === 'image' && still !== original
+  return <img loading="lazy" draggable={false} src={fallback && failed === still ? original : still} alt="" onError={() => { if (fallback) setFailed(still) }} />
+}
+
 export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpen }: {
   assets: LibraryAsset[]; host: LibraryHost; selected: ReadonlySet<string>; entities: ReadonlyMap<string, string>
   onSelect(asset: LibraryAsset): void; onOpen(asset: LibraryAsset): void
@@ -95,7 +110,7 @@ export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpe
                 moveFocus(index, event.key)
               }}>
                 {audioOnly ? <span className="library-audio-icon" aria-hidden="true">{playing === asset.assetId ? 'Ⅱ' : '♫'}</span> : <span className="library-media-thumbnail" style={{ height: thumbnailHeight }}>
-                  <img loading="lazy" draggable={false} src={asset.kind === 'video' ? host.posterUrl(asset.latest.assetVersionId) : host.assetUrl(asset.latest.assetVersionId)} alt="" />
+                  <CardImage asset={asset} host={host} />
                   {asset.kind === 'video' ? <span className="library-video-play" aria-hidden="true">▶</span> : null}
                   {asset.latest.durationMs !== undefined ? <span className="library-duration">{mediaDuration(asset.latest.durationMs, format.number)}</span> : null}
                 </span>}

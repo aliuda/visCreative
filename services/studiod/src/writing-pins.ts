@@ -1,6 +1,6 @@
 import { applyOps, createSourceCopy, isChapter, readNodes, readWorkDocs, type RoleContext } from '@vis/canvas-core'
 import { VisError } from '@vis/domain'
-import { quoteStatus, type MethodParams, type MethodResult, type ScriptDoc, type SourceCopyStatus, type WorkChanged } from '@vis/protocol'
+import { ADAPTATION_LIMITS, quoteStatus, type AdaptationShot, type ChapterAdaptation, type MethodParams, type MethodResult, type ScriptDoc, type SourceCopyStatus, type WorkChanged } from '@vis/protocol'
 import { and, appSchema as a, eq, fingerprint, inArray, isNotNull, isNull, readEventsAfter, runIdempotent, spaceSchema as s, currentSeq, type AppDb, type SpaceTx } from '@vis/storage'
 import { refreshReviews } from './reviews'
 import type { SpaceHost, SpaceRegistry } from './space-host'
@@ -255,21 +255,39 @@ export function createWritingPins(deps: { appDb: AppDb; spaces: SpaceRegistry; n
       }, now)
     },
 
-    /** Where a chapter is adapted, from the index. Rows whose copy is gone are dropped, and their project repaired. */
+    /**
+     * Where a chapter is adapted, and the shots that quote each copy (RFC 0059 W2-1). A closed project is only read,
+     * never opened or migrated; one this build cannot read keeps its index row and is reported as unreadable.
+     */
     adaptations(work: SpaceHost, p: MethodParams<'writing.adaptations'>): MethodResult<'writing.adaptations'> {
       const rows = db.select().from(a.workPinIndex).where(and(eq(a.workPinIndex.workSpaceId, work.spaceId), eq(a.workPinIndex.chapterId, p.chapterId))).all()
       const names = new Map(spaces.list().filter(space => space.kind === 'project').map(space => [space.spaceId, space.name]))
-      const copies: MethodResult<'writing.adaptations'>['copies'] = []
-      const repair = new Set<string>()
-      for (const row of rows) {
-        const host = names.has(row.projectSpaceId) ? spaces.get(row.projectSpaceId) : undefined
-        const [live] = host ? host.db.transaction(tx => liveCopies(tx, [row.nodeId])) : []
-        if (!live || live.workId !== work.spaceId || live.chapterId !== p.chapterId) { if (host) repair.add(row.projectSpaceId); continue }
-        copies.push({ projectSpaceId: row.projectSpaceId, projectName: names.get(row.projectSpaceId)!, nodeId: row.nodeId, sourceRevision: live.revision })
+      const open = new Set(spaces.opened().map(host => host.spaceId))
+      const byProject = new Map<string, typeof rows>()
+      for (const row of rows) if (names.has(row.projectSpaceId)) byProject.set(row.projectSpaceId, [...byProject.get(row.projectSpaceId) ?? [], row])
+      const copies: ChapterAdaptation[] = []
+      for (const [projectSpaceId, indexed] of byProject) {
+        const base = { projectSpaceId, projectName: names.get(projectSpaceId)! }
+        let read: { copies: Copy[]; shots: Map<string, AdaptationShot[]> }
+        try {
+          read = spaces.readSpace(projectSpaceId, tx => {
+            const live = liveCopies(tx, indexed.map(row => row.nodeId)).filter(copy => copy.workId === work.spaceId && copy.chapterId === p.chapterId)
+            return { copies: live, shots: live.length ? quotingShots(tx, new Set(live.map(copy => copy.nodeId))) : new Map() }
+          })
+        } catch {
+          // Missing, locked, or not migrated by this build yet: that says nothing about whether the copies still exist
+          copies.push(...indexed.map(row => ({ ...base, nodeId: row.nodeId, sourceRevision: row.chapterRevision, shotsUnavailable: true as const })))
+          continue
+        }
+        const live = new Set(read.copies.map(copy => copy.nodeId))
+        copies.push(...read.copies.map(copy => ({ ...base, nodeId: copy.nodeId, sourceRevision: copy.revision, shots: read.shots.get(copy.nodeId) ?? [] })))
+        const stale = indexed.filter(row => !live.has(row.nodeId)).map(row => row.nodeId)
+        if (!stale.length) continue
+        if (open.has(projectSpaceId)) reconcile(projectSpaceId)
+        else db.delete(a.workPinIndex).where(and(eq(a.workPinIndex.projectSpaceId, projectSpaceId), inArray(a.workPinIndex.nodeId, stale))).run()
       }
-      for (const projectSpaceId of repair) reconcile(projectSpaceId)
       copies.sort((x, y) => x.projectName.localeCompare(y.projectName) || x.sourceRevision - y.sourceRevision || x.nodeId.localeCompare(y.nodeId))
-      return { copies }
+      return { copies: limitShots(copies) }
     },
 
     /** The project side of writing.outline. Without workId: attached works. With one: chapters and this project's copies. */
@@ -304,6 +322,43 @@ export function createWritingPins(deps: { appDb: AppDb; spaces: SpaceRegistry; n
 }
 
 export type WritingPins = ReturnType<typeof createWritingPins>
+
+/**
+ * Shots by the copy they quote. Selects only the columns it needs, not whole node views, so a closed project that lacks
+ * newer unrelated columns can still be read.
+ */
+function quotingShots(tx: SpaceTx, copyIds: ReadonlySet<string>): Map<string, AdaptationShot[]> {
+  const scripts = tx.select({ nodeId: s.nodes.id, title: s.nodes.title, doc: s.slotRevisions.scriptDoc }).from(s.nodes)
+    .innerJoin(s.slots, and(eq(s.slots.nodeId, s.nodes.id), eq(s.slots.slotKey, 'main'), isNull(s.slots.deletedAt)))
+    .innerJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.slots.id), eq(s.slotRevisions.revision, s.slots.currentRevision)))
+    .where(and(eq(s.nodes.kind, 'script'), isNull(s.nodes.deletedAt))).all()
+    .sort((x, y) => x.nodeId.localeCompare(y.nodeId))
+  const shots = new Map<string, AdaptationShot[]>()
+  for (const script of scripts) for (const [index, shot] of (script.doc?.shots ?? []).entries()) {
+    if (!shot.source?.quote || !copyIds.has(shot.source.nodeId)) continue
+    const list = shots.get(shot.source.nodeId) ?? []
+    list.push({ scriptNodeId: script.nodeId, scriptTitle: script.title, shotId: shot.id, shotNumber: index + 1, quote: shot.source.quote })
+    shots.set(shot.source.nodeId, list)
+  }
+  return shots
+}
+
+/** ADAPTATION_LIMITS over the whole result in its order: from the first shot that does not fit, all are counted instead. */
+export function limitShots(copies: readonly ChapterAdaptation[], limits: { shots: number; quoteUnits: number } = ADAPTATION_LIMITS): ChapterAdaptation[] {
+  let count = 0, units = 0, full = false
+  return copies.map(copy => {
+    if (!copy.shots) return copy
+    const kept = copy.shots.filter(shot => {
+      full ||= count + 1 > limits.shots || units + shot.quote.length > limits.quoteUnits
+      if (full) return false
+      count++
+      units += shot.quote.length
+      return true
+    })
+    const omitted = copy.shots.length - kept.length
+    return { ...copy, shots: kept, ...(omitted ? { shotsOmitted: omitted } : {}) }
+  })
+}
 
 function scriptsOf(project: SpaceHost, tx?: SpaceTx): { nodeId: string; slotId: string; revision: number; doc: ScriptDoc }[] {
   const read = (tx: SpaceTx) => {

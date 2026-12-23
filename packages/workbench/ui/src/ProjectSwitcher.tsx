@@ -34,6 +34,8 @@ export type ProjectSwitcherProps = {
   onCreateWork?(): void
   /** RFC 0059 1C: restore a backup file as a new work, from the Works shelf */
   onRestoreWork?(): void
+  /** RFC 0059 D3: opens the dialog that gathers a series into a new work; without it series headings show no such action */
+  onGatherSeries?(seriesId: string): void
   onPickDirectory: DirectoryPicker
   onRevealProject(): void
 }
@@ -132,7 +134,10 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
         {p.cloud ? <CloudLocalHeading connection={p.cloud} /> : null}
         {groups.series.map(group => <div key={group.seriesId} role="group" aria-label={group.name} className="vis-project-series-group">
           <div className="vis-project-series-heading"><strong>{group.name}</strong><small>{seriesCopy.episodeCount(format.number(group.projects.length))}</small>
-            {p.seriesHost ? <button role="menuitem" aria-label={`${seriesCopy.delete} ${group.name}`} onClick={() => seriesAction(group.projects[0]!, 'delete')}>{seriesCopy.delete}</button> : null}
+            {p.onGatherSeries || p.seriesHost ? <span className="vis-project-series-actions" role="none">
+              {p.onGatherSeries ? <button type="button" role="menuitem" aria-label={`${seriesCopy.gather} ${group.name}`} onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onGatherSeries?.(group.seriesId) }}>{seriesCopy.gather}</button> : null}
+              {p.seriesHost ? <button type="button" role="menuitem" className="is-danger" aria-label={`${seriesCopy.delete} ${group.name}`} onClick={() => seriesAction(group.projects[0]!, 'delete')}>{seriesCopy.delete}</button> : null}
+            </span> : null}
           </div>{group.projects.map(projectRow)}
         </div>)}
         {groups.standalone.map(projectRow)}

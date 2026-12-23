@@ -10,6 +10,7 @@
 }
 
 .app {
+  --app-header-height: 40px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -20,7 +21,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 40px;
+  height: var(--app-header-height);
   padding: 0 14px;
   background: var(--vis-surface-chrome, var(--vis-panel));
   border-bottom: 1px solid var(--vis-border-chrome, var(--vis-panel-border));
@@ -51,6 +52,13 @@
   overflow-x: clip;
 }
 .app-main > .react-flow { flex: 1; }
+/* The writing page covers the header and all of the stage, and the dock rises beside it. Nothing underneath changes size. */
+.app-stage { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.app-stage-content { display: contents; }
+.app-main.is-writing .vis-writing-editor.is-beside { position: absolute; inset: calc(-1 * var(--app-header-height)) 0 0; }
+.app-main.is-writing > .right-dock { z-index: 1000; margin-top: calc(-1 * var(--app-header-height)); }
+/* A dialog of the page covers the dock too */
+.app-main.is-writing:has(.vis-writing-import-backdrop) > .right-dock { z-index: 999; }
 
 .app-loading {
   margin: auto;
@@ -92,6 +100,7 @@
 /* Exported paths and long project names have no spaces; let them wrap instead of pushing the buttons out of the box. */
 .app-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .app-notice > button { flex: none; white-space: nowrap; }
+.app-notice > .is-action { color: var(--vis-accent-text); font-weight: 600; }
 
 .app-usage { position: relative; }
 .generation-usage { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: min(720px, calc(100vw - 40px)); max-height: calc(100vh - 80px); overflow: auto; padding: 20px; }
@@ -265,9 +274,12 @@ button.vis-comments-anchor:hover:not(:disabled) { color: var(--vis-accent-text);
 .app-work-slots > span { display: inline-flex; align-items: center; gap: 8px; }
 .app-work-slots > span > span { color: var(--vis-warn); }
 /* RFC 0059 1B: adapting a chapter, and comparing a pinned source copy with its work */
-/* Inline in the editor header after the title; a long list clips rather than pushing the header's buttons away */
-.app-work-adaptations { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font-size: 12px; color: var(--vis-text-dim); white-space: nowrap; }
-.app-work-adaptations > button { flex: none; padding: 2px 8px; }
+/* Inline in the editor header after the title. A list that does not fit wraps and the header grows with it, so no project or notice is cut off; a very long one scrolls. */
+.app-work-page .vis-writing-header { height: auto; min-height: 56px; flex-basis: auto; }
+.app-work-adaptations { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-height: 118px; padding-block: 6px; overflow-y: auto; font-size: 12px; color: var(--vis-text-dim); }
+/* A project and its notices wrap as one, so a notice never lands beside another project */
+.app-work-adaptation { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; }
+.app-work-adaptation > button { max-width: 100%; padding: 2px 8px; overflow-wrap: anywhere; }
 .app-source-dialog { width: min(760px, 92vw); }
 /* RFC 0059 1C: export and backup */
 .app-export-dialog { width: min(560px, 92vw); }

@@ -289,6 +289,7 @@ export async function buildFixture(kind: string, call: Call, rootPath: string, c
     if (kind === 'pip') fixture.vars.shot3NodeId = fixture.nodeIds[2]!
     await apply([{ op: 'timeline.set', slotId: mainSlot(node).slotId, expectedRevision: mainSlot(node).revision, doc }])
     fixture.vars.timelineNodeId = timelineNodeId
+    fixture.vars.timelineSlotId = mainSlot(node).slotId
     fixture.nodeIds.push(timelineNodeId)
   }
   if (kind === 'overlay' || kind === 'overlay-logo') {

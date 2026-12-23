@@ -1,5 +1,6 @@
 import type { MethodParams, MethodResult, NodeView, SourceCopyStatus } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { writingMessages, type PassageShot } from '@vis/writing-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RpcError } from './rpc'
 import type { ProjectSummary, SpaceConnection } from './space'
@@ -396,9 +397,11 @@ export function BreakIntoShotsDialog({ conn, workId, chapter, projects, close, o
   </dialog>
 }
 
+export type ShotTarget = { scriptNodeId: string; shotId: string }
+
 /**
- * The open chapter's adaptations, read from the pin index, as pieces of the editor header: the projects adapting it
- * (only when there are any), the Break into shots action, and its dialog. A document that is not a chapter has none.
+ * The open chapter's adaptations as pieces of its editor: the projects adapting it (only when there are any), the Break
+ * into shots action with its dialog, and the shots that quote it. A document that is not a chapter has none.
  */
 export function useChapterAdaptations({ conn, workId, chapter, projects, flush, openProject }: {
   conn: SpaceConnection
@@ -406,36 +409,56 @@ export function useChapterAdaptations({ conn, workId, chapter, projects, flush, 
   chapter: { nodeId: string; title: string; revision: number } | null
   projects: readonly ProjectSummary[]
   flush(): Promise<boolean>
-  openProject(spaceId: string): void
+  openProject(spaceId: string, target?: ShotTarget): void
 }) {
   const m = useMessages(sourceMessages)
+  const w = useMessages(writingMessages)
   const f = useFormat()
   const chapterId = chapter?.nodeId
   const [copies, setCopies] = useState<MethodResult<'writing.adaptations'>['copies']>([])
   const [adapting, setAdapting] = useState<{ revision: number } | null>(null)
   const [seq, setSeq] = useState(0)
+  // Another document's copies never show beside this one; a refresh keeps the list it replaces
+  useEffect(() => { setCopies([]) }, [chapterId])
+  // Projects change elsewhere without telling this work, so coming back to the window reads again
+  useEffect(() => {
+    const refresh = () => setSeq(value => value + 1)
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [])
   useEffect(() => {
     let live = true
-    if (!chapterId) { setCopies([]); return }
-    conn.rpc.call<MethodResult<'writing.adaptations'>>('writing.adaptations', { chapterId }).then(result => { if (live) setCopies(result.copies) }, () => { /* The list is informational; a failed read leaves it empty */ })
+    if (!chapterId) return
+    conn.rpc.call<MethodResult<'writing.adaptations'>>('writing.adaptations', { chapterId }).then(result => { if (live) setCopies(result.copies) }, () => { /* The list is informational; a failed read leaves it as it was */ })
     return () => { live = false }
   }, [conn, chapterId, seq])
   const byProject = useMemo(() => {
-    const grouped = new Map<string, { name: string; revisions: number[] }>()
+    const grouped = new Map<string, { name: string; revisions: number[]; unavailable: boolean; omitted: number }>()
     for (const copy of copies) {
-      const entry = grouped.get(copy.projectSpaceId) ?? { name: copy.projectName, revisions: [] }
+      const entry = grouped.get(copy.projectSpaceId) ?? { name: copy.projectName, revisions: [], unavailable: false, omitted: 0 }
       entry.revisions.push(copy.sourceRevision)
+      entry.unavailable ||= !!copy.shotsUnavailable
+      entry.omitted += copy.shotsOmitted ?? 0
       grouped.set(copy.projectSpaceId, entry)
     }
     return [...grouped.entries()]
   }, [copies])
-  if (!chapter) return { meta: null, action: null, dialog: null }
+  const shots = useMemo(() => copies.flatMap(copy => (copy.shots ?? []).map((shot): PassageShot => ({
+    projectSpaceId: copy.projectSpaceId, sourceRevision: copy.sourceRevision, scriptNodeId: shot.scriptNodeId, shotId: shot.shotId, quote: shot.quote,
+    label: w.projectShotMarker(copy.projectName, shot.scriptTitle ?? m.untitledScript, f.number(shot.shotNumber)),
+  }))), [copies, w, m, f])
+  if (!chapter) return { meta: null, action: null, dialog: null, shots: [] }
   return {
+    shots,
     meta: byProject.length ? <span className="app-work-adaptations">
       <span>{m.adaptations}</span>
-      {byProject.map(([spaceId, entry]) => <button key={spaceId} aria-label={m.openProject(entry.name)} onClick={() => openProject(spaceId)}>
-        {m.adaptationLabel(entry.name, [...new Set(entry.revisions)].sort((a, b) => a - b).map(revision => f.number(revision)).join(m.revisionJoin))}
-      </button>)}
+      {byProject.map(([spaceId, entry]) => <span key={spaceId} className="app-work-adaptation">
+        <button aria-label={m.openProject(entry.name)} onClick={() => { void flush().then(saved => { if (saved) openProject(spaceId) }, () => { /* The editor shows why the draft was not saved */ }) }}>
+          {m.adaptationLabel(entry.name, [...new Set(entry.revisions)].sort((a, b) => a - b).map(revision => f.number(revision)).join(m.revisionJoin))}
+        </button>
+        {entry.unavailable ? <span title={m.shotsUnavailableHint}>{m.shotsUnavailable}</span> : null}
+        {entry.omitted ? <span>{m.shotsOmitted(f.number(entry.omitted))}</span> : null}
+      </span>)}
     </span> : null,
     action: <button onClick={() => {
       // The pin names a saved revision, so the open draft is saved first

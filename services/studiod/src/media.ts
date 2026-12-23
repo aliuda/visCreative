@@ -1,6 +1,6 @@
 import { closeSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
-import { assetVersionView, MAX_FONT_BYTES, MAX_MODEL_BYTES, readFontFamily, validateGlb, mimeOf, type MediaTools } from '@vis/assets'
+import { assetVersionView, MAX_FONT_BYTES, MAX_MODEL_BYTES, readFontFamily, readSourceFacts, validateGlb, mimeOf, type MediaTools } from '@vis/assets'
 import { VisError } from '@vis/domain'
 import type { AssetVersionView, MethodParams, MethodResult } from '@vis/protocol'
 import { desc, eq, runIdempotent, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
@@ -44,6 +44,7 @@ export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodP
     ? { kind: 'font' as const, mime: ext === '.otf' ? 'font/otf' : 'font/ttf', fontFamily: readFontFamily(readSource(p.path, () => readFileSync(p.path), importer)) }
     : isModel ? { kind: 'model' as const, mime: 'model/gltf-binary' }
     : await media.probe(p.path)
+  const startTimecode = info.kind === 'video' || info.kind === 'audio' ? await readTimecode(media, p.path, info.mime) : undefined
   // Stage the validated snapshot so a changing source file cannot introduce external model references.
   const staged = modelBytes ? await host.assets.stageBytes(modelBytes) : await host.assets.stageFile(p.path)
   if (p.contentHash && staged.hash !== p.contentHash) throw VisError.of('invalid_params', 'asset.hash_mismatch', {}, 'The uploaded content does not match its hash')
@@ -54,6 +55,9 @@ export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodP
     const { assetVersionId } = host.assets.registerVersion(tx, {
       staged, kind: info.kind, mime: info.mime, origin: 'import',
       displayName: p.displayName ?? p.path.split(/[\\/]/).pop()!,
+      // Only the name is kept; registerVersion drops any folders
+      sourceFilename: p.sourceFilename ?? p.path,
+      ...(startTimecode !== undefined ? { startTimecode } : {}),
       ...(info.fontFamily !== undefined ? { fontFamily: info.fontFamily } : {}),
       ...(info.width !== undefined ? { width: info.width } : {}),
       ...(info.height !== undefined ? { height: info.height } : {}),
@@ -65,16 +69,23 @@ export async function importAsset(host: SpaceHost, media: MediaTools, p: MethodP
   })
 }
 
+/** RFC 0058 2.4: only helps to recognize the file later, so a failed read leaves it unknown and never fails the import */
+async function readTimecode(media: MediaTools, path: string, expectedMime: string): Promise<string | undefined> {
+  try {
+    return (await readSourceFacts(path, { ...(media.paths ? { tools: media.paths } : {}), expectedMime, signal: AbortSignal.timeout(30_000) })).startTimecode
+  } catch { return undefined }
+}
+
 type SourceImporter = 'author' | 'agent'
 
-const fileNotFound = (path: string) => VisError.of('not_found', 'asset.file_not_found', { path }, `File ${path} does not exist`)
+export const fileNotFound = (path: string) => VisError.of('not_found', 'asset.file_not_found', { path }, `File ${path} does not exist`)
 
 /**
  * Run one filesystem access to an import source and classify its failure. macOS privacy protection (TCC) and file
  * modes surface as EACCES/EPERM; reporting them as a missing file sends the user looking for the wrong problem.
  * Anything else (ELOOP, EMFILE, EIO) is not about the file being absent and is rethrown unchanged.
  */
-function readSource<T>(path: string, access: () => T, importer: SourceImporter): T {
+export function readSource<T>(path: string, access: () => T, importer: SourceImporter): T {
   try {
     return access()
   } catch (error) {

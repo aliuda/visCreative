@@ -1,6 +1,3 @@
-export const TEXT_DETAIL_ZOOM = 0.4
-export const lowTextDetail = (zoom: number) => zoom < TEXT_DETAIL_ZOOM
-
 export function textSummary(body: string, limit = 160): string {
   let prefix = '\u0000code'
   while (body.includes(prefix)) prefix += '_'

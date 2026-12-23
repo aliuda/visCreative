@@ -5,10 +5,11 @@ import type { MethodParams, MethodResult, TimelineDoc } from '@vis/protocol'
 import { applyOps, revertGuard, timelineReviewState, validateTimelineRequest, validateTimeline } from '@vis/canvas-core'
 import { requireAgentWriteSession } from '@vis/library-core'
 import { issueEvidenceImages } from './local-images'
+import { requireCitedComments } from './timeline-comments'
 import type { SpaceHost } from './space-host'
 
 const liveSlot = (tx: SpaceTx, slotId: string) => tx.select().from(s.slots).where(and(eq(s.slots.id, slotId), isNull(s.slots.deletedAt))).get()
-const view = (row: any, nodeId: string, currentRevision: number) => ({ id: row.id, slotId: row.slotId, nodeId, sessionId: row.sessionId, baseRevision: row.baseRevision, summary: row.summary, status: row.status === 'pending' && row.baseRevision !== currentRevision ? 'stale' : row.status, createdAt: row.createdAt, resolvedAt: row.resolvedAt ?? null, operationId: row.operationId ?? null })
+const view = (row: any, nodeId: string, currentRevision: number) => ({ id: row.id, slotId: row.slotId, nodeId, sessionId: row.sessionId, baseRevision: row.baseRevision, summary: row.summary, status: row.status === 'pending' && row.baseRevision !== currentRevision ? 'stale' : row.status, createdAt: row.createdAt, resolvedAt: row.resolvedAt ?? null, operationId: row.operationId ?? null, commentThreadIds: row.commentThreadIds })
 
 function pruneResolved(tx: SpaceTx, slotId: string) {
   const rows = tx.select({ id: s.timelineProposals.id }).from(s.timelineProposals)
@@ -33,13 +34,14 @@ export function proposeTimeline(host: SpaceHost, sessionId: string, p: MethodPar
     const pending = tx.select().from(s.timelineProposals).where(and(eq(s.timelineProposals.slotId, p.slotId), eq(s.timelineProposals.sessionId, sessionId), eq(s.timelineProposals.status, 'pending'))).all()
     const others = tx.select({ id: s.timelineProposals.id }).from(s.timelineProposals).where(and(eq(s.timelineProposals.slotId, p.slotId), eq(s.timelineProposals.status, 'pending'))).all()
     if (others.length >= 20 && pending.length === 0) throw VisError.of('invalid_params', 'timeline.proposal_limit', {}, 'This timeline already has 20 pending proposals')
+    const commentThreadIds = requireCitedComments(tx, p.slotId, p.commentThreadIds ?? [])
     const now = Date.now()
     for (const row of pending) {
       tx.update(s.timelineProposals).set({ status: 'superseded', resolvedAt: now }).where(eq(s.timelineProposals.id, row.id)).run()
       changed(tx, { ...row, status: 'superseded' }, now)
     }
     const id = `timelineProposal_${randomUUID()}`
-    tx.insert(s.timelineProposals).values({ id, slotId: p.slotId, sessionId, baseRevision: p.baseRevision, summary: p.summary, timelineDoc: checked.doc as TimelineDoc, status: 'pending', createdAt: now, resolvedAt: null, operationId: null }).run()
+    tx.insert(s.timelineProposals).values({ id, slotId: p.slotId, sessionId, baseRevision: p.baseRevision, summary: p.summary, timelineDoc: checked.doc as TimelineDoc, status: 'pending', createdAt: now, resolvedAt: null, operationId: null, commentThreadIds }).run()
     changed(tx, { id, slotId: p.slotId, status: 'pending' }, now)
     pruneResolved(tx, p.slotId)
     return { proposalId: id, baseRevision: p.baseRevision, ...(pending[0] ? { supersededProposalId: pending[0].id } : {}), issues: checked.issues, summary: checked.summary! }

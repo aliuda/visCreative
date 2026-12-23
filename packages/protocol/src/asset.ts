@@ -159,7 +159,9 @@ export const asset = {
     result: AssetVersionView,
   },
   import: {
-    params: z.object({ requestId: RequestId, path: z.string().min(1).describe('本机文件的绝对路径'), contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), displayName: z.string().max(200).optional() }),
+    params: z.object({ requestId: RequestId, path: z.string().min(1).describe('本机文件的绝对路径'), contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), displayName: z.string().max(200).optional(),
+      // RFC 0058 2.4: the author's file name when path is a temporary copy, as for browser uploads; default the name in path
+      sourceFilename: z.string().max(1024).optional() }),
     result: AssetVersionView,
   },
   importFile: {

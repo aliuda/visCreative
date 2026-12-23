@@ -535,3 +535,45 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** 24 of the 25 imported files match the search. While the unfiltered list was still catching up with the import it also read 24, so the test scrolled too early; the debounced search then replaced the grid, which rightly starts at the top.
 - **Instead:** wait until the unfiltered list shows every imported file before searching, so the filtered count can only come from the search.
 - **Found in:** `apps/web/e2e/right-dock.e2e.ts`, 2026-12-22.
+
+## A closed project keeps the schema of the build that last opened it
+
+- **Symptom:** a read-only query over closed projects works on new projects and fails with `no such column` on older ones.
+- **Cause:** migrations run when a project is opened. `readSpace` and `openSpaceDbReadOnly` deliberately do not migrate, but the drizzle schema always describes the newest version.
+- **Instead:** check `pragma_table_info` before selecting a recently added column, and define what its absence means. Test against a file made with `openSpaceDbAtMigration`.
+- **Found in:** [RFC 0059 D3](../rfc/0059-long-form-writing-roadmap.md#decisions-2026-12-19), `services/studiod/src/series-text.ts` (`readGatherTexts`) and `writing-gather-series.test.ts`, 2026-12-22.
+
+## A browser test written on Linux can fail on every Mac
+
+- **Symptom:** all five `writing-input.e2e.ts` tests failed on macOS, the first on a find option and the rest because its editor stayed open. Once that was fixed, the composition test still saw hundreds of `Unidentified` keydowns.
+- **Cause:** the find options use Cmd+Option on macOS, and the test pressed Alt. It also passed a Windows key code as `nativeVirtualKeyCode` to `Input.dispatchKeyEvent`; on macOS that is another key, and Chrome repeats it.
+- **Instead:** pick shortcuts by `process.platform`, as the app does, and leave `nativeVirtualKeyCode` out, as Playwright does.
+- **Found in:** `apps/web/e2e/writing-input.e2e.ts`, 2026-12-22.
+
+## Boxes read one by one can straddle a layout change
+
+- **Symptom:** the work board heading test failed in 2 of 5 runs alone with the tabs 40 px off centre, although the page looked right.
+- **Cause:** after `setViewportSize` the board moves once more. The test read the tabs with one `boundingBox()` call and the board with another, and the move fell between them.
+- **Instead:** after a resize, poll the whole check with `expect.poll` until one pass holds, and keep its assertions as they are. Reading every box in one `evaluate` avoids mixed reads but can still see the layout before the move.
+- **Found in:** `apps/web/e2e/work-board.e2e.ts`, 2026-12-23.
+
+## Drizzle generation can fail for one database and still exit zero
+
+- **Symptom:** `pnpm --filter @vis/storage db:generate` prints "No schema changes" and writes no migration after a `space.db` schema change.
+- **Cause:** the space snapshots of 0042 to 0044 were merged by hand from two branches. One began with a UTF-8 BOM, which drizzle-kit cannot parse; it logs the error and exits zero, so the app and series runs follow and hide it. The later two shared one id, pointed past 0042 and lacked its table, so removing the BOM alone would have generated a migration that creates existing objects again.
+- **Instead:** read the space section of the output and confirm a new SQL file that holds only the intended change. When two branches both add a migration, drop the later branch's SQL, journal entry and snapshot and generate it again after the merge. To repair snapshots, replay the affected schema steps with drizzle-kit in a scratch folder, compare its SQL with the committed files and copy only the snapshots. Never change committed SQL, not even a BOM: databases and packages record its hash.
+- **Found in:** `packages/storage/migrations/space/meta`, RFC 0058 2.2.
+
+## A migration generated on a parallel branch can be skipped without an error
+
+- **Symptom:** two branches each generate the next `space.db` migration. After both are merged, a database that already ran one of them either lacks the other's table or fails with "table already exists".
+- **Cause:** drizzle decides by time, not by name or hash. It runs a migration only if its journal timestamp is later than that of the last one applied, so a migration generated earlier but merged later is skipped silently.
+- **Instead:** let the branch that merges second take the first one's journal and snapshot, delete its own SQL file and run `db:generate` again. It gets the next number and a later timestamp; a second run must report no changes. Never rename the file or edit the journal. Until then, give every branch its own data directory, because a database opened by one build cannot follow the merged history.
+- **Found in:** RFC 0058 2.4 and 2.6, developed in parallel.
+
+## Windows refuses to delete a SQLite file that is still open
+
+- **Symptom:** a media index test passed on macOS and Linux but failed on Windows with `EPERM` from `rmSync` on `media-index.db`.
+- **Cause:** the test removed the index while the search service still held it open. POSIX unlinks an open file; Windows does not.
+- **Instead:** close the owner before calling `removeMediaIndex`, as project deletion does. Keep a deletion under an open handle in a test that skips Windows. The media index tests make `rmSync` refuse open index files on every platform, so a missing close fails locally too.
+- **Found in:** `services/studiod/src/media-search.test.ts`, Windows CI, 2026-12-23.
