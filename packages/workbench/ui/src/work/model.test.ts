@@ -6,6 +6,7 @@ import {
   sessionDoing,
   statusLabels,
   boardChildGroups,
+  boardProjectCounts,
   buildWorkTree,
   canReparentWorkItem,
   getDropAction,
@@ -16,6 +17,7 @@ import {
   incompleteChildren,
   mergeInboxGroups,
   mergeWorkItems,
+  projectFilterOptions,
   queuePosition,
   relativeTime,
   reparentTargets,
@@ -338,5 +340,26 @@ describe('Work UI language', () => {
     expect(statuses.map(status => sessionDoing(status, 'en'))).toEqual(['Generating image', 'Generating video', 'Generating audio', 'Waiting for reply', 'Waiting for approval', 'Processing'])
     expect(sessionDoing('正在调用 canvas.read', 'en')).toBe('Calling canvas.read')
     expect(sessionDoing('用户自定义的状态', 'en')).toBe('用户自定义的状态')
+  })
+})
+
+describe('board project filter', () => {
+  const projects = [{ spaceId: 'a', name: 'Harbor' }, { spaceId: 'b', name: '雨巷剪影' }, { spaceId: 'c', name: 'harbor night' }]
+
+  it('counts what the columns show and leaves older done items out', () => {
+    const now = 100 * 86_400_000
+    const counts = boardProjectCounts([
+      item('1', { spaceId: 'a' }), item('2', { spaceId: 'a', status: 'done', statusChangedAt: now }),
+      item('3', { spaceId: 'a', status: 'done', statusChangedAt: 0 }), item('4', { spaceId: 'b', status: 'in_review', pinned: true }),
+    ], now)
+    expect([...counts]).toEqual(expect.arrayContaining([['a', 2], ['b', 1]]))
+    expect(counts.has('c')).toBe(false)
+  })
+
+  it('puts projects with tasks first, keeps the given order otherwise and searches without case', () => {
+    const counts = new Map([['b', 1], ['c', 9]])
+    expect(projectFilterOptions(projects, counts, '').map(option => option.spaceId)).toEqual(['b', 'c', 'a'])
+    expect(projectFilterOptions(projects, counts, ' HARBOR ').map(option => [option.spaceId, option.count])).toEqual([['c', 9], ['a', 0]])
+    expect(projectFilterOptions(projects, counts, 'missing')).toEqual([])
   })
 })

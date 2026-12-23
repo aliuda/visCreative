@@ -2,8 +2,9 @@ import { CloseIcon, IconButton, RunningIcon, useFormat, useLocale, useMessages }
 import { workMessages } from '../messages'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import type { WorkItemView, WorkSlotsView, WorkStatus } from '@vis/protocol'
+import { ProjectFilter } from './ProjectFilter'
 import { WorkCard, type WorkCardProps } from './WorkCard'
-import { BOARD_STATUSES, statusLabels, boardChildGroups, getDropAction, groupBoardItems, getWorkActivity, queuePosition, type DropResult } from './model'
+import { BOARD_STATUSES, statusLabels, boardChildGroups, boardProjectCounts, getDropAction, groupBoardItems, getWorkActivity, queuePosition, type DropResult } from './model'
 import './work.css'
 
 export type WorkBoardProps = {
@@ -40,7 +41,9 @@ export function WorkBoard(p: WorkBoardProps) {
   const drag = useRef<Drag | null>(null)
   const suppressClick = useRef(false)
   const board = useRef<HTMLElement>(null)
-  const visible = p.items.filter(item => scope === 'space' ? item.spaceId === p.spaceId : !projects.length || projects.includes(item.spaceId))
+  // A project deleted while selected must not leave an invisible filter behind
+  const selected = projects.filter(id => p.projects.some(project => project.spaceId === id))
+  const visible = p.items.filter(item => scope === 'space' ? item.spaceId === p.spaceId : !selected.length || selected.includes(item.spaceId))
   const groups = groupBoardItems(visible)
   const move = (item: WorkItemView, destination: WorkStatus | 'pinned') => {
     const result = getDropAction(item, destination)
@@ -82,7 +85,7 @@ export function WorkBoard(p: WorkBoardProps) {
       <div role="tablist" aria-label={t.boardScope}>{(['all', 'space'] as const).map(value => <button key={value} role="tab" aria-selected={scope === value} onClick={() => setScope(value)}>{value === 'space' ? t.currentProject : t.allProjects}</button>)}</div>
       <button className={`vis-work-board-slots${p.slots.used >= p.slots.limit ? ' is-full' : ''}`} onClick={p.onSlots}><RunningIcon active={p.slots.used > 0} />{t.globalRunning(format.number(p.slots.used), format.number(p.slots.limit))}</button>
     </header>
-    {scope === 'all' ? <div className="vis-work-project-filters" aria-label={t.projectFilter}><button aria-pressed={!projects.length} onClick={() => setProjects([])}>{t.all}</button>{p.projects.map(project => <button key={project.spaceId} aria-pressed={projects.includes(project.spaceId)} onClick={() => setProjects(current => current.includes(project.spaceId) ? current.filter(id => id !== project.spaceId) : [...current, project.spaceId])}>{project.name}</button>)}</div> : null}
+    {scope === 'all' ? <ProjectFilter projects={p.projects} counts={boardProjectCounts(p.items)} selected={selected} onChange={setProjects} /> : null}
     {groups.pinned.length || dragging?.active ? <div className={`vis-work-pins${!groups.pinned.length ? ' is-drop-target' : ''}${target === 'pinned' ? ' is-over' : ''}`} data-work-drop="pinned" aria-label={t.pinned}><span>{groups.pinned.length ? t.pinned : t.pinHint}</span>{groups.pinned.map(item => <div key={`${item.spaceId}:${item.workItemId}`} className="vis-work-pin"><button onClick={() => p.onSelect?.(item)}>{getWorkActivity(item) !== 'idle' ? <span className={`vis-work-activity is-${getWorkActivity(item)}`} /> : null}{item.title} <small>{statuses[item.status]}</small></button><IconButton label={t.unpinTitle(item.title)} onClick={() => p.onAction(item, 'pin')}><CloseIcon /></IconButton></div>)}</div> : null}
     {!visible.length ? <p className="vis-work-board-empty">{t.boardEmpty}</p> : null}
     <div className="vis-work-columns">{BOARD_STATUSES.map(status => {

@@ -138,6 +138,21 @@ export function groupBoardItems(items: readonly WorkItemView[], now = Date.now()
   return groups
 }
 
+/** Tasks per project as the four columns show them, so older done items stay out. */
+export function boardProjectCounts(items: readonly WorkItemView[], now = Date.now()): Map<string, number> {
+  const counts = new Map<string, number>()
+  const groups = groupBoardItems(items, now)
+  for (const status of BOARD_STATUSES) for (const item of groups[status]) counts.set(item.spaceId, (counts.get(item.spaceId) ?? 0) + 1)
+  return counts
+}
+
+/** Projects with tasks first; within each half the host's order stays, so a changing count does not reshuffle an open list. */
+export function projectFilterOptions(projects: readonly { spaceId: string; name: string }[], counts: ReadonlyMap<string, number>, query: string) {
+  const wanted = query.trim().toLocaleLowerCase()
+  const options = projects.filter(project => project.name.toLocaleLowerCase().includes(wanted)).map(({ spaceId, name }) => ({ spaceId, name, count: counts.get(spaceId) ?? 0 }))
+  return [...options.filter(project => project.count > 0), ...options.filter(project => project.count === 0)]
+}
+
 /** Collapse children of the same workspace separately in each column, without mixing statuses or projects. */
 export function boardChildGroups(items: readonly WorkItemView[], expanded: ReadonlySet<string>) {
   const groups = new Map<string, { key: string; items: WorkItemView[]; hidden: number; collapsible: boolean }>()
