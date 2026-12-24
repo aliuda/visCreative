@@ -1,4 +1,4 @@
-import { and, appendEvent, desc, eq, isNull, min, max, ne, runIdempotent, spaceSchema as s, type SpaceTx } from '@vis/storage'
+import { and, appendEvent, appSchema, type AppDb, desc, eq, isNull, min, max, ne, runIdempotent, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { randomUUID } from 'node:crypto'
 import { VisError } from '@vis/domain'
 import type { MethodParams, MethodResult, TimelineDoc } from '@vis/protocol'
@@ -146,14 +146,38 @@ function editView(tx: SpaceTx, row: AgentEditRow) {
     revert: { status, ...(reason ? { reason } : {}), removesTimeline: row.firstRevision === 1, laterRevisions: Math.max(0, row.currentRevision - row.lastRevision) } }
 }
 
-export function listTimelineAgentEdits(host: SpaceHost, p: MethodParams<'timeline.agentEdits'>): MethodResult<'timeline.agentEdits'> {
+// Closed session cards are a view preference: they live in app.db settings, so they outlast a browser origin whose port
+// changes at every start, and never travel with the project or enter its history.
+const HIDDEN_EDITS_MAX = 200
+const hiddenEditsKey = (host: SpaceHost) => `ui.hiddenTimelineEdits:${host.spaceId}`
+const hiddenEditId = (edit: { operationId: string; slotId: string }) => `${edit.operationId}:${edit.slotId}`
+function hiddenEdits(db: Pick<AppDb, 'select'>, host: SpaceHost): string[] {
+  const value = db.select().from(appSchema.settings).where(eq(appSchema.settings.key, hiddenEditsKey(host))).get()?.value
+  return Array.isArray(value) ? value.filter(id => typeof id === 'string') : []
+}
+
+export function hideTimelineAgentEdit(host: SpaceHost, p: MethodParams<'timeline.hideAgentEdit'>, appDb: AppDb): MethodResult<'timeline.hideAgentEdit'> {
+  const edit = host.db.select({ id: s.operations.id }).from(s.slotRevisions).innerJoin(s.operations, eq(s.operations.id, s.slotRevisions.operationId))
+    .where(and(eq(s.slotRevisions.slotId, p.slotId), eq(s.slotRevisions.operationId, p.operationId), eq(s.operations.actorKind, 'agent'))).get()
+  if (!edit) throw VisError.of('not_found', 'timeline.revert_unavailable', { reason: 'not_agent' }, 'The Agent operation does not exist')
+  appDb.transaction(tx => {
+    const id = hiddenEditId(p)
+    const value = [...hiddenEdits(tx, host).filter(other => other !== id), id].slice(-HIDDEN_EDITS_MAX)
+    tx.insert(appSchema.settings).values({ key: hiddenEditsKey(host), value })
+      .onConflictDoUpdate({ target: appSchema.settings.key, set: { value } }).run()
+  }, { behavior: 'immediate' })
+  return { ok: true }
+}
+
+export function listTimelineAgentEdits(host: SpaceHost, p: MethodParams<'timeline.agentEdits'>, appDb: AppDb): MethodResult<'timeline.agentEdits'> {
+  const hidden = new Set(hiddenEdits(appDb, host))
   return host.db.transaction(tx => {
     const rows = tx.select({ operationId: s.slotRevisions.operationId, sessionId: s.operations.actorSessionId, slotId: s.slotRevisions.slotId, nodeId: s.slots.nodeId,
       firstRevision: min(s.slotRevisions.revision), lastRevision: max(s.slotRevisions.revision), currentRevision: s.slots.currentRevision, createdAt: s.operations.createdAt })
       .from(s.slotRevisions).innerJoin(s.operations, eq(s.operations.id, s.slotRevisions.operationId)).innerJoin(s.slots, eq(s.slots.id, s.slotRevisions.slotId)).innerJoin(s.nodes, eq(s.nodes.id, s.slots.nodeId))
       .where(and(eq(s.operations.actorKind, 'agent'), eq(s.slots.contentType, 'timeline'), isNull(s.slots.deletedAt), isNull(s.nodes.deletedAt), p.slotId ? eq(s.slotRevisions.slotId, p.slotId) : undefined, p.sessionId ? eq(s.operations.actorSessionId, p.sessionId) : undefined))
       .groupBy(s.slotRevisions.operationId, s.slotRevisions.slotId).orderBy(desc(s.operations.createdAt), desc(s.slotRevisions.operationId)).limit(50).all() as AgentEditRow[]
-    return { edits: rows.map(row => editView(tx, row)) as any }
+    return { edits: rows.map(row => ({ ...editView(tx, row), ...(hidden.has(hiddenEditId(row)) ? { hidden: true } : {}) })) as any }
   })
 }
 

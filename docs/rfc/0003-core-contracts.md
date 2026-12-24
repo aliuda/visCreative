@@ -379,6 +379,6 @@ Agent 只读自己的工作项和直接子项，只能激活、回收、回复�
 - `generation.cancel({ requestId, jobId }) => JobView`，界面及 Agent 可用；Agent 仅能取消本会话提交的任务。终态再次取消返回 `job_terminal`，同一 requestId 重试仍返回首次回执。
 - `cancelled` 是终态。先持久化取消再调用供应商；排队或已明确未接单的重试不再提交。进行中的请求晚到后不得恢复状态或回填槽位。任务视图保留 `cancelRequestedAt` 与 `providerCancelled`；后者为 false 时必须提示“已取消，但服务端可能仍会计费”。取消不是退款承诺。
 - `generation.recheck({ requestId, jobId }) => JobView`，界面及 Agent 可用（Agent 限本会话任务）。仅适用于 `recheckable: true` 的 `unknown`（已有外部任务 ID、因查询或下载暂时失败而停下）：Job 回到 running，未交付的绑定恢复 pending，继续查询原外部任务；绝不重新提交，其他任务返回 `invalid_params`。
-- `generation.regenerate({ requestId, jobId, overrideQuota? })` 仅界面可用，返回新的排队回执。复用原任务的模型、参数、服务配置与固定输入修订，目标槽位不变；重新接受绑定并用当前槽位修订校验交付，成功结果进入新修订历史。失败、unknown、cancelled 可重新生成，成功可再来一版；unknown 必须先确认“上一次可能已在服务端生成并计费，确定重新生成？”。
+- `generation.regenerate({ requestId, jobId, overrideQuota? })` 界面及 Agent 可用（2026-12-24 起；Agent 可用于本项目任何已结束的任务，计入 Agent 每日上限，`unknown` 除外），返回新的排队回执。复用原任务的模型、参数、服务配置与固定输入修订，目标槽位不变；重新接受绑定并用当前槽位修订校验交付，成功结果进入新修订历史。失败、unknown、cancelled 可重新生成，成功可再来一版；unknown 必须先确认“上一次可能已在服务端生成并计费，确定重新生成？”。
 - `generation.usage({})` 返回本地日期、全局 image/video 任务数、limits 和今日任务明细（含 spaceId/spaceName）。mock/render 不计入付费。排队受并发限制时 JobView 带 `queueReason: 'concurrency_limit'`。
 - 取消与排队状态沿用 `job.stateChanged` 持久广播，所有订阅窗口同步；当前槽位仍接受的失败、未知或取消任务在重连快照中保留，供用户重新生成。

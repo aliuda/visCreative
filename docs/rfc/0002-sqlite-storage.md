@@ -53,6 +53,7 @@
 ## 约定
 
 - 主键为带类型前缀的 ULID 文本，例如 `node_01J…`、`slot_01J…`。标识永不复用。
+  (2026-12-24) IDs of one kind made by one process in the same millisecond increase, so lists sorted by ID keep creation order. IDs from different processes, or made after the clock was set back, have no such order.
 - 时间统一为 Unix 毫秒整数。JSON 存为 TEXT。
 - 节点和槽位删除用 `deleted_at` 标记（墓碑），以便恢复引用、拒绝迟到的回填。
 - PRAGMA：`journal_mode=WAL`、`foreign_keys=ON`、`synchronous=FULL`。0001 要求“提交决定持久化之后才返回成功”，所以选 FULL；桌面场景写入量小，性能代价可以接受。

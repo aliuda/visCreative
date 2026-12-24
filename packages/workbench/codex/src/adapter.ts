@@ -1,4 +1,4 @@
-import { codexSandbox } from './descriptor'
+import { codexSandbox, proxyEnvironment } from './descriptor'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { type AgentKind, AgentModelOption } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
 import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, createRpcPeer, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt } from './prompt'
+import { SYSTEM_PROXY_FEATURE, type SystemProxyProbe } from './system-proxy'
 import { translate } from './translate'
 import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, prepareSandbox, resolveExecutable } from '@vis/workbench-core'
 
@@ -37,6 +38,8 @@ export type CodexRuntimeOptions = {
   /** Grace period for Codex cleanup after interruption; stop the process immediately on timeout */
   interruptGraceMs?: number
   env?: Record<string, string | undefined>
+  /** Lets Codex resolve the system proxy itself when the environment names none; omitted where that is unverified */
+  systemProxyProbe?: SystemProxyProbe
   now?: () => number
 }
 
@@ -84,14 +87,36 @@ export function createCodexRuntime(
   const processes = new Set<Run>()
   const startingChildren = new Map<ChildLike, Promise<void>>()
   let disposed = false
+  let systemProxySupported: boolean | undefined
 
   const exit = (instanceId: string, reason: string) => exitInstance(db, instanceId, reason, now())
 
-  function startServer(cwd: string) {
+  function prepareLaunch(cwd: string) {
     const sandbox = prepareSandbox({ cwd, agent: opts.forbiddenPaths ? { ...codexSandbox, forbiddenPaths: opts.forbiddenPaths } : codexSandbox, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) })
+    // Unlike the ACP runtime, this adapter does not scrub transcripts, so a proxy login must not reach the Agent's environment.
+    for (const key of proxyEnvironment) {
+      const value = sandbox.env[key]
+      if (value !== undefined && (!value.trim() || (!/^no_proxy$/i.test(key) && value.includes('@')))) delete sandbox.env[key]
+    }
     sandbox.env.PATH = agentPath({ cliBinDir: opts.cliBinDir, fallbackDirs: opts.fallbackDirs, base: sandbox.env.PATH })
     const executable = resolveExecutable('codex', opts.codexPath, sandbox.env)
-    const args = [...executable.args, 'app-server', '-c', 'model_reasoning_summary="auto"']
+    const proxied = proxyEnvironment.some(key => !/^no_proxy$/i.test(key) && sandbox.env[key] !== undefined)
+    return { sandbox, executable, proxied }
+  }
+
+  /** Runs before the turn starts, so launching stays synchronous. Without an answer the turn goes ahead as before and the next one asks again. */
+  async function checkSystemProxy(cwd: string) {
+    if (!opts.systemProxyProbe || systemProxySupported !== undefined) return
+    try {
+      const { sandbox, executable, proxied } = prepareLaunch(cwd)
+      if (proxied) return
+      systemProxySupported = await opts.systemProxyProbe(executable.command, executable.args, { ...sandbox.env, ...nodeChildEnv(executable.command) })
+    } catch {}
+  }
+
+  function startServer(cwd: string) {
+    const { sandbox, executable, proxied } = prepareLaunch(cwd)
+    const args = [...executable.args, 'app-server', '-c', 'model_reasoning_summary="auto"', ...(systemProxySupported && !proxied ? ['--enable', SYSTEM_PROXY_FEATURE] : [])]
     const child = sandbox.policy
       ? spawn('/usr/bin/sandbox-exec', ['-p', sandbox.policy, executable.command, ...args], { cwd, env: sandbox.env })
       : spawn(executable.command, args, { cwd, env: { ...sandbox.env, ...nodeChildEnv(executable.command) } })
@@ -338,8 +363,10 @@ export function createCodexRuntime(
     },
 
     async ensureReady(sessionId) {
-      // One process per turn, with no persistent process to prepare; only ensure the working directory exists
-      mkdirSync(opts.workDir(sessionId), { recursive: true })
+      // One process per turn, with no persistent process to prepare: ensure the working directory exists and settle the launch flags
+      const cwd = opts.workDir(sessionId)
+      mkdirSync(cwd, { recursive: true })
+      await checkSystemProxy(cwd)
     },
 
     async dispatchTurn(input) {

@@ -1,7 +1,7 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
 import type { ShotAnalysis, Transcript } from '@vis/protocol'
-import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
+import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, GenerationReferences, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
   check,
@@ -480,6 +480,8 @@ export const generationJobs = sqliteTable('generation_jobs', {
   providerCancelled: integer('provider_cancelled', { mode: 'boolean' }),
   quotaDate: text('quota_date'),
   queueReason: text('queue_reason', { enum: ['concurrency_limit'] }),
+  // References used, dropped and missing, as resolved at submission; null for jobs from before it was recorded
+  referenceReport: text('reference_report', { mode: 'json' }).$type<GenerationReferences>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 })

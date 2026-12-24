@@ -14,7 +14,7 @@ In scope, in particular:
 
 - **Credential handling**: a provider key reaching a database, config file, log, event, error message or any Agent-visible output; reading credential-store entries the app should not read.
 - **Agent isolation**: an Agent escaping the macOS sandbox, or reading provider keys, studiod tokens or database files it should not reach.
-- **Gateway permissions**: an Agent or session performing an action its caller or work-item relationship does not allow, or changing the author's writing, drawings or final selections without the author's action.
+- **Gateway permissions**: an Agent or session performing an action its caller or work-item relationship does not allow, or, without the author's action, changing their writing or drawings, deleting or emptying their media nodes, or, for a storyboard shot they set, changing the linked node or which picture the storyboards offer it. A new version added to a media node is allowed, because earlier versions stay.
 - **Cost limits**: bypassing daily limits, or making generation jobs repeat despite `requestId` idempotency.
 - **The web UI**: executing Agent-produced HTML or script, or a local web page reaching studiod without its token.
 

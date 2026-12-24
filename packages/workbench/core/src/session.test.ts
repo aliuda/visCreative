@@ -253,6 +253,22 @@ describe('Sending and queuing', () => {
     expect(sessions.getTranscript({ sessionId: sid }).items).toEqual([expect.objectContaining({ kind: 'user', payload: expect.objectContaining({ text: '把旁白写得更紧凑' }) })])
   })
 
+  it('The summary reports when the active turn began and clears it when the turn ends', async () => {
+    const sid = newSession()
+    const summary = () => sessions.list({}).sessions.find(entry => entry.sessionId === sid)!
+    expect(summary().activeTurnStartedAt).toBeNull()
+    const first = await send(sid, 'A')
+    const startedAt = message(first.messageId).submittedAt
+    expect(startedAt).toEqual(expect.any(Number))
+    expect(summary()).toMatchObject({ activeTurnId: turnOf(first.messageId)!.id, activeTurnStartedAt: startedAt })
+    // A message queued during the turn does not move its start.
+    await send(sid, 'B')
+    expect(summary().activeTurnStartedAt).toBe(startedAt)
+    endTurn(sid, first.messageId)
+    await sessions.idle()
+    expect(summary().activeTurnStartedAt).toBeGreaterThan(startedAt!)
+  })
+
   it('Retrying the same requestId sends no second message', async () => {
     const sid = newSession()
     const params = { requestId: 'req_dup', sessionId: sid, text: 'hi', refs: [] }

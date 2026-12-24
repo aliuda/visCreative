@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_PREVIZ, EMPTY_SCRIPT, emptyPrevizPanel, type NodeView } from '@vis/protocol'
-import { newestBlockout, orderedPanelLinks, panelShot, previzScripts, shotBlockouts } from './previz'
+import { blockoutFrameTimes, newestBlockout, orderedPanelLinks, panelShot, previzScripts, shotBlockouts } from './previz'
 
 const script: NodeView = { nodeId: 'script', kind: 'script', title: 'Street', x: 0, y: 0, w: 480, h: 320, z: 1, layoutRevision: 1,
   slots: [{ slotId: 'script-main', slotKey: 'main', contentType: 'script', revision: 1, content: { type: 'script', doc: { ...EMPTY_SCRIPT, shots: ['a', 'b'].map(id => ({ id, rev: 1, description: id, transition: 'cut', characterIds: [], propIds: [] })) } } }] }
@@ -23,6 +23,17 @@ describe('Previz shot links', () => {
   })
 })
 
+
+it('places each panel in its blockout exactly when extraction would accept the timing', () => {
+  const doc = (...durations: (number | null)[]) => ({ ...EMPTY_PREVIZ, panels: durations.map((durationSec, index) => ({ ...emptyPrevizPanel(`p${index}`), durationSec })) })
+  expect(blockoutFrameTimes(doc(4, 5, 5, 3), 17)).toEqual([0, 4, 9, 14])
+  expect(blockoutFrameTimes(doc(4, 5, 5, 3), 17.04)).toEqual([0, 4, 9, 14])
+  expect(blockoutFrameTimes(doc(null, null), 3)).toEqual([0, 1.5])
+  expect(blockoutFrameTimes(doc(4, null), 4)).toBeNull()
+  expect(blockoutFrameTimes(doc(4, 5), 17)).toBeNull()
+  expect(blockoutFrameTimes(doc(), 17)).toBeNull()
+  expect(blockoutFrameTimes(doc(1), Number.NaN)).toBeNull()
+})
 
 it('associates only completed input-linked blockouts, choosing the newest and excluding finished shot outputs', () => {
   const video = (time: string, overrides: Partial<NodeView> = {}): NodeView => ({ ...script, nodeId: `node_${time}AAAAAAAAAAAAAAAA`, kind: 'video', inputs: ['board'],

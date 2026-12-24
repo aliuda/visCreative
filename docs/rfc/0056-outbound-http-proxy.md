@@ -21,6 +21,8 @@ For a request to `<service>`:
 
 The rules are mechanism only: the product does not pick a proxy or guess one from the system.
 
+Codex sessions (2026-12-23) are outside these rules but follow the same principle. The adapter forwards the launcher's proxy variables, except addresses with a login. If none remains on Windows, it enables Codex's own `respect_system_proxy` feature where the installed Codex lists it, so Codex, not studiod, resolves the system proxy.
+
 ## Contract
 
 `packages/protocol/src/proxy.ts`, registered in `methods.ts`, **UI only** (an Agent caller gets `runtime.caller_forbidden`):

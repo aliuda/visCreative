@@ -221,7 +221,7 @@ describe.skipIf(!ready)('Writing with Agents acceptance', () => {
     expect(draft.slots[0]).toMatchObject({ revision: 2, content: { type: 'text', body: 'Second Agent draft' }, writer: { actor: 'agent' } })
   })
 
-  it('requires an explicit user Allow or Deny card for Agent deletion of user prose', async () => {
+  it('requires an explicit Delete node or Deny from the user for Agent deletion of user prose', async () => {
     if (await editor().getByRole('button', { name: 'Load their version', exact: true }).count()) await editor().getByRole('button', { name: 'Load their version', exact: true }).click()
     if (await editor().count()) await close()
     const partner = page.getByRole('listitem', { name: /^Writing partner,/ })
@@ -229,7 +229,7 @@ describe.skipIf(!ready)('Writing with Agents acceptance', () => {
     const created = await apply([{ op: 'node.create', tempId: 'delete', kind: 'text', title: 'A chapter to delete', content: { text: 'Writer-owned chapter' }, x: 800, y: 0 }])
     const targetId = created.idMap.delete!
     await scenario('delete', { nodeId: targetId })
-    const card = page.getByRole('region', { name: 'Approval pending: Delete manuscript', exact: true })
+    const card = page.getByRole('region', { name: 'Approval pending: Delete node', exact: true })
     await card.waitFor()
     expect(await card.innerText()).toContain('A chapter to delete')
     expect(await card.getByRole('button', { name: 'Allow for this session', exact: true }).count()).toBe(0)
@@ -239,7 +239,7 @@ describe.skipIf(!ready)('Writing with Agents acceptance', () => {
     expect((await nodes()).some(node => node.nodeId === targetId)).toBe(true)
     await scenario('delete', { nodeId: targetId })
     await card.waitFor()
-    await card.getByRole('button', { name: 'Allow', exact: true }).click()
+    await card.getByRole('button', { name: 'Delete node', exact: true }).click()
     await expect.poll(async () => (await nodes()).some(node => node.nodeId === targetId)).toBe(false)
   })
 

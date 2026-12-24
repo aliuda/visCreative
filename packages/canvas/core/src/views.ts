@@ -98,6 +98,7 @@ export function readSlotHistory(tx: SpaceTx, params: MethodParams<'slot.history'
       const used = ([['revised', revisedPrompt], ['sent', actualPrompt], ['resolved', resolvedPrompt], ['authored', prompt]] as const).find(([, value]) => typeof value === 'string' && value.length > 0)
       return {
         revision: r.revision, content: contentOf(r), createdAt: r.createdAt, actor: r.actor, ...(r.userId ? { userId: r.userId } : {}), isCurrent: r.revision === slot.currentRevision,
+        ...(r.actor === 'user' || r.job?.sessionId === null ? { by: 'author' as const } : r.actor === 'agent' || r.job ? { by: 'agent' as const } : {}),
         ...(r.job ? { source: {
           jobId: r.job.id, provider: r.job.provider, model: r.job.model, params: visibleParams,
           ...(r.job.operation !== 'generate' ? { operation: r.job.operation } : {}),

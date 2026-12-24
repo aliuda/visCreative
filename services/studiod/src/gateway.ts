@@ -5,11 +5,11 @@ import { appendNotice, getGuide } from '@vis/workbench-core'
 import { VisError } from '@vis/domain'
 import { readActiveJobViews } from '@vis/generation'
 
-import { assertAgentTimelineWrites, guardWorkOps, readNodes, readWorkDocs, validateTimelineRequest } from '@vis/canvas-core'
+import { assertAgentMediaWrite, assertAgentTimelineWrites, guardWorkOps, readNodes, readWorkDocs, validateTimelineRequest } from '@vis/canvas-core'
 
 import { assertRunBudgetLeft, chargeRunRead, recordHistorySearch, requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
-import {
+import { type GenerationTarget,
   type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
@@ -47,7 +47,7 @@ import { exportProjectPackage } from './project-package'
 import { scanProjectForExport } from './project-package-privacy'
 import type { SnapshotActor } from './timeline-snapshots'
 import type { CloudAccount } from './cloud-account'
-import { getTimelineProposal, listTimelineAgentEdits, listTimelineProposals, proposeTimeline, resolveTimelineProposal, revertTimelineAgentEdit, timelineReviewImages } from './timeline-proposals'
+import { getTimelineProposal, hideTimelineAgentEdit, listTimelineAgentEdits, listTimelineProposals, proposeTimeline, resolveTimelineProposal, revertTimelineAgentEdit, timelineReviewImages } from './timeline-proposals'
 
 // JSON-RPC 2.0 reserved error codes
 const PARSE_ERROR = -32700
@@ -186,6 +186,23 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (!turn || ctx.host.sessions.isTurnStopping(turn.turnId)) throw VisError.of('forbidden', 'runtime.turn_inactive', {}, 'The runtime instance has exited, the turn has stopped, or no turn is active')
     requireAgentSession(ctx.host.db, ctx.conn.agent!.sessionId)
     return turn
+  }
+
+  /** Submissions that may cost money, as the author or as this Agent turn; hitting the daily limit leaves a notice in its session */
+  function submitGeneration<T>(ctx: Ctx, submit: (caller: { sessionId: string | null; turnId: string | null; inputSnapshotId: string | null }, authorize?: (tx: SpaceTx, targets: readonly GenerationTarget[]) => void) => T): T {
+    if (ctx.caller === 'ui') return submit({ sessionId: null, turnId: null, inputSnapshotId: null })
+    const turn = agentTurn(ctx)
+    try {
+      return submit({ sessionId: ctx.conn.agent!.sessionId, turnId: turn.turnId, inputSnapshotId: turn.inputSnapshotId }, (tx, targets) => {
+        for (const target of targets) if (target.kind === 'slot') assertAgentMediaWrite(tx, target.slotId)
+      })
+    } catch (error) {
+      if (error instanceof VisError && error.code === 'quota_exceeded') {
+        ctx.host.db.transaction(tx => appendNotice(tx, ctx.conn.agent!.sessionId, turn.turnId, error.code, error.message, Date.now(),
+          typeof error.details?.reason === 'string' ? { reason: error.details.reason, params: error.details.params as Record<string, string | number> ?? {} } : undefined))
+      }
+      throw error
+    }
   }
 
   /**
@@ -337,19 +354,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'session.setApprovalMode': (p, { host }) => host.sessions.setApprovalMode(p),
     'session.retryMessage': (p, { host }) => host.sessions.retryMessage(p),
     'session.getTranscript': (p, { host }) => { host.textDeletion.expire(); host.workDeletion.expire(); return host.sessions.getTranscript(p) },
-    'generation.submit': async (p, ctx) => {
-      if (ctx.caller === 'ui') return ctx.host.generation.submit({ sessionId: null, turnId: null, inputSnapshotId: null }, p)
-      const turn = agentTurn(ctx)
-      try {
-        return ctx.host.generation.submit({ sessionId: ctx.conn.agent!.sessionId, turnId: turn.turnId, inputSnapshotId: turn.inputSnapshotId }, p)
-      } catch (error) {
-        if (error instanceof VisError && error.code === 'quota_exceeded') {
-          ctx.host.db.transaction(tx => appendNotice(tx, ctx.conn.agent!.sessionId, turn.turnId, error.code, error.message, Date.now(),
-            typeof error.details?.reason === 'string' ? { reason: error.details.reason, params: error.details.params as Record<string, string | number> ?? {} } : undefined))
-        }
-        throw error
-      }
-    },
+    'generation.submit': (p, ctx) => submitGeneration(ctx, (caller, authorize) => ctx.host.generation.submit(caller, p, authorize && (tx => authorize(tx, p.targets ?? [])))),
     'generation.cancel': (p, ctx) => {
       const turn = ctx.caller === 'agent' ? agentTurn(ctx) : undefined
       return ctx.host.generation.cancel({ sessionId: ctx.caller === 'agent' ? ctx.conn.agent!.sessionId : null, turnId: turn?.turnId ?? null, inputSnapshotId: turn?.inputSnapshotId ?? null }, p, { releasePlaceholders: true })
@@ -358,7 +363,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       const turn = ctx.caller === 'agent' ? agentTurn(ctx) : undefined
       return ctx.host.generation.recheck({ sessionId: ctx.caller === 'agent' ? ctx.conn.agent!.sessionId : null, turnId: turn?.turnId ?? null, inputSnapshotId: turn?.inputSnapshotId ?? null }, p)
     },
-    'generation.regenerate': (p, ctx) => ctx.host.generation.regenerate({ sessionId: null, turnId: null, inputSnapshotId: null }, p),
+    'generation.regenerate': (p, ctx) => submitGeneration(ctx, (caller, authorize) => ctx.host.generation.regenerate(caller, p, authorize)),
     'generation.get': (p, ctx) => {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.generation.get(p)
@@ -626,7 +631,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'timeline.proposal.list': (p, ctx) => listTimelineProposals(ctx.host, p),
     'timeline.proposal.get': (p, ctx) => getTimelineProposal(ctx.host, p),
     'timeline.proposal.resolve': (p, ctx) => resolveTimelineProposal(ctx.host, p),
-    'timeline.agentEdits': (p, ctx) => listTimelineAgentEdits(ctx.host, p),
+    'timeline.agentEdits': (p, ctx) => listTimelineAgentEdits(ctx.host, p, deps.appDb),
+    'timeline.hideAgentEdit': (p, ctx) => hideTimelineAgentEdit(ctx.host, p, deps.appDb),
     'timeline.revertAgentEdit': (p, ctx) => revertTimelineAgentEdit(ctx.host, p),
     'timeline.reviewImages': (p, ctx) => timelineReviewImages(ctx.host, p, { owner: reviewOwner(ctx), signal: ctx.conn.lifetime.signal }),
     'font.list': (_p, ctx) => {

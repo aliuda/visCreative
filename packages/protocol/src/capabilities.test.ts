@@ -41,11 +41,10 @@ describe('capabilities', () => {
     expect(METHODS['generation.submit'].description).toContain('only for models whose referenceInputs.video.requiresHosting is true')
   })
 
-  it('keeps regeneration UI-only even when targeting one node', () => {
-    expect(METHODS['generation.regenerate'].callers).toEqual(['ui'])
-    expect(listCapabilities('agent').map(capability => capability.method)).not.toContain('generation.regenerate')
-    expect(describeCapability('generation.regenerate', 'agent')).toBeUndefined()
-    expect(describeCapability('generation.regenerate', 'ui')?.params).toMatchObject({
+  it('lets Agents regenerate with the original references, optionally into one node', () => {
+    expect(METHODS['generation.regenerate'].callers).toEqual(['ui', 'agent'])
+    expect(METHODS['generation.regenerate'].description).toContain('cannot repeat an unknown job')
+    expect(describeCapability('generation.regenerate', 'agent')?.params).toMatchObject({
       required: ['requestId', 'jobId'],
       properties: { targetNodeId: { type: 'string', minLength: 1, maxLength: 64 } },
     })
@@ -92,7 +91,7 @@ describe('capabilities', () => {
       'writing.outline',
       'writing.pinChapter',
       'session.setTitle',
-      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'media.labelShots', 'media.search', 'timeline.inspect', 'timeline.validate', 'timeline.propose',
+      'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.regenerate', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'media.labelShots', 'media.search', 'timeline.inspect', 'timeline.validate', 'timeline.propose',
       // RFC 0058 2.6: Agents read the author's review notes and never write them
       'timeline.comment.list', 'font.list',
       // The gateway additionally checks work item API permissions by workspace relationships.

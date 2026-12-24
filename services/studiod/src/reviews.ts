@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { VisError } from '@vis/domain'
+import { authorWorkPending, readNodes } from '@vis/canvas-core'
 import { ApprovalPayload, SceneDoc, textEditAnchor, type SceneChange, type SceneChangeInput } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { refreshMemoryHealth } from '@vis/library-core'
@@ -40,22 +42,27 @@ export function refreshTextProposals(tx: SpaceTx, at: number) {
 }
 
 export const textDeletionApprovals = (tx: SpaceTx) => tx.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.kind, 'approval')).all()
-export function currentTextDeletion(tx: SpaceTx, target: NonNullable<ApprovalPayload['textDelete']>) {
-  return tx.select().from(s.slots).innerJoin(s.nodes, eq(s.nodes.id, s.slots.nodeId))
-    .where(and(eq(s.slots.id, target.slotId), eq(s.nodes.id, target.nodeId), eq(s.slots.currentRevision, target.revision), isNull(s.slots.deletedAt), isNull(s.nodes.deletedAt))).get()
+/** A digest of a live node as the canvas reads it: its revisions, frame, live inputs and content, and whatever a node gains later. */
+export function nodeState(tx: SpaceTx, nodeId: string): string | undefined {
+  const [node] = readNodes(tx, [nodeId])
+  return node && createHash('sha256').update(JSON.stringify(node)).digest('hex')
+}
+/** The node is still exactly what the card showed, and no author work depends on it. A card without a state predates the check. */
+export function currentTextDeletion(tx: SpaceTx, target: NonNullable<ApprovalPayload['textDelete']>): boolean {
+  return target.state !== undefined && target.state === nodeState(tx, target.nodeId) && !authorWorkPending(tx, target.slotId, true)
 }
 export function updateTextDeletion(tx: SpaceTx, row: typeof s.transcriptEntries.$inferSelect, payload: ApprovalPayload, at: number) {
   upsertItem(tx, { sessionId: row.sessionId, turnId: row.turnId, itemId: row.itemId, revision: row.revision + 1, kind: 'approval', payload }, at)
   appendEvent(tx, { type: 'session.updated', entityType: 'session', entityId: row.sessionId, payload: readSessionSummary(tx, row.sessionId) }, at)
 }
 
-/** Text revision changes void approval immediately; restoring the old body never restores the permission. */
+/** Any change to the node voids approval immediately; restoring the old body never restores the permission. */
 export function refreshTextDeletionApprovals(tx: SpaceTx, at: number) {
   for (const row of textDeletionApprovals(tx)) {
     const parsed = ApprovalPayload.safeParse(row.payload)
-    if (!parsed.success || parsed.data.kind !== 'text_delete' || parsed.data.status !== 'pending') continue
-    const payload = parsed.data
-    if (!payload.textDelete || payload.textDelete.expiresAt <= at || !currentTextDeletion(tx, payload.textDelete)) updateTextDeletion(tx, row, { ...payload, status: 'expired' }, at)
+    if (!parsed.success || !parsed.data.textDelete || parsed.data.status !== 'pending') continue
+    const payload = { ...parsed.data, textDelete: parsed.data.textDelete }
+    if (payload.textDelete.expiresAt <= at || !currentTextDeletion(tx, payload.textDelete)) updateTextDeletion(tx, row, { ...payload, status: 'expired' }, at)
   }
 }
 

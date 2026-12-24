@@ -285,6 +285,12 @@ describe.skipIf(!ready)('Timeline review of Agent edits (RFC 0058 1.3)', () => {
     await page.keyboard.press('Escape')
     await closeEditor(editor)
     await card.getByText('Already undone', { exact: true }).waitFor()
+    // The backend remembers the closed card, because browser storage is lost when the web port changes
+    await card.getByRole('button', { name: 'Hide card (keeps the edit)', exact: true }).hover()
+    await page.screenshot({ path: join(screenshots, 'edit-card-hide.png'), animations: 'disabled' })
+    await card.getByRole('button', { name: 'Hide card (keeps the edit)', exact: true }).click()
+    await card.waitFor({ state: 'detached' })
+    expect(await admin.call('timeline.agentEdits', {})).toMatchObject({ edits: expect.arrayContaining([expect.objectContaining({ hidden: true })]) })
 
     await page.keyboard.press('ControlOrMeta+z')
     await expect.poll(() => clipTitles('Agent cut')).toEqual(['Red shot'])

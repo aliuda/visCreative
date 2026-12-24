@@ -8,6 +8,7 @@ import { defaultNodeSize, firstFreeBelow, NODE_GAP, overlaps } from './placement
 import { createFrameNode, detachFrame, expandFrameToFit, frameMemberIds, recomputeFrameMemberships, writeFramePositions } from './frames'
 import { agentLane, assetVersionKind, createNodeWithSlot, insertOperation, type DelegateActor, type SlotContentWrite, assertContentFits, writeNodeInputs, writeSlotRevision } from './write'
 import { fitNodeToAsset } from './fit'
+import { assertAgentMediaClear, assertAgentMediaDelete, assertAgentMediaWrite, authorMedia, watchShots } from './media-guard'
 import { patchScript, replaceScript } from './script'
 import { projectScriptEntities } from '@vis/library-core'
 import { scriptEntityAliases } from './script-entities'
@@ -64,6 +65,11 @@ export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, no
 
   const resolveNode = (id: string) => idMap[id] ?? id
   const resolveSlot = (id: string) => tempSlots.get(id) ?? id
+  const checkShots = actor.kind === 'agent' ? watchShots(tx, ops) : undefined
+  let authors: Set<string> | undefined
+  // Read once per batch, at its first deletion; a node this batch created is the Agent's own
+  const isAuthors = (nodeId: string) => !Object.values(idMap).includes(nodeId) && (authors ??= authorMedia(tx, ops.flatMap(op => op.op === 'node.delete' ? [op.nodeId]
+    : op.op === 'slot.clear' ? tx.select({ nodeId: s.slots.nodeId }).from(s.slots).where(eq(s.slots.id, op.slotId)).all().map(slot => slot.nodeId) : []))).has(nodeId)
   const resolveShot = (shot: ShotLink | null) => shot && { ...shot, scriptNodeId: resolveNode(shot.scriptNodeId), shotId: idMap[shot.shotId] ?? shot.shotId }
 
   const nodeNotFound = (nodeId: string): never => {
@@ -240,6 +246,7 @@ export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, no
       }
       case 'node.delete': {
         const node = liveNode(resolveNode(op.nodeId))
+        if (actor.kind === 'agent') assertAgentMediaDelete(tx, node, isAuthors)
         if (node.kind === 'frame') {
           const detached = detachFrame(tx, node.id, operationId, now, internal?.organize)
           inverse.push(...detached.map(member => ({ kind: 'frameId' as const, ...member })))
@@ -339,6 +346,8 @@ export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, no
           conflicts.push({ slotId, expectedRevision: op.expectedRevision, currentRevision: slot.currentRevision })
           break
         }
+        if (actor.kind === 'agent' && op.op === 'slot.clear') assertAgentMediaClear(tx, slot, isAuthors)
+        if (actor.kind === 'agent' && op.op === 'slot.setAsset') assertAgentMediaWrite(tx, slotId)
         inverse.push(previousSlot(tx, slotId))
         const content = slotContentOf(op)
         assertContentFits(slot.contentType, content, tx)
@@ -356,6 +365,7 @@ export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, no
   if (conflicts.length > 0) {
     throw VisError.of('revision_conflict', 'canvas.revision_conflict', {}, 'Slot content has changed; read it again and retry', conflicts)
   }
+  checkShots?.()
   if (delegated) {
     // The lane inverse is the output node's removal and nothing else: the asset version stays out of every history
     const removal = inverse.length === 1 && inverse[0]!.kind === 'presence' && inverse[0]!.nodeId === delegated.nodeId && inverse[0]!.deleted

@@ -16,6 +16,9 @@ export interface CanvasDeliveryPort<Tx> {
    * The canvas service implements both placeholder methods; a double without them keeps create-on-delivery.
    */
   reservePlaceholder?(tx: Tx, input: { bindingId: string }): void
-  /** Removes a cancelled job's placeholders whose main slot is still empty and still awaits that job (RFC 0047 decision 1) */
-  releasePlaceholders?(tx: Tx, input: { jobId: string }): void
+  /**
+   * Removes a cancelled job's placeholders whose main slot is still empty and still awaits that job (RFC 0047 decision 1).
+   * byAgent: an Agent cancelled it, so a placeholder that has become the author's stays (RFC 0061).
+   */
+  releasePlaceholders?(tx: Tx, input: { jobId: string; byAgent?: boolean }): void
 }

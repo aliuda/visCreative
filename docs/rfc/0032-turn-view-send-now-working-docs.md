@@ -18,7 +18,7 @@ Builds on [0013](0013-agent-activity.md) (session activity), [0015](0015-session
 
 Consecutive reasoning, plan and tool items merge into one block. Anything the user must see ends the block and stays outside it: assistant text, approvals, questions, notices and RFC 0030 result cards.
 
-- **Running:** one line with the current step and elapsed time, replacing the separate activity line.
+- **Running:** one line with the current step and the time since the turn began (`activeTurnStartedAt`, amended 2026-12-23), replacing the separate activity line. A finished block shows its own duration.
 - **Finished:** one collapsed line, for example `Worked 2m40s · 12 tools`, with failed tools counted so a failure is never hidden.
 - **Expanded:** the steps in order, using today's reasoning and tool rows.
 - Pure UI: no contract, storage or Agent change, and old sessions get it too. Scroll position and stick-to-bottom keep working when a block grows.

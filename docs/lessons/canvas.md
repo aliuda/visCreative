@@ -103,3 +103,17 @@
 - **Cause:** work item IDs are unique per space database, but they also key the global `work_slots` table in `app.db`. A byte-for-byte copy of a space carries the original's IDs into a second space.
 - **Instead:** when a space database is copied in as a new space, give its work items new IDs (with foreign keys off, then `foreign_key_check`), updating `work_items.parent_id`, `sessions.work_item_id` and `work_messages.work_item_id`, and reset runtime state (turns, agent instances, queues, resume IDs, work directories).
 - **Found in:** [RFC 0059 slice 1C](../rfc/0059-long-form-writing-roadmap.md#phase-1-slice-1c-implementation-2026-12-20), `services/studiod/src/writing-backup.ts`.
+
+## Protecting only the current version lets an Agent wash the protection off
+
+- **Symptom:** a rule that kept Agents from deleting a node whose current version the author chose could be passed in two allowed steps: add a version, then delete the node.
+- **Cause:** adding a version is allowed and changes who wrote the current revision, so a check on the current revision alone forgets the author's choice.
+- **Instead:** decide ownership from the whole slot history and the node's `node.created` events, and treat missing records as the author's. Undoing a deletion writes no revision but emits `node.created` again under the author's operation, so read every such event, not only the first. `events` has no index on the entity: look up all nodes of a batch in one query.
+- **Found in:** [RFC 0061](../rfc/0061-author-media.md), `packages/canvas/core/src/media-guard.ts` and `media-guard.test.ts`.
+
+## To protect an outcome, compare it when it is written
+
+- **Symptom:** Agents could change storyboard panels freely, and a batch worked out from history who had changed a shot's picture. Deleting a storyboard, two writes in one operation, restacking and an estimate made before the edit each gave a wrong answer, and one turned a free approval into a paid job.
+- **Cause:** which panel serves a shot depends on every storyboard and their order. Replaying that later needs every past state, and anything decided in between has already used the old answer.
+- **Instead:** run the selection the consumer runs before and after the Agent's batch, inside the write transaction, and refuse the batch if the protected result changed. Include everything the selection reads, order too, and compare only what the consumer uses. Do not add a second rule on the consumer's side: when the two disagree, a write that passes one is undone or billed by the other.
+- **Found in:** [RFC 0061](../rfc/0061-author-media.md), `packages/canvas/core/src/media-guard.ts` (`watchShots`).

@@ -187,6 +187,23 @@ it('keeps a rev-1 Agent timeline revertable after the author undoes its removal'
   } finally { c.close(); a.close() }
 })
 
+it('hides the card of one Agent edit for the author only, without touching the edit', async () => {
+  const { c, a, shot } = await setup()
+  try {
+    const created = await a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'agentCut', kind: 'timeline', content: { timelineFrom: [shot.nodeId] } }] })
+    const slotId = (await c.call('canvas.get', { nodeIds: [created.idMap.agentCut] })).nodes[0].slots[0].slotId
+    const [edit] = (await c.call('timeline.agentEdits', { slotId })).edits
+    expect(edit.hidden).toBeUndefined()
+    const target = { slotId, operationId: edit.operationId }
+    await expect(a.call('timeline.hideAgentEdit', target)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(c.call('timeline.hideAgentEdit', { slotId, operationId: 'missing' })).rejects.toMatchObject({ code: 'not_found' })
+    expect(await c.call('timeline.hideAgentEdit', target)).toEqual({ ok: true })
+    expect(await c.call('timeline.hideAgentEdit', target)).toEqual({ ok: true })
+    // Still listed with the same undo, so the editor's Review panel keeps offering it
+    expect((await c.call('timeline.agentEdits', { slotId })).edits).toEqual([{ ...edit, hidden: true }])
+  } finally { c.close(); a.close() }
+})
+
 it('still treats other author changes after a restored revert as changes', async () => {
   const { c, a, shot } = await setup()
   try {

@@ -253,7 +253,7 @@ W2–W4 都在 `canvas/ui` 下，按文件划分：`CanvasView.tsx` 只由 W2 �
 ## 实现时的补充（N1：后端）
 
 - `waitMs` 只影响等待，不参与本地任务的幂等指纹；指纹包含发起会话，不能借其他会话的 requestId 复用写入。排队与运行中的任务在重启后都标记为 `media.interrupted`，不自动重放；关闭项目时先中断处理并释放临时文件。
-- 本地处理固定提交时的素材版本；替换操作完成时同时检查槽位 revision 与节点 layoutRevision，因此处理期间清空槽位、重命名或调整节点也会报 `revision_conflict`。素材登记、画布批次、撤销记录和成功事件同事务；失败释放未登记的暂存 blob，保留其他并发暂存或已登记的同内容 blob。
+- 本地处理固定提交时的素材版本；替换操作完成时同时检查槽位 revision 与节点 layoutRevision，因此处理期间清空槽位、重命名或调整节点也会报 `revision_conflict`。（Amended by [RFC 0061](0061-author-media.md): only the slot revision is checked, so renaming, moving or resizing the node no longer fails the operation.）素材登记、画布批次、撤销记录和成功事件同事务；失败释放未登记的暂存 blob，保留其他并发暂存或已登记的同内容 blob。
 - 图片输出 PNG，音频输出无损 PCM WAV，视频截取重新编码 H.264/AAC；宫格按行优先，边界取整后覆盖整张图，不丢弃奇数尺寸边缘像素。静音检测默认最短 500ms、阈值 −35dB，首尾静音也给出区间中点。
 - 生成作业单独持久化 operation。非 generate 操作的第一个输入必须是主体的 main 媒体槽位；默认交付新节点并显式保存主体连线。mock 图片和视频占位素材带可见操作名；Ark、render 仅支持 generate，不声明附加操作。
 - 原提示词（含引用标记）保存在作业参数 prompt，提交给服务商的编号文本另存 resolvedPrompt；编号由 `protocol.numberReferences` 统一计算，仅计持有素材的媒体节点，按输入顺序去重。错误引用在事务内拒绝，不占生成额度。异步任务 error.code 使用可翻译原因码，修订冲突保持 revision_conflict。

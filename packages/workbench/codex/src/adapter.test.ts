@@ -158,6 +158,51 @@ describe('A single turn', () => {
     expect(params.developerInstructions).not.toContain('this session is read-only')
     expect(params.config.shell_environment_policy).toBeUndefined()
   })
+  it('forwards the host proxy for the Responses WebSocket, without blank values or proxy logins', async () => {
+    const launch = async (proxies: Record<string, string>) => {
+      runtimeOptions.env = { PATH: '/usr/bin', HOME: '/home/u', ...proxies }
+      runtime = createCodexRuntime(runtimeContext, runtimeOptions)
+      send(newSession(), 'test')
+      await sessions.idle()
+      return Object.fromEntries(Object.entries(servers.at(-1)!.options.env).filter(([key]) => /proxy/i.test(key)))
+    }
+    const plain = { HTTPS_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7891', NO_PROXY: 'localhost,127.0.0.1' }
+    expect(await launch(plain)).toEqual(plain)
+    expect(await launch({ HTTP_PROXY: ' ', HTTPS_PROXY: 'http://user:pass@127.0.0.1:7890', ALL_PROXY: 'user:pass@127.0.0.1:7891', NO_PROXY: 'localhost' })).toEqual({ NO_PROXY: 'localhost' })
+    vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepareSandbox({ ...options, platform: 'win32' }))
+    expect((await launch({ https_proxy: 'http://127.0.0.1:7890' })).HTTPS_PROXY).toBe('http://127.0.0.1:7890')
+  })
+  it('lets Codex resolve the system proxy only when it supports that and the environment names no proxy', async () => {
+    const probe = vi.fn<NonNullable<CodexRuntimeOptions['systemProxyProbe']>>()
+    const launch = async () => {
+      const sid = newSession()
+      const sent = send(sid, 'test')
+      await sessions.idle()
+      expect(turnOf(sent.messageId).status).toBe('running')
+      return servers.at(-1)!.args.slice(-2)
+    }
+    const configure = (env: Record<string, string>) => {
+      runtimeOptions = { ...runtimeOptions, systemProxyProbe: probe, env: { PATH: '/usr/bin', HOME: '/home/u', ...env } }
+      runtime = createCodexRuntime(runtimeContext, runtimeOptions)
+    }
+    const enabled = ['--enable', 'respect_system_proxy']
+    configure({ HTTPS_PROXY: 'http://127.0.0.1:7890' })
+    expect(await launch()).not.toEqual(enabled)
+    expect(probe).not.toHaveBeenCalled()
+
+    // A failed probe is not remembered; an answer is.
+    configure({ NO_PROXY: 'localhost' })
+    probe.mockRejectedValueOnce(new Error('timed out')).mockResolvedValueOnce(true)
+    expect(await launch()).not.toEqual(enabled)
+    expect(await launch()).toEqual(enabled)
+    expect(await launch()).toEqual(enabled)
+    expect(probe).toHaveBeenCalledTimes(2)
+
+    // Older Codex versions refuse to start with an unknown feature.
+    configure({})
+    probe.mockResolvedValueOnce(false)
+    expect(await launch()).not.toEqual(enabled)
+  })
   it('appends packaged media after the user PATH without leaking Electron flags', async () => {
     runtimeOptions.cliBinDir = '/app/cli'
     runtimeOptions.fallbackDirs = ['/app/ffmpeg']

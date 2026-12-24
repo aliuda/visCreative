@@ -53,7 +53,7 @@ export function memoryAwareDelivery(canvas: CanvasDeliveryPort<SpaceTx>, now: ()
     },
     ...(canvas.reservePlaceholder ? { reservePlaceholder: (tx: SpaceTx, input: { bindingId: string }) => canvas.reservePlaceholder!(tx, input) } : {}),
     ...(canvas.releasePlaceholders ? {
-      releasePlaceholders(tx: SpaceTx, input: { jobId: string }) {
+      releasePlaceholders(tx: SpaceTx, input: { jobId: string; byAgent?: boolean }) {
         canvas.releasePlaceholders!(tx, input)
         refreshMemoryHealth(tx, now())
       },

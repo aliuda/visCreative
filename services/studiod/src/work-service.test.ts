@@ -515,11 +515,14 @@ describe('Work messages and review', () => {
 
   it('activation changes return the types of added, modified and deleted nodes at the time; frames retain types even without slots', async () => {
     const seeded = canvas.apply({ kind: 'user' }, { requestId: 'seed-node-kinds', ops: [
-      { op: 'node.create', tempId: 'image', kind: 'image', x: 0, y: 0, w: 200, h: 100 },
       { op: 'node.create', tempId: 'text', kind: 'text', x: 300, y: 0, w: 200, h: 100, content: { text: '原文' } },
       { op: 'frame.create', tempId: 'frame', x: 600, y: 0, w: 200, h: 100, title: '原框' },
     ] })
-    const imageId = seeded.idMap.image!, textId = seeded.idMap.text!, frameId = seeded.idMap.frame!
+    // Another session's picture: an Agent cannot delete one the author made (RFC 0061)
+    const imageId = canvas.apply({ kind: 'agent', sessionId: addSession(create().workItemId).sessionId }, { requestId: 'seed-image', ops: [
+      { op: 'node.create', tempId: 'image', kind: 'image', x: 0, y: 0, w: 200, h: 100 },
+    ] }).idMap.image!
+    const textId = seeded.idMap.text!, frameId = seeded.idMap.frame!
     const textSlotId = db.select().from(s.slots).where(eq(s.slots.nodeId, textId)).get()!.id
     const item = await child(create().workItemId), actor = actorFor(item.workItemId)
     const made = canvas.apply({ kind: 'agent', sessionId: actor.sessionId }, { requestId: 'change-node-kinds', ops: [

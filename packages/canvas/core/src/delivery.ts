@@ -2,6 +2,7 @@ import { checkSlotDelivery, type DeliveryOutcome, newId, VisError } from '@vis/d
 import type { MediaKind, NodeGeneration } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { fitNodeToAsset } from './fit'
+import { authorMedia, authorWorkPending } from './media-guard'
 import { defaultNodeSize, placeNewNode } from './placement'
 import { liveNodeRects, readJobInputNodes, readNodes } from './views'
 import { createNodeWithSlot, mediaVersionKind, insertOperation, writeSlotRevision } from './write'
@@ -72,6 +73,13 @@ export function deliverOutput(tx: SpaceTx, role: SpaceRole, input: { bindingId: 
     return verdict.nextBindingStatus ? { status: verdict.nextBindingStatus } : { status: 'already_settled' }
   }
 
+  // An Agent's job accepted before the author started an edit must not abort it; the result stays in the library
+  const job = tx.select({ sessionId: s.generationJobs.sessionId }).from(s.generationJobs).where(eq(s.generationJobs.id, binding.jobId)).get()
+  if (job?.sessionId && authorWorkPending(tx, slot!.id)) {
+    settle('conflict')
+    return { status: 'conflict' }
+  }
+
   const operationId = newId('operation')
   insertOperation(tx, { id: operationId, actor: { kind: 'system' }, description: `生成结果回填（${binding.jobId}）` }, now)
   // The slot.revised view also needs to read provenance at write time.
@@ -135,15 +143,16 @@ export function reservePlaceholder(tx: SpaceTx, role: SpaceRole, input: { bindin
 
 /**
  * Remove a cancelled job's placeholders (RFC 0047 decision 1) while their main slot is still empty and still awaits this job.
- * One the author wrote into, or that a later job now targets, stays.
+ * One the author wrote into, or that a later job now targets, stays; so does one the author restored, when an Agent cancels.
  */
-export function releasePlaceholders(tx: SpaceTx, role: SpaceRole, input: { jobId: string }, now: number): void {
+export function releasePlaceholders(tx: SpaceTx, role: SpaceRole, input: { jobId: string; byAgent?: boolean }, now: number): void {
   assertProject(role)
   const bindings = tx.select().from(s.deliveryBindings)
     .where(and(eq(s.deliveryBindings.jobId, input.jobId), eq(s.deliveryBindings.targetKind, 'new_node'))).all()
+  const kept = input.byAgent ? authorMedia(tx, bindings.flatMap(binding => binding.createdNodeId ? [binding.createdNodeId] : [])) : undefined
   let operationId: string | undefined
   for (const binding of bindings) {
-    if (!binding.createdNodeId || !binding.slotId) continue
+    if (!binding.createdNodeId || !binding.slotId || kept?.has(binding.createdNodeId)) continue
     const node = tx.select({ deletedAt: s.nodes.deletedAt }).from(s.nodes).where(eq(s.nodes.id, binding.createdNodeId)).get()
     const slot = tx.select().from(s.slots).where(eq(s.slots.id, binding.slotId)).get()
     if (!node || node.deletedAt !== null || !slot || slot.deletedAt !== null) continue

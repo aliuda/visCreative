@@ -286,6 +286,64 @@ it.each([1, 2, 3, 4])('drops style refs before cast refs at reference limit %i w
   expect(submits[0]).toMatchObject({ prompt: 'Use image 1\nInk look', inputs: [explicit, first, second, style].slice(0, limit).map(ref => ({ path: assets.blobPath(ref.hash) })) })
 })
 
+it('reports the references used in order with their settings, and those dropped at the model limit', async () => {
+  const { service, provider } = setup()
+  provider.referenceImageLimitFor = () => 2
+  const { explicit, first, second, style, targets } = await shotSettingsFixture()
+  const hero = { entityId: 'hero', kind: 'character', name: 'Hero' }
+  const receipt = service.submit(agent, { requestId: 'report', kind: 'image', prompt: 'Draw', inputs: [{ slotId: explicit.slotId }], targets })
+  expect(receipt.references).toEqual({
+    used: [
+      { input: { slotId: explicit.slotId, revision: 1 }, media: 'image', number: 1 },
+      { input: { assetVersionId: first.assetVersionId }, media: 'image', number: 2, setting: hero, automatic: true },
+    ],
+    dropped: [
+      { assetVersionId: second.assetVersionId, setting: hero, reason: 'limit' },
+      { assetVersionId: style.assetVersionId, setting: { entityId: 'look', kind: 'style', name: 'Look' }, reason: 'limit' },
+    ],
+    missing: [],
+  })
+  expect((await service.get({ jobId: receipt.jobId })).references).toEqual(receipt.references)
+  // Later edits to the setting never rewrite what the job used, and a repeat reports the same references
+  db.update(s.entities).set({ name: 'Renamed', refs: [] }).where(eq(s.entities.id, 'hero')).run()
+  expect(await runToEnd(service, receipt.jobId)).toBe('succeeded')
+  expect(service.regenerate(agent, { requestId: 'report-again', jobId: receipt.jobId }).references).toEqual(receipt.references)
+})
+
+it('labels settings the caller attached itself and warns about cast without a reference image, not about a style', async () => {
+  const { service } = setup()
+  const { first, targets } = await shotSettingsFixture()
+  db.update(s.entities).set({ refs: [] }).where(eq(s.entities.id, 'look')).run()
+  const hero = { entityId: 'hero', kind: 'character', name: 'Hero' }
+  const direct = service.submit(agent, { requestId: 'own', kind: 'image', prompt: 'Draw', inputs: [{ assetVersionId: first.assetVersionId }] })
+  expect(direct.references).toEqual({ used: [{ input: { assetVersionId: first.assetVersionId }, media: 'image', number: 1, setting: hero }], dropped: [], missing: [] })
+  db.update(s.entities).set({ refs: [] }).where(eq(s.entities.id, 'hero')).run()
+  expect(service.submit(agent, { requestId: 'gap', kind: 'image', prompt: 'Draw', targets }).references).toEqual({ used: [], dropped: [], missing: [hero] })
+})
+
+it('lists the pinned inputs of a job from before references were recorded, and they can be submitted again', async () => {
+  const { service, submits } = setup()
+  const { explicit, first } = await shotSettingsFixture()
+  const { jobId, references } = service.submit(agent, { requestId: 'old', kind: 'image', prompt: 'Draw', inputs: [{ slotId: explicit.slotId }, { assetVersionId: first.assetVersionId }] })
+  db.update(s.generationJobs).set({ referenceReport: null }).where(eq(s.generationJobs.id, jobId)).run()
+  const old = (await service.get({ jobId })).references!
+  expect(old).toEqual({ used: references!.used.map(({ setting: _setting, ...used }) => used), dropped: [], missing: [] })
+  await service.pump()
+  await explicit.revise('Later version')
+  service.submit(agent, { requestId: 'changed', kind: 'image', prompt: 'Draw at night', inputs: old.used.map(used => used.input) })
+  await service.pump()
+  expect(submits[1]).toMatchObject({ prompt: 'Draw at night', inputs: submits[0]!.inputs })
+})
+
+it('marks the first and last frame among the used references, also for older jobs', async () => {
+  const { service } = setup()
+  const { explicit, first, targets: _targets } = await shotSettingsFixture()
+  const { jobId, references } = service.submit(agent, { requestId: 'frames', kind: 'video', prompt: 'Move', frames: { first: { slotId: explicit.slotId }, last: { slotId: first.slotId } } })
+  expect(references!.used.map(used => [used.frame, 'slotId' in used.input && used.input.slotId])).toEqual([['first', explicit.slotId], ['last', first.slotId]])
+  db.update(s.generationJobs).set({ referenceReport: null }).where(eq(s.generationJobs.id, jobId)).run()
+  expect((await service.get({ jobId })).references!.used.map(used => used.frame)).toEqual(['first', 'last'])
+})
+
 it('resolves direct version metadata and source aliases once for all inputs', async () => {
   const { service } = setup()
   const { explicit, first, second, style } = await shotSettingsFixture()
@@ -1383,7 +1441,8 @@ describe('Cancellation and regeneration', () => {
     const target = await seedImageSlot('out')
     const first = service.submit(agent, { requestId: 'first', kind: 'image', prompt: 'p', targets: [{ outputIndex: 0, kind: 'slot', slotId: target.slotId }] })
     await expect(service.cancel({ ...agent, sessionId: 'other' }, { requestId: 'cancel', jobId: first.jobId })).rejects.toMatchObject({ code: 'forbidden' })
-    expect(() => service.regenerate({ ...agent, sessionId: 'other' }, { requestId: 'retry', jobId: first.jobId })).toThrow(expect.objectContaining({ code: 'forbidden' }))
+    // Regenerating is a new submission, so any session may ask once the job has ended; cancelling stays with its own session
+    expect(() => service.regenerate({ ...agent, sessionId: 'other' }, { requestId: 'retry', jobId: first.jobId })).toThrow(expect.objectContaining({ code: 'invalid_params', details: expect.objectContaining({ reason: 'generation.job_running' }) }))
     expect(await runToEnd(service, first.jobId)).toBe('failed')
     await expect(service.cancel(agent, { requestId: 'terminal', jobId: first.jobId })).rejects.toMatchObject({ code: 'job_terminal' })
     expect(readActiveJobViews(db).map(job => job.jobId)).toEqual([first.jobId])
@@ -1553,6 +1612,10 @@ describe('Query failure tolerance and rechecking', () => {
     expect(await runToEnd(service, jobId)).toBe('unknown')
     expect(await service.get({ jobId })).not.toHaveProperty('recheckable')
     expect(() => service.recheck(agent, { requestId: 'recheck', jobId })).toThrow(VisError)
+    // Only the author can risk paying twice
+    db.insert(s.sessions).values({ id: 'ses_agent', agentKind: 'codex', title: 'Agent', createdAt: clock }).run()
+    expect(() => service.regenerate({ ...agent, sessionId: 'ses_agent' }, { requestId: 'agent-again', jobId })).toThrow(expect.objectContaining({ code: 'forbidden', details: expect.objectContaining({ reason: 'generation.regenerate_unknown' }) }))
+    expect(service.regenerate(agent, { requestId: 'author-again', jobId }).jobId).not.toBe(jobId)
   })
 })
 

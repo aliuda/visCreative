@@ -25,5 +25,5 @@ Script documents select settings through castIds and one styleId; assets and sty
 
 Setting refs point to project image versions and do not create members; generation.submit inputs accept { assetVersionId } even after the source canvas node is deleted. imageNodeId replaces only the cover; null removes only that first ref.
 
-When generation.submit targets a shot-linked node, the server appends that shot's missing setting refs after explicit inputs, then style refs, and applies the style description. Versions already supplied are not added twice and caller inputs keep their order and image numbers. At the model's reference limit, style samples are dropped before excess cast samples; caller inputs never are. For other targets, pass the setting refs and style text yourself.
+When generation.submit targets a shot-linked node, the server appends that shot's missing setting refs after explicit inputs, then style refs, and applies the style description. Versions already supplied are not added twice and caller inputs keep their order and image numbers. At the model's reference limit, style samples are dropped before excess cast samples; caller inputs never are. The receipt's references report what was added, dropped or missing. For other targets, pass the setting refs and style text yourself.
 `.trim()

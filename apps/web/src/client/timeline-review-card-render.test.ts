@@ -39,6 +39,7 @@ describe.skipIf(!existsSync(chromePath()))('timeline review session card', () =>
           reject: async id => { state.calls.push(['reject', id]); if (state.rejectFails) throw { code: 'revision_conflict', message: 'resolved', data: { reason: 'timeline.proposal_resolved', params: { status: 'accepted' } } } },
           review: proposal => state.calls.push(['review', proposal.id]),
           undo: edit => state.calls.push(['undo', edit.operationId]),
+          hide: async edit => { state.calls.push(['hide', edit.operationId]); if (state.hideFails) throw new Error('offline'); state.edits = state.edits.map(other => other === edit ? { ...edit, hidden: true } : other); window.render() },
         }
         window.render = () => flushSync(() => root.render(createElement(LocaleProvider, { locale: 'en', setLocale() {} }, createElement(TimelineReviewStrip, { key: window.generation = (window.generation ?? 0) + 1, sessionId: 'session', host }))))
       `, resolveDir: import.meta.dirname, loader: 'ts' },
@@ -111,7 +112,7 @@ describe.skipIf(!existsSync(chromePath()))('timeline review session card', () =>
 
     await show({ edits: [edit({ status: 'unavailable', reason: 'history_missing' })] })
     expect(await card(name).getByRole('note').textContent()).toBe('Earlier history isn’t in this copy of the project')
-    expect(await card(name).getByRole('button').count()).toBe(0)
+    expect(await card(name).getByRole('button').count()).toBe(1)
     // Without the predecessor there is no honest "before"; only the Agent's result is shown
     await expect.poll(() => sources(name)).toEqual([['After frames', '/local-images/space/slot3handle']])
 
@@ -119,6 +120,25 @@ describe.skipIf(!existsSync(chromePath()))('timeline review session card', () =>
     await show({ edits: [edit({}, { operationId: 'older', createdAt: 1, firstRevision: 2, lastRevision: 2 }), edit({ status: 'unavailable', reason: 'already_reverted' }, { createdAt: 5 })] })
     expect(await page.getByRole('article').count()).toBe(1)
     expect(await card(name).getByRole('note').textContent()).toBe('Already undone')
+    expect(errors).toEqual([])
+  })
+
+  it('closes an edit card without bringing an older edit forward, and keeps it when closing fails', async () => {
+    const name = 'Agent timeline edit: Opening cut'
+    await show({ hideFails: true, proposals: [proposal()], edits: [edit({}, { operationId: 'older', createdAt: 1 }), edit({}, { createdAt: 5 })] })
+    const hide = page.getByRole('button', { name: 'Hide card (keeps the edit)' })
+    // A proposal waits for a decision, so only the edit card can be closed
+    expect(await hide.count()).toBe(1)
+    await hide.click()
+    await card(name).getByRole('alert').waitFor()
+    await page.evaluate(() => { (window as any).state.hideFails = false })
+    await hide.click()
+    await card(name).waitFor({ state: 'detached' })
+    expect(await page.getByRole('article').count()).toBe(1)
+    expect((await calls()).filter(call => call[0] === 'hide' || call[0] === 'undo')).toEqual([['hide', 'agent-op'], ['hide', 'agent-op']])
+    // The Agent's next edit of the same timeline shows a card again
+    await page.evaluate(next => { const state = (window as any).state; state.edits = [...state.edits, next]; (window as any).render() }, edit({}, { operationId: 'newer', createdAt: 9 }))
+    expect(await card(name).count()).toBe(1)
     expect(errors).toEqual([])
   })
 })

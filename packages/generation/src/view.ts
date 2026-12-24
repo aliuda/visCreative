@@ -1,5 +1,5 @@
-import type { BindingStatus, JobStatus, JobTarget, JobView } from '@vis/protocol'
-import { and, desc, eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
+import { isMediaKind, numberReferences, type BindingStatus, type GenerationReferences, type JobStatus, type JobTarget, type JobView } from '@vis/protocol'
+import { and, desc, eq, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 
 export const TERMINAL_STATUSES: readonly JobStatus[] = ['succeeded', 'failed', 'unknown', 'cancelled']
 
@@ -58,6 +58,34 @@ export function readJobView(tx: SpaceTx, jobId: string): JobView | undefined {
     ...(missing.length > 0 ? { missingOutputIndexes: missing } : {}),
     ...(job.error ? { error: job.error as { code: string; message: string } } : {}),
     ...(isRecheckable(tx, job) ? { recheckable: true } : {}),
+  }
+}
+
+/**
+ * The references a job was submitted with. Jobs from before the report was recorded still know their pinned inputs, so
+ * those are listed without settings, drops or gaps rather than hidden.
+ */
+export function readJobReferences(tx: SpaceTx, jobId: string): GenerationReferences | undefined {
+  const job = tx.select({ params: s.generationJobs.params, report: s.generationJobs.referenceReport }).from(s.generationJobs).where(eq(s.generationJobs.id, jobId)).get()
+  if (!job) return undefined
+  if (job.report) return job.report
+  const rows = tx.select({ slotId: s.jobInputs.slotId, revision: s.jobInputs.slotRevision, direct: s.jobInputs.assetVersionId, nodeId: s.slots.nodeId, kind: s.assets.kind })
+    .from(s.jobInputs)
+    .leftJoin(s.slots, eq(s.slots.id, s.jobInputs.slotId))
+    .leftJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.jobInputs.slotId), eq(s.slotRevisions.revision, s.jobInputs.slotRevision)))
+    .innerJoin(s.assetVersions, eq(s.assetVersions.id, sql`coalesce(${s.jobInputs.assetVersionId}, ${s.slotRevisions.assetVersionId})`))
+    .innerJoin(s.assets, eq(s.assets.id, s.assetVersions.assetId))
+    .where(eq(s.jobInputs.jobId, jobId)).orderBy(s.jobInputs.ordinal).all()
+    .flatMap(row => isMediaKind(row.kind) ? [{ ...row, kind: row.kind, key: row.direct ?? row.nodeId! }] : [])
+  const numbers = new Map(numberReferences(rows.map(row => ({ nodeId: row.key, kind: row.kind, hasAsset: true }))).map(ref => [ref.nodeId, ref.number]))
+  const frameRefs = (job.params as { frameRefs?: { last?: unknown } } | null)?.frameRefs
+  const firstFrame = frameRefs ? rows.length - (frameRefs.last ? 2 : 1) : rows.length
+  return {
+    used: rows.map((row, index) => ({
+      input: row.direct ? { assetVersionId: row.direct } : { slotId: row.slotId!, revision: row.revision! }, media: row.kind, number: numbers.get(row.key)!,
+      ...(index >= firstFrame ? { frame: index === firstFrame ? 'first' as const : 'last' as const } : {}),
+    })),
+    dropped: [], missing: [],
   }
 }
 

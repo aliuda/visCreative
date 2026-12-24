@@ -1,5 +1,5 @@
 import { dirname } from 'node:path'
-import { createCodexRuntime, codexDescriptor } from '@vis/agent-codex'
+import { createCodexRuntime, codexDescriptor, probeSystemProxy } from '@vis/agent-codex'
 import { issueAgentToken } from './auth'
 import type { AgentRuntimeFactory } from './space-host'
 
@@ -13,6 +13,8 @@ export function codexRuntime(opts: { socketPath: string; cliBinDir?: string; fal
     dataDir: opts.dataDir ?? dirname(dirname(opts.socketPath)),
     ...(opts.env ? { env: opts.env } : {}),
     visMcp: opts.visMcp,
+    // Verified on Windows only. macOS would resolve the system proxy inside Seatbelt, which needs its own probe first.
+    ...(process.platform === 'win32' ? { systemProxyProbe: probeSystemProxy } : {}),
     ...(opts.codexPath ? { codexPath: opts.codexPath } : {}),
     ...(opts.model ? { model: opts.model } : {}),
     workDir,

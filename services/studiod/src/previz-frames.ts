@@ -1,4 +1,4 @@
-import { placeNewNode } from '@vis/canvas-core'
+import { frameOffers, placeNewNode } from '@vis/canvas-core'
 import type { CanvasOp, NodeView, PrevizPanel } from '@vis/protocol'
 
 export function linkedPrevizPanels(nodes: NodeView[], scriptNodeId: string, shotId?: string) {
@@ -9,17 +9,8 @@ export function linkedPrevizPanels(nodes: NodeView[], scriptNodeId: string, shot
 }
 
 /** One first candidate and one last candidate per shot, in document reading order. */
-export function panelFrameCandidates(nodes: NodeView[], scriptNodeId: string, shotIds: readonly string[]) {
-  const seen = new Set<string>()
-  return linkedPrevizPanels(nodes, scriptNodeId).filter(({ panel }) => {
-    if (!panel.image || !panel.shot || !shotIds.includes(panel.shot.shotId)) return false
-    const role = panel.use === 'frame' && panel.frameRole === 'last' ? 'last' : 'first'
-    const key = `${panel.shot.shotId}:${role}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return panel.use === 'frame'
-  })
-}
+export const panelFrameCandidates = (nodes: NodeView[], scriptNodeId: string, shotIds: readonly string[]) =>
+  [...frameOffers(nodes).values()].filter(({ panel }) => panel.shot!.scriptNodeId === scriptNodeId && shotIds.includes(panel.shot!.shotId))
 
 export function previzFrameOps(node: NodeView, panel: PrevizPanel, tempId: string, nodes: NodeView[]): CanvasOp[] {
   if (!panel.image || !panel.shot) return []

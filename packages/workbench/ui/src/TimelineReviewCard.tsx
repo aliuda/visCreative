@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { TimelineAgentEdit, TimelineProposalView } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { timelineReviewMessages } from './messages'
 
 export type TimelineReviewImageSource = { proposalId: string } | { slotId: string; revision: number }
@@ -23,6 +23,8 @@ export type TimelineReviewCardHost = {
   reject(proposalId: string): Promise<void>
   review(proposal: TimelineProposalView): void
   undo(edit: TimelineAgentEdit): void
+  /** Closes the card and keeps the edit; it can still be undone from the editor's Review panel */
+  hide(edit: TimelineAgentEdit): Promise<void>
 }
 
 /** The newest edit of each timeline; an older one is undone from the editor's history once its successors are */
@@ -38,7 +40,8 @@ export function latestEditPerSlot(edits: readonly TimelineAgentEdit[]): Timeline
 export function TimelineReviewStrip({ sessionId, host }: { sessionId: string; host: TimelineReviewCardHost }) {
   const m = useMessages(timelineReviewMessages)
   const proposals = host.proposals(sessionId)
-  const edits = latestEditPerSlot(host.edits(sessionId))
+  // Filtered after picking the newest, so closing its card never brings an older edit of that timeline forward
+  const edits = latestEditPerSlot(host.edits(sessionId)).filter(edit => !edit.hidden)
   if (!proposals.length && !edits.length) return null
   return <section className="vis-timeline-review" aria-label={m.region}>
     {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} host={host} />)}
@@ -79,7 +82,15 @@ function ProposalCard({ proposal, host }: { proposal: TimelineProposalView; host
 
 function EditCard({ edit, host }: { edit: TimelineAgentEdit; host: TimelineReviewCardHost }) {
   const m = useMessages(timelineReviewMessages)
+  const { locale } = useLocale()
   const format = useFormat()
+  const [hiding, setHiding] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const hide = async () => {
+    setHiding(true)
+    setError(null)
+    try { await host.hide(edit) } catch (cause) { setError(cause) } finally { setHiding(false) }
+  }
   const n = (value: number) => format.number(value)
   const title = host.nodeTitle(edit.nodeId) ?? m.timeline
   const { status, reason, removesTimeline, laterRevisions } = edit.revert
@@ -89,6 +100,7 @@ function EditCard({ edit, host }: { edit: TimelineAgentEdit; host: TimelineRevie
     <header>
       <span className="vis-timeline-review-title">{title}</span>
       <span className="vis-timeline-review-meta">{m.revisions(n(edit.firstRevision), n(edit.lastRevision))}{laterRevisions ? ` · ${m.laterRevisions(n(laterRevisions))}` : ''}</span>
+      <button type="button" className="vis-icon-button vis-timeline-review-hide" aria-label={m.hide} title={m.hide} disabled={hiding} onClick={() => void hide()}><CloseIcon /></button>
     </header>
     <div className="vis-timeline-review-frames">
       {before ? <Sheet label={m.before} source={{ slotId: edit.slotId, revision: edit.firstRevision - 1 }} host={host} />
@@ -100,6 +112,7 @@ function EditCard({ edit, host }: { edit: TimelineAgentEdit; host: TimelineRevie
       : <div className="vis-timeline-review-actions">
         <button className={removesTimeline ? 'is-danger' : undefined} onClick={() => host.undo(edit)}>{removesTimeline ? m.removeTimeline : m.undoEdit}</button>
       </div>}
+    {error ? <p className="vis-timeline-review-error" role="alert">{describeError(error, locale)}</p> : null}
   </article>
 }
 

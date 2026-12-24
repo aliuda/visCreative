@@ -9,7 +9,7 @@ Before generating, ask only about missing choices, in one message, giving a defa
 
 Use composition for sketches: the picture guides generation of a finished first frame. Write framePrompt to follow the layout, not the drawing style. Use frame with first or last for finished pictures. The first panel in reading order is the first-frame candidate; later last panels supply the last frame. Composition references use blockout ?? image and have priority over continuity, cast and style; inspect dropped references in script.batch.plan. Frame panels are materialized freely and reused by batches. Read the script guide before editing shots or starting batches.
 
-Use canvas_apply previz.set with the main slot's expectedRevision. Agents may add panels and edit note, durationSec, shot, use and frameRole; preserve existing underlay, sketch and image, and their panels. Only the user sets blockout. Reread and merge on a revision conflict. Read providers_list and retain the user's model choice before submitting generation.
+Use canvas_apply previz.set with the main slot's expectedRevision. Agents may add panels and edit note, durationSec, shot, use and frameRole; preserve existing underlay, sketch and image, and their panels. For a shot whose picture the author set, the storyboards must keep offering the same picture, or the one the shot already has; otherwise the write is refused (canvas.shot_protected). Put new panels after the one in use, or leave them unlinked and tell the author. Only the user sets blockout. Reread and merge on a revision conflict. Read providers_list and retain the user's model choice before submitting generation.
 
 ## Blockout
 

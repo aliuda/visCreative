@@ -192,14 +192,12 @@ it('creates non-overlapping derived nodes in output order, with source inputs, a
   expect(f.canvas.get({}).nodes).toHaveLength(5)
 })
 
-it.each(['content', 'layout', 'staging'] as const)('rejects %s changes during processing without registering assets or orphan blobs', async change => {
+it.each(['processing', 'staging'] as const)('rejects a content change while %s without registering assets or orphan blobs', async phase => {
   const f = await fixture()
   const task = await f.service.process(user, f.params)
   await expect.poll(() => f.pending.length).toBe(1)
-  const mutate = () => f.canvas.apply(user, { requestId: 'external-edit', ops: change === 'content'
-    ? [{ op: 'slot.setAsset', slotId: f.slot.slotId, expectedRevision: 1, assetVersionId: f.source.assetVersionId }]
-    : [{ op: 'node.layout', nodeId: f.node.nodeId, x: 100 }] })
-  if (change === 'staging') {
+  const mutate = () => f.canvas.apply(user, { requestId: 'external-edit', ops: [{ op: 'slot.setAsset', slotId: f.slot.slotId, expectedRevision: 1, assetVersionId: f.source.assetVersionId }] })
+  if (phase === 'staging') {
     const stage = f.assets.stageFile.bind(f.assets)
     vi.spyOn(f.assets, 'stageFile').mockImplementation(async path => { const blob = await stage(path); mutate(); return blob })
   } else mutate()
@@ -208,6 +206,16 @@ it.each(['content', 'layout', 'staging'] as const)('rejects %s changes during pr
   await expect.poll(() => f.pending[0]!.disposed.mock.calls.length).toBe(1)
   expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
   expect(await f.assets.findOrphanBlobs(f.db)).toEqual([])
+})
+
+it('finishes on a node that was renamed, moved and resized meanwhile, fitting the result to its new width', async () => {
+  const f = await fixture()
+  const task = await f.service.process(user, f.params)
+  await expect.poll(() => f.pending.length).toBe(1)
+  f.canvas.apply(user, { requestId: 'external-edit', ops: [{ op: 'node.setMeta', nodeId: f.node.nodeId, title: 'Renamed' }, { op: 'node.layout', nodeId: f.node.nodeId, x: 100, w: 500 }] })
+  f.pending[0]!.complete()
+  expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+  expect(f.canvas.get({}).nodes[0]).toMatchObject({ title: 'Renamed', x: 100, w: 500, h: 500, slots: [{ revision: 2 }] })
 })
 
 it('rejects an initial stale revision without queuing a task', async () => {

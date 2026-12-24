@@ -4,7 +4,7 @@ import { sceneProposalResults } from './SceneProposalCard'
 import { organizeProposalResults, type OrganizeReceipt } from './OrganizeProposalCard'
 import { skillDraftResults } from './SkillDraftCard'
 import { habitDraftResults } from './HabitDraftCard'
-import { memoryProposalResults, type MemoryReceipt } from './MemoryProposalLine'
+import { memoryProposalResults, type MemoryReceipt } from './MemoryProposalCard'
 import { generationResults } from './generationResults'
 
 export type WorkBlockGroup = { kind: 'work'; itemId: string; turnId: string | null; items: TranscriptItem[]; steps: TranscriptGroup[]; active: boolean; endedAt?: number }
@@ -49,6 +49,8 @@ export function workTranscript(source: TranscriptItem[], jobs?: ReadonlyMap<stri
   const habitDrafts = habitDraftResults(items)
   const memoryProposals = memoryProposalResults(items)
   const groups: WorkTranscriptGroup[] = []
+  // A memory suggestion waits for the author, so its card closes the turn instead of scrolling away in the middle of it
+  const memoryCards: { turnId: string | null; after: WorkTranscriptGroup | undefined; card: WorkTranscriptGroup }[] = []
   let block: WorkBlockGroup | undefined
   let boundary = 'start'
   for (const item of items) {
@@ -108,18 +110,14 @@ export function workTranscript(source: TranscriptItem[], jobs?: ReadonlyMap<stri
       block = undefined
     }
     const memory = memoryProposals.get(item.itemId)
-    if (memory) {
-      if (block) block.endedAt = item.createdAt
-      groups.push({ kind: 'memoryProposal', itemId: item.itemId, receipt: memory })
-      boundary = `memory-${item.itemId}`
-      block = undefined
-    }
+    if (memory) memoryCards.push({ turnId: item.turnId, after: undefined, card: { kind: 'memoryProposal', itemId: item.itemId, receipt: memory } })
     for (const job of results.get(item.itemId) ?? []) {
       if (block) block.endedAt = item.createdAt
       groups.push({ kind: 'result', job })
       boundary = job.jobId
       block = undefined
     }
+    for (const memory of memoryCards) if (memory.turnId === item.turnId) memory.after = groups.at(-1)
   }
   if (activeTurnId) {
     // Messages still waiting for their turn stay below the running one.
@@ -127,7 +125,12 @@ export function workTranscript(source: TranscriptItem[], jobs?: ReadonlyMap<stri
     const last = groups[tail]
     if (last?.kind === 'work' && last.turnId === activeTurnId) last.active = true
     else groups.splice(tail + 1, 0, { kind: 'work', itemId: `work-${activeTurnId}-${boundary}`, turnId: activeTurnId, items: [], steps: [], active: true })
+    // While the turn runs its card stays below the running block
+    const running = groups.find(group => group.kind === 'work' && group.active)
+    for (const memory of memoryCards) if (memory.turnId === activeTurnId) memory.after = running
   }
+  // Last first, so several cards after one group keep their order
+  for (const { after, card } of memoryCards.reverse()) groups.splice(after ? groups.indexOf(after) + 1 : groups.length, 0, card)
   return groups
 }
 

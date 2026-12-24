@@ -3,6 +3,7 @@ import { GenerationLimits } from './providers'
 import { Id, MediaKind, RequestId, Revision } from './common'
 import { GenerationOperation } from './operations'
 import { GenerationFrames } from './batch'
+import { EntityKind } from './entity'
 
 export const JobStatus = z.enum(['queued', 'running', 'finalizing', 'succeeded', 'failed', 'unknown', 'cancelled'])
 export type JobStatus = z.infer<typeof JobStatus>
@@ -89,6 +90,35 @@ export const GenerationInput = z.union([
 ])
 export type GenerationInput = z.infer<typeof GenerationInput>
 
+export const ReferenceSetting = z.object({ entityId: Id, kind: EntityKind, name: z.string() })
+export type ReferenceSetting = z.infer<typeof ReferenceSetting>
+/** What a job really referenced, fixed at submission: a later change to a setting or a node never rewrites it. */
+export const GenerationReferences = z.object({
+  // In the order sent. input can be passed unchanged to generation.submit; frames go in frames.first / frames.last instead
+  used: z.array(z.object({
+    input: GenerationInput,
+    media: MediaKind,
+    // The number the prompt uses, counted per media type
+    number: z.int().positive(),
+    frame: z.enum(['first', 'last']).optional(),
+    setting: ReferenceSetting.optional(),
+    // The server added it from the shot's cast or style
+    automatic: z.literal(true).optional(),
+  })),
+  // The shot's setting images left out: the model's reference limit was reached, or it takes no reference images
+  dropped: z.array(z.object({ assetVersionId: Id, setting: ReferenceSetting, reason: z.enum(['limit', 'unsupported']) })),
+  // Characters, scene and props of the shot that have no reference image yet
+  missing: z.array(ReferenceSetting),
+})
+export type GenerationReferences = z.infer<typeof GenerationReferences>
+
+const Receipt = z.object({
+  jobId: Id,
+  status: z.literal('queued'),
+  bindings: z.array(z.object({ bindingId: Id, outputIndex: z.int().nonnegative(), target: ResolvedTarget })),
+  references: GenerationReferences.optional(),
+})
+
 export const generation = {
   submit: {
     params: z
@@ -118,11 +148,7 @@ export const generation = {
       .refine(p => (p.operation ?? 'generate') === 'generate' || (p.inputs?.length ?? 0) > 0, {
         message: 'This operation requires at least one input', path: ['inputs'],
       }),
-    result: z.object({
-      jobId: Id,
-      status: z.literal('queued'),
-      bindings: z.array(z.object({ bindingId: Id, outputIndex: z.int().nonnegative(), target: ResolvedTarget })),
-    }),
+    result: Receipt,
   },
   cancel: {
     params: z.object({ requestId: RequestId, jobId: Id }),
@@ -134,7 +160,7 @@ export const generation = {
   },
   regenerate: {
     params: z.object({ requestId: RequestId, jobId: Id, targetNodeId: Id.optional() }),
-    result: z.object({ jobId: Id, status: z.literal('queued'), bindings: z.array(z.object({ bindingId: Id, outputIndex: z.int().nonnegative(), target: ResolvedTarget })) }),
+    result: Receipt,
   },
   usage: {
     params: z.object({}),
@@ -143,6 +169,6 @@ export const generation = {
   },
   get: {
     params: z.object({ jobId: Id, waitMs: z.int().min(0).max(GENERATION_MAX_WAIT_MS).optional() }),
-    result: JobView,
+    result: JobView.extend({ references: GenerationReferences.optional() }),
   },
 } as const

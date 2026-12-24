@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { randomFillSync } from 'node:crypto'
+import { describe, expect, it, vi } from 'vitest'
 import { AssetIdFormat, AssetVersionIdFormat, NodeIdFormat } from '@vis/protocol'
 import { newId, ulid } from './ids'
+
+// Real randomness unless a test scripts it
+vi.mock('node:crypto', async original => {
+  const crypto = await original<typeof import('node:crypto')>()
+  return { ...crypto, randomFillSync: vi.fn(crypto.randomFillSync) }
+})
 
 describe('ids', () => {
   it('generates prefixed 26-character ULIDs', () => {
@@ -20,6 +27,24 @@ describe('ids', () => {
   it('sorts by time', () => {
     expect(ulid(1_000) < ulid(2_000)).toBe(true)
     expect(ulid(1_800_000_000_000).slice(0, 10)).toBe(ulid(1_800_000_000_000).slice(0, 10))
+  })
+
+  it('increases within one millisecond for each kind, even when other IDs come between', () => {
+    const ids = Array.from({ length: 1_000 }, () => {
+      newId('operation', 7)
+      return newId('node', 42)
+    })
+    expect([...ids].sort()).toEqual(ids)
+  })
+
+  it('keeps the tail random within one millisecond, for callers that use only the end of an ID', () => {
+    const fill = (byte: number) => vi.mocked(randomFillSync).mockImplementationOnce(buffer => (buffer as Uint8Array).fill(byte))
+    fill(31)
+    const first = ulid(43)
+    fill(1)
+    const second = ulid(43)
+    // The head counts up with a carry instead of taking the lower random value; the tail is exactly the new random bytes
+    expect([first, second].map(id => id.slice(10))).toEqual(['FZZZZZ' + 'Z'.repeat(10), 'G00000' + '1'.repeat(10)])
   })
 
   it('no duplicates within the same millisecond', () => {

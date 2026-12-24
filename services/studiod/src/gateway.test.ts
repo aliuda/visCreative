@@ -898,6 +898,295 @@ describe('agent media purpose permissions', () => {
   })
 })
 
+// Several mock generations and ffmpeg runs in a row; the default 5 s is too close on a busy machine
+describe('Agent writes to the author media (RFC 0061)', { timeout: 20_000 }, () => {
+  async function setup() {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const { sessionId } = await c.call('session.create', { requestId: rid() })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Prepare media', refs: [] })
+    await until(() => dispatched.some(turn => turn.sessionId === sessionId))
+    const a = await agent(dispatched.find(turn => turn.sessionId === sessionId)!.token)
+    const host = studiod.spaces.get(spaceId)!
+    const picture = async (color: string) => {
+      const file = join(dir, `${color}.png`)
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=c=${color}:s=64x64`, '-frames:v', '1', '-y', file])
+      return host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(readFileSync(file)), kind: 'image', mime: 'image/png', origin: 'import', width: 64, height: 64 }).assetVersionId
+    }
+    const [red, blue] = [await picture('red'), await picture('blue')]
+    const apply = (who: typeof c, ...ops: CanvasOp[]) => who.call('canvas.apply', { requestId: rid(), ops })
+    const main = (nodeId: string) => host.canvas.get({ nodeIds: [nodeId] }).nodes[0]?.slots.find(slot => slot.slotKey === 'main')
+    const make = async (who: typeof c, assetVersionId?: string): Promise<string> =>
+      (await apply(who, { op: 'node.create', tempId: 'n', kind: 'image', ...(assetVersionId ? { content: { assetVersionId } } : {}) })).idMap.n
+    const at = (nodeId: string) => ({ slotId: main(nodeId)!.slotId, expectedRevision: main(nodeId)!.revision })
+    const pick = (nodeId: string, assetVersionId: string): CanvasOp => ({ op: 'slot.setAsset', ...at(nodeId), assetVersionId })
+    const generate = (nodeId: string) => ({ requestId: rid(), kind: 'image', prompt: 'Again', targets: [{ outputIndex: 0, kind: 'slot', slotId: main(nodeId)!.slotId }] })
+    const crop = (nodeId: string) => ({ requestId: rid(), operation: 'image.crop', nodeId, ...at(nodeId), params: { x: 0, y: 0, w: 32, h: 32 } })
+    const settled = async (jobId: string) => {
+      await expect.poll(async () => (await c.call('generation.get', { jobId })).status, { timeout: 10_000 }).toBe('succeeded')
+      return (await c.call('generation.get', { jobId })).targets[0].status as string
+    }
+    const finished = (taskId: string) => c.call('media.get', { taskId, waitMs: 5000 })
+    /** Holds local processing until released, so another write can land in between. Closing releases it, also after a failure. */
+    let release = () => {}
+    const hold = () => {
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const process = media.process.bind(media)
+      const spy = vi.spyOn(media, 'process').mockImplementation(async (...args) => { await gate; return process(...args) })
+      return { started: () => until(() => spy.mock.calls.length > 0), release }
+    }
+    return { c, a, sessionId, host, red, blue, apply, main, make, at, pick, generate, crop, settled, finished, hold, close: () => { release(); a.close(); c.close() } }
+  }
+  const refusal = (reason: string) => ({ code: 'forbidden', rpc: { data: { reason, hint: expect.any(String) } } })
+
+  it('adds versions in place over a picture the author chose: replace, crop and generate', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.c, f.red)
+      await f.apply(f.a, f.pick(nodeId, f.blue))
+      expect(await f.a.call('media.process', { ...f.crop(nodeId), waitMs: 5000 })).toMatchObject({ status: 'succeeded' })
+      expect(await f.settled((await f.a.call('generation.submit', f.generate(nodeId))).jobId)).toBe('delivered')
+      const { versions } = await f.c.call('slot.history', { slotId: f.main(nodeId)!.slotId })
+      expect(versions.map((version: { by?: string }) => version.by)).toEqual(['agent', 'agent', 'agent', 'author'])
+      await expect(f.apply(f.a, { op: 'slot.clear', ...f.at(nodeId) })).rejects.toMatchObject(refusal('canvas.media_clear_protected'))
+      await expect(f.apply(f.a, { op: 'node.delete', nodeId })).rejects.toMatchObject(refusal('canvas.media_delete_protected'))
+    } finally { f.close() }
+  })
+
+  it('fills the author empty node, and keeps full control of its own generated node', async () => {
+    const f = await setup()
+    try {
+      expect(await f.settled((await f.a.call('generation.submit', f.generate(await f.make(f.c)))).jobId)).toBe('delivered')
+      const own = await f.a.call('generation.submit', { requestId: rid(), kind: 'image', prompt: 'New picture' })
+      expect(await f.settled(own.jobId)).toBe('delivered')
+      const nodeId = own.bindings[0].target.nodeId
+      expect(await f.a.call('media.process', { ...f.crop(nodeId), waitMs: 5000 })).toMatchObject({ status: 'succeeded' })
+      await f.apply(f.a, { op: 'slot.clear', ...f.at(nodeId) }, { op: 'node.delete', nodeId })
+      expect(f.main(nodeId)).toBeUndefined()
+    } finally { f.close() }
+  })
+
+  it.each(['replace', 'clear', 'delete', 'generate', 'crop', 'rename'] as const)('lets the author crop finish when an Agent tries to %s', async write => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.a, f.red)
+      const gate = f.hold()
+      const task = await f.c.call('media.process', f.crop(nodeId))
+      await gate.started()
+      const attempt = write === 'generate' ? f.a.call('generation.submit', f.generate(nodeId))
+        : write === 'crop' ? f.a.call('media.process', f.crop(nodeId))
+        : f.apply(f.a, write === 'replace' ? f.pick(nodeId, f.blue) : write === 'clear' ? { op: 'slot.clear', ...f.at(nodeId) }
+          : write === 'delete' ? { op: 'node.delete', nodeId } : { op: 'node.setMeta', nodeId, title: 'Renamed' })
+      if (write === 'rename') await attempt
+      else await expect(attempt).rejects.toMatchObject(refusal('canvas.author_work_pending'))
+      gate.release()
+      expect(await f.finished(task.taskId)).toMatchObject({ status: 'succeeded' })
+      expect(f.main(nodeId)!.revision).toBe(2)
+      // Once it has finished, the Agent may add its own version again
+      await f.apply(f.a, f.pick(nodeId, f.blue))
+    } finally { f.close() }
+  })
+
+  it('refuses every Agent write while the author generation runs, before reserving anything, and delivers it', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.a, f.red)
+      const mine = await f.c.call('generation.submit', f.generate(nodeId))
+      const jobs = f.host.db.select().from(s.generationJobs).all()
+      const bindings = f.host.db.select().from(s.deliveryBindings).all()
+      for (const attempt of [
+        () => f.a.call('generation.submit', { ...f.generate(nodeId), params: { n: 2 }, targets: [{ outputIndex: 0, kind: 'new_node' }, { ...f.generate(nodeId).targets[0], outputIndex: 1 }] }),
+        () => f.a.call('media.process', f.crop(nodeId)),
+        () => f.apply(f.a, f.pick(nodeId, f.blue)),
+        () => f.apply(f.a, { op: 'node.delete', nodeId }),
+        () => f.a.call('text.requestDelete', { requestId: rid(), nodeId, expectedRevision: 1 }),
+      ]) await expect(attempt()).rejects.toMatchObject(refusal('canvas.author_work_pending'))
+      expect(f.host.db.select().from(s.generationJobs).all()).toEqual(jobs)
+      expect(f.host.db.select().from(s.deliveryBindings).all()).toEqual(bindings)
+      expect(f.host.db.select().from(s.mediaTasks).all()).toEqual([])
+      expect(await f.settled(mine.jobId)).toBe('delivered')
+    } finally { f.close() }
+  })
+
+  it('refuses an Agent regenerating into a node the author is working on, before reserving anything', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.a, f.red)
+      const other = await f.make(f.a, f.red)
+      const first = await f.a.call('generation.submit', f.generate(nodeId))
+      const elsewhere = await f.a.call('generation.submit', f.generate(other))
+      expect(await f.settled(first.jobId)).toBe('delivered')
+      expect(await f.settled(elsewhere.jobId)).toBe('delivered')
+      const gate = f.hold()
+      const task = await f.c.call('media.process', f.crop(nodeId))
+      await gate.started()
+      const jobs = f.host.db.select().from(s.generationJobs).all()
+      // The original target, and the same node named explicitly
+      for (const params of [{ jobId: first.jobId }, { jobId: elsewhere.jobId, targetNodeId: nodeId }]) {
+        await expect(f.a.call('generation.regenerate', { requestId: rid(), ...params })).rejects.toMatchObject(refusal('canvas.author_work_pending'))
+      }
+      expect(f.host.db.select().from(s.generationJobs).all()).toEqual(jobs)
+      gate.release()
+      expect(await f.finished(task.taskId)).toMatchObject({ status: 'succeeded' })
+      expect(await f.settled((await f.a.call('generation.regenerate', { requestId: rid(), jobId: first.jobId })).jobId)).toBe('delivered')
+    } finally { f.close() }
+  })
+
+  it('keeps an Agent job accepted earlier from aborting the author crop, and its result in the library', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.c, f.red)
+      const gate = f.hold()
+      const job = await f.a.call('generation.submit', f.generate(nodeId))
+      const task = await f.c.call('media.process', f.crop(nodeId))
+      await gate.started()
+      expect(await f.settled(job.jobId)).toBe('conflict')
+      expect((await f.c.call('generation.get', { jobId: job.jobId })).outputs).toHaveLength(1)
+      gate.release()
+      expect(await f.finished(task.taskId)).toMatchObject({ status: 'succeeded' })
+    } finally { f.close() }
+  })
+
+  it('stops an Agent crop that started before the author generation, without leaving files behind', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.a, f.red)
+      const gate = f.hold()
+      const task = await f.a.call('media.process', f.crop(nodeId))
+      await gate.started()
+      const mine = await f.c.call('generation.submit', f.generate(nodeId))
+      gate.release()
+      expect(await f.finished(task.taskId)).toMatchObject({ status: 'failed', error: { code: 'canvas.author_work_pending' } })
+      expect(await f.settled(mine.jobId)).toBe('delivered')
+      await expect.poll(() => f.host.assets.findOrphanBlobs(f.host.db)).toEqual([])
+    } finally { f.close() }
+  })
+
+  it('answers replays of requests accepted before the author chose or started work', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.a, f.red)
+      const replace = { requestId: rid(), ops: [f.pick(nodeId, f.blue)] }
+      const replaced = await f.a.call('canvas.apply', replace)
+      const generate = f.generate(nodeId)
+      const submitted = await f.a.call('generation.submit', generate)
+      await f.settled(submitted.jobId)
+      const crop = f.crop(nodeId)
+      const cropped = await f.a.call('media.process', { ...crop, waitMs: 5000 })
+      await f.apply(f.c, f.pick(nodeId, f.red))
+      const mine = await f.c.call('generation.submit', f.generate(nodeId))
+      expect(await f.a.call('canvas.apply', replace)).toEqual(replaced)
+      expect(await f.a.call('generation.submit', generate)).toEqual(submitted)
+      expect((await f.a.call('media.process', crop)).taskId).toBe(cropped.taskId)
+      expect(await f.settled(mine.jobId)).toBe('delivered')
+    } finally { f.close() }
+  })
+
+  it('deletes the author media only through a card, once, and undo brings it back', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.c, f.red)
+      const request = { requestId: rid(), nodeId, expectedRevision: 1 }
+      const { approvalId } = await f.a.call('text.requestDelete', request)
+      expect(await f.a.call('text.requestDelete', request)).toEqual({ approvalId, status: 'pending' })
+      expect(f.main(nodeId)).toBeDefined()
+      const respond = (decision: string) => f.c.call('session.respondApproval', { requestId: rid(), approvalId, decision })
+      await expect(respond('allow_session')).rejects.toMatchObject({ code: 'invalid_params' })
+      expect(await respond('allow_once')).toEqual({ status: 'approved' })
+      expect(f.main(nodeId)).toBeUndefined()
+      await f.c.call('canvas.undo', { requestId: rid() })
+      expect(await respond('allow_once')).toEqual({ status: 'approved' })
+      expect(f.main(nodeId)!.content).toMatchObject({ assetVersionId: f.red })
+    } finally { f.close() }
+  })
+
+  it.each(['title', 'agent title', 'version', 'prompt', 'inputs', 'settings', 'place', 'format', 'generation'] as const)('expires a card once the node is not what it was: %s', async change => {
+    const f = await setup()
+    try {
+      const nodeId = change === 'format' ? (await f.apply(f.c, { op: 'node.create', tempId: 'n', kind: 'text', content: { text: 'A harbour at dawn' } })).idMap.n : await f.make(f.c, f.red)
+      const reference = await f.make(f.c, f.blue)
+      const { approvalId } = await f.a.call('text.requestDelete', { requestId: rid(), nodeId, expectedRevision: 1 })
+      const job = change === 'generation' ? await f.c.call('generation.submit', f.generate(nodeId)) : undefined
+      if (!job) await f.apply(change === 'agent title' || change === 'version' ? f.a : f.c, {
+        title: { op: 'node.setMeta', nodeId, title: 'Harbour final' }, 'agent title': { op: 'node.setMeta', nodeId, title: 'Scrap' }, format: { op: 'node.setMeta', nodeId, format: 'code' },
+        version: change === 'version' ? f.pick(nodeId, f.blue) : undefined, prompt: { op: 'node.setPrompt', nodeId, expectedRevision: 0, body: 'A harbour at dawn' },
+        inputs: { op: 'node.setInputs', nodeId, inputNodeIds: [reference] }, settings: { op: 'node.setGeneration', nodeId, generation: { provider: 'mock' } }, place: { op: 'node.layout', nodeId, x: 40 },
+      }[change as Exclude<typeof change, 'generation'>] as CanvasOp)
+      expect(await f.c.call('session.respondApproval', { requestId: rid(), approvalId, decision: 'allow_once' })).toEqual({ status: 'expired' })
+      expect(f.main(nodeId)).toBeDefined()
+      if (job) expect(await f.settled(job.jobId)).toBe('delivered')
+    } finally { f.close() }
+  })
+
+  it('expires a card that does not say what the node looked like, as one from an older daemon does not', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.c, f.red)
+      const { approvalId } = await f.a.call('text.requestDelete', { requestId: rid(), nodeId, expectedRevision: 1 })
+      const entry = f.host.db.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.itemId, approvalId)).get()!
+      const { textDelete: { state, ...textDelete }, ...payload } = entry.payload as { textDelete: { state: string } }
+      expect(state).toEqual(expect.any(String))
+      f.host.db.update(s.transcriptEntries).set({ payload: { ...payload, textDelete } }).where(eq(s.transcriptEntries.itemId, approvalId)).run()
+      expect(await f.c.call('session.respondApproval', { requestId: rid(), approvalId, decision: 'allow_once' })).toEqual({ status: 'expired' })
+      expect(f.main(nodeId)).toBeDefined()
+    } finally { f.close() }
+  })
+
+  it('describes a media card so that a client from before it cannot call it a manuscript', async () => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(f.c, f.red)
+      const card = async (id: string) => {
+        const { approvalId } = await f.a.call('text.requestDelete', { requestId: rid(), nodeId: id, expectedRevision: 1 })
+        return f.host.db.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.itemId, approvalId)).get()!.payload
+      }
+      expect(await card(nodeId)).toMatchObject({ kind: 'other', summary: 'Delete image', textDelete: { nodeId } })
+      await f.apply(f.c, { op: 'node.setMeta', nodeId, title: 'Harbour' })
+      expect(await card(nodeId)).toMatchObject({ kind: 'other', summary: 'Delete image “Harbour”', textDelete: { title: 'Harbour' } })
+      const text = (await f.apply(f.c, { op: 'node.create', tempId: 'n', kind: 'text', title: 'Chapter one', content: { text: 'Dawn.' } })).idMap.n
+      expect(await card(text)).toMatchObject({ kind: 'text_delete', summary: 'Chapter one' })
+    } finally { f.close() }
+  })
+
+  it.each(['clear', 'delete', 'card', 'request'] as const)('keeps the source of an author split until it has finished: %s', async attempt => {
+    const f = await setup()
+    try {
+      const nodeId = await f.make(attempt === 'card' ? f.c : f.a, f.red)
+      const request = () => f.a.call('text.requestDelete', { requestId: rid(), nodeId, expectedRevision: 1 })
+      const card = attempt === 'card' ? await request() : undefined
+      const gate = f.hold()
+      const task = await f.c.call('media.process', { ...f.crop(nodeId), operation: 'image.gridSplit', params: { rows: 2, cols: 2 } })
+      await gate.started()
+      if (card) expect(await f.c.call('session.respondApproval', { requestId: rid(), approvalId: card.approvalId, decision: 'allow_once' })).toEqual({ status: 'expired' })
+      else await expect(attempt === 'request' ? request() : f.apply(f.a, attempt === 'clear' ? { op: 'slot.clear', ...f.at(nodeId) } : { op: 'node.delete', nodeId })).rejects.toMatchObject(refusal('canvas.author_work_pending'))
+      // A new version does the split no harm: it keeps the version it started from. Removing that is still refused
+      if (attempt === 'delete') {
+        await f.apply(f.a, f.pick(nodeId, f.blue))
+        await expect(f.apply(f.a, { op: 'node.delete', nodeId })).rejects.toMatchObject(refusal('canvas.author_work_pending'))
+      }
+      gate.release()
+      expect(await f.finished(task.taskId)).toMatchObject({ status: 'succeeded', nodeIds: { length: 4 } })
+      if (attempt === 'clear' || attempt === 'delete') await f.apply(f.a, { op: 'node.delete', nodeId })
+    } finally { f.close() }
+  })
+
+  it('keeps a result node the author restored when an Agent cancels its job, and still removes an untouched one', async () => {
+    const f = await setup()
+    try {
+      await f.host.generation.stop()
+      const submit = () => f.a.call('generation.submit', { requestId: rid(), kind: 'image', prompt: 'A harbour' })
+      const [restored, untouched] = [await submit(), await submit()]
+      const nodeId = restored.bindings[0].target.nodeId
+      await f.apply(f.c, { op: 'node.delete', nodeId })
+      await f.c.call('canvas.undo', { requestId: rid() })
+      await f.apply(f.c, { op: 'node.setPrompt', nodeId, expectedRevision: 1, body: 'My own prompt' })
+      for (const { jobId } of [restored, untouched]) expect(await f.a.call('generation.cancel', { requestId: rid(), jobId })).toMatchObject({ status: 'cancelled' })
+      expect(f.host.canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots.find(slot => slot.slotKey === 'prompt')!.content).toEqual({ type: 'text', body: 'My own prompt' })
+      expect(f.main(untouched.bindings[0].target.nodeId)).toBeUndefined()
+    } finally { f.close() }
+  })
+})
+
 it('records streaming and authenticated gateway activity for the bound turn, and fences writes after a forced end', async () => {
   const c = await ui()
   await c.call('events.subscribe', { spaceId })
@@ -2316,6 +2605,20 @@ describe('Agent', () => {
     let view = await a.call('generation.get', { jobId, waitMs: 5000 })
     for (let i = 0; i < 5 && view.status !== 'succeeded'; i++) view = await a.call('generation.get', { jobId, waitMs: 5000 })
     expect(view).toMatchObject({ status: 'succeeded', outputs: [{ delivery: { status: 'delivered' } }] })
+  })
+
+  it('Agents regenerate any finished job of the project as their own submission, with its references', async () => {
+    const { ui: c, turn } = await startTurn()
+    const a = await agent(turn.token)
+    const original = await c.call('generation.submit', { requestId: rid(), kind: 'image', prompt: 'Rooftop garden' })
+    let view = await c.call('generation.get', { jobId: original.jobId, waitMs: 5000 })
+    for (let i = 0; i < 5 && view.status !== 'succeeded'; i++) view = await c.call('generation.get', { jobId: original.jobId, waitMs: 5000 })
+    const params = { requestId: rid(), jobId: original.jobId }
+    const again = await a.call('generation.regenerate', params)
+    expect(await a.call('generation.regenerate', params)).toEqual(again)
+    expect(again.references).toEqual({ used: [], dropped: [], missing: [] })
+    const job = studiod.spaces.get(spaceId)!.db.select().from(s.generationJobs).where(eq(s.generationJobs.id, again.jobId)).get()
+    expect(job).toMatchObject({ sessionId: turn.sessionId, turnId: turn.turnId, params: { prompt: 'Rooftop garden' } })
   })
 
   it('Agents can only cancel jobs in their own session', async () => {

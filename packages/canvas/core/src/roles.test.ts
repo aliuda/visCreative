@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasOp } from '@vis/protocol'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { createCanvasService, type CanvasService } from './service'
@@ -111,6 +111,22 @@ describe('role guards in a work', () => {
   })
 })
 
+describe('working documents', () => {
+  // Enough documents that random order cannot pass by luck, all in one frozen millisecond
+  const titles = Array.from({ length: 30 }, (_, i) => `Note ${i}`)
+  const create = (title: string, i: number): CanvasOp => ({ op: 'node.create', tempId: `d${i}`, kind: 'text', title, content: { text: title } })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each([
+    ['one batch', () => { apply(agent, ...titles.map(create)) }],
+    ['separate calls', () => { titles.forEach((title, i) => apply(agent, create(title, i))) }],
+  ])('lists documents made in the same millisecond in creation order: %s', (_, write) => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    write()
+    expect(readWorkDocs(db).map(doc => doc.title)).toEqual(titles)
+  })
+})
+
 describe('chapters', () => {
   it('creates, moves, updates, publishes and deletes with dense positions and the right events', () => {
     const [a, b, c] = ['A', 'B', 'C'].map(title => asUser((tx, operationId) => createChapter(tx, work, { title, beforeNodeId: null }, operationId, clock)))
@@ -137,7 +153,8 @@ describe('chapters', () => {
     asUser((tx, operationId) => deleteChapter(tx, work, { nodeId: a!.nodeId }, operationId, clock))
     expect(order()).toEqual([b!.nodeId, c!.nodeId])
     expect(db.select().from(s.nodes).where(eq(s.nodes.id, a!.nodeId)).get()!.deletedAt).not.toBeNull()
-    expect(readWorkDocs(db).map(doc => doc.chapter?.position)).toEqual([0, 1])
+    const listed = readWorkDocs(db).map(doc => ({ nodeId: doc.nodeId, position: doc.chapter!.position }))
+    expect(listed.sort((x, y) => x.position - y.position)).toEqual([{ nodeId: b!.nodeId, position: 0 }, { nodeId: c!.nodeId, position: 1 }])
     expect(reason(() => asUser((tx, operationId) => promoteChapter(tx, work, { nodeId: b!.nodeId, beforeNodeId: null }, operationId, clock)))).toBe('writing.already_chapter')
   })
 

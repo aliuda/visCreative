@@ -6,6 +6,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// The adapter asks which features exist before launching the app-server; this Codex has none.
+if (process.argv.includes('features')) process.exit(0)
+
 let buffer = ''
 const send = msg => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`)
 const notify = (method, params) => send({ method, params })
@@ -389,6 +392,21 @@ async function runTurn(turnId, text) {
     notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'failed', result: { isError: true, content: [{ type: 'text', text: failure.message }] } } })
     return replyNow(turnId, 'Completed canvas layout protection')
   }
+  const authorMedia = text.match(/^author-media (.+)$/m)
+  if (authorMedia) {
+    const { nodeId, assetVersionId } = JSON.parse(authorMedia[1])
+    const { nodes } = await workTool('canvas_get', { nodeIds: [nodeId] })
+    const slot = nodes[0].slots.find(slot => slot.slotKey === 'main')
+    if (assetVersionId) {
+      await workTool('canvas_apply', { ops: [{ op: 'slot.setAsset', slotId: slot.slotId, expectedRevision: slot.revision, assetVersionId }] })
+      return replyNow(turnId, 'Added a version')
+    }
+    let failure
+    try { await workTool('canvas_apply', { ops: [{ op: 'node.delete', nodeId }] }) } catch (error) { failure = error }
+    if (!failure?.message.includes('canvas.media_delete_protected') || !failure.message.includes('text.requestDelete')) throw new Error('Author media was deleted without approval')
+    await workTool('text_request_delete', { nodeId, expectedRevision: slot.revision })
+    return replyNow(turnId, 'Asked before deleting')
+  }
   const organizeProposal = text.match(/^canvas-organize-proposal (.+)$/m)
   if (organizeProposal) {
     const args = JSON.parse(organizeProposal[1])
@@ -573,6 +591,8 @@ async function runTurn(turnId, text) {
     later(5000, () => replyNow(turnId, 'Options are ready for your review.'))
     return
   }
+  // The turn stays open without any entry, like a model thinking for minutes before its first output.
+  if (text.includes('turn-timer-hold')) return
   if (text.includes('watchdog-hold') || text.includes('watchdog-recover') || text.includes('watchdog-hung')) {
     ignoreInterrupt = text.includes('watchdog-hung')
     if (ignoreInterrupt) process.on('SIGTERM', () => {})

@@ -2,6 +2,8 @@
 
 For AI agents (Codex, Claude Code, …) and humans working in this repository. Design decisions live in `docs/rfc/`; if this file and an RFC disagree, the RFC wins — fix whichever is wrong in the same commit.
 
+Before a product or UI choice, read [docs/PRODUCT.md](docs/PRODUCT.md) (who it is for, what wins when goals conflict) and [docs/DESIGN.md](docs/DESIGN.md) (interaction and visual principles).
+
 ## What this is
 
 A multi-agent creative space: one shared canvas per project, several agent sessions (Codex, Claude, DeepSeek Harness/dsh, Antigravity, MiniMax Code, CodeBuddy) that read and write the canvas and submit generation jobs through formal interfaces. Work is organized as work items, dispatched from root workspaces, with a board and an inbox.
@@ -13,7 +15,7 @@ A multi-agent creative space: one shared canvas per project, several agent sessi
 - The product never encodes what good looks like. Limits, safety and cost rules are mechanism; style, pacing, structure and tone are not.
 - Agents bring craft and options. On open creative choices they offer distinct directions with reasons instead of one best answer, and they follow the author's direction.
 - Default paths stay optional. A workflow or a vocabulary such as the shot table must not become the only way to make something.
-- The author's work is protected, and choosing stays easy: writing, drawing and final selections change only through the author's own action. Enforce that in the gateway.
+- The author's work is protected, and choosing stays easy: writing and drawing change only through the author's own action. An Agent may add a version over media the author chose, but may not delete or empty the author's media nodes, interrupt their work on one, or, for a storyboard shot the author set, change the linked node or the picture storyboards offer it ([RFC 0061](docs/rfc/0061-author-media.md)). Enforce that in the gateway and the write transaction.
 - Do not infer an author's taste behind their back. Anything remembered about it is written by them and editable by them.
 - The author defines what good means and packages it their own way: skills today, plugins and workflows later. These are the extension points for taste, so they outrank built-in creative defaults, though never safety or cost rules. We ship the seams, not the taste.
 
@@ -49,6 +51,8 @@ pnpm --filter @vis/storage db:generate   # after schema changes; never hand-writ
 pnpm dev:studiod                         # run locally; stays in the foreground; data lives in ~/.vis-dev
 pnpm dev:web                             # run in a second terminal
 ```
+
+To prove a change works, follow the `verify` skill in [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md). Every agent uses this one copy: it covers which checks to pick, an isolated live run with screenshots, and cleanup.
 
 **Definition of done**: `pnpm check` passes, and after `pnpm build` the full e2e suite passes **twice in a row**. Under heavy machine load e2e can hit timing failures; rerun the case alone to confirm. Never weaken an assertion to get green — if it is genuinely a timing issue, wait for the condition (`expect.poll`) and keep the assertion's intent.
 

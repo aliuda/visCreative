@@ -1,5 +1,13 @@
 .vis-version-count { font-size: 11px; color: var(--vis-text-dim); background: transparent; border: none; padding: 0 2px; display: flex; align-items: center; gap: 5px; }
 .vis-version-count:hover { color: var(--vis-text); }
+/* Short of room, "Agent changed" takes the pixel size's and then the title's place before it shortens; the count always stays */
+.vis-node-label:has(.vis-version-changed) { container-type: inline-size; }
+@container (max-width: 190px) {
+  .vis-node-label:has(.vis-version-changed) .vis-node-metadata { display: none; }
+}
+.vis-version-count:has(.vis-version-changed) { min-width: 0; align-items: baseline; gap: 0; white-space: pre; }
+.vis-version-changed { overflow: hidden; text-overflow: ellipsis; }
+.vis-version-changed ~ .vis-version-unread { align-self: center; margin-left: 5px; }
 .vis-version-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--vis-text-dim); }
 .vis-version-strip { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); --version-size: 52px; display: flex; gap: 6px; padding: 6px; max-width: 472px; overflow-x: auto; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-version-strip.is-lg { --version-size: 72px; max-width: 632px; }

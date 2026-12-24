@@ -173,6 +173,8 @@ export const TimelineAgentEdit = z.object({
     removesTimeline: z.boolean(),
     laterRevisions: z.int().nonnegative(),
   }),
+  // The author closed this edit's session card; the edit itself and its undo are unaffected
+  hidden: z.boolean().optional(),
 })
 export type TimelineAgentEdit = z.infer<typeof TimelineAgentEdit>
 
@@ -222,4 +224,5 @@ export const timeline = {
   proposalResolve: { params: z.strictObject({ requestId: RequestId, proposalId: z.string(), action: z.enum(['accept', 'reject']), expectedRevision: z.int().positive().optional(), overwrite: z.literal(true).optional() }), result: z.object({ proposal: TimelineProposalView, revision: z.int().positive().optional() }) },
   revertAgentEdit: { params: z.strictObject({ requestId: RequestId, slotId: z.string(), operationId: z.string(), expectedRevision: z.int().positive(), overwrite: z.literal(true).optional() }), result: z.object({ revision: z.int().positive().optional(), removedNodeId: z.string().optional() }) },
   agentEdits: { params: z.object({ slotId: z.string().optional(), sessionId: z.string().optional() }), result: z.object({ edits: z.array(TimelineAgentEdit).max(50) }) },
+  hideAgentEdit: { params: z.strictObject({ slotId: Id, operationId: Id }), result: z.object({ ok: z.literal(true) }) },
 } as const

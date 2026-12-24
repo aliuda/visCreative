@@ -12,6 +12,7 @@ import type { GenerationChoice } from './params'
 import { PrevizLinkDialog, PrevizBatchDialog } from './PrevizDialogs'
 import { newestBlockout, panelShot, previzScripts } from './previz'
 import { previzMessages } from './previz-messages'
+import { useBlockoutPreview } from './useBlockoutPreview'
 import { VideoPlayer } from './VideoPlayer'
 import './previz-node.css'
 
@@ -38,6 +39,7 @@ export function PrevizNodeContent({ node, doc, actions, thumbnailUrl, assetUrl, 
   const [extracted, setExtracted] = useState(false)
   const blockout = newestBlockout(references, node.nodeId)
   const blockoutContent = blockout?.slots.find(slot => slot.slotKey === 'main')?.content
+  const preview = useBlockoutPreview(doc, blockoutContent?.type === 'asset' ? assetUrl(blockoutContent.assetVersionId) : null)
   const scripts = previzScripts(references)
   const extract = (assetVersionId: string, fillDurations = false) => {
     setExtracting(true); setError(null); setExtracted(false)
@@ -110,7 +112,11 @@ export function PrevizNodeContent({ node, doc, actions, thumbnailUrl, assetUrl, 
             const shot = linked ? m.shotNumber(f.number(linked.index + 1)) : item.shot ? m.stale : ''
             return <button key={item.id} className="vis-previz-tile" aria-label={shot ? m.linkedPanel(label, shot) : label} aria-pressed={panel?.id === item.id}
               onClick={event => { event.stopPropagation(); onSelect(item.id) }} onDoubleClick={event => { event.stopPropagation(); actions.onOpenPreviz?.(node.nodeId, item.id) }}>
-              <span className="vis-previz-picture">{item.image ?? item.blockout ? <img src={thumbnailUrl((item.image ?? item.blockout)!)} alt={label} loading="lazy" draggable={false} /> : <Icon kind="previz" />}<span className="vis-previz-number">{f.number(index + 1)}</span>
+              <span className="vis-previz-picture">{item.image ?? item.blockout ? <img src={thumbnailUrl((item.image ?? item.blockout)!)} alt={label} loading="lazy" draggable={false} /> : <>
+                {preview.shows(item.id) ? null : <Icon kind="previz" />}
+                <canvas ref={preview.canvas(item.id)} hidden={!preview.shows(item.id)} aria-hidden="true" />
+                {preview.shows(item.id) ? <span className="vis-previz-unsaved" title={m.previewFrameHint}>{m.previewFrame}</span> : null}
+              </>}<span className="vis-previz-number">{f.number(index + 1)}</span>
                 {shot ? <span className={`vis-previz-shot${linked ? '' : ' is-stale'}`} title={linked ? linked.shot.description : m.stale}>{!linked ? <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" aria-hidden="true"><path d="M8 2 1 14h14L8 2Z M8 6v4m0 1v1" /></svg> : null}{shot}</span> : null}
                 {item.blockout ? <span className="vis-previz-blockout-marker" title={m.blockoutFrame} aria-label={m.blockoutFrame}><Icon kind="previz" size={12} /></span> : null}
                 {panel?.id === item.id ? <span className="vis-previz-check" aria-hidden="true"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor"><path d="m3 8 3 3 7-7" /></svg></span> : null}

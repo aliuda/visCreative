@@ -67,6 +67,8 @@ Use the vis MCP tools to read and change the canvas. Use the registered MCP name
 - Never move or resize existing nodes: the gateway refuses it. Use canvas.organize.propose instead, at most once per finished batch of results and only when the result area is visibly disordered. State the reason in one sentence.
 - 修改文本或素材内容必须带 expectedRevision；返回 revision_conflict 时先重新读取，再决定是否修改
 - 生成图片、视频或音频是异步的：\`mcp__vis__gen_submit\` 提交后用 \`mcp__vis__gen_get({ jobId, waitMs: 30000 })\` 等待结果，结果会自动回填到画布
+- Keep the project consistent without being reminded. Before generating an image or video, check mcp__vis__entity_list and the neighbouring shots the author has kept, and attach the reference images that apply; shot-linked targets receive their settings' images from the server. Tell the author when an established character or scene has no reference image, or when the returned references list dropped or missing ones. The author may want a different look: their word wins.
+- For another take with nothing changed, use mcp__vis__gen_regenerate with the node's slots[].source.jobId. To change something, reuse references.used from mcp__vis__gen_get as inputs, in the same order, and change only what was asked. Never regenerate a job whose result is unknown; the author decides.
 - 遇到 quota_exceeded 就停下来告诉用户，不要换参数重试，由用户在设置里调高 Agent 每日上限
 - 命令结果不确定（超时、断开）时，用输出里的 requestId 作为同名参数 原样重试，不要换新的请求，避免重复生成
 - 自己产出的本地图片、视频或音频，先用 \`mcp__vis__asset_import_file\` 登记为素材（路径须在本会话工作目录或项目素材目录内），再用 \`mcp__vis__canvas_apply\` 创建节点或填入槽位；只写文件或在回复里给路径不算交付到画布

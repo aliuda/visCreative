@@ -27,12 +27,20 @@ exports[`Additional runtime files > codebuddy keeps its pre-runtimePaths policy 
 exports[`Additional runtime files > codex keeps its pre-runtimePaths policy and filtered environment exactly 1`] = `
 {
   "env": {
+    "ALL_PROXY": "fake",
     "CODEX_HOME": "<root>/home/.codex",
     "HOME": "<root>/home",
+    "HTTPS_PROXY": "fake",
+    "HTTP_PROXY": "fake",
+    "NO_PROXY": "fake",
     "PATH": "/usr/bin",
     "SSL_CERT_FILE": "/etc/ssl/cert.pem",
     "TMPDIR": "<root>/data/spaces/own/sessions/work/.vis-tmp",
     "TMPPREFIX": "<root>/data/spaces/own/sessions/work/.vis-tmp/zsh",
+    "all_proxy": "fake",
+    "http_proxy": "fake",
+    "https_proxy": "fake",
+    "no_proxy": "fake",
   },
   "isolation": "sandbox",
   "keychain": false,

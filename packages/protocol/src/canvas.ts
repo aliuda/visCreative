@@ -51,6 +51,8 @@ export const SlotVersionView = z.object({
   // RFC 0053: the host user who wrote this revision, when known
   userId: UserId.optional(),
   isCurrent: z.boolean(),
+  // RFC 0061: whose version this is, generated ones by who submitted the job; absent when that is no longer recorded
+  by: z.enum(['author', 'agent']).optional(),
   source: z.object({
     jobId: Id,
     operation: GenerationOperation.optional(),

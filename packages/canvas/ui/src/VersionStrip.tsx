@@ -156,11 +156,18 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
     return () => window.removeEventListener('keydown', key, inPreview)
   })
 
-  const badge = versions.length > 1 ? <button className="vis-version-count nodrag nopan" aria-label={m.versionHistory} onClick={() => {
+  // RFC 0061: an Agent's version is current over one the author chose. Read from history, so it stays until the author chooses again.
+  const revisions = history ?? previous.current
+  const shown = revisions.find(v => v.isCurrent)
+  const replaced = shown?.by === 'agent' ? revisions.filter(v => v.by === 'author' && v.revision < shown.revision && v.content.type === 'asset').sort((a, b) => b.revision - a.revision)[0] : undefined
+  const mine = replaced ? versionIndex(versions, replaced.content) : -1
+  const label = mine >= 0 && mine !== current ? m.agentChangedHint(format.number(mine + 1)) : undefined
+  const badge = versions.length > 1 ? <button className="vis-version-count nodrag nopan" {...(label ? { title: label } : { 'aria-label': m.versionHistory })} onClick={() => {
     seen.set(slot.slotId, versions.length)
     refreshSeen(n => n + 1)
+    if (label) choose(versions[mine]!)
     selectNode(view.nodeId)
-  }}>{current + 1}/{format.number(versions.length)}{unread ? <span className="vis-version-unread" /> : null}</button> : null
+  }}>{label ? <><span className="vis-version-changed">{m.agentChanged}</span> · </> : null}{current + 1}/{format.number(versions.length)}{unread ? <span className="vis-version-unread" /> : null}</button> : null
   const strip = selected && versions.length > 1 ? <VersionStrip versions={versions} currentRevision={versions[current]?.revision ?? -1} selectedRevision={chosen?.revision} onHover={setHovered} onSelect={choose} size={inPreview ? 'lg' : 'sm'} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} running={running} /> : null
   const toolbar = strip && (inPreview ? strip : <FloatingNodeToolbar nodeId={view.nodeId} isVisible position={Position.Bottom} offset={10}><div className="vis-node-version-strip">{strip}</div></FloatingNodeToolbar>)
   const bar = reviewing ? <div className="vis-version-actions nodrag nopan" onPointerDown={e => e.stopPropagation()}>

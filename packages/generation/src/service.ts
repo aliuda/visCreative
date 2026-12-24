@@ -6,7 +6,7 @@ import type { ProviderAdapter } from './providers/types'
 import { DEFAULT_GENERATION_LIMITS, localDate, paidJobCount, type GenerationQuota } from './quota'
 import { JobRunner, type RunnerDeps } from './runner'
 import { type ProviderDefaults, type SubmitCaller, type SubmitContext, submitJob } from './submit'
-import { readJobView, TERMINAL_STATUSES } from './view'
+import { readJobReferences, readJobView, TERMINAL_STATUSES } from './view'
 
 export type GenerationServiceDeps = {
   db: SpaceDb
@@ -27,13 +27,14 @@ export type GenerationServiceDeps = {
 
 export interface GenerationService {
   configure(providers: ProviderAdapter[], defaults: ProviderDefaults, limits?: GenerationLimits): void
-  submit(caller: SubmitCaller, params: MethodParams<'generation.submit'>, authorize?: (tx: SpaceTx, result: MethodResult<'generation.submit'>) => void): MethodResult<'generation.submit'>
+  submit(caller: SubmitCaller, params: MethodParams<'generation.submit'>, authorize?: (tx: SpaceTx) => void): MethodResult<'generation.submit'>
   /**
    * releasePlaceholders: a direct cancel of this job removes its still-empty result nodes (RFC 0047 decision 1).
    * Cancellations caused by recall, stop, work deletion or batch cancel leave the canvas alone.
    */
   cancel(caller: SubmitCaller, params: MethodParams<'generation.cancel'>, opts?: { releasePlaceholders?: boolean }): Promise<MethodResult<'generation.cancel'>>
-  regenerate(caller: SubmitCaller, params: MethodParams<'generation.regenerate'>): MethodResult<'generation.regenerate'>
+  /** authorize sees the targets worked out from the original job, before anything is queued or charged. */
+  regenerate(caller: SubmitCaller, params: MethodParams<'generation.regenerate'>, authorize?: (tx: SpaceTx, targets: readonly GenerationTarget[]) => void): MethodResult<'generation.regenerate'>
   recheck(caller: SubmitCaller, params: MethodParams<'generation.recheck'>): MethodResult<'generation.recheck'>
   usage(): MethodResult<'generation.usage'>
   get(params: MethodParams<'generation.get'>): Promise<MethodResult<'generation.get'>>
@@ -142,9 +143,14 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     timer = setTimeout(tick, Math.max(10, next - now()))
   }
 
-  function ownedJob(caller: SubmitCaller, jobId: string, tx: SpaceTx = db) {
+  function jobOf(jobId: string, tx: SpaceTx = db) {
     const job = tx.select().from(s.generationJobs).where(eq(s.generationJobs.id, jobId)).get()
     if (!job) throw VisError.of('not_found', 'generation.job_not_found', { jobId }, `Generation job ${jobId} does not exist`)
+    return job
+  }
+
+  function ownedJob(caller: SubmitCaller, jobId: string, tx: SpaceTx = db) {
+    const job = jobOf(jobId, tx)
     if (caller.sessionId !== null && caller.sessionId !== job.sessionId) throw VisError.of('forbidden', 'generation.other_session_forbidden', {}, 'Can only operate on generation jobs in the current session')
     return job
   }
@@ -185,9 +191,8 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     },
     submit(caller, params, authorize) {
       return submitIdempotent({ requestId: params.requestId, method: 'generation.submit', params }, (tx, ctx) => {
-        const result = submitJob(tx, caller, params, ctx)
-        authorize?.(tx, result)
-        return result
+        authorize?.(tx)
+        return submitJob(tx, caller, params, ctx)
       })
     },
 
@@ -197,7 +202,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
         const job = ownedJob(caller, params.jobId, tx)
         if (TERMINAL_STATUSES.includes(job.status)) throw VisError.of('job_terminal', 'generation.job_terminal', {}, 'Job has already ended and cannot be cancelled')
         runner.requestCancel(tx, params.jobId)
-        if (opts?.releasePlaceholders) deps.delivery.releasePlaceholders?.(tx, { jobId: params.jobId })
+        if (opts?.releasePlaceholders) deps.delivery.releasePlaceholders?.(tx, { jobId: params.jobId, byAgent: caller.sessionId !== null })
         return { jobId: params.jobId }
       }, now)
       schedules.delete(params.jobId)
@@ -221,11 +226,13 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
       return readJobView(db, params.jobId)!
     },
 
-    regenerate(caller, params) {
-      ownedJob(caller, params.jobId)
+    regenerate(caller, params, authorize) {
+      // Any job of the project: an Agent may already submit the same prompt and inputs itself, only less faithfully
       return submitIdempotent({ requestId: params.requestId, method: 'generation.regenerate', params }, (tx, ctx) => {
-        const original = ownedJob(caller, params.jobId, tx)
+        const original = jobOf(params.jobId, tx)
         if (!TERMINAL_STATUSES.includes(original.status)) throw VisError.of('invalid_params', 'generation.job_running', {}, 'Wait for the job to finish or cancel it before regenerating')
+        // The author is asked before paying twice for an unknown result; an Agent has nobody to answer that question for it
+        if (caller.sessionId !== null && original.status === 'unknown') throw VisError.of('forbidden', 'generation.regenerate_unknown', {}, 'The last attempt may already have been generated and charged; only the author can regenerate it')
         const stored = { ...(original.params as { prompt: string; providerConfiguration?: unknown } & Record<string, unknown>) }
         let targetSlotId: string | undefined
         if (params.targetNodeId) {
@@ -252,6 +259,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
           const nearNodeId = (binding.placement as { nearNodeId?: string } | null)?.nearNodeId
           return { outputIndex: binding.outputIndex, kind: 'new_node', ...(nearNodeId ? { nearNodeId } : {}) }
         })
+        authorize?.(tx, targets)
         const { prompt, frameRefs, resolvedPrompt: _resolvedPrompt, providerConfiguration: _configuration, actualPrompt: _actualPrompt, revisedPrompt: _revisedPrompt, ...providerParams } = stored
         const frames = frameRefs as MethodParams<'generation.submit'>['frames']
         return submitJob(tx, caller, {
@@ -274,7 +282,12 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     },
 
     async get({ jobId, waitMs }) {
-      const view = readJobView(db, jobId)
+      const read = () => {
+        const view = readJobView(db, jobId)
+        const references = view && readJobReferences(db, jobId)
+        return view && { ...view, ...(references ? { references } : {}) }
+      }
+      const view = read()
       if (!view) throw VisError.of('not_found', 'generation.job_not_found', { jobId }, `Generation job ${jobId} does not exist`)
       if (!waitMs || TERMINAL_STATUSES.includes(view.status)) return view
       await new Promise<void>(resolve => {
@@ -284,7 +297,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
         set.add(wakeUp)
         waiters.set(jobId, set)
       })
-      return readJobView(db, jobId)!
+      return read()!
     },
 
     pump,

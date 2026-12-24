@@ -210,10 +210,10 @@ describe('submit -> generate -> persist -> populate canvas', () => {
     expect(METHODS['slot.history'].result.parse(history)).toEqual(history)
     expect(history.hasMore).toBe(false)
     expect(history.versions).toEqual([
-      { revision: 3, content: { type: 'asset', assetVersionId: seedView.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock, actor: 'user', isCurrent: true },
-      { revision: 2, content: { type: 'asset', assetVersionId: view.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock, actor: 'system', isCurrent: false,
+      { revision: 3, content: { type: 'asset', assetVersionId: seedView.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock, actor: 'user', by: 'author', isCurrent: true },
+      { revision: 2, content: { type: 'asset', assetVersionId: view.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock, actor: 'system', by: 'author', isCurrent: false,
         source: { ...source, prompt: 'p', usedPrompt: 'p', usedPromptKind: 'authored', provider: 'mock', model: 'mock-image-1', params: { n: 1, width: 768, height: 512 } } },
-      { revision: 1, content: { type: 'asset', assetVersionId: seedView.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock - LATENCY, actor: 'system', isCurrent: false,
+      { revision: 1, content: { type: 'asset', assetVersionId: seedView.outputs[0]!.assetVersionId, mime: 'image/png' }, createdAt: clock - LATENCY, actor: 'system', by: 'author', isCurrent: false,
         source: { jobId: seed.jobId, prompt: 'seed', usedPrompt: 'seed', usedPromptKind: 'authored', provider: 'mock', model: 'mock-image-1', params: { n: 1, width: 512, height: 512 }, inputNodeIds: [] } },
     ])
     expect(() => canvas.apply(user, { requestId: 'stale-restore', ops: [{ op: 'slot.setAsset', slotId: target.slotId, assetVersionId: view.outputs[0]!.assetVersionId, expectedRevision: 2 }] })).toThrow(expect.objectContaining({ code: 'revision_conflict' }))

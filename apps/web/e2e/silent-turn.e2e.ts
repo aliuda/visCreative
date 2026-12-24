@@ -12,7 +12,7 @@ import { startStudiod, type Studiod } from '../../../services/studiod/src/studio
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { createWebHost, type WebHost } from '../src/host/server'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
-import { chromePath, removeTempDir } from './platform'
+import { chromePath, removeTempDir, supportsNativeApprovals } from './platform'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const cli = join(root, 'apps/cli/dist/vis.mjs')
@@ -41,10 +41,11 @@ describe.skipIf(!ready)('RFC 0035 silent turns', () => {
   beforeAll(async () => {
     mkdirSync(artifacts, { recursive: true })
     dir = mkdtempSync(join(tmpdir(), 'vis-silent-turn-'))
+    const dataDir = join(dir, 'data')
     vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
-    daemon = await startStudiod({ dataDir: dir, studiodVersion: 'silent-turn-e2e', secretStore: createMemorySecretStore(), now: () => at,
+    daemon = await startStudiod({ dataDir, studiodVersion: 'silent-turn-e2e', secretStore: createMemorySecretStore(), now: () => at,
       watchdog: { idleMs: 1000, toolMs: 2000, intervalMs: 50, stopGraceMs: 100 },
-      runtimes: { codex: codexRuntime({ dataDir: dir, socketPath: studiodEndpoint(dir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) },
+      runtimes: { codex: codexRuntime({ dataDir, socketPath: studiodEndpoint(dataDir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) },
       providers: [createMockProvider({ latencyMs: 0 })], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' } },
     })
     spaceId = daemon.spaces.create('Silent turn acceptance').spaceId
@@ -122,6 +123,31 @@ describe.skipIf(!ready)('RFC 0035 silent turns', () => {
     const active = (await session(child)).activeTurnId!
     await admin.call('session.stop', { requestId: rid(), sessionId: child.sessions[0]!.sessionId, turnId: active })
     await expect.poll(async () => (await session(child)).activeTurnId).toBeNull()
+  })
+
+  it('keeps the elapsed time of a turn without entries when the session is reopened', async () => {
+    const other = (await admin.call('work.create', { requestId: rid(), title: 'Timer other', chat: { agentKind: 'codex' } })).item
+    const item = (await admin.call('work.create', { requestId: rid(), title: 'Timer root', chat: { agentKind: 'codex' } })).item
+    const sid = item.sessions[0]!.sessionId
+    at = Date.now() - 2 * 60_000
+    await admin.call('session.sendMessage', { requestId: rid(), sessionId: sid, text: 'turn-timer-hold', refs: [] })
+    await expect.poll(async () => (await session(item)).activeTurnId).not.toBeNull()
+    const elapsed = panel().locator('.vis-work-block.is-running').getByLabel('Time spent on this turn', { exact: true })
+    await open(item)
+    await expect.poll(() => elapsed.textContent()).toMatch(/^[2-9]m /)
+    const pick = async (title: string) => {
+      await panel().getByRole('button', { name: 'Back to list', exact: true }).click()
+      await page.locator('.vis-work-tree').getByRole('listitem', { name: new RegExp(`^${title},`) }).click()
+    }
+    await pick(other.title)
+    await expect.poll(() => elapsed.count()).toBe(0)
+    await pick(item.title)
+    await expect.poll(() => elapsed.textContent()).toMatch(/^[2-9]m /)
+    // Linux always adds the read-only notice; work blocks take start times only from reasoning, plan and tool entries, so it cannot supply one.
+    const notice = { kind: 'notice', payload: { code: 'sandbox_read_only' } }
+    expect((await admin.call('session.getTranscript', { sessionId: sid })).items).toMatchObject([{ kind: 'user' }, ...(supportsNativeApprovals ? [] : [notice])])
+    await admin.call('session.stop', { requestId: rid(), sessionId: sid, turnId: (await session(item)).activeTurnId! })
+    await expect.poll(async () => (await session(item)).activeTurnId).toBeNull()
   })
 
   it('Stop finishes a hung turn and Send now still promotes its message ahead of FIFO drafts', async () => {

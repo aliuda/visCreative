@@ -36,9 +36,9 @@ describe('slot.history', () => {
     const before = readEventsAfter(db, 0)
 
     expect(canvas.history({ slotId, limit: 50 })).toEqual({ versions: [
-      { revision: 3, content: { type: 'empty' }, createdAt: clock, actor: 'user', isCurrent: true },
-      { revision: 2, content: { type: 'text', body: '改稿' }, createdAt: editedAt, actor: 'agent', isCurrent: false },
-      { revision: 1, content: { type: 'text', body: '' }, createdAt: writtenAt, actor: 'user', isCurrent: false },
+      { revision: 3, content: { type: 'empty' }, createdAt: clock, actor: 'user', by: 'author', isCurrent: true },
+      { revision: 2, content: { type: 'text', body: '改稿' }, createdAt: editedAt, actor: 'agent', by: 'agent', isCurrent: false },
+      { revision: 1, content: { type: 'text', body: '' }, createdAt: writtenAt, actor: 'user', by: 'author', isCurrent: false },
     ], hasMore: false })
     expect(readEventsAfter(db, 0)).toEqual(before)
   })

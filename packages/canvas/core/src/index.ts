@@ -19,3 +19,4 @@ export { runBoundedRead, readProjectStats, type BoundedReadTool } from './read-b
 export { validateTimelineRequest, type TimelineFileProbe } from './timeline'
 export { patchTimelineDoc, type PatchContext, type PatchSource } from './timeline-patch'
 export { assertAgentTimelineWrites, revertGuard, timelineReviewState, type TimelineReviewReason } from './timeline-review'
+export { assertAgentMediaWrite, authorWorkPending, currentShotNode, frameOffers } from './media-guard'

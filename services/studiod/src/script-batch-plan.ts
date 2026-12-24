@@ -1,3 +1,4 @@
+import { currentShotNode } from '@vis/canvas-core'
 import { linkedPrevizPanels, panelFrameCandidates } from './previz-frames'
 import { VisError } from '@vis/domain'
 import { PROMPT_REF_PATTERN, type BatchStep, type EntityView, type FrameMode, type MethodParams, type MethodResult, type NodeView, type ScriptDoc, type ShotRole } from '@vis/protocol'
@@ -29,10 +30,7 @@ export type BatchPlan = {
 }
 export const stepKey = (shotId: string, role: ShotRole) => `${shotId}:${role}`
 
-export function currentShotNode(nodes: NodeView[], scriptNodeId: string, shotId: string, role: ShotRole) {
-  return nodes.filter(node => node.shot?.scriptNodeId === scriptNodeId && node.shot.shotId === shotId && node.shot.role === role)
-    .sort((a, b) => a.nodeId.slice(5, 15).localeCompare(b.nodeId.slice(5, 15))).at(-1)
-}
+export { currentShotNode }
 
 export function imageReady(node: NodeView | undefined) {
   return node?.kind === 'image' && node.slots.some(slot => slot.slotKey === 'main' && slot.content.type === 'asset' && slot.content.mime.startsWith('image/'))

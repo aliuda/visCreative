@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { copyFile, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedia, type StagedBlob } from '@vis/assets'
-import { applyOps, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
+import { applyOps, assertAgentMediaWrite, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
 import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, TimelineExportQcReport, type TimelineExportRange } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNotNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
@@ -207,10 +207,9 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     }
     // Exports are pinned to history and survive edits or deletion of the timeline node.
     if (task.operation === 'timeline.export' || task.operation === 'video.exportMov' || task.operation === 'timeline.exportInterchange') return
-    const node = tx.select().from(s.nodes).where(eq(s.nodes.id, task.nodeId)).get()
     const slot = tx.select().from(s.slots).where(eq(s.slots.id, task.slotId)).get()
-    if (LOCAL_OPERATION_OUTPUT[task.operation] === 'replace' &&
-      (slot?.currentRevision !== task.expectedRevision || node?.layoutRevision !== task.sourceLayoutRevision)) {
+    // Renaming or moving the node is harmless: the write fits the new media to the node as it is then
+    if (LOCAL_OPERATION_OUTPUT[task.operation] === 'replace' && slot?.currentRevision !== task.expectedRevision) {
       throw VisError.of('revision_conflict', 'media.revision_conflict', {}, 'The source node changed during media processing')
     }
     return source(tx, task.nodeId, task.slotId)
@@ -518,6 +517,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
           sourceAssetVersionId = asset.id
         }
         if (slot.revision !== p.expectedRevision) throw VisError.of('revision_conflict', 'media.revision_conflict', {}, 'The source slot changed; read it before retrying')
+        if (actor.kind === 'agent' && LOCAL_OPERATION_OUTPUT[p.operation] === 'replace') assertAgentMediaWrite(tx, p.slotId)
         const taskId = `media_${ulid(now())}`
         tx.insert(s.mediaTasks).values({
           id: taskId, requestId: p.requestId, status: 'queued', operation: p.operation, nodeId: p.nodeId, slotId: p.slotId,

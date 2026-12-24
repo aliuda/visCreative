@@ -52,6 +52,7 @@ import { createSeriesProjectHost } from './series-project-host'
 import type { ProjectSeriesInput, TimelineReviewCardHost } from '@vis/workbench-ui'
 import { useTimelineReview } from './timeline-review'
 import type { CloudCanvasTicket } from '@vis/protocol'
+import { useMemorySuggestions } from './memory-suggestions'
 import { DESKTOP_HOST } from './cloud-capabilities'
 import { kindLabels, refLabel } from './node-labels'
 import { createDesktopUploadClient } from './upload-client'
@@ -449,8 +450,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       reject: async proposalId => { await conn.rpc.call('timeline.proposal.resolve', { requestId: `timeline-review-${crypto.randomUUID()}`, proposalId, action: 'reject' }) },
       review: proposal => open(proposal.nodeId, { proposalId: proposal.id }),
       undo: edit => open(edit.nodeId, { operationId: edit.operationId }),
+      hide: timelineReview.hide,
     }
-  }, [conn, timelineReview.bySession, timelineReview.images])
+  }, [conn, timelineReview.bySession, timelineReview.images, timelineReview.hide])
   const writing = useWritingProposals(conn, view.space?.spaceId, view.ready)
   const writingNode = writingId ? view.state.nodes.get(writingId) : undefined
   const previzNode = previzId ? view.state.nodes.get(previzId) : undefined
@@ -710,15 +712,18 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 }))
   }, [selection])
   const openLibrarySession = useCallback((sessionId: string) => { setOpenSessionId(sessionId); showSessions() }, [showSessions])
-  // RFC 0057: the transcript line opens the Memory tab on its proposal; never a dialog
+  // RFC 0057: a chat card decides a new entry in place, or opens the Memory tab on its proposal; never a dialog
   const [memoryFocus, setMemoryFocus] = useState<MemoryFocusRequest>()
   useEffect(() => setMemoryFocus(undefined), [spaceId])
+  const memorySuggestions = useMemorySuggestions(conn, spaceId, view.ready && !cloudCanvas && !isWork)
   const memoryProposalHost = useMemo(() => ({
+    proposal: (proposalId: string) => memorySuggestions.byId.get(proposalId),
+    resolve: memorySuggestions.resolve,
     open: (proposalId: string) => {
       showLibrary('memory')
       setMemoryFocus(previous => ({ proposalId, seq: (previous?.seq ?? 0) + 1 }))
     },
-  }), [showLibrary])
+  }), [showLibrary, memorySuggestions.byId, memorySuggestions.resolve])
   const agents = view.agents
   const memoryAgentLabel = useCallback((kind: string) => agentLabel(agents ?? EMPTY_AGENTS, kind as AgentKind), [agents])
   const assetLibraryHost = useMemo((): LibraryHost | null => view.ready && spaceId ? {
@@ -950,7 +955,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
           {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
             onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
-          {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button app-library-toggle" aria-label={libraryMessages.library} title={`${libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{libraryMessages.library}</button> : null}
+          {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button app-library-toggle" aria-label={memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} title={`${memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{libraryMessages.library}{memorySuggestions.waiting ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(memorySuggestions.waiting)}</span> : null}</button> : null}
           <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
         </div>
       </header>

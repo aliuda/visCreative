@@ -868,3 +868,17 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the canvas stays mounted under `display: none` while the board shows, and its open panels listen for Escape on `window` in the capture phase, before any handler on screen.
 - **Instead:** guard such listeners with the canvas's `hidden` state, or check `getClientRects()` when the key arrives, and keep the draft. Inside a node, `hidden` has to be part of `selectCanvasNode`: nodes read a narrowed copy of the canvas context.
 - **Found in:** `packages/canvas/ui/src/CanvasView.tsx`, `OperationPromptPanel.tsx` and `apps/web/e2e/work-board.e2e.ts`, 2026-12-23.
+
+## Mount time is not a start time
+
+- **Symptom:** leaving a session whose Agent was still thinking and coming back restarted its elapsed time at 0s.
+- **Cause:** a running work block with no entries yet counted from a `useRef(Date.now())` set at mount, and switching sessions remounts it. A turn can go minutes before its first entry, so the fallback was the normal case.
+- **Instead:** count from a persisted time the backend reports, here `activeTurnStartedAt` in the session summary. Test by leaving and reopening the view with the daemon clock set back.
+- **Found in:** `packages/workbench/ui/src/WorkBlock.tsx` and `apps/web/e2e/silent-turn.e2e.ts`, 2026-12-23.
+
+## An invisible flex item still takes room, and `scrollWidth` hides a cut-off fraction
+
+- **Symptom:** a label on a narrow card shrank to "Ag…" beside empty space. After the fix it still read "Agent chang…", while a test comparing `scrollWidth` with `clientWidth` passed.
+- **Cause:** the title beside it is only transparent until hover, so it still shared the shrinking. `scrollWidth` and `clientWidth` are rounded to whole pixels, and the text was cut by a fraction of one.
+- **Instead:** let the item that must stay readable keep its width (`flex: none; max-width: 100%`) and the others shrink. In a test, compare the exact widths of a `Range` over the text and its box, and look at a screenshot.
+- **Found in:** [RFC 0061](../rfc/0061-author-media.md), `packages/canvas/ui/src/versions.css` and `apps/web/e2e/author-media.e2e.ts`.

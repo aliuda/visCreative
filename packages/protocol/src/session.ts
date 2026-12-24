@@ -51,7 +51,9 @@ export const ApprovalPayload = z.object({
   // 0023: the batch a generation_batch approval is about
   batchId: Id.optional(),
   // 0031: a one-node deletion authorized only by a revision-pinned user approval.
-  textDelete: z.object({ nodeId: Id, slotId: Id, revision: Revision, title: z.string(), expiresAt: z.int() }).optional(),
+  textDelete: z.object({ nodeId: Id, slotId: Id, revision: Revision, title: z.string(), expiresAt: z.int(),
+    // RFC 0061: a digest of the node as it was when the card was made; approval needs the same
+    state: z.string().optional() }).optional(),
   workDelete: z.object({
     items: z.array(z.object({ workItemId: Id, title: z.string() })).min(1).max(20),
     runningTurns: z.int().nonnegative(),
@@ -77,6 +79,8 @@ export const SessionSummary = z.object({
   titleSource: TitleSource,
   queuePaused: z.boolean(),
   activeTurnId: Id.nullable(),
+  // When the active turn began, so elapsed time survives reopening the session; old events and idempotent results lack it.
+  activeTurnStartedAt: z.int().nullable().optional(),
   // 0035: in-memory silence notice; old events and idempotent results predate the watchdog.
   silentSince: z.int().nullable().default(null),
   pendingApprovals: z.int().nonnegative(),

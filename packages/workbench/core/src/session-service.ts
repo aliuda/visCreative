@@ -73,11 +73,13 @@ export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummar
   const row = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
   if (!row) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
   const active = t.select().from(s.turns).where(and(eq(s.turns.sessionId, sessionId), inArray(s.turns.status, [...ACTIVE_TURN]))).get()
+  // turns.startedAt stays empty until the Agent is ready; the message is stamped as the turn becomes active.
+  const activeSince = active ? t.select({ at: s.messages.submittedAt }).from(s.messages).where(eq(s.messages.id, active.messageId)).get()?.at ?? active.startedAt : null
   const pending = t.select({ count: sql<number>`count(*)` }).from(s.transcriptEntries)
     .where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'approval'), sql`json_extract(${s.transcriptEntries.payload}, '$.status') = 'pending'`)).get()!.count
   const queued = t.select({ count: sql<number>`count(*)` }).from(s.messages)
     .where(and(eq(s.messages.sessionId, sessionId), eq(s.messages.deliveryState, 'draft'))).get()!.count
-  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused, activeTurnId: active?.id ?? null, pendingApprovals: pending, createdAt: row.createdAt }
+  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused, activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, pendingApprovals: pending, createdAt: row.createdAt }
 }
 
 export function createSessionService(deps: {

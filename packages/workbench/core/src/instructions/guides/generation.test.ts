@@ -16,6 +16,10 @@ it('records the literal-identifier lesson with the standard symptom, cause, alte
   expect(entry).toContain('../rfc/0043-video-references-and-media-hosting.md#3-')
 })
 
+it('asks Agents to check references first and to keep them when generating again', () => {
+  for (const text of ['entity.list', 'neighbouring shots the author has kept', 'a warning, not a stop', 'references.used', 'gen_regenerate', 'dropped', 'missing', 'the author decides']) expect(generation).toContain(text)
+})
+
 it('asks Agents to really try reading model docs before calling them unavailable (RFC 0048)', () => {
   for (const text of ['web tool', 'curl -sL', 'JavaScript notice', 'only after trying', 'name the URL', 'no network access']) expect(generation).toContain(text)
   expect(generation).not.toContain('If a page cannot be opened, say so briefly')

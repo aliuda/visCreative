@@ -4,4 +4,5 @@ export { buildPrompt, DEVELOPER_INSTRUCTIONS, developerInstructions } from './pr
 export { translate } from './translate'
 
 export { codexDescriptor, codexSandbox } from './descriptor'
+export { probeSystemProxy } from './system-proxy'
 export { codexAvailability } from './availability'

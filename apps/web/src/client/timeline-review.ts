@@ -1,7 +1,7 @@
 import type { MethodResult, TimelineAgentEdit, TimelineProposalView } from '@vis/protocol'
 import type { TimelineReviewHost } from '@vis/timeline-ui'
 import type { TimelineReviewImages, TimelineReviewImageSource } from '@vis/workbench-ui'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SpaceConnection } from './space'
 
 // RFC 0058 1.3: anything that can change a proposal's state or an Agent edit's availability
@@ -76,6 +76,7 @@ export function timelineReviewHost(conn: SpaceConnection, spaceId: string, nodeI
 /** The project's open timeline proposals and Agent timeline edits, for the session cards */
 export function useTimelineReview(conn: SpaceConnection, spaceId: string | undefined, ready: boolean) {
   const [state, setState] = useState<{ proposals: TimelineProposalView[]; edits: TimelineAgentEdit[] }>({ proposals: [], edits: [] })
+  const reread = useRef<() => void>(undefined)
   useEffect(() => {
     setState({ proposals: [], edits: [] })
     if (!ready || !spaceId) return
@@ -92,8 +93,14 @@ export function useTimelineReview(conn: SpaceConnection, spaceId: string | undef
     })
     const unsubscribe = conn.onEvent?.(event => { if (REVIEW_EVENTS.has(event.type)) queue.soon() })
     queue.now()
-    return () => { active = false; queue.cancel(); unsubscribe?.() }
+    reread.current = queue.now
+    return () => { active = false; reread.current = undefined; queue.cancel(); unsubscribe?.() }
   }, [conn, spaceId, ready])
+  // Hiding is a view preference and emits no event, so the list is read again here
+  const hide = useCallback(async (edit: TimelineAgentEdit) => {
+    await conn.rpc.call('timeline.hideAgentEdit', { slotId: edit.slotId, operationId: edit.operationId })
+    reread.current?.()
+  }, [conn])
   const bySession = useMemo(() => {
     const proposals = new Map<string, TimelineProposalView[]>()
     const edits = new Map<string, TimelineAgentEdit[]>()
@@ -102,7 +109,7 @@ export function useTimelineReview(conn: SpaceConnection, spaceId: string | undef
     return { proposals, edits }
   }, [state])
   const images = useReviewImages(conn, spaceId)
-  return { ...state, bySession, images }
+  return { ...state, bySession, images, hide }
 }
 
 /**

@@ -230,6 +230,30 @@ describe.skipIf(!ready)('Previz blockout workflow', () => {
     await expect.poll(() => blockout().locator('video').evaluate((element: HTMLVideoElement) => element.paused)).toBe(false)
   })
 
+  it('previews the blockout in panels without a picture and saves nothing until the frames are used', async () => {
+    const tiles = card().getByRole('group', { name: 'Panels', exact: true })
+    expect(await tiles.locator('canvas').count()).toBe(0)
+    for (const index of [0, 1]) await setPanel({ image: null, sketch: null, underlay: null, blockout: null }, index)
+    const before = await doc()
+    await expect.poll(() => tiles.getByText('Preview', { exact: true }).count()).toBe(2)
+    const drawn = await tiles.locator('canvas:visible').evaluateAll(elements => elements.map(element => {
+      const canvas = element as HTMLCanvasElement
+      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+      return { colors: new Set(Array.from({ length: pixels.length / 4 }, (_, i) => `${pixels[i * 4]},${pixels[i * 4 + 1]},${pixels[i * 4 + 2]},${pixels[i * 4 + 3]}`)).size, url: canvas.toDataURL() }
+    }))
+    expect(drawn).toHaveLength(2)
+    expect(Math.min(...drawn.map(frame => frame.colors))).toBeGreaterThan(10)
+    // The camera moves between the panels, so each one shows its own moment.
+    expect(drawn[0]!.url).not.toBe(drawn[1]!.url)
+    await page.screenshot({ path: join(screenshots, 'card-preview-frames.png'), animations: 'disabled' })
+    expect(await doc()).toEqual(before)
+    await blockout().getByRole('button', { name: 'Use blockout frames', exact: true }).click()
+    await expect.poll(async () => (await doc()).panels.every(panel => Boolean(panel.blockout)), { timeout: 10_000 }).toBe(true)
+    await expect.poll(() => tiles.locator('img').count()).toBe(2)
+    expect(await tiles.locator('canvas').count()).toBe(0)
+    expect(await tiles.getByText('Preview', { exact: true }).count()).toBe(0)
+  })
+
   it('names panels missing durations and preserves every picture on extraction failure', async () => {
     await setPanel({ durationSec: null }, 1)
     const before = await doc()

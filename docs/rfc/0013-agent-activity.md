@@ -52,6 +52,7 @@ dsh 的逐字流式输出由 dsh 决定，本 RFC 不处理。
 | 待处理的审批 | 等待你确认 |
 
 - 右侧显示本回合已用时间（`12s`、`1m 05s`），起点为本回合第一条记录的 `createdAt`，每秒刷新。
+  - Amended 2026-12-23: the start is `activeTurnStartedAt` in the session summary, the time the turn became active. A turn can run for minutes before its first entry, and reopening the session then restarted the count at 0s.
 - 有计划时追加进度，例如「正在读取画布… · 计划 2/5」。
 - 排队等执行名额时沿用现有排队提示，不重复显示。
 - 文字前一个小的活动指示点；`prefers-reduced-motion` 下不动。

@@ -8,7 +8,7 @@
 .vis-previz-card .vis-previz-tile { padding: 4px; background: var(--vis-node); }
 .vis-previz-tile[aria-pressed=true] { outline: 2px solid var(--vis-accent); outline-offset: -2px; }
 .vis-previz-picture { position: relative; display: grid; place-items: center; width: 100%; flex: 1; min-height: 60px; overflow: hidden; }
-.vis-previz-picture img { width: 100%; height: 100%; position: absolute; object-fit: contain; }
+.vis-previz-picture img, .vis-previz-picture canvas { width: 100%; height: 100%; position: absolute; object-fit: contain; }
 .vis-previz-note { height: 28px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 10px; line-height: 1.4; color: var(--vis-text-dim); overflow-wrap: anywhere; }
 .vis-previz-number, .vis-previz-shot, .vis-previz-check { position: absolute; padding: 1px 5px; border-radius: var(--vis-radius-sm); font-size: 10px; line-height: 1.4; color: var(--vis-text); background: var(--vis-panel); }
 .vis-previz-number { top: 3px; left: 3px; font-variant-numeric: tabular-nums; }
@@ -56,6 +56,7 @@
 .vis-previz-blockout-player > .vis-video-player { width: 100%; height: 100%; }
 .vis-previz-blockout > div:last-child { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--vis-text-dim); }
 .vis-previz-blockout-marker { position: absolute; bottom: 3px; left: 3px; display: grid; place-items: center; padding: 3px; color: var(--vis-accent); background: var(--vis-panel); border: 1px dashed var(--vis-accent); border-radius: var(--vis-radius-sm); }
+.vis-previz-unsaved { position: absolute; bottom: 3px; left: 3px; padding: 1px 5px; font-size: 10px; line-height: 1.4; color: var(--vis-text-dim); background: var(--vis-panel); border: 1px dashed var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
 .vis-previz-blockout-hint { margin: 0; color: var(--vis-text-dim); font-size: 11px; }
 
 .vis-previz-blockout .vis-video-player.is-compact > .vis-video-controls { inset: 0; padding: 0; background: none; opacity: 1; pointer-events: none; }

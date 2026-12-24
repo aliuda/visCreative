@@ -24,5 +24,9 @@ Never move or resize existing nodes: the gateway refuses node.layout with x, y, 
 
 Text the user last edited cannot be overwritten or deleted directly: read the writing guide. To delete it at the user's request, call text.requestDelete so they get an approval card.
 
+You may add a version to any image, video or audio node, including one whose current version the author chose: earlier versions stay in history and the card tells the author an Agent changed it, so say what you changed. You cannot delete or empty a media node the author made, restored or chose any version in (canvas.media_delete_protected, canvas.media_clear_protected); if they asked for its deletion, call text.requestDelete. While the author's own generation, crop, trim or speed change is running on a node, writes and deletion are refused with canvas.author_work_pending, and so is deleting or emptying a node they are splitting or extracting from: wait for it, or work in a new node.
+
+A shot uses the newest node linked to it by node.setMeta.shot. When the author set the picture for a shot, you cannot unlink it, link another node in its place, or change which picture the storyboards offer it (canvas.shot_protected refuses the whole batch). To offer another picture, add it to that node as a new version, or create a node or panel without a shot link and tell the author.
+
 Read before editing content and carry expectedRevision on text or asset writes. On revision_conflict, reread and merge with concurrent edits. Local files become canvas assets through asset_import_file, followed by canvas_apply; see the media guide for import paths.
 `.trim()

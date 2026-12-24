@@ -46,7 +46,7 @@ const selected = async () => library().getByRole('tab', { selected: true }).text
 const shot = (name: string) => page.screenshot({ path: join(shots, name), animations: 'disabled' })
 
 async function openMemory() {
-  if (!await library().isVisible()) await page.getByRole('button', { name: 'Library', exact: true }).click()
+  if (!await library().isVisible()) await page.getByRole('button', { name: /^Library(,|$)/ }).click()
   const memory = tab(/^Memory/)
   if (await memory.getAttribute('aria-selected') !== 'true') await memory.click()
 }
@@ -211,6 +211,33 @@ describe.skipIf(!ready)('Project memory', () => {
     expect(await entryNamed('Night palette')).toBeUndefined()
   })
 
+  it('decides a new memory on its chat card, and sends a change to an existing one to the Memory tab', async () => {
+    const partner = await workSession('Chat partner')
+    await page.getByRole('listitem', { name: /^Chat partner,/ }).click()
+    const suggestion = (title: string) => page.getByRole('article', { name: `Memory suggestion: ${title}`, exact: true })
+    const create = (title: string) => propose(partner, [{ action: 'create', reason: 'The author said so', entry: { kind: 'visual_directive', title, statement: `${title}, always` } }])
+    await create('Neon stays green')
+    // The suggestion is the last thing in the finished turn, below the reply
+    await suggestion('Neon stays green').waitFor()
+    expect(await page.locator('.vis-transcript > :last-child').getAttribute('aria-label')).toBe('Memory suggestion: Neon stays green')
+    await suggestion('Neon stays green').getByRole('button', { name: 'Accept', exact: true }).click()
+    await page.getByText('Saved to memory · Neon stays green', { exact: true }).waitFor()
+    const entry = (await entryNamed('Neon stays green'))!
+    expect(entry).toMatchObject({ status: 'active', origin: 'proposal' })
+    await page.getByRole('button', { name: 'Library', exact: true }).waitFor()
+
+    await create('Rain in every scene')
+    await suggestion('Rain in every scene').getByRole('button', { name: 'Reject', exact: true }).click()
+    await page.getByText('Rejected · Rain in every scene', { exact: true }).waitFor()
+    expect(await entryNamed('Rain in every scene')).toBeUndefined()
+    await shot('memory-chat-decided-dark.png')
+
+    await propose(partner, [{ action: 'update', targetEntryId: entry.entryId, baseRevision: entry.revision, reason: 'The author changed it', entry: { kind: 'visual_directive', title: 'Neon turns blue', statement: 'Blue from act two' } }])
+    await suggestion('Neon turns blue').getByText('Changes an existing memory, so compare first', { exact: true }).waitFor()
+    expect(await suggestion('Neon turns blue').getByRole('button').allTextContents()).toEqual(['Review'])
+    expect(errors).toEqual([])
+  })
+
   it('links a proposal from the transcript and lets the author edit-and-accept, reject with a reason and pick between conflicts', async () => {
     await openMemory()
     const partner = await workSession('Memory partner')
@@ -219,15 +246,20 @@ describe.skipIf(!ready)('Project memory', () => {
     await tab('Media').click()
     await page.getByRole('tab', { name: 'Sessions', exact: true }).click()
     await page.getByRole('listitem', { name: /^Memory partner,/ }).click()
-    const line = page.locator('.vis-memory-proposal-line')
-    await line.getByText('Agent suggested 1 memory', { exact: true }).waitFor()
-    await shot('memory-transcript-line-dark.png')
-    await line.getByRole('button', { name: 'Review this suggestion in the Memory tab', exact: true }).click()
+    const suggestion = page.getByRole('article', { name: 'Memory suggestion: Handheld only in chases', exact: true })
+    await suggestion.getByText('Use handheld camera only during chase scenes', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Library, 1 memory suggestion to review', exact: true }).waitFor()
+    await shot('memory-chat-card-dark.png')
+    await suggestion.getByRole('button', { name: 'Review this suggestion in the Memory tab', exact: true }).click()
     await expect.poll(selected).toBe('Memory · 1 to review')
     const proposal = library().getByRole('article', { name: /suggests: Handheld only in chases$/ })
     await expect.poll(() => proposal.evaluate(element => ({
       focused: element === document.activeElement, highlighted: element.classList.contains('is-highlighted'),
     }))).toEqual({ focused: true, highlighted: true })
+    // When it was suggested, with the full date on hover
+    const suggested = (await proposals('open')).find(item => item.entry?.title === 'Handheld only in chases')!.createdAt
+    expect(await proposal.locator('header time').getAttribute('datetime')).toBe(new Date(suggested).toISOString())
+    expect(await proposal.locator('header time').textContent()).toMatch(/ago$|^now$/)
     await shot('memory-proposal-dark.png')
 
     await proposal.getByRole('button', { name: 'Edit first', exact: true }).click()

@@ -24,17 +24,22 @@ export type IdKind = keyof typeof ID_PREFIXES
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
-export function ulid(now: number = Date.now()): string {
-  let time = ''
-  for (let t = now, i = 0; i < 10; i++, t = Math.floor(t / 32)) {
-    time = CROCKFORD[t % 32] + time
-  }
+const encode = (value: number, length: number): string =>
+  length ? encode(Math.floor(value / 32), length - 1) + CROCKFORD[value % 32] : ''
+
+// Lists sort by ID, so IDs of one kind made in the same millisecond must increase. The first 6 of the 16 random
+// characters then count up; the last 10 stay random, because some callers use only the end of an ID.
+const latest = new Map<string, { now: number; head: number }>()
+
+export function ulid(now: number = Date.now(), sequence = ''): string {
   const bytes = randomFillSync(new Uint8Array(16))
-  let rand = ''
-  for (const b of bytes) rand += CROCKFORD[b % 32]
-  return time + rand
+  const last = latest.get(sequence)
+  // A fresh head starts in the lower half of its range, which leaves room to count up
+  const head = last?.now === now ? last.head + 1 : bytes.subarray(0, 6).reduce((value, b, i) => value * 32 + b % (i ? 32 : 16), 0)
+  latest.set(sequence, { now, head })
+  return encode(now, 10) + encode(head, 6) + Array.from(bytes.subarray(6), b => CROCKFORD[b % 32]).join('')
 }
 
 export function newId(kind: IdKind, now?: number): string {
-  return `${ID_PREFIXES[kind]}_${ulid(now)}`
+  return `${ID_PREFIXES[kind]}_${ulid(now, kind)}`
 }

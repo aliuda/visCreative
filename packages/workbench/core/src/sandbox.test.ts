@@ -145,10 +145,12 @@ describe('Codex sandbox policy', () => {
     const allowed = {
       PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: paths.home, USER: 'sandbox-test', LOGNAME: 'sandbox-test',
       SHELL: '/bin/sh', LANG: 'en_US.UTF-8', LC_ALL: 'C', LC_CTYPE: 'UTF-8', TERM: 'xterm',
+      // Codex declares the proxy variables; its adapter then drops values that carry a login.
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
     }
     const result = prepareSandbox({ ...paths, platform: 'darwin', available: () => true, env: {
       ...allowed, CODEX_HOME: paths.codexHome, VIS_AGENT_TOKEN: 'secret', OPENAI_API_KEY: 'secret',
-      ARK_API_KEY: 'secret', NODE_OPTIONS: '--require=secret', HTTPS_PROXY: 'secret',
+      ARK_API_KEY: 'secret', NODE_OPTIONS: '--require=secret',
       ENV_SENTINEL: 'secret', TMPDIR: '/untrusted', TMPPREFIX: '/untrusted', SSL_CERT_FILE: '/untrusted',
     } })
     expect(result.notice).toBeUndefined()

@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaTools } from '@vis/assets'
 import { createArkProvider, createMockProvider, type ProviderAdapter } from '@vis/generation'
-import { BATCH_APPROVAL_TTL_MS, EntityView, EMPTY_PREVIZ, emptyPrevizPanel, type BatchView, type NodeView, type ScriptDoc } from '@vis/protocol'
-import { eq, spaceSchema as s } from '@vis/storage'
+import { BATCH_APPROVAL_TTL_MS, EntityView, EMPTY_PREVIZ, emptyPrevizPanel, type BatchView, type CanvasOp, type NodeView, type ScriptDoc } from '@vis/protocol'
+import { and, eq, spaceSchema as s } from '@vis/storage'
+import { assertAgentLayout } from './canvas-permissions'
 import { openSpaceHost, type SpaceHost } from './space-host'
 import { currentShotNode, planScriptBatch, type BatchCatalog } from './script-batch-plan'
 
@@ -802,5 +803,159 @@ describe('Persisted script batch execution', () => {
     expect(result.shots[0]!.steps[1]!.status).toBe('skipped')
     expect(result.shots[1]!.steps[0]!.status).toBe('skipped')
     expect(result.shots[2]!.steps[0]!.status).toBe('succeeded')
+  })
+})
+
+describe('A batch keeps the picture the author set for a shot (RFC 0061)', () => {
+  const user = { kind: 'user' } as const
+  type Writer = typeof user | { kind: 'agent'; sessionId: string }
+  let writer: { kind: 'agent'; sessionId: string }
+  let images: string[]
+  let previz: string
+  let request = 0
+  const apply = (who: Writer, ...ops: CanvasOp[]) => host.canvas.apply(who, { requestId: `shot-${++request}`, ops }).idMap
+  const main = (nodeId: string) => host.canvas.get({ nodeIds: [nodeId] }).nodes[0]!.slots.find(slot => slot.slotKey === 'main')!
+  const panel = (id: string, image: string, extra = {}) => ({ ...emptyPrevizPanel(id), image, underlay: image, use: 'frame' as const, frameRole: 'first' as const, shot: { scriptNodeId, shotId: shotIds[2]! }, ...extra })
+  const panels = () => { const { content } = main(previz); return content.type === 'previz' ? content.doc.panels : [] }
+  const draw = (who: Writer, ...next: ReturnType<typeof panels>) => apply(who, { op: 'previz.set', slotId: main(previz).slotId, expectedRevision: main(previz).revision, doc: { ...EMPTY_PREVIZ, panels: next } })
+  /** The author's own first frame for the shot, as the storyboard table and previz create it. */
+  const ownFrame = (image: string) => apply(user, { op: 'node.create', tempId: 'own', kind: 'image', content: { assetVersionId: image }, shot: { scriptNodeId, shotId: shotIds[2]!, role: 'first' } }).own!
+  /** Which picture the author's next video batch starts the shot from. */
+  async function used() {
+    start('video', { shotIds: [shotIds[2]!] })
+    await host.scriptBatches.pump()
+    const input = host.db.select({ asset: s.slotRevisions.assetVersionId }).from(s.jobInputs)
+      .innerJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.jobInputs.slotId), eq(s.slotRevisions.revision, s.jobInputs.slotRevision))).all().at(-1)
+    return input?.asset
+  }
+
+  beforeEach(async () => {
+    writer = { kind: 'agent', sessionId: agent().sessionId }
+    images = []
+    for (const name of ['author', 'other', 'third']) images.push(host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from(name)), kind: 'image', mime: 'image/png', origin: 'import' }).assetVersionId)
+    previz = apply(user, { op: 'node.create', kind: 'previz', tempId: 'previz' }).previz!
+  })
+
+  const protectedShot = expect.objectContaining({ details: expect.objectContaining({ reason: 'canvas.shot_protected' }) })
+  const secondBoard = () => apply(user, { op: 'node.create', kind: 'previz', tempId: 'second' }).second!
+  const frames = () => ({ scriptNodeId, media: 'frames' as const, shotIds: [shotIds[2]!] })
+  const paid = () => {
+    provider = { ...provider, type: 'volcengine-ark' }
+    host.generation.configure([provider], defaults, { maxConcurrent: 3, dailyImage: 10, dailyVideo: 10, dailyAudio: 20 })
+    host.scriptBatches.configure([provider], defaults)
+  }
+
+  it.each([
+    ['puts its own panel first', ([, , third]: string[]) => draw(writer, panel('agent', third!), ...panels())],
+    ['reorders the author panels', () => draw(writer, ...[...panels()].reverse())],
+    ['unlinks the panel', () => draw(writer, { ...panels()[0]!, shot: null }, ...panels().slice(1))],
+    ['stops using the panel as a frame', () => draw(writer, { ...panels()[0]!, use: 'composition', frameRole: null }, ...panels().slice(1))],
+    ['restacks the storyboards, which the gateway lets it do', () => {
+      const restack: CanvasOp[] = [{ op: 'node.layout', nodeId: previz, z: 9999 }]
+      assertAgentLayout(host.db, restack)
+      apply(writer, ...restack)
+    }],
+  ])('and refuses a write in which an Agent %s, so an image batch stays free', async (_name, change) => {
+    paid()
+    const [mine, other, third] = images as [string, string, string]
+    draw(user, panel('a', mine), panel('b', other))
+    const first = previz
+    previz = secondBoard()
+    draw(user, panel('c', third))
+    previz = first
+    expect(host.scriptBatches.start({ ...frames(), requestId: 'free' }).estimate.billedJobs).toBe(0)
+    const pending = host.scriptBatches.start({ ...frames(), requestId: 'pending' }, writer.kind === 'agent' ? { sessionId: writer.sessionId, turnId: 'turn_batch' } : undefined)
+    const before = host.canvas.get({}).nodes
+    expect(() => change([mine, other, third])).toThrow(protectedShot)
+    expect(host.canvas.get({}).nodes).toEqual(before)
+    expect(host.scriptBatches.approve({ requestId: 'approve', batchId: pending.batchId }).estimate.billedJobs).toBe(0)
+    expect(host.generation.usage().image).toBe(0)
+  })
+
+  it('and keeps first and last frames apart', () => {
+    const [mine, other, third] = images as [string, string, string]
+    draw(user, panel('a', mine), panel('b', other, { frameRole: 'last' }))
+    start('video', { shotIds: [shotIds[2]!] })
+    expect(() => draw(writer, panel('c', third, { frameRole: 'last' }), ...panels())).toThrow(protectedShot)
+    draw(writer, ...[...panels()].reverse())
+  })
+
+  it('and leaves the Agent its other storyboard work', async () => {
+    const [mine, other, third] = images as [string, string, string]
+    draw(user, panel('a', mine))
+    expect(await used()).toBe(mine)
+    const note = { ...panels()[0]!, note: 'Slow push in', durationSec: 4 }
+    draw(writer, note, panel('b', other), panel('c', third, { use: 'composition', frameRole: null }), panel('d', third, { shot: null }))
+    draw(writer, note, ...panels().slice(1).reverse())
+    // Its own storyboard: a copy that comes later, and shots the author has not set, in any order
+    previz = apply(writer, { op: 'node.create', kind: 'previz', tempId: 'agent' }).agent!
+    const free = (id: string, image: string) => panel(id, image, { shot: { scriptNodeId, shotId: shotIds[0]! } })
+    draw(writer, panel('copy', other), free('e', other), free('f', third))
+    draw(writer, ...[...panels()].reverse())
+    apply(writer, { op: 'node.layout', nodeId: previz, z: 5000 })
+    expect(await used()).toBe(mine)
+  })
+
+  it('and lets an Agent offer the picture the shot already has, also in front of another panel', async () => {
+    paid()
+    const [mine, other] = images as [string, string]
+    draw(writer, panel('early', other))
+    const own = ownFrame(mine)
+    draw(writer, panel('same', mine), ...panels())
+    expect(host.scriptBatches.plan(frames()).estimate.billedJobs).toBe(0)
+    expect(await used()).toBe(mine)
+    expect(currentShotNode(host.canvas.get({}).nodes, scriptNodeId, shotIds[2]!, 'first')!.nodeId).toBe(own)
+  })
+
+  it('and compares the picture offered, not the panel that offers it', async () => {
+    paid()
+    const [mine, other] = images as [string, string]
+    ownFrame(mine)
+    draw(user, panel('a', other), panel('b', other))
+    draw(writer, ...[...panels()].reverse())
+    draw(writer, panel('copy', other), ...panels().map(item => ({ ...item, frameRole: null })))
+    // What the author offered is what the next batch uses, for free
+    expect(host.scriptBatches.plan(frames()).estimate.billedJobs).toBe(0)
+    expect(await used()).toBe(other)
+  })
+
+  it('judging an Agent batch by how it leaves the storyboard, not by its steps', async () => {
+    const [mine, other] = images as [string, string]
+    ownFrame(mine)
+    draw(user, panel('b', other), panel('a', mine))
+    const { slotId, revision } = main(previz)
+    apply(writer, ...[[...panels()].reverse().map(item => ({ ...item, shot: null })), panels()].map((next, index): CanvasOp => ({ op: 'previz.set', slotId, expectedRevision: revision + index, doc: { ...EMPTY_PREVIZ, panels: next } })))
+    expect(await used()).toBe(other)
+  })
+
+  it.each(['the author', 'an Agent'])('while the author generation is still running on a node made by %s', maker => {
+    const [, other, third] = images as [string, string, string]
+    const own = apply(maker === 'the author' ? user : writer, { op: 'node.create', tempId: 'own', kind: 'image', shot: { scriptNodeId, shotId: shotIds[2]!, role: 'first' } }).own!
+    host.generation.submit({ sessionId: null, turnId: null, inputSnapshotId: null }, { requestId: 'own', kind: 'image', prompt: 'Dawn', targets: [{ outputIndex: 0, kind: 'slot', slotId: main(own).slotId }] })
+    expect(() => apply(writer, { op: 'node.setMeta', nodeId: own, shot: null })).toThrow(protectedShot)
+    expect(() => draw(writer, panel('agent', other))).toThrow(protectedShot)
+    start('video', { shotIds: [shotIds[2]!] })
+    expect(currentShotNode(host.canvas.get({}).nodes, scriptNodeId, shotIds[2]!, 'first')!.nodeId).toBe(own)
+    draw(user, panel('author', third))
+    expect(() => draw(writer, { ...panels()[0]!, shot: null })).toThrow(protectedShot)
+  })
+
+  it('but follows the author: a panel they redraw, relink or put first updates the shot', async () => {
+    const [mine, other, third] = images as [string, string, string]
+    ownFrame(mine)
+    draw(user, panel('a', other))
+    expect(await used()).toBe(other)
+    draw(user, panel('a', third))
+    expect(await used()).toBe(third)
+    draw(user, panel('b', other), panel('a', third))
+    expect(await used()).toBe(other)
+  })
+
+  it('and an Agent panel still serves a shot the author has not set', async () => {
+    const [, other, third] = images as [string, string, string]
+    draw(writer, panel('agent', other))
+    expect(await used()).toBe(other)
+    // The batch made that frame for the author, so it is theirs from here on
+    expect(() => draw(writer, { ...panels()[0]!, use: 'composition' }, panel('next', third))).toThrow(protectedShot)
   })
 })

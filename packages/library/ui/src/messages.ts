@@ -3,6 +3,7 @@ import { defineMessages } from '@vis/ui-kit'
 // Panel shell copy. Tab copy lives in media/messages.ts (A2) and settings/messages.ts (B2).
 export const libraryShellMessages = defineMessages({
   library: '资产库',
+  libraryWaiting: (count: string) => `资产库，${count} 条记忆建议待审`,
   settings: '设定',
   media: '素材',
   close: '关闭资产库',
@@ -36,6 +37,7 @@ export const libraryShellMessages = defineMessages({
   undoMergeNote: (count: string) => `撤回这轮整理中仍待确认的归并建议（本轮共提出 ${count} 条）。已接受的归并会跳过，可在设定里取消归并。`,
 }, {
   library: 'Library',
+  libraryWaiting: (count: string) => `Library, ${count} memory ${count === '1' ? 'suggestion' : 'suggestions'} to review`,
   settings: 'Settings',
   media: 'Media',
   close: 'Close library',

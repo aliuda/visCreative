@@ -65,6 +65,7 @@ export const ProposalCard = forwardRef<HTMLElement, {
     <header className="memory-proposal-head">
       <span className="memory-agent-badge"><AgentIcon />{agent}</span>
       {session ? <span className="memory-session" title={m.sessionBadge(session.title)}>{session.title}</span> : null}
+      <time className="memory-proposal-time" dateTime={new Date(proposal.createdAt).toISOString()} title={format.dateTime(proposal.createdAt)}>{format.relativeTime(Math.min(proposal.createdAt, Date.now()))}</time>
       {proposal.endorsements > 0 ? <span className="memory-endorsed" title={m.endorsements(format.number(proposal.endorsements + 1))} aria-label={m.endorsements(format.number(proposal.endorsements + 1))}>{format.number(proposal.endorsements + 1)}×</span> : null}
     </header>
     <p className="memory-proposal-action"><span className="memory-action">{m[`action_${proposal.action}`]}</span>{content ? <MemoryKindLabel kind={content.kind} /> : null}</p>

@@ -146,7 +146,7 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 ## Proposal age needs insertion order when timestamps tie
 
 - **Symptom:** adding the twenty-first proposal in one millisecond can expire the new proposal, and newest-first history can show a superseded proposal first.
-- **Cause:** the current ULID generator uses random suffixes within the same millisecond, so sorting by timestamp and ULID does not preserve insertion order.
+- **Cause:** the ULID generator then used random suffixes within the same millisecond, so sorting by timestamp and ULID did not preserve insertion order. Since 2026-12-24 IDs of one kind increase within a millisecond inside one process, but older rows, UUIDs and a clock set back can still sort out of order.
 - **Instead:** break equal proposal timestamps with SQLite row insertion order for both expiry and listing. Keep an equal-timestamp cap test and verify the new proposal remains pending. Request replay still returns its original result independently of its later status.
 - **Found in:** [RFC 0052 step d1](../rfc/0052-canvas-layout.md#step-d1-implementation-2026-11-25), `packages/canvas/core/src/organize-proposals.ts`.
 
@@ -263,3 +263,17 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 - **Cause:** the Agent did not look the fields up in the other tool's schema, and the guide did not say which fields are required.
 - **Instead:** keep the schema inline on the tool where Agents compose the input. A reference worked for `timeline_snapshotCreate`, where the Agent passes on a document it has already read. Compare with real Agents before shipping a smaller schema; unit tests cannot show this.
 - **Found in:** [RFC 0058 2.7](../rfc/0058-timeline-editor-roadmap.md), `packages/protocol/src/capabilities.ts`.
+
+## Codex takes two minutes to answer without the host proxy variables
+
+- **Symptom:** on a proxy-required network, the first output of every Codex turn arrived after an almost constant 118 seconds, whatever the model. Nothing failed and studiod logged nothing.
+- **Cause:** the shared sandbox allowlist drops the proxy variables. Codex's HTTPS requests fall back to the system proxy, so models and sign-in kept working, but its Responses WebSocket connected directly: seven 15-second timeouts before "falling back to HTTP".
+- **Instead:** forward the proxy variables in the adapter's `envPassthrough`, dropping blank values and any URL with a login, because this adapter does not scrub transcripts. A near-constant delay is a timeout, not a slow model. Compare `codex doctor --network-only` with and without the variables; it calls no model. When the environment names no usable proxy on Windows, the adapter turns on Codex's own `respect_system_proxy` instead of reading system settings itself (RFC 0056), after `codex features list` shows it: Codex refuses to start with an unknown feature name.
+- **Found in:** `packages/workbench/codex/src/{descriptor,adapter}.ts`, 2026-12-23.
+
+## A timestamp cannot tell whether something changed since an approval was asked for
+
+- **Symptom:** an approved deletion card removed a node whose inputs, settings or format had changed since, and one whose prompt was written in the same millisecond as the card.
+- **Cause:** the check compared the title, one slot revision and `createdAt > requestedAt`. Fields without a slot revision were missed, and equal milliseconds count as unchanged. The test slept two milliseconds, which hid it. Adding the node's `layoutRevision` still missed its frame and the deletion or return of an input, which change the node without raising it.
+- **Instead:** store in the card a digest of the node as `readNodes` returns it, and require the same on approval; a list of fields goes stale. Treat a card without that record as expired. Test with an injected clock that stands still: services keep their own `Date.now` reference, so mocking it later freezes nothing.
+- **Found in:** [RFC 0061](../rfc/0061-author-media.md), `services/studiod/src/reviews.ts` and `text-deletion.test.ts`.

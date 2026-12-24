@@ -73,7 +73,7 @@ export const WORK_ONLY: ReadonlySet<MethodName> = new Set<MethodName>([
 const PROJECT_AND_WORK = ['project', 'work'] as const
 const PROJECT_ONLY = ['project'] as const
 const WORK = ['work'] as const
-const PROJECT_TIMELINE = new Set<MethodName>(['timeline.exportInterchange', 'timeline.propose', 'timeline.proposal.list', 'timeline.proposal.get', 'timeline.proposal.resolve', 'timeline.agentEdits', 'timeline.revertAgentEdit', 'timeline.reviewImages'])
+const PROJECT_TIMELINE = new Set<MethodName>(['timeline.exportInterchange', 'timeline.propose', 'timeline.proposal.list', 'timeline.proposal.get', 'timeline.proposal.resolve', 'timeline.agentEdits', 'timeline.hideAgentEdit', 'timeline.revertAgentEdit', 'timeline.reviewImages'])
 
 export function methodScope(method: MethodName): MethodScope {
   if (GLOBAL_METHODS.has(method)) return { kind: 'global' }

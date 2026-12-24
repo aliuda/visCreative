@@ -6,6 +6,23 @@ export function newestBlockout(nodes: readonly NodeView[], previzNodeId: string)
     .sort((a, b) => a.nodeId.slice(5, 15).localeCompare(b.nodeId.slice(5, 15))).at(-1)
 }
 
+/** Accepted gap between the panels and the video; extraction allows one video frame, whose length the client does not know. */
+const TIMING_TOLERANCE_SEC = 0.1
+
+/** Where each panel starts in its blockout, in seconds, as extraction would cut it; null when extraction would refuse. */
+export function blockoutFrameTimes(doc: PrevizDoc, videoSec: number): number[] | null {
+  if (!doc.panels.length || !Number.isFinite(videoSec) || videoSec <= 0) return null
+  const timed = doc.panels.filter(panel => panel.durationSec !== null).length
+  if (timed && timed < doc.panels.length) return null
+  let elapsed = 0
+  const times = doc.panels.map(panel => {
+    const at = elapsed
+    elapsed += panel.durationSec ?? videoSec / doc.panels.length
+    return at
+  })
+  return Math.abs(elapsed - videoSec) <= TIMING_TOLERANCE_SEC && times.every(at => at < videoSec) ? times : null
+}
+
 /** A blockout often spans several shots and a node holds one shot link, so shots come from the panels of the previz it renders. */
 export function shotBlockouts(nodes: readonly NodeView[], scriptNodeId: string): ReadonlyMap<string, NodeView> {
   const blockouts = new Map<string, NodeView>()

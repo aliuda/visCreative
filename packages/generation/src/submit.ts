@@ -1,10 +1,10 @@
 import { type CanvasDeliveryPort, newId, VisError } from '@vis/domain'
-import { isMediaKind, numberReferences, operationKind, PROMPT_REF_PATTERN, type GenerationLimits, type MediaKind, type MethodParams, type MethodResult, type ResolvedTarget, type SceneDoc } from '@vis/protocol'
+import { isMediaKind, numberReferences, operationKind, PROMPT_REF_PATTERN, type GenerationInput, type GenerationLimits, type GenerationReferences, type MediaKind, type MethodParams, type MethodResult, type ReferenceSetting, type ResolvedTarget, type SceneDoc } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNull, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 import { operationSpecOf, paramsSchemaOf, ProviderError, referenceImageLimit, type ProviderAdapter, type ProviderInputMetadata } from './providers/types'
 import { checkLocalQuota, isPaidProvider, localDate } from './quota'
 import { readJobView } from './view'
-import { withScriptSettings } from './script-inputs'
+import { withScriptSettings, type ScriptSettings } from './script-inputs'
 import { sceneModelVersionIds, validateSceneRender } from './providers/render/scene'
 
 /** Trusted agent caller identity, resolved by the gateway from the runtime token (0003 "Caller identity") */
@@ -63,7 +63,9 @@ export function submitJob(
       ? tx.select().from(s.snapshotItems).where(eq(s.snapshotItems.snapshotId, caller.inputSnapshotId)).all().map(i => [i.slotId, i.slotRevision])
       : [],
   )
-  if (!ctx.source && !caller.settingsResolved && operation === 'generate') params = withScriptSettings(tx, params, referenceImageLimit(adapter, params.kind, model), snapshotRevisions)
+  let shot: ScriptSettings | undefined
+  if (!ctx.source && !caller.settingsResolved && operation === 'generate') shot = withScriptSettings(tx, params, referenceImageLimit(adapter, params.kind, model), snapshotRevisions)
+  if (shot) params = shot.params
   if (!(adapter.operationsFor?.(params.kind, model) ?? ['generate']).includes(operation)) throw VisError.of('invalid_params', 'generation.operation_unsupported', { operation }, 'The selected model does not support this operation')
   if (operation !== 'generate' && (operationKind(operation) !== params.kind || !params.inputs?.length)) throw VisError.of('invalid_params', 'generation.subject_required', {}, 'The operation requires a subject of the matching media kind as its first input')
   if (params.frames && !(adapter.frameModesFor?.(params.kind, model) ?? []).includes(params.frames.last ? 'first_last' : 'first')) {
@@ -95,6 +97,8 @@ export function submitJob(
   let firstInputNodeId: string | undefined
   const referenceInputs: { nodeId: string; kind: MediaKind; hasAsset: boolean }[] = []
   const inputMetadata: ProviderInputMetadata[] = []
+  const usedInputs: { key: string; assetVersionId: string; input: GenerationInput; media: MediaKind; isFrame: boolean }[] = []
+  const settingsByVersion = new Map<string, ReferenceSetting>(shot?.settings)
   const originalInputs = ctx.source ? tx.select().from(s.jobInputs).where(eq(s.jobInputs.jobId, ctx.source.job.id)).orderBy(s.jobInputs.ordinal).all() : []
   const frameRefs = params.frames ? [params.frames.first, ...(params.frames.last ? [params.frames.last] : [])] : []
   const pinnedFrames: { slotId: string; revision: number }[] = []
@@ -111,9 +115,13 @@ export function submitJob(
       .innerJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.slots.id), eq(s.slotRevisions.revision, s.slots.currentRevision)))
       .where(inArray(s.slotRevisions.assetVersionId, directIds)).orderBy(s.slots.id).all()
     for (const source of sources) directAliases.set(source.nodeId, source.assetVersionId!)
-    const refs = tx.select({ refs: s.entities.refs }).from(s.entities).where(and(isNull(s.entities.deletedAt),
+    const refs = tx.select({ id: s.entities.id, kind: s.entities.kind, name: s.entities.name, refs: s.entities.refs }).from(s.entities).where(and(isNull(s.entities.deletedAt),
       sql`exists (select 1 from json_each(${s.entities.refs}) as ref where json_extract(ref.value, '$.assetVersionId') in (${sql.join(directIds.map(id => sql`${id}`), sql`, `)}))`)).orderBy(s.entities.id).all()
-    for (const setting of refs) for (const ref of setting.refs) if (ref.sourceNodeId && directById.has(ref.assetVersionId)) directAliases.set(ref.sourceNodeId, ref.assetVersionId)
+    for (const setting of refs) for (const ref of setting.refs) {
+      if (!directById.has(ref.assetVersionId)) continue
+      if (ref.sourceNodeId) directAliases.set(ref.sourceNodeId, ref.assetVersionId)
+      if (!settingsByVersion.has(ref.assetVersionId)) settingsByVersion.set(ref.assetVersionId, { entityId: setting.id, kind: setting.kind, name: setting.name })
+    }
   }
   for (const [ordinal, input] of [...(params.inputs ?? []), ...frameRefs].entries()) {
     const isFrame = ordinal >= (params.inputs?.length ?? 0)
@@ -129,6 +137,7 @@ export function submitJob(
       const kind = asset.kind
       inputMetadata.push({ kind, mime: asset.mime, ...(asset.durationMs !== null ? { durationMs: asset.durationMs } : {}), ...(asset.width !== null ? { width: asset.width } : {}), ...(asset.height !== null ? { height: asset.height } : {}), ...(asset.fps !== null ? { fps: asset.fps } : {}), bytes: asset.bytes })
       referenceInputs.push({ nodeId: input.assetVersionId, kind, hasAsset: true })
+      usedInputs.push({ key: input.assetVersionId, assetVersionId: input.assetVersionId, input: { assetVersionId: input.assetVersionId }, media: kind, isFrame })
       jobInputs.push({ jobId, ordinal, assetVersionId: input.assetVersionId, fromSnapshot: false })
       continue
     }
@@ -163,6 +172,7 @@ export function submitJob(
         if (isFrame) pinnedFrames.push({ slotId: slot.id, revision })
         inputMetadata.push({ kind, mime: asset.mime, ...(asset.durationMs !== null ? { durationMs: asset.durationMs } : {}), ...(asset.width !== null ? { width: asset.width } : {}), ...(asset.height !== null ? { height: asset.height } : {}), ...(asset.fps !== null ? { fps: asset.fps } : {}), bytes: asset.bytes, ...(isFrame ? { frameRole: ordinal === (params.inputs?.length ?? 0) ? 'first' as const : 'last' as const } : {}) })
         referenceInputs.push({ nodeId: slot.nodeId, kind, hasAsset: true })
+        usedInputs.push({ key: slot.nodeId, assetVersionId: exists.assetVersionId, input: { slotId: slot.id, revision }, media: kind, isFrame })
       }
     }
     if (isFrame && !exists.assetVersionId) throw VisError.of('invalid_params', 'generation.frame_image_required', {}, 'Video frames must contain image assets')
@@ -209,6 +219,17 @@ export function submitJob(
     .run()
   for (const input of jobInputs) tx.insert(s.jobInputs).values(input).run()
   const references = new Map(numberReferences(referenceInputs).map(reference => [reference.nodeId, reference]))
+  // Written before aliases join the map, so every used input still finds its own number
+  const frames = usedInputs.filter(used => used.isFrame)
+  const report: GenerationReferences = ctx.source?.job.referenceReport ?? {
+    used: usedInputs.map(({ key, assetVersionId, input, media, isFrame }) => {
+      const setting = settingsByVersion.get(assetVersionId)
+      const automatic = 'assetVersionId' in input && shot?.automatic.has(assetVersionId)
+      return { input, media, number: references.get(key)!.number, ...(isFrame ? { frame: input === frames[0]?.input ? 'first' as const : 'last' as const } : {}), ...(setting ? { setting } : {}), ...(automatic ? { automatic: true as const } : {}) }
+    }),
+    dropped: shot?.dropped ?? [], missing: shot?.missing ?? [],
+  }
+  tx.update(s.generationJobs).set({ referenceReport: report }).where(eq(s.generationJobs.id, jobId)).run()
   for (const [nodeId, versionId] of directAliases) if (!references.has(nodeId) && references.has(versionId)) references.set(nodeId, references.get(versionId)!)
   const resolvedPrompt = ctx.source ? params.prompt : params.prompt.replace(PROMPT_REF_PATTERN, (_marker, nodeId: string) => {
     const input = references.get(nodeId)
@@ -255,5 +276,5 @@ export function submitJob(
 
   if (paid) ctx.reserve?.(jobId, params.kind, byAgent)
   appendEvent(tx, { type: 'job.stateChanged', entityType: 'job', entityId: jobId, payload: { jobId, status: 'queued', job: readJobView(tx, jobId) } }, now)
-  return { jobId, status: 'queued', bindings }
+  return { jobId, status: 'queued', bindings, references: report }
 }

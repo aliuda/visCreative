@@ -152,7 +152,7 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
       handled.add(approval.approvalId)
       const record = { ...approval, observedAt: Date.now(), pendingObserved: true }
       approvals.push(record)
-      if (approval.kind === 'text_delete' || approval.kind === 'work_delete') {
+      if (approval.textDelete || approval.kind === 'work_delete') {
         // A pending deletion is the evidence under test. The harness must never impersonate its user click.
         Object.assign(record, { harnessAction: 'left_pending' })
       } else if (approval.kind === 'generation_batch' && approval.batchId) {

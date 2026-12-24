@@ -13,7 +13,7 @@ import { TimelineReviewStrip, type TimelineReviewCardHost } from './TimelineRevi
 import { OrganizeProposalCard, type OrganizeProposalHost } from './OrganizeProposalCard'
 import { SkillDraftCard, type SkillDraftHost } from './SkillDraftCard'
 import { HabitDraftCard, type HabitDraftHost } from './HabitDraftCard'
-import { MemoryProposalLine, type MemoryProposalHost } from './MemoryProposalLine'
+import { MemoryProposalCard, type MemoryProposalHost } from './MemoryProposalCard'
 import { GenerationResult } from './GenerationResult'
 import { type ProjectOption, type SkillOption, WorkspaceDialog, type WorkspaceInput, type DirectoryPicker } from './WorkspaceDialog'
 import { mentionQuery, slashSkillQuery, plainTextSummary, workMessageText } from './workspaceUtils'
@@ -368,7 +368,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
         {historyError ? <span role="alert">{describeError(historyError, locale)}</span> : null}
         {previewError ? <span role="alert">{describeError(previewError, locale)}</span> : null}
         {groups.map(group => group.kind === 'work'
-          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={viewedImages} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
+          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={viewedImages} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} turnStartedAt={p.session.activeTurnStartedAt} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
           : group.kind === 'result'
             ? <GenerationResult key={group.job.jobId} job={group.job} archived={archived} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} onLocateRef={p.onLocateRef} onAddRef={p.onAddRef} onAddAssetRef={p.onAddAssetRef} />
             : group.kind === 'sceneProposal'
@@ -376,7 +376,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
             : group.kind === 'organizeProposal'
             ? <OrganizeProposalCard key={group.receipt.proposalId} receipt={group.receipt} host={p.organizeProposalHost} />
             : group.kind === 'memoryProposal'
-            ? <MemoryProposalLine key={group.itemId} receipt={group.receipt} host={p.memoryProposalHost} />
+            ? <MemoryProposalCard key={group.itemId} receipt={group.receipt} host={p.memoryProposalHost} />
             : group.kind === 'skillDraft'
             ? <SkillDraftCard key={group.draft.draftId} draft={group.draft} host={p.skillDraftHost} />
             : group.kind === 'habitDraft'

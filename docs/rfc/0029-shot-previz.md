@@ -327,3 +327,7 @@ When step e resumes:
 ## Render-submit guidance follow-up (2026-11-05)
 
 The code-render guide now explicitly requires a nonempty `prompt` when submitting `provider: 'render'`, even when the HTML input supplies all frames. This addresses evaluation four's first rejected submit without changing generation validation or encoding creative taste. Guide delivery is covered by unit tests; no real Agent or vendor rerun was performed. Existing real-Agent and Windows acceptance gaps above remain open.
+
+## Blockout preview in empty panels (2026-12-23)
+
+Once a blockout was linked, a card whose panels had no pictures still showed only placeholders, which read as lost images. Each panel without `image` or `blockout` now shows its own frame of the newest linked blockout, marked **Preview**. The browser draws it from the video at the panel's start time, the moment extraction would cut. No asset is registered and the document does not change, so generation still ignores the frame until the author clicks Use blockout frames. When extraction would refuse the timing (only some durations set, or a total that does not match the video), the placeholder stays.

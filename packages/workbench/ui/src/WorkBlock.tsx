@@ -9,7 +9,7 @@ import { workBlockStats, type WorkBlockGroup } from './workBlocks'
 import { ViewedImages, type ViewedImagesProps } from './ViewedImages'
 import { useAutoExpand } from './useAutoExpand'
 
-export function WorkBlock({ block, items, jobs, silentSince, onStop, onToggle, viewedImages, expanded }: { block: WorkBlockGroup; items: TranscriptItem[]; jobs?: ReadonlyMap<string, JobView> | undefined; silentSince?: number | null; onStop?(): void; onToggle(): void; viewedImages: ViewedImagesProps; expanded: boolean }) {
+export function WorkBlock({ block, items, jobs, silentSince, turnStartedAt, onStop, onToggle, viewedImages, expanded }: { block: WorkBlockGroup; items: TranscriptItem[]; jobs?: ReadonlyMap<string, JobView> | undefined; silentSince?: number | null; turnStartedAt?: number | null | undefined; onStop?(): void; onToggle(): void; viewedImages: ViewedImagesProps; expanded: boolean }) {
   const m = useMessages(sessionMessages)
   const { locale } = useLocale()
   const format = useFormat()
@@ -17,7 +17,9 @@ export function WorkBlock({ block, items, jobs, silentSince, onStop, onToggle, v
   const fallbackStart = useRef(Date.now())
   const disclosure = useAutoExpand(expanded && block.steps.some(step => step.kind === 'images'), onToggle)
   const stats = workBlockStats(block)
-  const duration = elapsedTime((block.active ? now : stats.endedAt ?? 0) - (stats.startedAt ?? fallbackStart.current), locale)
+  // A running block can hold no entries yet, and mount time restarts whenever the session is reopened.
+  const startedAt = (block.active ? turnStartedAt : null) ?? stats.startedAt ?? fallbackStart.current
+  const duration = elapsedTime((block.active ? now : stats.endedAt ?? 0) - startedAt, locale)
   return <details ref={disclosure.ref} className={`vis-item vis-work-block${block.active ? ' is-running' : ''}`} data-history-items={JSON.stringify(block.items.map(item => item.itemId))} onToggle={disclosure.onToggle}>
     <summary className="vis-work-block-summary" onClick={disclosure.onSummaryClick}>
       {block.active ? <span className="vis-activity-dot" aria-hidden="true" /> : <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>}
