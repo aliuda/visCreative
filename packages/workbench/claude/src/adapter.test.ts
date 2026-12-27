@@ -5,7 +5,7 @@ import type { ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from '@ant
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, eq, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { VisError } from '@vis/domain'
-import { createSessionService, type SessionService } from '@vis/workbench-core'
+import { AUTHOR_RULES, createSessionService, type SessionService } from '@vis/workbench-core'
 import { createClaudeRuntime, type ClaudeRuntimeOptions } from './adapter'
 
 /** Controllable fake SDK call: tests push messages one by one or fail the process */
@@ -76,7 +76,7 @@ beforeEach(() => {
   nextQuery = undefined
   homeDir = mkdtempSync(join(tmpdir(), 'vis-claude-settings-'))
   environment = { PATH: '/usr/bin', HOME: homeDir }
-  sessions = createSessionService({ db, runtime: { agentOptions: (kind, options) => runtime.agentOptions(kind, options), ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn(i), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i) }, now: () => ++clock })
+  sessions = createSessionService({ db, runtime: { agentOptions: (kind, options) => runtime.agentOptions(kind, options), ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn(i), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i), compactSession: i => runtime.compactSession!(i) }, now: () => ++clock })
   runtimeOptions = {
     query: ({ prompt, options }) => {
       const q = new FakeQuery(options!, prompt)
@@ -740,6 +740,11 @@ describe('A single turn', () => {
     expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('子工作项的报告会通过持久工作消息自动唤醒你') })
     expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.not.stringContaining('当前工作区没有子工作项') })
     expect(calls[1]!.prompt).toContain('有子工作项：是')
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(call.options.systemPrompt).toMatchObject({ append: expect.stringContaining(AUTHOR_RULES) })
+      expect(call.options.disallowedTools).toEqual(['AskUserQuestion'])
+    }
   })
 
   it('init means accepted; messages become transcript entries; the instance exits after normal completion and the next turn uses resume', async () => {
@@ -889,5 +894,54 @@ describe('Failure and interruption', () => {
     calls[0]!.push(new Error('process exited with code 1'))
     await until(() => turnOf(a.messageId).status === 'interrupted')
     expect(message(a.messageId).deliveryState).toBe('delivered')
+  })
+})
+
+describe('Compacting on request', () => {
+  const status = (value: object) => ({ type: 'system', subtype: 'status', session_id: 'claude-ses-1', uuid: 'u-status', ...value }) as unknown as SDKMessage
+  const boundary = { type: 'system', subtype: 'compact_boundary', uuid: 'c', session_id: 'claude-ses-1', compact_metadata: { trigger: 'manual', pre_tokens: 1 } } as unknown as SDKMessage
+  const turn = (turnId: string) => db.select().from(s.turns).where(eq(s.turns.id, turnId)).get()!
+  const lastNotice = (sessionId: string) => sessions.getTranscript({ sessionId }).items.findLast(entry => entry.kind === 'notice')!.payload as any
+  async function compacting() {
+    const sid = newSession()
+    nextQuery = q => q.push(init())
+    const sent = send(sid, 'A')
+    await sessions.idle()
+    calls.at(-1)!.push(result()); calls.at(-1)!.push('end')
+    await until(() => turnOf(sent.messageId).status === 'completed')
+    // The SDK announces compaction before init
+    nextQuery = q => q.push(status({ status: 'compacting' }))
+    const { turnId } = sessions.compact({ requestId: `r${++req}`, sessionId: sid })
+    await sessions.idle()
+    return { sid, turnId, call: calls.at(-1)! }
+  }
+
+  it('sends a bare /compact to the same conversation and keeps the summary out of the transcript', async () => {
+    const { sid, turnId, call } = await compacting()
+    expect(call.prompt).toBe('/compact')
+    expect(call.options.resume).toBe('claude-ses-1')
+    call.push(status({ status: null, compact_result: 'success' })); call.push(init()); call.push(boundary)
+    call.push(assistant('a-summary', [{ type: 'text', text: 'Summary of everything' }]))
+    call.push(result()); call.push('end')
+    await until(() => turn(turnId).status === 'completed')
+    expect(notices(sid)).toEqual(['context_compacted'])
+    expect(JSON.stringify(sessions.getTranscript({ sessionId: sid }).items)).not.toContain('Summary of everything')
+  })
+
+  it('a refused compaction fails with its reason even though the SDK reports a successful result', async () => {
+    environment.ANTHROPIC_API_KEY = 'synthetic-secret'
+    const { sid, turnId, call } = await compacting()
+    call.push(status({ status: null, compact_result: 'failed', compact_error: 'Error during compaction: API Error: 400 bad key synthetic-secret' }))
+    call.push(init()); call.push(result()); call.push('end')
+    await until(() => turn(turnId).status === 'failed')
+    expect(lastNotice(sid)).toMatchObject({ code: 'compact_failed', params: { detail: 'API Error: 400 bad key [redacted]' } })
+  })
+
+  it('Stop ends it as stopped', async () => {
+    const { sid, turnId, call } = await compacting()
+    await sessions.stop({ requestId: `r${++req}`, sessionId: sid, turnId })
+    await until(() => turn(turnId).status === 'interrupted')
+    expect(call.interrupted).toBe(true)
+    expect(notices(sid)).toEqual(['compact_stopped'])
   })
 })

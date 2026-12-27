@@ -8,7 +8,7 @@ export const claudeDescriptor: AgentDescriptor = {
   install: { hint: { zh: '请安装并配置 Claude Code 后重试', en: 'Install and configure Claude Code, then retry' }, command: 'npm install -g @anthropic-ai/claude-code' },
   envPassthrough: [],
   forbiddenPaths: ['~/.claude', '~/.claude.json', '~/.claude.json.*'],
-  capabilities: { resume: true, interrupt: true, models: true, effort: true, approvals: true },
+  capabilities: { resume: true, interrupt: true, models: true, effort: true, approvals: true, compact: true },
 }
 
 export const claudeSandbox = {

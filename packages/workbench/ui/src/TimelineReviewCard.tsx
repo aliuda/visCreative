@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { TimelineAgentEdit, TimelineProposalView } from '@vis/protocol'
-import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { ChevronDownIcon, CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { timelineReviewMessages } from './messages'
 
 export type TimelineReviewImageSource = { proposalId: string } | { slotId: string; revision: number }
@@ -37,16 +37,18 @@ export function latestEditPerSlot(edits: readonly TimelineAgentEdit[]): Timeline
   })
 }
 
-export function TimelineReviewStrip({ sessionId, host }: { sessionId: string; host: TimelineReviewCardHost }) {
+/** `folded`: one line that opens on a click, while the report of a hand-over is the newest entry (RFC 0062) */
+export function TimelineReviewStrip({ sessionId, host, folded = false }: { sessionId: string; host: TimelineReviewCardHost; folded?: boolean }) {
   const m = useMessages(timelineReviewMessages)
   const proposals = host.proposals(sessionId)
   // Filtered after picking the newest, so closing its card never brings an older edit of that timeline forward
   const edits = latestEditPerSlot(host.edits(sessionId)).filter(edit => !edit.hidden)
   if (!proposals.length && !edits.length) return null
-  return <section className="vis-timeline-review" aria-label={m.region}>
+  const strip = <section className="vis-timeline-review" aria-label={m.region}>
     {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} host={host} />)}
     {edits.map(edit => <EditCard key={`${edit.operationId}:${edit.slotId}`} edit={edit} host={host} />)}
   </section>
+  return folded ? <details className="vis-timeline-review-fold"><summary>{m.region} · {proposals.length + edits.length}<ChevronDownIcon /></summary>{strip}</details> : strip
 }
 
 function ProposalCard({ proposal, host }: { proposal: TimelineProposalView; host: TimelineReviewCardHost }) {

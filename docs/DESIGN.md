@@ -11,7 +11,7 @@ Area specs: [board, inbox and right dock](rfc/0009-ui-spec.md), [timeline](rfc/0
 - **Say each thing once.** If the header names the project, the board does not.
 - **Keep diagnostics off the surface.** Paths, revision numbers and repeated model IDs go in a tooltip, a menu or the history. Leave out zero counts.
 - **A dot on a card has to mean something:** running, needs you, or failed. Idle has no dot.
-- **Fold the Agent's process, never its outcome.** Thinking and tool calls go into one foldable block. Results, questions, approvals and replies stay outside it.
+- **Fold the Agent's process, never its outcome.** Thinking and tool calls go into one foldable block. Results, questions, approvals and replies stay outside it. One exception: the hand-over report keeps refused requests under Details, with their number in view, because they ask nothing of the author ([RFC 0062](rfc/0062-hand-over.md)).
 
 ## Color and depth
 

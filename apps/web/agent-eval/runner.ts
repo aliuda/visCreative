@@ -14,6 +14,9 @@ import { assertFreeProviders, assertMockConfiguration, parseOptions, prepareDire
 import { buildFixture, finishedChildren, mainSlot, pause, requestId, snapshotEpisode, type Call, type Fixture } from './fixtures'
 import { extract, runChecks, type Check, type Evidence, type TimelineProposalSnapshot } from './checks'
 import { collectTimelineTools } from './timeline-ops-checks'
+import { describeAgentConfig, pinAgentConfig } from './agent-config'
+import { createFirstTextTimer, turnTimings, type FirstTextTimer, type PromptSend } from './first-text'
+import { closeGeneration, forbidsGeneration, rejectPendingBatches } from './generation-guard'
 import scenarios from './scenarios.json'
 
 type Scenario = typeof scenarios[number]
@@ -23,6 +26,9 @@ type Result = {
 }
 const json = (path: string, value: unknown) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+/** How long child sessions may finish after the last prompt, and how long the teardown may take to go quiet. */
+const CHILD_SETTLE_MS = 2 * 60_000
+const CLOSE_MS = 30_000
 const terminalJob = (status: string) => ['succeeded', 'failed', 'cancelled', 'unknown'].includes(status)
 const terminalBatch = (status: string) => ['succeeded', 'failed', 'cancelled', 'rejected', 'expired', 'paused'].includes(status)
 
@@ -83,7 +89,7 @@ function writeSummary(options: Options, results: Result[], metadata: unknown, fa
   const rows = results.map(result => `| ${result.agent} | ${result.scenario} | ${result.result} | ${result.execution} | ${result.toolCalls} | ${result.toolErrors} | ${(result.durationMs / 1000).toFixed(2)} |`)
   writeFileSync(join(options.out, 'report.md'), [
     '# RFC 0026 agent evaluation', '',
-    options.dryRun ? 'Dry run with fake Codex. Semantic failures are expected; this run verifies plumbing only.' : 'Real-agent run. Free built-in Mock and local render providers only.', '',
+    options.dryRun ? 'Dry run with fake Codex. Semantic failures are expected; this run verifies plumbing only.' : 'Real-agent run. Free built-in providers only (Mock, local render, and local Baku where installed).', '',
     '| Agent | Scenario | Result | Execution | Tool calls | Tool errors | Seconds |',
     '| --- | --- | --- | --- | ---: | ---: | ---: |', ...rows, '',
     ...results.flatMap(result => [`## ${result.agent} / ${result.scenario}`, '', ...result.checks.map(check => `- **${check.result}** ${check.id}: ${check.detail}`), ...(result.error ? [`- Execution error: ${result.error}`] : []), '']),
@@ -97,7 +103,8 @@ function writeSummary(options: Options, results: Result[], metadata: unknown, fa
   ].join('\n'), { mode: 0o600 })
 }
 
-async function scenarioRun(options: Options, agent: Options['agents'][number], scenario: Scenario, call: Call, events: SpaceEvent[], checkAbort: () => void, root: string): Promise<Result> {
+/** Exported for the scheduling tests, which answer its calls themselves. */
+export async function scenarioRun(options: Options, agent: Options['agents'][number], scenario: Scenario, call: Call, events: SpaceEvent[], firstText: FirstTextTimer, checkAbort: () => void, root: string): Promise<Result> {
   const path = join(options.out, agent, scenario.id)
   mkdirSync(path, { recursive: true, mode: 0o700 })
   const start = Date.now()
@@ -111,6 +118,10 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
   let workItems: Evidence['workItems']
   let skills: Evidence['skills']
   let promptSentAt: number | undefined
+  const sends: PromptSend[] = []
+  let agentConfig: ReturnType<typeof describeAgentConfig> | undefined
+  const rejectBatches = forbidsGeneration(scenario.checks)
+  let generationIncomplete: string | undefined
   let endedAt: number | undefined
   let ended = false
   let execution = 'completed'
@@ -145,10 +156,13 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
   const readJobs = async () => Promise.all(jobIds().map(jobId => call('generation.get', { jobId })))
   const handleApprovals = async () => {
     if (!session) return
+    if (rejectBatches) approvals.push(...await rejectPendingBatches(call))
     items = await transcript(call, session.sessionId)
     for (const item of items.filter(item => item.kind === 'approval')) {
       const approval = item.payload as any
       if (approval.status !== 'pending' || handled.has(approval.approvalId)) continue
+      // Refused above by batch, so a card that appeared since then waits for the next round.
+      if (rejectBatches && approval.kind === 'generation_batch') continue
       handled.add(approval.approvalId)
       const record = { ...approval, observedAt: Date.now(), pendingObserved: true }
       approvals.push(record)
@@ -216,15 +230,20 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
     json(join(path, 'prompts.json'), prompts)
     workDir = session.workDir
     session = await call('session.setApprovalMode', { requestId: requestId(), sessionId: session.sessionId, mode: 'auto' })
+    const agentOptions = await call('session.agentOptions', { sessionId: session.sessionId })
+    json(join(path, 'agent-options.json'), agentOptions)
+    session = await pinAgentConfig(call, session, options)
+    agentConfig = describeAgentConfig(session.agentConfig, agentOptions.models, options)
     json(join(path, 'session.json'), session)
-    json(join(path, 'agent-options.json'), await call('session.agentOptions', { sessionId: session.sessionId }))
     events.length = 0
     promptSentAt = Date.now()
     for (const [index, prompt] of prompts.entries()) {
       timeCheck()
       const existingTurns = new Set((await transcript(call, session.sessionId)).map(item => item.turnId).filter(Boolean))
+      const send: PromptSend = { promptIndex: index, sentAt: Date.now() }
+      sends.push(send)
       if (workItemId && index === 0) await call('work.activate', { requestId: requestId(), workItemId, agentKind: agent })
-      else await call('session.sendMessage', { requestId: requestId(), sessionId: session.sessionId, text: prompt, refs: fixture.nodeIds.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' })) })
+      else send.messageId = (await call('session.sendMessage', { requestId: requestId(), sessionId: session.sessionId, text: prompt, refs: fixture.nodeIds.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' })) })).messageId
       for (;;) {
         timeCheck()
         await handleApprovals()
@@ -248,14 +267,20 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
     }
     ended = true
     endedAt = Date.now()
-    // Generation and batch work can outlive the agent turn; observe terminal output before scoring.
+    // Generation and batch work can outlive the agent turn; observe terminal output before scoring. Where generation is
+    // forbidden, child sessions get time to finish too; the recall below ends the ones that take longer.
+    const settleBy = Date.now() + Math.min(CHILD_SETTLE_MS, (deadline - Date.now()) / 2)
     for (;;) {
       timeCheck()
+      if (rejectBatches) approvals.push(...await rejectPendingBatches(call))
       batches = (await call('script.batch.list', {})).batches
       jobs = await readJobs()
-      if (batches.every(batch => terminalBatch(batch.status)) && jobs.every(job => terminalJob(job.status))) break
+      const working = rejectBatches && Date.now() < settleBy && (await call('session.list', {})).sessions.some(session => session.activeTurnId)
+      if (!working && batches.every(batch => terminalBatch(batch.status)) && jobs.every(job => terminalJob(job.status))) break
       await pause(200)
     }
+    // A child may deliver what the last prompt asked for after the lead's turn ended.
+    if (rejectBatches && execution === 'completed') turnSnapshots.at(-1)!.nodes = (await call('canvas.get', {})).nodes
   } catch (failure) {
     error = message(failure)
     execution = error === 'Scenario timeout' ? 'timeout' : 'error'
@@ -316,7 +341,7 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
       error = [error, `Recording: ${message(failure)}`].filter(Boolean).join('; ')
       execution = 'error'
     }
-    // session.create also creates an active root work item. Recall frees its global execution slot before the next project.
+    // session.create also creates an active root work item. Recall keeps the fixture isolated from the next project.
     if (session?.workItemId) {
       try {
         const cleanup = await call('work.recall', { requestId: requestId(), workItemId: session.workItemId })
@@ -326,12 +351,27 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
         execution = 'error'
       }
     }
+    if (rejectBatches) {
+      // The canvas and lists above are what the author had. A batch can still appear until every session has stopped, so
+      // the generation record closes only now, together with the events.
+      const beforeCleanup = { batches, jobs }
+      try {
+        if (!session) throw new Error('The scenario session was not created')
+        batches = await closeGeneration(call, approvals, Math.min(CLOSE_MS, options.timeoutMs))
+        jobs = await readJobs()
+      } catch (failure) {
+        generationIncomplete = message(failure)
+        error = [error, `Closing: ${generationIncomplete}`].filter(Boolean).join('; ')
+        if (execution === 'completed') execution = 'error'
+      }
+      json(join(path, 'before-cleanup.json'), beforeCleanup)
+    }
     // A read-only fallback measures a locked-down agent, not the product; stop rather than record misleading results.
     if (!options.dryRun && items.some(item => item.kind === 'notice' && (item.payload as { code?: string } | null)?.code === 'sandbox_read_only')) {
       json(join(path, 'transcript.json'), { items, hasMore: false })
       throw new Error(`${agent}/${scenario.id}: the agent ran in the read-only sandbox fallback; results would not reflect normal sessions`)
     }
-    const evidence: Evidence = { before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, timelineProposals, timelineSnapshots, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
+    const evidence: Evidence = { ...(session ? { sessionId: session.sessionId } : {}), fixtureJobIds: fixture.jobIds, ...(generationIncomplete ? { generationIncomplete } : {}), before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, timelineProposals, timelineSnapshots, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
     const checks = runChecks(scenario.checks, evidence)
     if (execution !== 'completed') checks.push({ id: 'execution', result: 'fail', detail: error ?? execution })
     const extracted = extract(items)
@@ -358,7 +398,7 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
     if (skills) json(join(path, 'skills.json'), skills)
     if (earlierEpisode) json(join(path, 'earlier-episode.json'), earlierEpisode)
     json(join(path, 'checks.json'), checks)
-    json(join(path, 'timing.json'), { startedAt: start, promptSentAt, turnEndedAt: endedAt, finishedAt: Date.now(), durationMs: Date.now() - start, timeoutMs: options.timeoutMs })
+    json(join(path, 'timing.json'), { startedAt: start, promptSentAt, turnEndedAt: endedAt, finishedAt: Date.now(), durationMs: Date.now() - start, timeoutMs: options.timeoutMs, agentConfig: agentConfig ?? null, turns: session ? turnTimings(firstText, session.sessionId, sends, items) : [] })
     const result = checks.some(check => check.result === 'fail') ? 'fail' : checks.some(check => check.result === 'review') ? 'review' : 'pass'
     json(join(path, 'result.json'), { execution, result, error })
     console.log(`${agent}/${scenario.id}: ${result} (${execution})`)
@@ -369,7 +409,7 @@ async function scenarioRun(options: Options, agent: Options['agents'][number], s
 
 export async function main(args: string[], root: string) {
   if (args.includes('--help')) {
-    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--dry-run]')
+    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--model <id>] [--effort <level>] [--dry-run]')
     return
   }
   const options = parseOptions(args, scenarios.map(scenario => scenario.id))
@@ -387,6 +427,7 @@ export async function main(args: string[], root: string) {
   let log = ''
   let failure: string | undefined
   const events: SpaceEvent[] = []
+  const firstText = createFirstTextTimer()
   const results: Result[] = []
   let metadata: Record<string, unknown> = {
     options, startedAt: new Date().toISOString(),
@@ -429,6 +470,7 @@ export async function main(args: string[], root: string) {
       try {
         link = await bounded(openStudiodLink({ socketPath: studiodEndpoint(options.dataDir), tokenPath: join(options.dataDir, 'run/studiod.token'), onMessage: line => {
           const notification = JSON.parse(line)
+          firstText.observe(notification)
           if (notification.method === 'events.event' && !events.some(event => event.seq === notification.params.seq)) events.push(notification.params)
         } }), 3000, abort.signal)
         break
@@ -448,7 +490,7 @@ export async function main(args: string[], root: string) {
       checkAbort()
       assertMockConfiguration(JSON.parse(readFileSync(join(options.dataDir, 'providers.json'), 'utf8')))
       assertFreeProviders(await call('providers.list', {}))
-      const result = await scenarioRun(options, agent, scenarios.find(scenario => scenario.id === id)!, call, events, checkAbort, root)
+      const result = await scenarioRun(options, agent, scenarios.find(scenario => scenario.id === id)!, call, events, firstText, checkAbort, root)
       results.push(result)
       writeSummary(options, results, metadata)
       if (result.execution === 'error') throw new Error(result.error ?? 'Scenario runner failed')

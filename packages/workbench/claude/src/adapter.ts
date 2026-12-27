@@ -7,7 +7,7 @@ import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage
 import type { SpaceDb } from '@vis/storage'
 import { AgentModelOption } from '@vis/protocol'
 import { VisError } from '@vis/domain'
-import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, DispatchError, exitInstance, freshConversation, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, startTurnInstance } from '@vis/workbench-core'
+import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
 import { translate } from './translate'
 import { claudeSandbox } from './descriptor'
@@ -131,9 +131,13 @@ type Run = {
   q: Query
   abort: AbortController
   interrupted: boolean
+  /** This run only sends /compact: it succeeds only if a boundary arrives, and none of its messages belong in the transcript */
+  compacting: boolean
   done: Promise<void>
   scrub(error: unknown): string
 }
+
+type LaunchInput = Omit<CompactInput, 'resumeId'> & { resumeId: string | null; handOver?: DispatchInput['handOver'] }
 
 /**
  * One SDK call per turn, restoring context with resume; the process exits when the turn ends.
@@ -194,21 +198,32 @@ export function createClaudeRuntime(
     return { ...env, ...settings }
   }
 
-  function queryOptions(abort: AbortController, id: string | symbol, token: string, env: Record<string, string | undefined>, cwd: string): { options: Options; expanded: boolean; isolated: boolean; notice: string | undefined; scrub(error: unknown): string } {
+  function sandboxAgent(env: Record<string, string | undefined>, platform: NodeJS.Platform) {
+    const userConfig = userConfigDir(env, platform)
+    return { userConfig, agent: { ...claudeSandbox, envPassthrough: Object.keys(env).filter(isForwardedEnv), forbiddenPaths: [...new Set([...claudeSandbox.forbiddenPaths, ...(opts.forbiddenPaths ?? []), userConfig])] } }
+  }
+
+  function queryOptions(abort: AbortController, id: string | symbol, token: string, env: Record<string, string | undefined>, cwd: string, handOver?: { projectDir: string | undefined }): { options: Options; expanded: boolean; isolated: boolean; notice: string | undefined; scrub(error: unknown): string } {
     if (abort.signal.aborted || disposed) throw new Error('Runtime has stopped')
     const platform = opts.platform ?? process.platform
-    const userConfig = userConfigDir(env, platform)
-    const agent = { ...claudeSandbox, envPassthrough: Object.keys(env).filter(isForwardedEnv), forbiddenPaths: [...new Set([...claudeSandbox.forbiddenPaths, ...(opts.forbiddenPaths ?? []), userConfig])] }
+    const { userConfig, agent } = sandboxAgent(env, platform)
     const hasAuth = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(key => env[key]?.trim()) || ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'].some(key => env[key] === '1' || env[key] === 'true')
     // Keychain OAuth cannot reach securityd in Seatbelt; retain the restricted login path for turns and catalog probes.
-    const needsEnvAuth = platform === 'darwin' && !hasAuth
+    const keychainLogin = platform === 'darwin' && !hasAuth
+    // RFC 0062: a handed-over turn may reach the Keychain, so the sign-in there comes with the full tools.
+    const needsEnvAuth = keychainLogin && !handOver
     const available = needsEnvAuth ? () => false : opts.sandboxAvailable
     const { dataRuntimeDirectory, ...restrictedAgent } = agent
-    const configDir = !needsEnvAuth && opts.dataDir ? join(opts.dataDir, dataRuntimeDirectory) : userConfig
-    const sandbox = prepareSandbox({ cwd, agent: needsEnvAuth ? restrictedAgent : agent, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), env: { ...env, CLAUDE_CONFIG_DIR: configDir }, platform, ...(available ? { available } : {}) })
+    const configDir = !keychainLogin && opts.dataDir ? join(opts.dataDir, dataRuntimeDirectory) : userConfig
+    const sandbox = prepareSandbox({ cwd, agent: keychainLogin ? restrictedAgent : agent, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), env: { ...env, CLAUDE_CONFIG_DIR: configDir }, platform, ...(available ? { available } : {}), ...(handOver ? { reach: 'full' as const, projectDir: handOver.projectDir } : {}) })
+    // A handed-over turn never starts with less, since nobody is there to notice or to answer.
+    if (handOver && sandbox.reach !== 'full') throw new Error(`full reach is not available here${sandbox.notice ? `: ${sandbox.notice}` : ''}`)
     const notice = needsEnvAuth ? 'Claude full tools require authentication in settings env or CLAUDE_CODE_OAUTH_TOKEN; using restricted tools for Keychain login.' : sandbox.notice
     const expanded = Boolean(sandbox.policy) || (platform === 'win32' && !notice)
     const runtimeEnv = { ...sandbox.env, ...(!expanded ? { CLAUDE_CONFIG_DIR: userConfig } : {}), PATH: agentPath({ cliBinDir: opts.cliBinDir, fallbackDirs: opts.fallbackDirs, base: sandbox.env.PATH }), CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_AGENT_SDK_CLIENT_APP: 'vis-creative' }
+    // Claude looks its Keychain item up under another name once this is set, even to the default folder, so it is only
+    // passed on when the author set it.
+    if (handOver && keychainLogin && !env.CLAUDE_CONFIG_DIR) delete (runtimeEnv as Record<string, string | undefined>).CLAUDE_CONFIG_DIR
     const scrub = (error: unknown) => errorMessage(error, runtimeEnv, token)
     return { expanded, isolated: Boolean(sandbox.policy), notice, scrub, options: {
       cwd,
@@ -247,7 +262,7 @@ export function createClaudeRuntime(
     } }
   }
 
-  function turnPermissions(input: Parameters<AgentRuntimePort['dispatchTurn']>[0], cwd: string, isolated: boolean, abort: AbortController): NonNullable<Options['canUseTool']> {
+  function turnPermissions(input: LaunchInput, cwd: string, isolated: boolean, abort: AbortController): NonNullable<Options['canUseTool']> {
     const active = () => !disposed && !abort.signal.aborted && (starting.get(input.sessionId)?.turnId === input.turnId || runs.get(input.sessionId)?.turnId === input.turnId)
     const home = userHome(opts.env ?? process.env, opts.platform ?? process.platform)
     // Preserve link/.. segments until canonical checks have followed the symlink.
@@ -335,14 +350,28 @@ export function createClaudeRuntime(
     const { sessionId, turnId } = run
     const readPaths = new Map<string, string>()
     let status: 'completed' | 'failed' | 'interrupted' = 'interrupted'
+    let compacted = false
+    let detail: string | undefined
     try {
       for (let msg = first; msg; ) {
         if (msg.type === 'result') {
           status = run.interrupted ? 'interrupted' : msg.subtype === 'success' && !msg.is_error ? 'completed' : 'failed'
         }
-        if (msg.type === 'system' && msg.subtype === 'compact_boundary') report({ type: 'context_compacted', sessionId })
+        if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
+          compacted = true
+          report({ type: 'context_compacted', sessionId })
+        }
+        if (run.compacting && msg.type === 'system' && msg.subtype === 'status' && msg.compact_error) {
+          const text = run.scrub(msg.compact_error).replace(/^Error during compaction: /, '').replace(/\s+/g, ' ').trim()
+          detail = text.length > 300 ? `${text.slice(0, 300)}…` : text
+        }
+        if (run.compacting && msg.type === 'system' && msg.subtype === 'api_retry') {
+          report({ type: 'item', sessionId, turnId, itemId: `compact_retry:${turnId}`, revision: 1, kind: 'notice',
+            payload: { code: 'compact_retrying', message: 'The model service did not answer; the Agent is retrying', reason: 'session.compact_retrying', params: {} } })
+        }
         if ((msg.type === 'assistant' || msg.type === 'user') && msg.parent_tool_use_id === null) report({ type: 'leaf', sessionId, leafUuid: msg.uuid! })
-        for (const item of translate(msg, readPaths)) report({ type: 'item', sessionId, turnId, ...item })
+        // A command's messages are the summary and local command output, not conversation
+        if (!run.compacting) for (const item of translate(msg, readPaths)) report({ type: 'item', sessionId, turnId, ...item })
         const next = await iterator.next()
         msg = next.done ? undefined : next.value
       }
@@ -350,12 +379,115 @@ export function createClaudeRuntime(
       // Abnormal process exit or abort: the turn did not finish normally, so treat it as interrupted (0004)
       if (!run.interrupted) console.error(`[claude] ${sessionId} turn ${turnId} ended abnormally`, run.scrub(error))
     } finally {
+      // The SDK calls a refused compaction a successful result
+      if (run.compacting && status === 'completed' && !compacted) {
+        status = 'failed'
+        detail ??= 'The Agent finished without compacting the conversation'
+      }
       await stopProcess(turnId)
       exit(run.instanceId, status)
-      report({ type: 'turn_ended', sessionId, turnId, status })
+      report({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}) })
       // Disposal must retain the consumer until both process exit and the final database write.
       if (runs.get(sessionId) === run) runs.delete(sessionId)
       consumers.delete(run)
+    }
+  }
+
+  /** Shared by messages and commands: one SDK call and its bookkeeping until the turn ends. */
+  async function launch(input: LaunchInput, prompt: string, compacting = false) {
+    if (disposed) throw new DispatchError('rejected', 'Runtime is closed')
+    if (runs.has(input.sessionId) || starting.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+    const { token, tokenHash } = opts.issueToken()
+    const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
+    const abort = new AbortController()
+    let finished!: () => void
+    const startup = { turnId: input.turnId, instanceId, abort, done: new Promise<void>(resolve => { finished = resolve }) }
+    starting.set(input.sessionId, startup)
+    startups.add(startup)
+    let scrub = (error: unknown) => errorMessage(error, {}, token)
+    try {
+      let q: Query
+      try {
+        const cwd = opts.workDir(input.sessionId)
+        const env = await queryEnv(abort.signal)
+        scrub = error => errorMessage(error, env, token)
+        const prepared = queryOptions(abort, input.turnId, token, env, cwd, input.handOver && { projectDir: input.projectContext?.rootPath })
+        const { options, expanded, isolated, notice } = prepared
+        scrub = prepared.scrub
+        if (notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: notice } })
+        const sessionModel = input.agentConfig?.model
+        const model = sessionModel && sessionModel !== 'default' ? sessionModel : opts.model
+        const effort = input.agentConfig?.effort
+        q = opts.query({
+          prompt,
+          options: {
+            ...options,
+            ...(expanded ? { canUseTool: turnPermissions(input, cwd, isolated, abort) } : {}),
+            ...(input.projectContext ? { additionalDirectories: [input.projectContext.rootPath] } : {}),
+            ...(input.resumeId ? { resume: input.resumeId } : {}),
+            ...(model ? { model } : {}),
+            ...(isEffort(effort) ? { effort } : {}),
+            cwd: opts.workDir(input.sessionId),
+            systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(input.workContext, expanded, isolated, input.handOver !== undefined) },
+          },
+        })
+      } catch (error) {
+        if (abort.signal.aborted || disposed) {
+          exit(instanceId, 'interrupted')
+          throw new DispatchError('unknown', 'Runtime has stopped')
+        }
+        exit(instanceId, 'start_failed')
+        throw new DispatchError('rejected', `Cannot start Claude: ${scrub(error)}`)
+      }
+
+      // Wait for init: failure before receiving it proves the Agent did not process this message
+      const iterator = q[Symbol.asyncIterator]()
+      const timeoutMs = opts.initTimeoutMs ?? 60_000
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<'timeout'>(r => { timer = setTimeout(() => r('timeout'), timeoutMs) })
+      let first: IteratorResult<SDKMessage>
+      const firstNext = iterator.next()
+      // After timeout, this read fails due to abort with nobody still waiting
+      firstNext.catch(() => {})
+      try {
+        const raced = await Promise.race([firstNext, timeout])
+        if (raced === 'timeout') {
+          abort.abort()
+          exit(instanceId, 'start_timeout')
+          throw new DispatchError('unknown', `Waiting for Claude startup exceeded ${Math.round(timeoutMs / 1000)} seconds`)
+        }
+        if (abort.signal.aborted || disposed) throw new Error('Runtime has stopped')
+        first = raced
+      } catch (error) {
+        if (error instanceof DispatchError) throw error
+        if (abort.signal.aborted || disposed) {
+          exit(instanceId, 'interrupted')
+          throw new DispatchError('unknown', 'Claude startup was interrupted')
+        }
+        exit(instanceId, 'start_failed')
+        throw new DispatchError('rejected', `Claude startup failed: ${scrub(error)}`)
+      } finally {
+        clearTimeout(timer)
+      }
+      if (first.done) {
+        exit(instanceId, 'start_failed')
+        throw new DispatchError('rejected', 'Claude exited before starting')
+      }
+      if (first.value.type === 'system' && first.value.subtype === 'init') {
+        report({ type: 'resume_id', sessionId: input.sessionId, resumeId: first.value.session_id })
+      }
+      markInstanceReady(db, instanceId)
+
+      const run: Run = { sessionId: input.sessionId, turnId: input.turnId, instanceId, q, abort, scrub, interrupted: false, compacting, done: Promise.resolve() }
+      runs.set(input.sessionId, run)
+      consumers.add(run)
+      // The turn continues in the background; dispatchTurn only reports acceptance
+      run.done = consume(run, iterator, first.value)
+    } finally {
+      if (runs.get(input.sessionId)?.turnId !== input.turnId) await stopProcess(input.turnId)
+      if (starting.get(input.sessionId)?.turnId === input.turnId) starting.delete(input.sessionId)
+      startups.delete(startup)
+      finished()
     }
   }
 
@@ -387,6 +519,17 @@ export function createClaudeRuntime(
       }
     },
 
+    async handOverReadiness(sessionId) {
+      const env = { ...(opts.env ?? process.env) }
+      const platform = opts.platform ?? process.platform
+      const { userConfig, agent } = sandboxAgent(env, platform)
+      const { dataRuntimeDirectory, ...keychainAgent } = agent
+      // Which sign-in a turn will use is in the author's settings, which this must not read, so both ways have to work.
+      const works = (selected: typeof keychainAgent, configDir: string) => prepareSandbox({ cwd: opts.workDir(sessionId), agent: selected, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), env: { ...env, CLAUDE_CONFIG_DIR: configDir }, platform, ...(opts.sandboxAvailable ? { available: opts.sandboxAvailable } : {}), reach: 'full', dryRun: true }).reach === 'full'
+      const ready = works(agent, opts.dataDir ? join(opts.dataDir, dataRuntimeDirectory) : userConfig) && (platform !== 'darwin' || works(keychainAgent, userConfig))
+      return ready ? { ready: true } : { ready: false, blocked: 'sandbox_unavailable' }
+    },
+
     async ensureReady(sessionId) {
       if (disposed) throw new DispatchError('rejected', 'Runtime is closed')
       // One call per turn, with no persistent process to prepare; only ensure the working directory exists
@@ -394,101 +537,13 @@ export function createClaudeRuntime(
     },
 
     async dispatchTurn(input) {
-      if (disposed) throw new DispatchError('rejected', 'Runtime is closed')
-      if (runs.has(input.sessionId) || starting.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
-      const { token, tokenHash } = opts.issueToken()
-      const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
-      const abort = new AbortController()
-      let finished!: () => void
-      const startup = { turnId: input.turnId, instanceId, abort, done: new Promise<void>(resolve => { finished = resolve }) }
-      starting.set(input.sessionId, startup)
-      startups.add(startup)
-      let scrub = (error: unknown) => errorMessage(error, {}, token)
-      try {
-        let q: Query
-        try {
-          const cwd = opts.workDir(input.sessionId)
-          const env = await queryEnv(abort.signal)
-          scrub = error => errorMessage(error, env, token)
-          const prepared = queryOptions(abort, input.turnId, token, env, cwd)
-          const { options, expanded, isolated, notice } = prepared
-          scrub = prepared.scrub
-          if (notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: notice } })
-          const sessionModel = input.agentConfig?.model
-          const model = sessionModel && sessionModel !== 'default' ? sessionModel : opts.model
-          const effort = input.agentConfig?.effort
-          q = opts.query({
-            // Without a resume id the SDK starts a new conversation, which holds no earlier memory block
-            prompt: buildPrompt(input.resumeId ? input : freshConversation(input)),
-            options: {
-              ...options,
-              ...(expanded ? { canUseTool: turnPermissions(input, cwd, isolated, abort) } : {}),
-              ...(input.projectContext ? { additionalDirectories: [input.projectContext.rootPath] } : {}),
-              ...(input.resumeId ? { resume: input.resumeId } : {}),
-              ...(model ? { model } : {}),
-              ...(isEffort(effort) ? { effort } : {}),
-              cwd: opts.workDir(input.sessionId),
-              systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(input.workContext, expanded, isolated) },
-            },
-          })
-        } catch (error) {
-          if (abort.signal.aborted || disposed) {
-            exit(instanceId, 'interrupted')
-            throw new DispatchError('unknown', 'Runtime has stopped')
-          }
-          exit(instanceId, 'start_failed')
-          throw new DispatchError('rejected', `Cannot start Claude: ${scrub(error)}`)
-        }
+      // Without a resume id the SDK starts a new conversation, which holds no earlier memory block
+      await launch(input, buildPrompt(input.resumeId ? input : freshConversation(input)))
+    },
 
-        // Wait for init: failure before receiving it proves the Agent did not process this message
-        const iterator = q[Symbol.asyncIterator]()
-        const timeoutMs = opts.initTimeoutMs ?? 60_000
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const timeout = new Promise<'timeout'>(r => { timer = setTimeout(() => r('timeout'), timeoutMs) })
-        let first: IteratorResult<SDKMessage>
-        const firstNext = iterator.next()
-        // After timeout, this read fails due to abort with nobody still waiting
-        firstNext.catch(() => {})
-        try {
-          const raced = await Promise.race([firstNext, timeout])
-          if (raced === 'timeout') {
-            abort.abort()
-            exit(instanceId, 'start_timeout')
-            throw new DispatchError('unknown', `Waiting for Claude startup exceeded ${Math.round(timeoutMs / 1000)} seconds`)
-          }
-          if (abort.signal.aborted || disposed) throw new Error('Runtime has stopped')
-          first = raced
-        } catch (error) {
-          if (error instanceof DispatchError) throw error
-          if (abort.signal.aborted || disposed) {
-            exit(instanceId, 'interrupted')
-            throw new DispatchError('unknown', 'Claude startup was interrupted')
-          }
-          exit(instanceId, 'start_failed')
-          throw new DispatchError('rejected', `Claude startup failed: ${scrub(error)}`)
-        } finally {
-          clearTimeout(timer)
-        }
-        if (first.done) {
-          exit(instanceId, 'start_failed')
-          throw new DispatchError('rejected', 'Claude exited before starting')
-        }
-        if (first.value.type === 'system' && first.value.subtype === 'init') {
-          report({ type: 'resume_id', sessionId: input.sessionId, resumeId: first.value.session_id })
-        }
-        markInstanceReady(db, instanceId)
-
-        const run: Run = { sessionId: input.sessionId, turnId: input.turnId, instanceId, q, abort, scrub, interrupted: false, done: Promise.resolve() }
-        runs.set(input.sessionId, run)
-        consumers.add(run)
-        // The turn continues in the background; dispatchTurn only reports acceptance
-        run.done = consume(run, iterator, first.value)
-      } finally {
-        if (runs.get(input.sessionId)?.turnId !== input.turnId) await stopProcess(input.turnId)
-        if (starting.get(input.sessionId)?.turnId === input.turnId) starting.delete(input.sessionId)
-        startups.delete(startup)
-        finished()
-      }
+    async compactSession(input) {
+      // The SDK runs a bare /compact as its own command; with anything around it, it would be a message
+      await launch(input, '/compact', true)
     },
 
     async interruptTurn({ sessionId, turnId }) {
@@ -496,6 +551,8 @@ export function createClaudeRuntime(
       if (pending?.turnId === turnId) { pending.abort.abort(); await pending.done; return }
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId) return
+      const process = processes.get(turnId)
+      if (process) stopGroupOnExit(process.child)
       run.interrupted = true
       const grace = new Promise<void>(r => setTimeout(r, opts.interruptGraceMs ?? 5000).unref())
       try {

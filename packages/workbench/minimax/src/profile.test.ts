@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openSpaceDb, type SpaceDb } from '@vis/storage'
-import { agentInstructions, createSessionService, turnPrompt, type AgentEvent, type DispatchInput, type RequestApproval, type SessionService } from '@vis/workbench-core'
+import { agentInstructions, AUTHOR_RULES, createSessionService, turnPrompt, type AgentEvent, type DispatchInput, type RequestApproval, type SessionService } from '@vis/workbench-core'
 import * as sandbox from '../../core/src/sandbox'
 import { canAutoApprove } from '../../core/src/auto-approval'
 import { classifyMinimaxTool, createMinimaxRuntime, minimaxProfile } from './profile'
@@ -124,6 +124,7 @@ it('prepends shared instructions to every prompt, including resume with fresh wo
       { type: 'text', text: agentInstructions({ environment: { access: 'expanded', isolation: 'none' }, work: dispatch.workContext }) },
       { type: 'text', text: turnPrompt(dispatch) },
     ])
+    expect(servers[i]!.requests('session/prompt')[0]!.params.prompt[0].text).toContain(AUTHOR_RULES)
   }
   expect(servers[1]!.requests('session/resume')[0]!.params).toEqual({
     sessionId: NATIVE_SESSION, ...servers[0]!.requests('session/new')[0]!.params,

@@ -1,7 +1,7 @@
 import type { AssetStore } from '@vis/assets'
 import { type CanvasDeliveryPort, VisError } from '@vis/domain'
 import { GENERATION_MAX_WAIT_MS, type GenerationLimits, type GenerationTarget, type MethodParams, type MethodResult } from '@vis/protocol'
-import { and, eq, isNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { and, eq, inArray, isNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import type { ProviderAdapter } from './providers/types'
 import { DEFAULT_GENERATION_LIMITS, localDate, paidJobCount, type GenerationQuota } from './quota'
 import { JobRunner, type RunnerDeps } from './runner'
@@ -16,6 +16,7 @@ export type GenerationServiceDeps = {
   resolveProvider?: (id: string, configuration: unknown) => ProviderAdapter | undefined
   mapSubmitError?: (providerId: string, error: unknown) => unknown
   onSubmitError?: RunnerDeps['onSubmitError']
+  onDelivered?: RunnerDeps['onDelivered']
   defaults: ProviderDefaults
   now?: () => number
   pollIntervalMs?: number
@@ -36,6 +37,11 @@ export interface GenerationService {
   /** authorize sees the targets worked out from the original job, before anything is queued or charged. */
   regenerate(caller: SubmitCaller, params: MethodParams<'generation.regenerate'>, authorize?: (tx: SpaceTx, targets: readonly GenerationTarget[]) => void): MethodResult<'generation.regenerate'>
   recheck(caller: SubmitCaller, params: MethodParams<'generation.recheck'>): MethodResult<'generation.recheck'>
+  /**
+   * RFC 0062, in the transaction that closes a hand-over, or in which one session leaves it: cancels the jobs that provably
+   * were not sent, and local renders. Sent ones go on and are delivered. Call what it returns after the commit.
+   */
+  closeHandOver(tx: SpaceTx, scope: { handOverId: string; sessionId?: string | undefined }): () => void
   usage(): MethodResult<'generation.usage'>
   get(params: MethodParams<'generation.get'>): Promise<MethodResult<'generation.get'>>
   /** Executes all due steps until no due work remains. Called directly with fake clocks in tests */
@@ -80,6 +86,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     ...(deps.quota ? { quota: deps.quota } : {}),
     onJobChanged: notify,
     ...(deps.onSubmitError ? { onSubmitError: deps.onSubmitError } : {}),
+    onDelivered: deps.onDelivered,
   })
 
   const schedule = (jobId: string, delayMs: number) => {
@@ -161,7 +168,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     let result: MethodResult<'generation.submit'>
     try {
       result = runIdempotent(db, request, tx => build(tx, {
-        providers, defaults, now: now(), limits, delivery: deps.delivery,
+        providers, defaults, now: now(), limits, delivery: deps.delivery, unsent: jobId => runner.unsent(jobId, tx),
         ...(request.method === 'generation.submit' && deps.mapSubmitError ? { onProviderSelected: id => { selectedProvider = id } } : {}),
         ...(deps.quota ? { reserve: (jobId, kind, byAgent) => {
           deps.quota!.reserve({ jobId, kind, now: now(), byAgent })
@@ -268,6 +275,26 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
           prompt, params: providerParams, inputs: (frames ? inputs.slice(0, -(frames.last ? 2 : 1)) : inputs).map(input => input.assetVersionId ? { assetVersionId: input.assetVersionId } : { slotId: input.slotId!, revision: input.slotRevision! }), ...(frames ? { frames } : {}), targets,
         }, { ...ctx, source: { job: { ...original, params: stored }, adapter } })
       })
+    },
+
+    closeHandOver(tx, { handOverId, sessionId }) {
+      const dropped = tx.select().from(s.generationJobs).where(and(
+        eq(s.generationJobs.handOverId, handOverId), inArray(s.generationJobs.status, ['queued', 'running']),
+        sessionId === undefined ? undefined : eq(s.generationJobs.sessionId, sessionId),
+      )).all().filter(job => {
+        if (runner.dropUnsent(tx, job)) return true
+        // Rendering on this computer costs nothing to stop, so it stops even when it has started
+        if (job.quotaDate === null) runner.requestCancel(tx, job.id)
+        return job.quotaDate === null
+      }).map(job => job.id)
+      return () => {
+        for (const jobId of dropped) if (readJobView(db, jobId)?.status === 'cancelled') {
+          schedules.delete(jobId)
+          runner.released(jobId)
+          void runner.cancelProvider(jobId).catch(error => console.error(`[generation] job ${jobId} could not be stopped`, error))
+        }
+        wake()
+      }
     },
 
     usage() {

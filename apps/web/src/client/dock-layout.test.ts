@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dockMetrics, PAGE_MIN_WIDTH, readDockLayout, writeDockLayout, type DockLayout } from './dock-layout'
+import { changeDock, dockMetrics, openDock, PAGE_MIN_WIDTH, readDockLayout, startDock, writeDockLayout, type DockLayout } from './dock-layout'
 import { dockShortcut } from './RightDock'
 
 const auto: DockLayout = { open: true, tab: 'sessions', width: null, split: false }
@@ -73,6 +73,54 @@ describe('dock layout storage', () => {
     expect(readDockLayout('a', store({ 'vis.session.collapsed': 'true', 'vis.session.width': '480' }))).toEqual({ ...auto, open: false, width: 480 })
     // Written for everyone who never resized
     expect(readDockLayout('a', store({ 'vis.session.width': '400' }))).toEqual(auto)
+  })
+})
+
+describe('dock changes before the project is known', () => {
+  const collapsed: DockLayout = { open: false, tab: 'library', width: 480, split: true }
+  const saved = (...ids: string[]) => store(Object.fromEntries(ids.map(id => [`vis.dock.${id}`, JSON.stringify(collapsed)])))
+
+  it('shows the expected project and keeps only what the author changed when it opens', () => {
+    const storage = saved('a')
+    const cold = startDock(undefined, 'a', storage)
+    expect(cold).toMatchObject({ projectId: undefined, layout: collapsed })
+    const early = changeDock(changeDock(cold, { open: true, tab: 'sessions' }), { width: 500 })
+    expect(early.layout).toEqual({ open: true, tab: 'sessions', width: 500, split: true })
+    // Another window changed something else in the meantime
+    writeDockLayout('a', { ...collapsed, split: false }, storage)
+    expect(openDock(early, 'a', storage)).toEqual({ projectId: 'a', layout: { open: true, tab: 'sessions', width: 500, split: false }, opening: null, unsaved: true })
+  })
+
+  it('has nothing to save when the author changed nothing', () => {
+    const storage = saved('a')
+    expect(openDock(startDock(undefined, 'a', storage), 'a', storage)).toEqual({ projectId: 'a', layout: collapsed, opening: null, unsaved: false })
+  })
+
+  it('does not carry them to a project that opens instead of the expected one', () => {
+    const storage = saved('a', 'b')
+    const early = changeDock(startDock(undefined, 'a', storage), { open: true, tab: 'sessions' })
+    expect(openDock(early, 'b', storage)).toEqual({ projectId: 'b', layout: collapsed, opening: null, unsaved: false })
+  })
+
+  it('gives them to the first project when none was expected', () => {
+    for (const expected of [undefined, '']) {
+      const early = changeDock(startDock(undefined, expected, store()), { open: false })
+      expect(openDock(early, 'a', store())).toMatchObject({ projectId: 'a', layout: { ...auto, open: false }, unsaved: true })
+    }
+  })
+
+  it('spends them once: later changes and switches belong to the project that is open', () => {
+    const storage = saved('b')
+    const opened = openDock(changeDock(startDock(undefined, 'a', storage), { open: true, width: 500 }), 'a', storage)
+    const resized = changeDock(opened, { width: 520 })
+    expect(resized).toMatchObject({ layout: { width: 520 }, opening: null, unsaved: false })
+    for (const from of [opened, resized]) {
+      expect(openDock(from, 'b', storage)).toEqual({ projectId: 'b', layout: collapsed, opening: null, unsaved: false })
+      // Nor does a gap without any project hand them on
+      const closed = openDock(from, undefined, storage)
+      expect(closed).toMatchObject({ projectId: undefined, layout: auto })
+      expect(openDock(changeDock(closed, { open: false }), 'b', storage)).toEqual({ projectId: 'b', layout: collapsed, opening: null, unsaved: false })
+    }
   })
 })
 

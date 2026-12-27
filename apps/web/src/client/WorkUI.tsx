@@ -53,6 +53,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   const currentItems = items.filter(item => item.spaceId === view.space?.spaceId)
   const selectedId = currentItems.find(item => item.sessions.some(session => session.sessionId === activeSessionId))?.workItemId
   const slots = view.work.slots
+  const projectSlots = slots?.bySpace.find(space => space.spaceId === view.space?.spaceId)
+  const usage = projectSlots ? format.number(projectSlots.used) + (projectSlots.limit === null ? '' : `/${format.number(projectSlots.limit)}`) : '…'
   const counts = view.work.inboxCounts
   const fail = (error: unknown) => notify({ kind: 'error', text: describeError(error, locale) })
 
@@ -121,8 +123,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
       else if (result.items) conn.mergeWorkItems(result.items)
       else if (result.workItemId) conn.mergeWorkItems([result])
       if (result.queued) {
-        const currentSlots = await conn.rpc.call('work.slots', {})
-        const position = currentSlots.queue.findIndex((entry: { workItemId: string }) => entry.workItemId === item.workItemId) + 1
+        const currentSlots = await conn.rpc.call<MethodResult<'work.slots'>>('work.slots', {})
+        const position = currentSlots.queue.filter(entry => entry.spaceId === item.spaceId).findIndex(entry => entry.workItemId === item.workItemId) + 1
         notify({ kind: 'info', text: method === 'review' ? t.workReviewQueued : t.workQueued(position ? format.number(position) : '') })
       }
       const billed = result.cancelledJobs?.filter((job: { providerCancelled: boolean }) => !job.providerCancelled).length
@@ -224,7 +226,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   }
   const tree: WorkTreeProps = {
     items: currentItems, openSessionId: activeSessionId,
-    queuePositions: Object.fromEntries((slots?.queue ?? []).map((entry, index) => [entry.workItemId, index + 1])),
+    queuePositions: Object.fromEntries((slots?.queue ?? []).filter(entry => entry.spaceId === view.space?.spaceId).map((entry, index) => [entry.workItemId, index + 1])),
     onSelect: item => { void session(item).catch(fail) },
     onSession: (item, agent) => { void session(item, agent).catch(fail) },
     onAction: action,
@@ -257,7 +259,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
     showCanvas() { setMainView('canvas') },
     locateRef(nodeId: string) { setMainView('canvas'); focusNode(nodeId) },
     tabs: <div role="tablist" aria-label={t.workMainView}>{(['canvas', 'board'] as const).map(value => <button key={value} role="tab" aria-selected={mainView === value} onClick={() => setMainView(value)}>{value === 'canvas' ? t.workCanvas : t.workBoard}</button>)}</div>,
-    runningButton: <button className={`app-toolbar-button app-running${slots && slots.used >= slots.limit ? ' is-full' : ''}`} aria-label={t.workRunningCount(slots ? `${format.number(slots.used)}/${format.number(slots.limit)}` : '…')} title={slots ? `${t.workRunningCount(`${format.number(slots.used)}/${format.number(slots.limit)}`)} · ${t.workSlotsLimit(format.number(slots.limit))}` : undefined} onClick={() => setSlotsOpen(true)}><RunningIcon active={Boolean(slots?.used)} /></button>,
+    runningButton: <button className={`app-toolbar-button app-running${projectSlots?.limit != null && projectSlots.used >= projectSlots.limit ? ' is-full' : ''}`} aria-label={t.workRunningCount(usage)} title={t.workRunningCount(usage)} onClick={() => setSlotsOpen(true)}><RunningIcon active={!!projectSlots?.used} /></button>,
     inboxButton: <button className="app-toolbar-button" title={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} aria-label={t.workInboxLabel(format.number(counts?.unread ?? 0), format.number(counts?.unresolved ?? 0))} onClick={openInbox}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>{counts?.unread ? <span className="app-toolbar-badge">{format.number(counts.unread)}</span> : counts?.unresolved ? <span className="app-toolbar-badge vis-work-project-dot">●</span> : null}</button>,
     board: slots && view.space ? <WorkBoard {...(selectedId ? { selectedId } : {})} items={items} spaceId={view.space.spaceId} spaceName={view.space.name} projects={view.projects} slots={slots} onAction={action} onSelect={item => { if (item.status === 'in_review') void showReview(target(item)).catch(fail); else void session(item).catch(fail) }} onSession={(item, agent) => { void session(item, agent).catch(fail) }} onTransition={(item, result) => transition(item, result.action, result.action === 'pin', result.status)} onCreate={() => setNewTodo(true)} onSlots={() => setSlotsOpen(true)} onScopeChange={setScope} cardDetails={item => ({ reportChangeCount: item.changeCount, hasCompletionReport: !!item.reviewReportId, thumbnails: changes[item.workItemId]?.revision === item.revision ? changedThumbnails(changes[item.workItemId]!.changes, view.state.nodes, id => `/assets/${encodeURIComponent(item.spaceId)}/${encodeURIComponent(id)}?t=${encodeURIComponent(conn.token)}`) : [] })} /> : null,
     overlays: <>

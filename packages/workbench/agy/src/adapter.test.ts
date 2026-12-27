@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openSpaceDb, type SpaceDb } from '@vis/storage'
-import { buildSandboxPolicy, createSessionService, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
+import { AUTHOR_RULES, buildSandboxPolicy, createSessionService, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import * as sandbox from '../../core/src/sandbox'
 import { canAutoApprove } from '../../core/src/auto-approval'
 import { agyAuthRequired, agyKeychainBinary, agyKeychainUnavailable, agySandbox, agySandboxRequired, agySettings } from './descriptor'
@@ -220,6 +220,7 @@ it('reuses the local agy sign-in by default with the strict profile and no other
   // Already in the asking mode with the default model and effort, so nothing is changed before the prompt.
   expect(peer.requests.map(message => message.method)).toEqual(['initialize', 'session/new', 'session/prompt'])
   expect(peer.requests[0]!.params.clientInfo).toEqual({ name: 'vis-creative', version: '0.0.0' })
+  expect(peer.requests[2]!.params.prompt[0].text).toContain(AUTHOR_RULES)
   peer.send({ ...permission('edit_file') })
   await expect.poll(() => peer.outcomes.get(permission('edit_file').id)).toEqual(outcome('deny'))
   expect(approval).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file_write' }))
@@ -753,4 +754,65 @@ it('refuses a Keychain launch when the verified file changed before it starts', 
     writeFileSync(signedAgy, 'signed', { mode: 0o755 })
   }
   expect(spawn).not.toHaveBeenCalled()
+})
+
+const handOver = { role: 'lead' as const, limits: { image: 1, video: 1, audio: 0 } }
+const onMac = (args: Parameters<typeof prepare>[0]) => prepare({ ...args, platform: 'darwin', available: () => true })
+type SpawnCall = [string, string[], { env: Record<string, string | undefined> }]
+const lastLaunch = () => structuredClone(spawn.mock.calls.at(-1) as unknown as SpawnCall)
+
+it.runIf(process.platform === 'darwin')('hands a Keychain sign-in over in its own runtime directory with the RFC 0041 locks, and launches as before afterwards', async () => {
+  vi.spyOn(keychain, 'agyKeychainClient').mockResolvedValue({ client: signed() })
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(onMac)
+  // studiod registers the program; without that no launch after a hand-over would trust it.
+  sandbox.reserveAgentRoots({ agent: agySandbox, dataDir, env: { HOME: dir }, trusted: () => [signedAgy] })
+  await runtime.dispose()
+  runtime = fakeRuntime({ ...options, env: { HOME: dir, PATH: '' } })
+  try {
+    const launches: SpawnCall[] = []
+    for (const [index, extra] of [{}, { handOver }, {}].entries()) {
+      const turnId = `turn-${index}`
+      await runtime.dispatchTurn({ ...input(), ...extra, turnId })
+      launches.push(lastLaunch())
+      await runtime.terminateTurn!({ sessionId, turnId })
+    }
+    const [before, handed, after] = launches as [SpawnCall, SpawnCall, SpawnCall]
+    expect(after).toEqual(before)
+    expect(before[1][1]).toContain('(deny process-exec* (literal "/usr/bin/security"))')
+    const root = join(dataDir, 'agents', 'agy-keychain')
+    // The same program and folder, so the sign-in and the conversation are found.
+    expect(handed[1].slice(2)).toEqual(before[1].slice(2))
+    expect(handed[1].slice(2, 6)).toEqual([signedAgy, 'acp', '--gemini-dir', root])
+    const policy = handed[1][1]!
+    expect(policy).not.toMatch(/mach-lookup|\/usr\/bin\/security|\(deny file-write\*\)/)
+    // The locks on its configuration, its settings and the shared .agent* names are those of the ordinary launch.
+    const locks = before[1][1]!.split('\n').filter(line => /^\(deny file-(write|read)/.test(line) && (line.includes('agy-keychain') || line.includes('[aA][gG][eE][nN][tT]')))
+    expect(locks.length).toBeGreaterThanOrEqual(4)
+    for (const lock of locks) expect(policy.split('\n')).toContain(lock)
+  } finally { sandbox.resetSandboxGrants() }
+})
+
+it.runIf(process.platform === 'darwin')('hands over to a wrapper script as well, and reports a missing sign-in as one', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(keychain, 'agyKeychainClient').mockResolvedValue({ blocked: 'wrapper' })
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(onMac)
+  await runtime.dispose()
+  runtime = fakeRuntime({ ...options, env: { HOME: dir, PATH: '' } })
+  overrides.set('session/new', () => ({ error: { code: -32000, message: 'Authentication required' } }))
+  try {
+    await expect(runtime.dispatchTurn({ ...input(), handOver })).rejects.toMatchObject({ kind: 'rejected', message: agyAuthRequired })
+    expect(lastLaunch()[1].slice(2, 6)).toEqual([options.agyPath, 'acp', '--gemini-dir', join(dataDir, 'agents', 'agy')])
+    expect(warn).toHaveBeenLastCalledWith('[agy] session/new returned -32000 Authentication required (auth=sign-in, isolation=sandbox, keychain=open)')
+  } finally { sandbox.resetSandboxGrants() }
+})
+
+it('passes a command with a credential on to the app during a hand-over, masked, instead of refusing it', async () => {
+  approval.mockResolvedValueOnce('allow_once')
+  await runtime.dispatchTurn({ ...input(), handOver })
+  const shell = structuredClone(permission('run_command'))
+  shell.params.toolCall.rawInput.CommandLine = `echo ${fakeKey}`
+  peers[0]!.send(shell)
+  await expect.poll(() => peers[0]!.outcomes.get(shell.id)).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+  expect(approval).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, turnId: 'turn-1', kind: 'command', detail: expect.stringContaining('echo [redacted]') }))
+  expect(JSON.stringify(approval.mock.calls)).not.toContain(fakeKey)
 })

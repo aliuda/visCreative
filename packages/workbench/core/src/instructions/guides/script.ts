@@ -1,7 +1,19 @@
 export const script = `
 # Script documents
 
-Read the script node with canvas_get before editing. Its main slot contains { type: 'script', doc: ScriptDoc }; the prompt slot holds the original script or requirements. Use canvas_apply script.replace for the first breakdown, then script.patch for focused changes. Tool schemas describe the fields and limits.
+A storyboard or shot table belongs in a script node, where the author can edit each shot. Do not save it as a text node, even with a storyboard category, unless the author asks for plain text or another form.
+
+## Creating a storyboard
+
+When no script node fits the request, create one and fill it in the same canvas_apply batch. A new node's main slot is <tempId>:main at revision 1:
+
+[{"op":"node.create","tempId":"board","kind":"script","title":"Morning bakery"},{"op":"script.replace","slotId":"board:main","expectedRevision":1,"doc":{"shots":[{"tempId":"s1","durationSec":5,"transition":"cut","description":"A baker sets a tray of bread on a wooden counter, flour dust in the window light.","shotSize":"Wide","camera":"Static","sound":"Tray on wood"}]}}]
+
+Give every shot a description, and a durationSec when the piece has a length; the durations add up to it. Put framing, camera, dialogue and sound in their own fields.
+
+## Editing
+
+Read an existing script node with canvas_get before editing. Its main slot contains { type: 'script', doc: ScriptDoc }; the prompt slot holds the original script or requirements. Use canvas_apply script.replace for the first breakdown, then script.patch for focused changes. Tool schemas describe the fields and limits.
 
 ## Replacing and patching
 

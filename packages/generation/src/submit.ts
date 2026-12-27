@@ -1,14 +1,16 @@
 import { type CanvasDeliveryPort, newId, VisError } from '@vis/domain'
 import { isMediaKind, numberReferences, operationKind, PROMPT_REF_PATTERN, type GenerationInput, type GenerationLimits, type GenerationReferences, type MediaKind, type MethodParams, type MethodResult, type ReferenceSetting, type ResolvedTarget, type SceneDoc } from '@vis/protocol'
-import { and, appendEvent, eq, inArray, isNull, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
+import { and, appendEvent, eq, inArray, isNull, readHandOver, sessionHandOver, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 import { operationSpecOf, paramsSchemaOf, ProviderError, referenceImageLimit, type ProviderAdapter, type ProviderInputMetadata } from './providers/types'
 import { checkLocalQuota, isPaidProvider, localDate } from './quota'
+import { assertHandOverRoom, handOverReceipt } from './hand-over'
 import { readJobView } from './view'
 import { withScriptSettings, type ScriptSettings } from './script-inputs'
 import { sceneModelVersionIds, validateSceneRender } from './providers/render/scene'
 
 /** Trusted agent caller identity, resolved by the gateway from the runtime token (0003 "Caller identity") */
-export type SubmitCaller = { sessionId: string | null; turnId: string | null; inputSnapshotId: string | null; settingsResolved?: boolean }
+/** handOverId: a batch started in this hand-over asks (RFC 0062), whatever has become of its session since. */
+export type SubmitCaller = { sessionId: string | null; turnId: string | null; inputSnapshotId: string | null; settingsResolved?: boolean; handOverId?: string }
 
 export type ProviderDefaults = Partial<Record<MediaKind, { provider: string; model?: string }>>
 
@@ -25,6 +27,8 @@ export type SubmitContext = {
   reserve?: (jobId: string, kind: MediaKind, byAgent: boolean) => void
   /** Creates new_node result placeholders in this transaction (RFC 0047) */
   delivery?: Pick<CanvasDeliveryPort<SpaceTx>, 'reservePlaceholder'>
+  /** Whether the runner can prove that a job has not gone out, although an attempt exists (RFC 0062) */
+  unsent?: (jobId: string) => boolean
   /** Regeneration reuses original service configuration and validated parameters, unaffected by current configuration changes. */
   source?: { job: Job; adapter: ProviderAdapter }
 }
@@ -92,6 +96,10 @@ export function submitJob(
   const outputCount = typeof providerParams.n === 'number' ? providerParams.n : 1
   const paid = isPaidProvider(adapter)
   const byAgent = caller.sessionId !== null
+  const member = caller.handOverId !== undefined ? readHandOver(tx, caller.handOverId) : caller.sessionId !== null ? sessionHandOver(tx, caller.sessionId) : undefined
+  if (paid && member?.status === 'ended') throw VisError.of('forbidden', 'handover.ended', {}, 'This hand-over has ended')
+  // Free ones belong to it as well, but do not count and may repeat
+  const handOver = paid ? member : undefined
   const jobId = newId('job', now)
   // Inputs retain snapshot revisions inside snapshots; otherwise pin explicit or current revisions. Use only job_inputs afterward
   let firstInputNodeId: string | undefined
@@ -198,8 +206,44 @@ export function submitJob(
     }
     throw error
   }
-  if (paid && byAgent && !ctx.reserve) checkLocalQuota(tx, params.kind, now, ctx.limits)
+  const localQuota = paid && byAgent && !ctx.reserve
+  if (localQuota && !handOver) checkLocalQuota(tx, params.kind, now, ctx.limits)
   const { actualPrompt: _actualPrompt, revisedPrompt: _revisedPrompt, ...sourceParams } = (ctx.source?.job.params ?? {}) as Record<string, unknown>
+  const references = new Map(numberReferences(referenceInputs).map(reference => [reference.nodeId, reference]))
+  // Before aliases join the map, so every used input still finds its own number
+  const frames = usedInputs.filter(used => used.isFrame)
+  const report: GenerationReferences = ctx.source?.job.referenceReport ?? {
+    used: usedInputs.map(({ key, assetVersionId, input, media, isFrame }) => {
+      const setting = settingsByVersion.get(assetVersionId)
+      const automatic = 'assetVersionId' in input && shot?.automatic.has(assetVersionId)
+      return { input, media, number: references.get(key)!.number, ...(isFrame ? { frame: input === frames[0]?.input ? 'first' as const : 'last' as const } : {}), ...(setting ? { setting } : {}), ...(automatic ? { automatic: true as const } : {}) }
+    }),
+    dropped: shot?.dropped ?? [], missing: shot?.missing ?? [],
+  }
+  for (const [nodeId, versionId] of directAliases) if (!references.has(nodeId) && references.has(versionId)) references.set(nodeId, references.get(versionId)!)
+  const resolvedPrompt = ctx.source ? params.prompt : params.prompt.replace(PROMPT_REF_PATTERN, (_marker, nodeId: string) => {
+    const input = references.get(nodeId)
+    if (!input) throw VisError.of('invalid_params', 'generation.prompt_reference_missing', { nodeId }, 'A prompt reference is not among this submission media inputs')
+    const label = { image: '图片', video: '视频', audio: '音频' }[input.kind]
+    return adapter.referenceLabelFor?.(params.kind, model, input) ?? `${label} ${input.number}`
+  })
+  const stored = ctx.source ? sourceParams : {
+    prompt: params.prompt, ...(resolvedPrompt !== params.prompt ? { resolvedPrompt } : {}), ...providerParams,
+    ...(pinnedFrames.length ? { frameRefs: { first: pinnedFrames[0], ...(pinnedFrames[1] ? { last: pinnedFrames[1] } : {}) } } : {}),
+    ...(adapter.configuration ? { providerConfiguration: adapter.configuration } : {}),
+  }
+
+  const explicit = new Map((params.targets ?? []).map(t => [t.outputIndex, t]))
+  for (const index of explicit.keys()) {
+    if (index >= outputCount) throw VisError.of('invalid_params', 'generation.output_index_out_of_range', { index, outputCount }, `outputIndex ${index} exceeds output count ${outputCount}`)
+  }
+  if (handOver) {
+    // Regenerate asks for another take of the very same request, so only the count limits it
+    const receipt = ctx.source ? undefined : handOverReceipt(tx, handOver.id, { kind: params.kind, provider: providerId, model, operation, params: stored }, jobInputs, explicit, outputCount, ctx.unsent)
+    if (receipt) return receipt
+    assertHandOverRoom(tx, handOver.id, { image: 0, video: 0, audio: 0, [params.kind]: outputCount })
+    if (localQuota) checkLocalQuota(tx, params.kind, now, ctx.limits)
+  }
   tx.insert(s.generationJobs)
     .values({
       id: jobId,
@@ -210,7 +254,10 @@ export function submitJob(
       provider: providerId,
       model,
       operation,
-      params: ctx.source ? sourceParams : { prompt: params.prompt, ...providerParams, ...(adapter.configuration ? { providerConfiguration: adapter.configuration } : {}) },
+      params: stored,
+      referenceReport: report,
+      batchStep: caller.handOverId !== undefined,
+      handOverId: member?.status === 'active' ? member.id : null,
       status: 'queued',
       quotaDate: paid ? localDate(now) : null,
       createdAt: now,
@@ -218,31 +265,6 @@ export function submitJob(
     })
     .run()
   for (const input of jobInputs) tx.insert(s.jobInputs).values(input).run()
-  const references = new Map(numberReferences(referenceInputs).map(reference => [reference.nodeId, reference]))
-  // Written before aliases join the map, so every used input still finds its own number
-  const frames = usedInputs.filter(used => used.isFrame)
-  const report: GenerationReferences = ctx.source?.job.referenceReport ?? {
-    used: usedInputs.map(({ key, assetVersionId, input, media, isFrame }) => {
-      const setting = settingsByVersion.get(assetVersionId)
-      const automatic = 'assetVersionId' in input && shot?.automatic.has(assetVersionId)
-      return { input, media, number: references.get(key)!.number, ...(isFrame ? { frame: input === frames[0]?.input ? 'first' as const : 'last' as const } : {}), ...(setting ? { setting } : {}), ...(automatic ? { automatic: true as const } : {}) }
-    }),
-    dropped: shot?.dropped ?? [], missing: shot?.missing ?? [],
-  }
-  tx.update(s.generationJobs).set({ referenceReport: report }).where(eq(s.generationJobs.id, jobId)).run()
-  for (const [nodeId, versionId] of directAliases) if (!references.has(nodeId) && references.has(versionId)) references.set(nodeId, references.get(versionId)!)
-  const resolvedPrompt = ctx.source ? params.prompt : params.prompt.replace(PROMPT_REF_PATTERN, (_marker, nodeId: string) => {
-    const input = references.get(nodeId)
-    if (!input) throw VisError.of('invalid_params', 'generation.prompt_reference_missing', { nodeId }, 'A prompt reference is not among this submission media inputs')
-    const label = { image: '图片', video: '视频', audio: '音频' }[input.kind]
-    return adapter.referenceLabelFor?.(params.kind, model, input) ?? `${label} ${input.number}`
-  })
-  if (!ctx.source) tx.update(s.generationJobs).set({ params: { prompt: params.prompt, ...(resolvedPrompt !== params.prompt ? { resolvedPrompt } : {}), ...providerParams, ...(pinnedFrames.length ? { frameRefs: { first: pinnedFrames[0], ...(pinnedFrames[1] ? { last: pinnedFrames[1] } : {}) } } : {}), ...(adapter.configuration ? { providerConfiguration: adapter.configuration } : {}) } }).where(eq(s.generationJobs.id, jobId)).run()
-
-  const explicit = new Map((params.targets ?? []).map(t => [t.outputIndex, t]))
-  for (const index of explicit.keys()) {
-    if (index >= outputCount) throw VisError.of('invalid_params', 'generation.output_index_out_of_range', { index, outputCount }, `outputIndex ${index} exceeds output count ${outputCount}`)
-  }
   const targetedSlots = new Set<string>()
   const bindings: SubmitResult['bindings'] = []
   for (let outputIndex = 0; outputIndex < outputCount; outputIndex++) {
@@ -258,7 +280,7 @@ export function submitJob(
       if (slot.contentType !== params.kind) throw VisError.of('invalid_params', 'generation.target_kind_mismatch', { contentType: slot.contentType, kind: params.kind }, `${slot.contentType} slots cannot accept ${params.kind} outputs`)
       target = { kind: 'slot', nodeId: node.id, slotId: slot.id, expectedRevision: t.expectedRevision ?? slot.currentRevision }
       tx.insert(s.deliveryBindings)
-        .values({ id: bindingId, jobId, outputIndex, targetKind: 'slot', nodeId: node.id, slotId: slot.id, expectedContentRevision: target.expectedRevision, status: 'pending' })
+        .values({ id: bindingId, jobId, outputIndex, targetKind: 'slot', nodeId: node.id, slotId: slot.id, expectedContentRevision: target.expectedRevision, shot: node.shot, status: 'pending' })
         .run()
       // Accepting a new request revokes the old request automatic fill eligibility
       tx.update(s.slots).set({ acceptedBindingId: bindingId }).where(eq(s.slots.id, slot.id)).run()

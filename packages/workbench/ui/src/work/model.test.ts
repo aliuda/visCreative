@@ -223,7 +223,7 @@ describe('Work-item sorting, grouping, and search', () => {
   })
 })
 
-describe('Card display and global queue', () => {
+describe('Card display and project queues', () => {
   it('Todo and done status dots stay idle; other statuses retain activity values', () => {
     expect(getWorkActivity(item('todo', { activity: 'active' }))).toBe('idle')
     expect(getWorkActivity(item('done', { status: 'done', activity: 'error' }))).toBe('idle')
@@ -256,14 +256,16 @@ describe('Card display and global queue', () => {
     expect(relativeTime(new Date(2026, 9, 26, 10).getTime(), now, 'en')).toBe('Oct 26')
   })
 
-  it('Queue position follows global order and also matches project; return empty for nonqueued items or unloaded queues', () => {
+  it('Queue position follows project order; return empty for nonqueued items or unloaded queues', () => {
     const work = item('work-a', { waitingSlotSince: 0 })
     const slots: WorkSlotsView = {
-      used: 6, limit: 6, bySpace: [], queue: [
+      used: 6, bySpace: [], queue: [
         { spaceId: 'space-b', workItemId: 'work-a', title: '其他项目', waitingSince: 0 },
         { spaceId: 'space-a', workItemId: 'work-a', title: '当前项目', waitingSince: 0 },
       ],
     }
+    expect(queuePosition(work, slots)).toBe(1)
+    slots.queue.unshift({ spaceId: 'space-a', workItemId: 'earlier', title: 'Earlier', waitingSince: 0 })
     expect(queuePosition(work, slots)).toBe(2)
     expect(queuePosition(work, null)).toBeNull()
     expect(queuePosition(item('work-a'), slots)).toBeNull()

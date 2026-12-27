@@ -1,9 +1,9 @@
 import { newId, VisError } from '@vis/domain'
-import { ApprovalPayload, DEFAULT_AGENT_KIND, type ApprovalDecision, type MethodParams, type MethodResult, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
+import { ApprovalPayload, DEFAULT_AGENT_KIND, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
-  ackWorkMessages, claimWorkMessages, markWorkMessagesDelivered, readWorkMessageBatch, type WorkMessageRow,
+  activeHandOver, ackWorkMessages, assertOrganizable, claimWorkMessages, markWorkMessagesDelivered, preparedHandOver, readWorkMessageBatch, type WorkMessageRow,
   and, appendEvent, asc, desc, eq, inArray, isNotNull, isNull, max, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx,
 } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, DispatchError, type RequestApproval, type TurnRef } from './runtime-port'
@@ -14,6 +14,7 @@ export type MemoryTurnContext = { block?: string; slice?: string; full?: string;
 import { readAgentOptions, validateAgentConfig } from './agent-config'
 import { canAutoApprove } from './auto-approval'
 import { appendNotice, readTranscript, upsertItem } from './transcript'
+import { handOverAtTurn, queued as somethingWaits, releaseHold, sessionHandOverSummary, startable } from './hand-over'
 
 const ACTIVE_TURN = ['running', 'waiting_user'] as const
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000
@@ -45,8 +46,14 @@ export interface SessionService {
   rename(params: MethodParams<'session.rename'>): MethodResult<'session.rename'>
   resetTitle(params: MethodParams<'session.resetTitle'>): MethodResult<'session.resetTitle'>
   setTitle(sessionId: string, params: MethodParams<'session.setTitle'>): MethodResult<'session.setTitle'>
-  sendMessage(params: MethodParams<'session.sendMessage'>): MethodResult<'session.sendMessage'>
-  stop(params: MethodParams<'session.stop'>): Promise<MethodResult<'session.stop'>>
+  /**
+   * author: their act, whatever button of the page composed it, and as such a task. organizer and app, the same by itself:
+   * organizes the memory, which is never the task handed over and starts in no session that belongs to one.
+   */
+  sendMessage(params: MethodParams<'session.sendMessage'>, sender?: 'author' | 'organizer' | 'app'): MethodResult<'session.sendMessage'>
+  compact(params: MethodParams<'session.compact'>): MethodResult<'session.compact'>
+  /** turnOnly: the caller has closed what belonged to the turn, and other work of the session goes on (RFC 0062). */
+  stop(params: MethodParams<'session.stop'>, turnOnly?: boolean): Promise<MethodResult<'session.stop'>>
   sendNow(params: MethodParams<'session.sendNow'>): Promise<MethodResult<'session.sendNow'>>
   isTurnStopping(turnId: string): boolean
   respondApproval(params: MethodParams<'session.respondApproval'>): MethodResult<'session.respondApproval'>
@@ -67,6 +74,10 @@ export interface SessionService {
   idle(): Promise<void>
   /** Resume delivery of queued session messages after work-item activation. */
   notifyWorkActivated(sessionId: string): void
+  /** RFC 0062, in the transaction that takes a running task over: what the lead reads next, before anything that waits. */
+  insertNote(t: SpaceTx, sessionId: string, text: string, handOverId: string): void
+  /** After that transaction: answers once what the Agents of these sessions have asked, and starts what waits. */
+  takenOver(sessionIds: string[]): void
 }
 
 export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummary {
@@ -74,12 +85,15 @@ export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummar
   if (!row) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
   const active = t.select().from(s.turns).where(and(eq(s.turns.sessionId, sessionId), inArray(s.turns.status, [...ACTIVE_TURN]))).get()
   // turns.startedAt stays empty until the Agent is ready; the message is stamped as the turn becomes active.
-  const activeSince = active ? t.select({ at: s.messages.submittedAt }).from(s.messages).where(eq(s.messages.id, active.messageId)).get()?.at ?? active.startedAt : null
+  const activeMessage = active ? t.select({ at: s.messages.submittedAt, command: s.messages.command }).from(s.messages).where(eq(s.messages.id, active.messageId)).get() : undefined
+  const activeSince = active ? activeMessage?.at ?? active.startedAt : null
   const pending = t.select({ count: sql<number>`count(*)` }).from(s.transcriptEntries)
     .where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'approval'), sql`json_extract(${s.transcriptEntries.payload}, '$.status') = 'pending'`)).get()!.count
-  const queued = t.select({ count: sql<number>`count(*)` }).from(s.messages)
-    .where(and(eq(s.messages.sessionId, sessionId), eq(s.messages.deliveryState, 'draft'))).get()!.count
-  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused, activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, pendingApprovals: pending, createdAt: row.createdAt }
+  const drafts = t.select({ count: sql<number>`count(*)` }).from(s.messages).where(startable(t, sessionId)).get()!.count
+  // Mail is claimed when a turn starts. A held session starts none, so what waits is shown here, as in a paused queue.
+  const queued = drafts || (row.held && somethingWaits(t, sessionId) ? 1 : 0)
+  const handOver = sessionHandOverSummary(t, sessionId)
+  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused || (row.held && somethingWaits(t, sessionId)), activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, activeCommand: activeMessage?.command ?? null, pendingApprovals: pending, ...(handOver ? { handOver } : {}), createdAt: row.createdAt }
 }
 
 export function createSessionService(deps: {
@@ -87,6 +101,10 @@ export function createSessionService(deps: {
   runtime: AgentRuntimePort
   agentLabel?: (kind: string) => string
   assertAgent?: (kind: string) => void
+  /** The native conversation was summarized, so what it was told earlier may be gone */
+  onContextCompacted?: (t: SpaceTx, sessionId: string) => void
+  /** Whether this Agent kind can compact on request; by default, whether the runtime offers it at all. */
+  canCompact?: (kind: string) => boolean
   rootPath?: string
   assetPath?: (assetVersionId: string) => string
   listSkills?: () => SkillView[]
@@ -94,8 +112,18 @@ export function createSessionService(deps: {
   watchdog?: TurnWatchdogOptions
   acquireWorkSlot?: (workItemId: string) => boolean
   releaseWorkSlot?: (workItemId: string) => void
+  /** An Agent was refused something the app would have allowed; the hand-over lists it */
+  onRefused?: (sessionId: string, subject: string, reason: string) => void
   onWorkFailure?: (t: SpaceTx, failure: WorkFailure, key: string) => void
-  onStop?: (sessionId: string) => void | Promise<void>
+  /** The brief this session has to read first. Written here if no path to its first turn has. */
+  firstBrief?: (t: SpaceTx, sessionId: string) => WorkMessageRow | undefined
+  /** The jobs that go out with what the app wrote to carry a hand-over on. They are not stored: a copy would be out of date. */
+  noteJobs?: (t: SpaceTx, handOverId: string) => string
+  /** Whether a message is the task of the memory organizer */
+  organizes?: (t: SpaceTx, sessionId: string, messageId: string) => boolean
+  /** A turn failed that nobody stopped. A text goes out in a new turn, null means nothing may follow; undefined for an ordinary one. */
+  onTurnFailed?: (t: SpaceTx, turn: { sessionId: string; turnId: string }) => { text: string; handOverId: string } | null | undefined
+  onStop?: (sessionId: string, turnOnly?: boolean) => void | Promise<void>
   /**
    * RFC 0057: pack project memory in the snapshot transaction. onDelivered runs only after the Agent accepted the turn,
    * so a rejected dispatch re-sends the same block next time.
@@ -203,6 +231,11 @@ export function createSessionService(deps: {
   const watchdog = setInterval(checkWatchdog, deps.watchdog?.intervalMs ?? WATCHDOG_INTERVAL_MS)
   watchdog.unref()
 
+  /** RFC 0062: the author acts on this session. Where its work is not in progress it stays on hold, and reopening that lifts it. */
+  function release(t: SpaceTx, sessionId: string) {
+    if (canRunSession(t, t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!)) releaseHold(t, sessionId)
+  }
+
   function canRunSession(t: SpaceTx, session: typeof s.sessions.$inferSelect): boolean {
     if (session.archivedAt !== null) return false
     if (!session.workItemId) return true
@@ -276,7 +309,9 @@ export function createSessionService(deps: {
     recordActivity(request.sessionId, request.turnId)
     const turn = activeTurn(db, request.sessionId)
     if (stoppingTurns.has(request.turnId) || turn?.id !== request.turnId) return Promise.resolve('deny')
-    const allowed = db.select({ payload: s.transcriptEntries.payload }).from(s.transcriptEntries)
+    // RFC 0062: nobody is there to answer, and the author chose this reach. The record stays, as for auto-allow.
+    const handedOver = activeHandOver(db, request.sessionId) !== undefined
+    const allowed = !handedOver && db.select({ payload: s.transcriptEntries.payload }).from(s.transcriptEntries)
       .where(and(eq(s.transcriptEntries.sessionId, request.sessionId), eq(s.transcriptEntries.kind, 'approval'))).all()
       .some(row => {
         const parsed = ApprovalPayload.safeParse(row.payload)
@@ -291,7 +326,7 @@ export function createSessionService(deps: {
       })
     if (allowed) return Promise.resolve('allow_session')
     const session = readSessionSummary(db, request.sessionId)
-    const auto = session.approvalMode === 'auto' && canAutoApprove(request, { workDir: session.workDir, rootPath: deps.rootPath ?? session.workDir })
+    const auto = handedOver || session.approvalMode === 'auto' && canAutoApprove(request, { workDir: session.workDir, rootPath: deps.rootPath ?? session.workDir })
     const at = now()
     const approvalId = newId('transcriptItem', at)
     const payload: ApprovalPayload = { approvalId, kind: request.kind, summary: request.summary, detail: request.detail, ...(request.cwd !== undefined ? { cwd: request.cwd } : {}), ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}), status: auto ? 'approved' : 'pending', ...(auto ? { auto: true, decision: 'allow_once' as const } : {}) }
@@ -353,6 +388,8 @@ export function createSessionService(deps: {
   function reportWorkFailure(t: SpaceTx, sessionId: string, turnId: string, reason: WorkFailure['reason'], detail?: string) {
     const turn = t.select().from(s.turns).where(eq(s.turns.id, turnId)).get()
     const message = turn && t.select().from(s.messages).where(eq(s.messages.id, turn.messageId)).get()
+    // The author ran a command here; its outcome is not the work item's
+    if (message?.command) return
     const batch = message?.workDeliveryId ? readWorkMessageBatch(t, sessionId, message.workDeliveryId) : []
     // Failure notifications never produce another work notification, even if their recipient fails.
     if (batch.length && batch.every(message => message.kind === 'failure')) return
@@ -365,7 +402,8 @@ export function createSessionService(deps: {
     const workItemId = t.select({ id: s.sessions.workItemId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id
     if (!workItemId) return
     const turn = t.select({ id: s.turns.id, sessionId: s.turns.sessionId }).from(s.turns).innerJoin(s.sessions, eq(s.sessions.id, s.turns.sessionId))
-      .where(and(eq(s.sessions.workItemId, workItemId), isNotNull(s.turns.endedAt))).orderBy(desc(s.turns.endedAt), desc(sql`${s.turns}.rowid`)).get()
+      .innerJoin(s.messages, eq(s.messages.id, s.turns.messageId))
+      .where(and(eq(s.sessions.workItemId, workItemId), isNotNull(s.turns.endedAt), isNull(s.messages.command))).orderBy(desc(s.turns.endedAt), desc(sql`${s.turns}.rowid`)).get()
     if (turn) reportWorkFailure(t, turn.sessionId, turn.id, 'turn_unreported')
   }
 
@@ -378,20 +416,96 @@ export function createSessionService(deps: {
     return true
   }
 
-  /** When a session is idle, unpaused, and has drafts, start the earliest draft */
+  const refsOf = (t: SpaceTx, messageId: string): MethodParams<'session.sendMessage'>['refs'] =>
+    t.select().from(s.messageRefs).where(eq(s.messageRefs.messageId, messageId)).orderBy(s.messageRefs.ordinal).all().map(r => r.assetVersionId ? { assetVersionId: r.assetVersionId } : {
+      nodeId: r.nodeId!, versionPolicy: r.versionPolicy!,
+      ...(r.slotId ? { slotId: r.slotId } : {}), ...(r.pinnedRevision !== null ? { pinnedRevision: r.pinnedRevision } : {}),
+    })
+  const frontOrder = (t: SpaceTx, sessionId: string) => (t.select({ m: s.messages.queueOrder }).from(s.messages)
+    .where(and(eq(s.messages.sessionId, sessionId), eq(s.messages.deliveryState, 'draft'))).orderBy(asc(s.messages.queueOrder)).get()?.m ?? 1) - 1
+
+  /**
+   * RFC 0062: nobody is there to press Retry, so a failed turn of a lead is followed by one that goes on, ahead of whatever
+   * waits. reached: the Agent may have had the message. If not, the same message goes out again. True when a turn follows,
+   * false when the hand-over ended over it. Either way nothing else may send the message again; undefined leaves that to the usual rules.
+   */
+  function carryOn(t: SpaceTx, turnId: string, messageId: string, reached: boolean, at: number): boolean | undefined {
+    if (disposed || stoppingTurns.has(turnId)) return undefined
+    const message = t.select().from(s.messages).where(eq(s.messages.id, messageId)).get()!
+    const { sessionId } = message
+    const note = deps.onTurnFailed?.(t, { sessionId, turnId })
+    if (!note) return note === null ? false : undefined
+    const order = frontOrder(t, sessionId)
+    if (reached) {
+      // The Agent may not have got to a report, and without a conversation to resume it has never seen the task
+      const again = message.workDeliveryId !== null || t.select({ id: s.sessions.agentResumeId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id === null
+      insertDraft(t, sessionId, again ? `${note.text}\n\n${message.text}` : note.text, again ? refsOf(t, messageId) : [], at, order, again ? message.skills : [], { handOverId: note.handOverId })
+      if (message.workDeliveryId) ackWorkMessages(t, sessionId, message.workDeliveryId, at)
+    } else {
+      setMessageState(t, messageId, 'withdrawn', at)
+      if (message.workDeliveryId) insertWorkDraft(t, sessionId, message.workDeliveryId, readWorkMessageBatch(t, sessionId, message.workDeliveryId), at, order)
+      else insertDraft(t, sessionId, message.text, refsOf(t, messageId), at, order, message.skills, message)
+    }
+    t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, sessionId)).run()
+    return true
+  }
+
+  /** A command started none of the session's background work, so stopping it must not cancel that work. */
+  function isCommandTurn(turnId: string) {
+    return !!db.select({ command: s.messages.command }).from(s.turns).innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(eq(s.turns.id, turnId)).get()?.command
+  }
+
+  /** Make a message or command the session's active turn */
+  function activateTurn(t: SpaceTx, sessionId: string, messageId: string, at: number) {
+    const turnId = newId('turn', at)
+    t.insert(s.turns).values({ id: turnId, sessionId, messageId, status: 'running' }).run()
+    activity.set(turnId, at)
+    activeBySession.set(sessionId, turnId)
+    let resolve!: () => void
+    let force!: () => void
+    const promise = new Promise<void>(done => { resolve = done })
+    const forced = new Promise<void>(done => { force = done })
+    turnEnds.set(turnId, { promise, resolve, forced, force })
+    setMessageState(t, messageId, 'submitted', at, { submittedAt: at })
+    appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: { turnId, status: 'running' } }, at)
+    emitSession(t, sessionId, at)
+    return turnId
+  }
+
+  /** The work-item and project facts an adapter needs to open the session's conversation */
+  function conversationContext(session: SessionSummary) {
+    const work = session.workItemId ? db.select().from(s.workItems).where(eq(s.workItems.id, session.workItemId)).get() : undefined
+    const workContext = work ? {
+      workItemId: work.id, parentId: work.parentId,
+      hasChildren: !!db.select({ id: s.workItems.id }).from(s.workItems).where(and(eq(s.workItems.parentId, work.id), isNull(s.workItems.archivedAt))).get(),
+    } : undefined
+    const projectContext = deps.rootPath ? {
+      rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
+      workDir: session.workDir, skills: deps.listSkills?.() ?? [],
+    } : undefined
+    return { workContext, projectContext }
+  }
+
+  /**
+   * When a session is idle, unpaused, and has drafts, start the earliest draft. Every turn starts here and nowhere else, so
+   * this is where a held session is refused (RFC 0062), whatever woke it.
+   */
   function pumpQueue(sessionId: string): void {
     if (disposed) return
     void enqueue(sessionId, async () => {
       if (disposed) return
       const started = tx(t => {
         const session = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
-        if (!session || session.archivedAt !== null || session.queuePaused || heldQueues.has(sessionId) || !canRunSession(t, session) || activeTurn(t, sessionId)) return null
-        let draft = t
+        if (!session || session.archivedAt !== null || session.queuePaused || session.held || heldQueues.has(sessionId) || !canRunSession(t, session) || activeTurn(t, sessionId)) return null
+        if (!somethingWaits(t, sessionId)) return null
+        const drafts = t
           .select()
           .from(s.messages)
-          .where(and(eq(s.messages.sessionId, sessionId), eq(s.messages.deliveryState, 'draft')))
+          .where(startable(t, sessionId))
           .orderBy(asc(s.messages.queueOrder))
-          .get()
+          .all()
+        const brief = deps.firstBrief?.(t, sessionId)
+        let draft = brief ? drafts.find(message => message.workDeliveryId !== null && message.workDeliveryId === brief.deliveryId) : drafts[0]
         if (!draft) {
           const deliveryId = `dlv_${newId('message', now()).slice(4)}`
           const batch = claimWorkMessages(t, sessionId, deliveryId)
@@ -400,18 +514,9 @@ export function createSessionService(deps: {
           draft = t.select().from(s.messages).where(eq(s.messages.id, id)).get()!
         }
         const at = now()
-        const turnId = newId('turn', at)
-        t.insert(s.turns).values({ id: turnId, sessionId, messageId: draft.id, status: 'running' }).run()
-        activity.set(turnId, at)
-        activeBySession.set(sessionId, turnId)
-        let resolve!: () => void
-        let force!: () => void
-        const promise = new Promise<void>(done => { resolve = done })
-        const forced = new Promise<void>(done => { force = done })
-        turnEnds.set(turnId, { promise, resolve, forced, force })
-        setMessageState(t, draft.id, 'submitted', at, { submittedAt: at })
-        appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: { turnId, status: 'running' } }, at)
-        emitSession(t, sessionId, at)
+        if (draft.handOverId && deps.noteJobs) draft = { ...draft, text: `${draft.text}\n\n${deps.noteJobs(t, draft.handOverId)}` }
+        handOverAtTurn(t, sessionId, draft, at)
+        const turnId = activateTurn(t, sessionId, draft.id, at)
         return { turnId, message: draft, resumeId: session.agentResumeId, agentConfig: { model: session.agentModel, effort: session.reasoningEffort, serviceTier: session.serviceTier } }
       })
       if (!started) return
@@ -420,12 +525,34 @@ export function createSessionService(deps: {
     })
   }
 
+  /** Every ending goes through turn_ended, so a failed command leaves the queue and its pause exactly as they were. */
+  async function runCompaction(sessionId: string, turnId: string, messageId: string, resumeId: string) {
+    const isCurrent = () => !disposed && activeTurn(db, sessionId)?.id === turnId
+    const end = (status: 'failed' | 'interrupted', detail?: string) => service.handleAgentEvent({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}) })
+    try {
+      await runtime.ensureReady(sessionId)
+      if (!isCurrent()) return
+      const session = db.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!
+      if (stoppingTurns.has(turnId) || !canRunSession(db, session)) return end('interrupted')
+      db.update(s.turns).set({ startedAt: now() }).where(eq(s.turns.id, turnId)).run()
+      const { workContext, projectContext } = conversationContext(readSessionSummary(db, sessionId))
+      await runtime.compactSession!({ sessionId, turnId, resumeId, agentConfig: { model: session.agentModel, effort: session.reasoningEffort, serviceTier: session.serviceTier }, ...(workContext ? { workContext } : {}), ...(projectContext ? { projectContext } : {}) })
+      if (!isCurrent()) return
+      tx(t => setMessageState(t, messageId, 'delivered', now()))
+      // A stop during the startup handshake found no instance to interrupt
+      if (stoppingTurns.has(turnId)) await runtime.interruptTurn({ sessionId, turnId })
+    } catch (error) {
+      if (isCurrent()) end(stoppingTurns.has(turnId) ? 'interrupted' : 'failed', errorMessage(error))
+    }
+  }
+
   async function runTurn(sessionId: string, turnId: string, message: typeof s.messages.$inferSelect, resumeId: string | null, agentConfig: SessionSummary['agentConfig']) {
     // 1. Ready the Agent. Failure means the message has not reached it: mark rejected, pause the queue, and wait for user intervention
     try {
       await runtime.ensureReady(sessionId)
     } catch (error) {
       if (disposed || activeTurn(db, sessionId)?.id !== turnId) return
+      if (stoppingTurns.has(turnId)) return stoppedBeforeDelivery(sessionId, turnId, message)
       failBeforeDispatch(sessionId, turnId, message.id, 'agent_start_failed', `Agent failed to start: ${errorMessage(error)}`, error)
       return
     }
@@ -433,17 +560,7 @@ export function createSessionService(deps: {
     const liveSession = db.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!
     if (stoppingTurns.has(turnId) || liveSession.archivedAt !== null || !canRunSession(db, liveSession)) {
       // Stopping during readiness precedes runtime instance creation, so no runtime termination event arrives; finalize the fence here.
-      tx(t => {
-        setTurnStatus(t, turnId, 'interrupted', now())
-        setMessageState(t, message.id, 'rejected', now())
-        if (sendNowTurns.has(turnId)) retainUndeliveredWork(t, message, now())
-        recheckUnreported(t, sessionId)
-        emitSession(t, sessionId, now())
-      })
-      stoppingTurns.delete(turnId)
-      sendNowTurns.delete(turnId)
-      pumpQueue(sessionId)
-      return
+      return stoppedBeforeDelivery(sessionId, turnId, message)
     }
 
     // 2. Fix the input snapshot before first delivery to the Agent; persist before sending
@@ -493,20 +610,13 @@ export function createSessionService(deps: {
     // 3. Deliver. A timeout does not mean nonreceipt: do not resend on unknown; pause the queue for the user to decide
     try {
       const session = readSessionSummary(db, sessionId)
-      const work = session.workItemId ? db.select().from(s.workItems).where(eq(s.workItems.id, session.workItemId)).get() : undefined
-      const workContext = work ? {
-        workItemId: work.id, parentId: work.parentId,
-        hasChildren: !!db.select({ id: s.workItems.id }).from(s.workItems).where(and(eq(s.workItems.parentId, work.id), isNull(s.workItems.archivedAt))).get(),
-      } : undefined
-      const projectContext = deps.rootPath ? {
-        rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
-        workDir: session.workDir, skills: deps.listSkills?.() ?? [],
-      } : undefined
+      const { workContext, projectContext } = conversationContext(session)
       // Resend the facts unless this native conversation already accepted exactly these; when in doubt they go out
       const facts = JSON.stringify([session.title, session.titleSource, workContext ?? null, projectContext ?? null])
       const accepted = acceptedContext.get(sessionId)
       const contextUnchanged = resumeId !== null && accepted?.resumeId === resumeId && accepted.facts === facts
       const compactionsBefore = compactions.get(sessionId) ?? 0
+      const handOver = activeHandOver(db, sessionId)
       await runtime.dispatchTurn({
         sessionId, sessionTitle: session.title, titleSource: session.titleSource, turnId, text: message.text + snapshot.assetText,
         inputSnapshotId: snapshot.snapshotId, refs: snapshot.refs, resumeId, agentConfig,
@@ -518,6 +628,7 @@ export function createSessionService(deps: {
         } } : {}),
         ...(projectContext ? { projectContext } : {}),
         ...(contextUnchanged ? { contextUnchanged } : {}),
+        ...(handOver ? { handOver: { role: handOver.leadSessionId === sessionId ? 'lead' as const : 'child' as const, limits: handOver.limits } } : {}),
       })
       if (activeTurn(db, sessionId)?.id !== turnId) return
       tx(t => {
@@ -530,7 +641,7 @@ export function createSessionService(deps: {
         else acceptedContext.delete(sessionId)
         // The session now holds this memory block; record it so unchanged turns carry nothing
         // On failure the next turn simply re-sends the block
-        if (snapshot.memory?.onDelivered) savepoint(() => snapshot.memory!.onDelivered!(t, now()))
+        if (snapshot.memory?.onDelivered && (compactions.get(sessionId) ?? 0) === compactionsBefore) savepoint(() => snapshot.memory!.onDelivered!(t, now()))
       })
       // Stop during delivery handshake: the runtime has not registered an instance yet, so interruption is ignored; resend it once after acceptance
       if (stoppingTurns.has(turnId) && !disposed) await runtime.interruptTurn({ sessionId, turnId })
@@ -539,25 +650,32 @@ export function createSessionService(deps: {
       acceptedContext.delete(sessionId)
       if (activeTurn(db, sessionId)?.id !== turnId) return
       const kind = error instanceof DispatchError ? error.kind : 'unknown'
+      if (kind === 'rejected' && stoppingTurns.has(turnId)) return stoppedBeforeDelivery(sessionId, turnId, message)
       const sendNow = sendNowTurns.has(turnId)
-      tx(t => {
+      // RFC 0062: when full reach is what was missing, say so in the app's words, whatever language the adapter's message has
+      let reachMissing: string | undefined
+      if (kind === 'rejected' && activeHandOver(db, sessionId)) {
+        const readiness = await runtime.handOverReadiness?.(sessionId).catch(() => undefined)
+        if (activeTurn(db, sessionId)?.id !== turnId) return
+        if (readiness && !readiness.ready) reachMissing = `handover.${readiness.blocked}`
+      }
+      const carriesOn = tx(t => {
         const at = now()
         setMessageState(t, message.id, kind === 'rejected' ? 'rejected' : 'unknown', at)
         const turn = t.select({ status: s.turns.status }).from(s.turns).where(eq(s.turns.id, turnId)).get()
         if (turn && (ACTIVE_TURN as readonly string[]).includes(turn.status)) setTurnStatus(t, turnId, kind === 'rejected' ? 'failed' : 'interrupted', at)
-        if (sendNow && kind === 'rejected' && message.workDeliveryId) {
-          t.update(s.workMessages).set({ deliveredAt: null }).where(and(eq(s.workMessages.targetSessionId, sessionId), eq(s.workMessages.deliveryId, message.workDeliveryId), isNull(s.workMessages.ackedAt))).run()
-          retainUndeliveredWork(t, message, at)
-        }
         t.update(s.sessions).set({ queuePaused: !sendNow }).where(eq(s.sessions.id, sessionId)).run()
         appendNotice(t, sessionId, turnId, kind === 'rejected' ? 'dispatch_rejected' : sendNow ? 'send_now_dispatch_unknown' : 'dispatch_unknown',
           kind === 'rejected' ? `Could not deliver the message to the Agent: ${errorMessage(error)}` : sendNow ? 'The interrupted turn may have received its message; the selected queued message will be sent next' : `无法确认 Agent 是否收到消息，已暂停自动发送，可选择重试`, at,
-          kind === 'rejected' ? { reason: 'session.dispatch_rejected', params: { detail: errorMessage(error) }, cause: noticeCause(error) } : undefined)
+          reachMissing ? { reason: reachMissing, params: {} } : kind === 'rejected' ? { reason: 'session.dispatch_rejected', params: { detail: errorMessage(error) }, cause: noticeCause(error) } : undefined)
+        const carriesOn = carryOn(t, turnId, message.id, kind !== 'rejected', at)
         emitSession(t, sessionId, at)
+        return carriesOn
       })
       expireTurnApprovals(turnId)
+      if (carriesOn) return pumpQueue(sessionId)
       let retry = false
-      if (kind === 'rejected' && message.workDeliveryId && !stoppingTurns.has(turnId)) {
+      if (carriesOn === undefined && kind === 'rejected' && message.workDeliveryId && !stoppingTurns.has(turnId)) {
         retry = tx(t => {
           const retried = retryWorkBatch(t, sessionId, message.workDeliveryId!, now())
           if (retried) t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, sessionId)).run()
@@ -575,27 +693,43 @@ export function createSessionService(deps: {
     }
   }
 
-  function failBeforeDispatch(sessionId: string, turnId: string, messageId: string, code: string, text: string, error: unknown) {
-    const wasStopping = stoppingTurns.has(turnId)
+  /** The turn was stopped before the Agent had its message. That is what was asked for, not a failure. */
+  function stoppedBeforeDelivery(sessionId: string, turnId: string, message: typeof s.messages.$inferSelect) {
     tx(t => {
+      setTurnStatus(t, turnId, 'interrupted', now())
+      setMessageState(t, message.id, 'rejected', now())
+      if (sendNowTurns.has(turnId) && message.workDeliveryId) {
+        t.update(s.workMessages).set({ deliveredAt: null }).where(and(eq(s.workMessages.targetSessionId, sessionId), eq(s.workMessages.deliveryId, message.workDeliveryId), isNull(s.workMessages.ackedAt))).run()
+        retainUndeliveredWork(t, message, now())
+      }
+      recheckUnreported(t, sessionId)
+      emitSession(t, sessionId, now())
+    })
+    expireTurnApprovals(turnId)
+    stoppingTurns.delete(turnId)
+    sendNowTurns.delete(turnId)
+    pumpQueue(sessionId)
+  }
+
+  function failBeforeDispatch(sessionId: string, turnId: string, messageId: string, code: string, text: string, error: unknown) {
+    const carriesOn = tx(t => {
       const at = now()
-      setTurnStatus(t, turnId, wasStopping ? 'interrupted' : 'failed', at)
-      const message = t.select().from(s.messages).where(eq(s.messages.id, messageId)).get()
+      setTurnStatus(t, turnId, 'failed', at)
       setMessageState(t, messageId, 'rejected', at)
-      if (sendNowTurns.has(turnId) && message) retainUndeliveredWork(t, message, at)
-      t.update(s.sessions).set({ queuePaused: !sendNowTurns.has(turnId) }).where(eq(s.sessions.id, sessionId)).run()
+      t.update(s.sessions).set({ queuePaused: true }).where(eq(s.sessions.id, sessionId)).run()
       appendNotice(t, sessionId, turnId, code, text, at, {
         reason: code === 'agent_start_failed' ? 'session.agent_start_failed' : 'session.ref_unresolvable',
         params: { detail: errorMessage(error) },
         cause: noticeCause(error),
       })
+      const carriesOn = carryOn(t, turnId, messageId, false, at)
       emitSession(t, sessionId, at)
+      return carriesOn
     })
-    stoppingTurns.delete(turnId)
-    if (sendNowTurns.delete(turnId)) pumpQueue(sessionId)
+    if (carriesOn) return pumpQueue(sessionId)
     const message = db.select().from(s.messages).where(eq(s.messages.id, messageId)).get()
     let retry = false
-    if (message?.workDeliveryId && !wasStopping) {
+    if (carriesOn === undefined && message?.workDeliveryId) {
       retry = tx(t => {
         const retried = retryWorkBatch(t, sessionId, message.workDeliveryId!, now())
         if (retried) t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, sessionId)).run()
@@ -603,14 +737,14 @@ export function createSessionService(deps: {
       })
       if (retry) pumpQueue(sessionId)
     }
-    if (!retry && !wasStopping && !disposed) tx(t => reportWorkFailure(t, sessionId, turnId, code === 'agent_start_failed' ? 'agent_start_failed' : 'ref_unresolvable', errorMessage(error)))
+    if (!retry && !disposed) tx(t => reportWorkFailure(t, sessionId, turnId, code === 'agent_start_failed' ? 'agent_start_failed' : 'ref_unresolvable', errorMessage(error)))
     if (!retry && !disposed) tx(t => recheckUnreported(t, sessionId))
   }
 
-  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = [], authorInput = false) {
+  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = [], { authorInput = false, authorSent = false, handOverId = null, command = null }: Partial<Pick<typeof s.messages.$inferSelect, 'authorInput' | 'authorSent' | 'handOverId' | 'command'>> = {}) {
     const messageId = newId('message', at)
     const queueOrder = order ?? (t.select({ m: max(s.messages.queueOrder) }).from(s.messages).where(eq(s.messages.sessionId, sessionId)).get()?.m ?? 0) + 1
-    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at, authorInput }).run()
+    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at, authorInput, authorSent, handOverId, command }).run()
     for (const [ordinal, ref] of refs.entries()) {
       t.insert(s.messageRefs)
         .values('assetVersionId' in ref
@@ -618,7 +752,7 @@ export function createSessionService(deps: {
           : { messageId, ordinal, nodeId: ref.nodeId, slotId: ref.slotId ?? null, versionPolicy: ref.versionPolicy, pinnedRevision: ref.pinnedRevision ?? null })
         .run()
     }
-    upsertItem(t, { sessionId, itemId: `user_${messageId}`, revision: 1, turnId: null, kind: 'user', payload: { messageId, text, refs, ...(skills.length ? { skills } : {}) } }, at)
+    upsertItem(t, { sessionId, itemId: `user_${messageId}`, revision: 1, turnId: null, kind: 'user', payload: { messageId, text, refs, ...(skills.length ? { skills } : {}), ...(command ? { command } : {}) } }, at)
     appendEvent(t, { type: 'message.stateChanged', entityType: 'message', entityId: messageId, payload: { messageId, deliveryState: 'draft' } }, at)
     emitSession(t, sessionId, at)
     return messageId
@@ -626,11 +760,10 @@ export function createSessionService(deps: {
 
   /** Draft position in the queue (0 means next); if the session is idle and unpaused, the next draft starts immediately */
   function queueState(t: SpaceTx, sessionId: string, messageId: string) {
-    const drafts = t.select({ id: s.messages.id }).from(s.messages)
-      .where(and(eq(s.messages.sessionId, sessionId), eq(s.messages.deliveryState, 'draft'))).orderBy(asc(s.messages.queueOrder)).all()
+    const drafts = t.select({ id: s.messages.id }).from(s.messages).where(startable(t, sessionId)).orderBy(asc(s.messages.queueOrder)).all()
     const position = drafts.findIndex(d => d.id === messageId)
     const session = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!
-    const startsNow = position === 0 && !session.queuePaused && canRunSession(t, session) && !activeTurn(t, sessionId)
+    const startsNow = position === 0 && !session.queuePaused && !session.held && canRunSession(t, session) && !activeTurn(t, sessionId)
     return { position, startsNow }
   }
 
@@ -757,7 +890,7 @@ export function createSessionService(deps: {
       }, now)
     },
 
-    sendMessage(params) {
+    sendMessage(params, sender = 'author') {
       deps.assertAgent?.(readSessionSummary(db, params.sessionId).agentKind)
       if (disposed) throw VisError.of('unavailable', 'session.service_closed', {}, 'Session service is closed')
       const result = runIdempotent(db, { requestId: params.requestId, method: 'session.sendMessage', params }, t => {
@@ -770,8 +903,12 @@ export function createSessionService(deps: {
         const skills = [...new Set(params.skills ?? [])]
         const availableSkills = deps.listSkills?.()
         if (availableSkills && skills.some(name => !availableSkills.some(skill => skill.name === name))) throw VisError.of('invalid_params', 'session.skill_not_found', {}, 'The selected skill is not in the project skill directory')
+        if (sender === 'author') release(t, params.sessionId)
+        else assertOrganizable(t, params.sessionId)
+        // The task of a hand-over must not wait behind a pause from before it
+        if (preparedHandOver(t, params.sessionId)) t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, params.sessionId)).run()
         // Work deliveries never pass here; a product-composed task message says so and cannot certify a memory quote
-        const messageId = insertDraft(t, params.sessionId, params.text, params.refs, now(), undefined, skills, params.source !== 'task')
+        const messageId = insertDraft(t, params.sessionId, params.text, params.refs, now(), undefined, skills, { authorInput: params.source !== 'task', authorSent: sender === 'author' })
         const { position, startsNow } = queueState(t, params.sessionId, messageId)
         // When idle, this message dequeues immediately; report that honestly in the receipt instead of first claiming draft and then changing
         return startsNow ? { messageId, deliveryState: 'submitted' as const } : { messageId, deliveryState: 'draft' as const, queuePosition: position }
@@ -780,17 +917,44 @@ export function createSessionService(deps: {
       return result
     },
 
-    async stop(params) {
+    compact(params) {
+      if (disposed) throw VisError.of('unavailable', 'session.service_closed', {}, 'Session service is closed')
+      let started: { messageId: string; resumeId: string } | undefined
+      const result = runIdempotent(db, { requestId: params.requestId, method: 'session.compact', params }, t => {
+        const session = t.select().from(s.sessions).where(eq(s.sessions.id, params.sessionId)).get()
+        if (!session) throw VisError.of('not_found', 'session.not_found', { sessionId: params.sessionId }, 'Session does not exist')
+        deps.assertAgent?.(session.agentKind)
+        if (!runtime.compactSession || deps.canCompact && !deps.canCompact(session.agentKind)) throw VisError.of('unavailable', 'session.compact_unsupported', {}, 'This Agent cannot compact its context on request')
+        if (!canRunSession(t, session)) throw VisError.of('busy', 'session.cannot_run', {}, 'This session cannot run; reopen its workspace first')
+        // RFC 0062: the app would take the compaction for the task, and its end for the end of the hand-over
+        if (preparedHandOver(t, session.id) || activeHandOver(t, session.id)) throw VisError.of('busy', 'session.compact_handed_over', {}, 'End the hand-over before compacting')
+        // Refused rather than queued: compacting later, after more turns, is not what the author asked for
+        if (activeTurn(t, session.id) || heldQueues.has(session.id)) throw VisError.of('busy', 'session.compact_busy', {}, 'Wait for the current turn to finish or stop it before compacting')
+        if (!session.agentResumeId) throw VisError.of('invalid_params', 'session.compact_empty', {}, 'This session has no conversation to compact yet')
+        const at = now()
+        const messageId = insertDraft(t, session.id, '/compact', [], at, undefined, [], { command: 'compact' })
+        started = { messageId, resumeId: session.agentResumeId }
+        return { turnId: activateTurn(t, session.id, messageId, at) }
+      }, now)
+      if (started) {
+        const { messageId, resumeId } = started
+        const { forced } = turnEnds.get(result.turnId)!
+        void enqueue(params.sessionId, () => Promise.race([runCompaction(params.sessionId, result.turnId, messageId, resumeId), forced]))
+      }
+      return result
+    },
+
+    async stop(params, turnOnly) {
       // Verify the stop target: stop only the current turn so a late Stop cannot interrupt the next one
       tx(t => {
         const active = activeTurn(t, params.sessionId)
         if (!active || active.id !== params.turnId) throw VisError.of('busy', 'session.turn_not_current', {}, 'This turn has ended or is not the current turn')
-        // Record stop intent first: pause the queue and retain drafts
-        t.update(s.sessions).set({ queuePaused: true }).where(eq(s.sessions.id, params.sessionId)).run()
+        // Record stop intent first: pause the queue and retain drafts. A session a hand-over left is on hold already.
+        if (!turnOnly) t.update(s.sessions).set({ queuePaused: true }).where(eq(s.sessions.id, params.sessionId)).run()
         emitSession(t, params.sessionId, now())
       })
       beginStopping(params.sessionId, params.turnId)
-      await deps.onStop?.(params.sessionId)
+      if (!isCommandTurn(params.turnId)) await deps.onStop?.(params.sessionId, turnOnly)
       expireTurnApprovals(params.turnId)
       await interruptTurn(params.sessionId, params.turnId)
       return { accepted: true }
@@ -811,6 +975,7 @@ export function createSessionService(deps: {
         const head = t.select({ order: s.messages.queueOrder }).from(s.messages)
           .where(eq(s.messages.sessionId, params.sessionId)).orderBy(asc(s.messages.queueOrder)).get()!
         t.update(s.messages).set({ queueOrder: (head.order ?? 0) - 1 }).where(eq(s.messages.id, params.messageId)).run()
+        release(t, params.sessionId)
         t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, params.sessionId)).run()
         emitSession(t, params.sessionId, now())
         first = true
@@ -824,7 +989,7 @@ export function createSessionService(deps: {
       const action = Promise.resolve().then(async () => {
         try {
           if (plan.turnId) {
-            await deps.onStop?.(params.sessionId)
+            if (!isCommandTurn(plan.turnId)) await deps.onStop?.(params.sessionId)
             expireTurnApprovals(plan.turnId)
             await interruptTurn(params.sessionId, plan.turnId)
           }
@@ -865,13 +1030,16 @@ export function createSessionService(deps: {
     resumeQueue(params) {
       deps.assertAgent?.(readSessionSummary(db, params.sessionId).agentKind)
       if (disposed) throw VisError.of('unavailable', 'session.service_closed', {}, 'Session service is closed')
-      tx(t => {
+      const result = runIdempotent(db, { requestId: params.requestId, method: 'session.resumeQueue', params }, t => {
         readSessionSummary(t, params.sessionId)
+        // There has to be something to go on with
+        if (somethingWaits(t, params.sessionId)) release(t, params.sessionId)
         t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, params.sessionId)).run()
         emitSession(t, params.sessionId, now())
-      })
+        return { queuePaused: false as const }
+      }, now)
       pumpQueue(params.sessionId)
-      return { queuePaused: false }
+      return result
     },
 
     clearQueue(params) {
@@ -897,9 +1065,15 @@ export function createSessionService(deps: {
         const original = t.select().from(s.messages).where(eq(s.messages.id, params.messageId)).get()
         if (!original) throw VisError.of('not_found', 'session.message_not_found', { messageId: params.messageId }, `Message ${params.messageId} does not exist`)
         deps.assertAgent?.(readSessionSummary(t, original.sessionId).agentKind)
-        if (original.deliveryState !== 'unknown' && original.deliveryState !== 'rejected') {
+        // Retrying would send a command to the Agent as text
+        if (original.command || original.deliveryState !== 'unknown' && original.deliveryState !== 'rejected') {
           throw VisError.of('busy', 'session.message_not_retryable', { state: original.deliveryState }, `Message status is ${original.deliveryState}; only unacknowledged or rejected messages can be retried`)
         }
+        // What the app wrote for a hand-over says nothing true once that has ended
+        if (original.handOverId && activeHandOver(t, original.sessionId)?.id !== original.handOverId) {
+          throw VisError.of('busy', 'session.message_not_retryable', { state: 'withdrawn' }, 'The hand-over this message belongs to has ended')
+        }
+        if (deps.organizes?.(t, original.sessionId, original.id)) assertOrganizable(t, original.sessionId)
         const at = now()
         if (original.workDeliveryId) {
           const batch = readWorkMessageBatch(t, original.sessionId, original.workDeliveryId)
@@ -909,16 +1083,12 @@ export function createSessionService(deps: {
           if (batch.some(message => message.ackedAt !== null) || pending || runningMessage?.workDeliveryId === original.workDeliveryId) throw VisError.of('busy', 'session.work_batch_not_retryable', {}, 'This work batch is already acknowledged or being delivered')
           t.update(s.workMessages).set({ redelivered: true }).where(eq(s.workMessages.deliveryId, original.workDeliveryId)).run()
         }
-        const refs = t.select().from(s.messageRefs).where(eq(s.messageRefs.messageId, original.id)).orderBy(s.messageRefs.ordinal).all()
         setMessageState(t, original.id, 'withdrawn', at)
         // Place retries at the front of the queue; a user retry also unpauses the queue
-        const first = t.select({ m: s.messages.queueOrder }).from(s.messages)
-          .where(and(eq(s.messages.sessionId, original.sessionId), eq(s.messages.deliveryState, 'draft'))).orderBy(asc(s.messages.queueOrder)).get()
-        const messageId = insertDraft(t, original.sessionId, original.workDeliveryId ? workText(t, readWorkMessageBatch(t, original.sessionId, original.workDeliveryId)) : original.text, refs.map(r => r.assetVersionId ? { assetVersionId: r.assetVersionId } : {
-          nodeId: r.nodeId!, versionPolicy: r.versionPolicy!,
-          ...(r.slotId ? { slotId: r.slotId } : {}), ...(r.pinnedRevision !== null ? { pinnedRevision: r.pinnedRevision } : {}),
-        }), at, (first?.m ?? 1) - 1, original.skills, original.authorInput && !original.workDeliveryId)
+        const messageId = insertDraft(t, original.sessionId, original.workDeliveryId ? workText(t, readWorkMessageBatch(t, original.sessionId, original.workDeliveryId)) : original.text, refsOf(t, original.id),
+          at, frontOrder(t, original.sessionId), original.skills, original)
         if (original.workDeliveryId) t.update(s.messages).set({ workDeliveryId: original.workDeliveryId }).where(eq(s.messages.id, messageId)).run()
+        release(t, original.sessionId)
         t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, original.sessionId)).run()
         emitSession(t, original.sessionId, at)
         const { startsNow } = queueState(t, original.sessionId, messageId)
@@ -953,7 +1123,13 @@ export function createSessionService(deps: {
           // The summary may have dropped the facts; the next turn sends them again
           acceptedContext.delete(event.sessionId)
           compactions.set(event.sessionId, (compactions.get(event.sessionId) ?? 0) + 1)
-          tx(t => appendNotice(t, event.sessionId, null, 'context_compacted', '上下文已压缩：Agent 不再记得完整的早期细节，必要时请重新说明关键设定', at))
+          tx(t => {
+            deps.onContextCompacted?.(t, event.sessionId)
+            appendNotice(t, event.sessionId, null, 'context_compacted', '上下文已压缩：Agent 不再记得完整的早期细节，必要时请重新说明关键设定', at)
+          })
+          return
+        case 'refused':
+          deps.onRefused?.(event.sessionId, event.subject, event.reason)
           return
         case 'turn_waiting':
           tx(t => {
@@ -972,14 +1148,29 @@ export function createSessionService(deps: {
             setTurnStatus(t, event.turnId, event.status, at)
             // Turn completion proves the Agent received the message
             const msg = t.select().from(s.messages).where(eq(s.messages.id, turn.messageId)).get()
+            if (msg?.command) {
+              if (msg.deliveryState === 'submitted') setMessageState(t, msg.id, event.status === 'completed' ? 'delivered' : 'rejected', at)
+              // A stop can land after the compaction itself; its own notice already says it happened
+              const compacted = t.select({ id: s.transcriptEntries.itemId }).from(s.transcriptEntries).where(and(eq(s.transcriptEntries.sessionId, event.sessionId), eq(s.transcriptEntries.kind, 'notice'),
+                sql`json_extract(${s.transcriptEntries.payload}, '$.code') = 'context_compacted'`,
+                sql`${s.transcriptEntries.createdSeq} > (select created_seq from transcript_entries where session_id = ${event.sessionId} and item_id = ${`user_${msg.id}`})`)).get()
+              if (event.status !== 'completed' && !compacted) {
+                const stopped = stoppingTurns.has(event.turnId)
+                appendNotice(t, event.sessionId, event.turnId, stopped ? 'compact_stopped' : 'compact_failed', stopped ? 'Compaction was stopped' : 'The context could not be compacted', at,
+                  stopped ? { reason: 'session.compact_stopped', params: {} } : { reason: 'session.compact_failed', params: { detail: event.detail ?? '' } })
+              }
+              emitSession(t, event.sessionId, at)
+              return true
+            }
             let retried = false
             let retained = false
+            const carriesOn = event.status === 'completed' ? undefined : carryOn(t, event.turnId, turn.messageId, true, at)
             if (msg?.workDeliveryId) {
               retained = sendNowTurns.has(event.turnId) && retainUndeliveredWork(t, msg, at)
               if (!retained && event.status === 'completed') ackWorkMessages(t, event.sessionId, msg.workDeliveryId, at)
-              else if (!retained && !disposed && !stoppingTurns.has(event.turnId)) retried = retryWorkBatch(t, event.sessionId, msg.workDeliveryId, at)
+              else if (!retained && carriesOn === undefined && !disposed && !stoppingTurns.has(event.turnId)) retried = retryWorkBatch(t, event.sessionId, msg.workDeliveryId, at)
             }
-            if (!retried && event.status !== 'completed' && !disposed && !stoppingTurns.has(event.turnId)) reportWorkFailure(t, event.sessionId, event.turnId, event.status === 'failed' ? 'turn_failed' : 'runtime_exited')
+            if (!retried && !carriesOn && event.status !== 'completed' && !disposed && !stoppingTurns.has(event.turnId)) reportWorkFailure(t, event.sessionId, event.turnId, event.status === 'failed' ? 'turn_failed' : 'runtime_exited')
             if (!retained && (msg?.deliveryState === 'submitted' || msg?.deliveryState === 'unknown')) setMessageState(t, turn.messageId, 'delivered', at)
             if (event.status === 'completed' ? !stoppingTurns.has(event.turnId) : !disposed) recheckUnreported(t, event.sessionId)
             emitSession(t, event.sessionId, at)
@@ -1018,7 +1209,7 @@ export function createSessionService(deps: {
         }
         // Submitted messages without confirmed delivery have unknown outcomes; never resend automatically
         for (const m of t.select().from(s.messages).where(eq(s.messages.deliveryState, 'submitted')).all()) {
-          setMessageState(t, m.id, 'unknown', at)
+          setMessageState(t, m.id, m.command ? 'rejected' : 'unknown', at)
           sessionIds.add(m.sessionId)
         }
         for (const sessionId of sessionIds) {
@@ -1069,6 +1260,22 @@ export function createSessionService(deps: {
 
     notifyWorkActivated(sessionId) {
       pumpQueue(sessionId)
+    },
+    insertNote(t, sessionId, text, handOverId) {
+      insertDraft(t, sessionId, text, [], now(), frontOrder(t, sessionId), [], { handOverId })
+    },
+    takenOver(sessionIds) {
+      for (const pending of [...pendingApprovals.values()]) {
+        // A turn that is being stopped gets its answer from the stop
+        if (!sessionIds.includes(pending.request.sessionId) || stoppingTurns.has(pending.request.turnId)) continue
+        // Refused like one that is asked during a hand-over: the app gives no answer that outlasts it
+        const refused = pending.request.lastingOnly
+        if (!refused) pending.payload.auto = true
+        tx(t => writeApprovalState(t, pending, refused ? 'denied' : 'approved', refused ? 'deny' : 'allow_once'))
+        releaseApproval(pending, refused ? 'deny' : 'allow_once')
+        if (refused) deps.onRefused?.(pending.request.sessionId, pending.request.summary, 'handover.always_only')
+      }
+      for (const sessionId of sessionIds) pumpQueue(sessionId)
     },
   }
   return service

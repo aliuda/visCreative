@@ -311,6 +311,22 @@ const scriptNode = (order = ['shot-b', 'shot-a']) => node('script', { kind: 'scr
 const linked = (id: string, shotId: string, role: NonNullable<NodeView['shot']>['role'], extra: Partial<NodeView> = {}) =>
   node(id, { shot: { scriptNodeId: 'script', shotId, role }, ...extra })
 
+it('preserves legacy preview operations and digests across planner indexing changes', () => {
+  const nodes = [scriptNode(), linked('a', 'shot-a', 'first', { category: 'Art' }),
+    linked('b', 'shot-b', 'video', { category: 'Art', x: 100 })]
+  const plans = [plan(nodes, { nodeIds: ['a', 'b'] }), plan(nodes, { mode: 'script' }),
+    plan(nodes, { mode: 'inPlace', nodeIds: ['a', 'b'] }),
+    plan(nodes, { mode: 'groups', groups: [{ title: 'Cast', nodeIds: ['b', 'a'] }] })]
+  const create = (title: string, h: number) => ({ op: 'frame.create', tempId: 'organize-frame-0', title, x: 0, y: 0, w: 768, h })
+  const place = (nodeId: string, x: number, y: number) => ({ op: 'node.layout', nodeId, x, y, w: 320 })
+  expect(plans.map(result => [organizePlanDigest(result), result.ops])).toEqual([
+    ['fnv1a-ca1a917f', [create('Art', 400), place('a', 24, 56), place('b', 424, 56)]],
+    ['fnv1a-e1507e7b', [create('Storyboard', 800), place('a', 24, 456), place('b', 424, 56)]],
+    ['fnv1a-a46e1342', [{ ...place('b', 400, 0), h: 320 }]],
+    ['fnv1a-0b53feb5', [create('Cast', 400), place('b', 24, 56), place('a', 424, 56)]],
+  ])
+})
+
 it('auto columns minimize log aspect distance to 4:3 and numeric columns override it', () => {
   const nodes = Array.from({ length: 6 }, (_, index) => node(`${index}`))
   expect(organizeGrid(nodes).columns).toBe(3)
@@ -383,6 +399,86 @@ it.each(['category', 'script', 'inPlace'] as const)('is idempotent in %s for aut
     const placed = applyPlan(nodes, first.ops)
     expect(plan(placed, extra).ops).toEqual([])
   }
+})
+
+it('frames a wide categorized card apart instead of growing a shared frame over an excluded card or a hidden working document', () => {
+  const nodes = [frame('mood', 'Mood', { w: 500, h: 400 }),
+    node('kept', { kind: 'text', x: 24, y: 56, w: 200, h: 120, frameId: 'mood' }),
+    node('wide', { category: 'Mood', x: 3000, w: 900, h: 300 }),
+    node('loose', { kind: 'text', x: 560, y: 200, w: 200, h: 100 }),
+    node('working', { kind: 'text', purpose: 'working', x: 700, y: 500, w: 200, h: 100 })]
+  const extra = { nodeIds: ['wide'], columns: 'auto' as const, removeEmptyFrames: false }
+  // Growing the reused frame to fit the card would take in both bystanders by their centers.
+  const grown = { x: 0, y: 0, w: 900 + 48, h: 704 }
+  for (const id of ['loose', 'working']) {
+    const item = nodes.find(node => node.nodeId === id)!
+    const [cx, cy] = [item.x + item.w / 2, item.y + item.h / 2]
+    expect(cx > grown.x && cx < grown.x + grown.w && cy > grown.y && cy < grown.y + grown.h).toBe(true)
+  }
+  const result = plan(nodes, extra)
+  expect(result.ops.some(op => 'nodeId' in op && op.nodeId === 'mood')).toBe(false)
+  expect(result.groups).toMatchObject([{ title: 'Mood', nodeIds: ['wide'] }])
+  expect(result.groups[0]!.frameId).not.toBe('mood')
+  const placed = applyPlan(nodes, result.ops)
+  const parent = (id: string) => placed.find(node => node.nodeId === id)!.frameId
+  expect(parent('loose')).toBeNull()
+  expect(parent('working')).toBeNull()
+  expect(parent('kept')).toBe('mood')
+  expect(parent('wide')).toBe(`created-${result.groups[0]!.frameId}`)
+  expect(placed.find(node => node.nodeId === 'mood')).toEqual({ ...nodes[0], frameId: null })
+  expect(plan([...nodes].reverse(), extra)).toEqual(result)
+})
+
+it('still grows a shared frame for a scoped run when nothing outside the run lands in it', () => {
+  const nodes = [frame('mood', 'Mood', { w: 500, h: 400 }),
+    node('kept', { kind: 'text', x: 24, y: 56, w: 200, h: 120, frameId: 'mood' }),
+    node('wide', { category: 'Mood', x: 3000, w: 900, h: 300 }),
+    node('far', { kind: 'text', x: 3000, y: 3000, w: 200, h: 100 })]
+  const result = plan(nodes, { nodeIds: ['wide'], columns: 'auto', removeEmptyFrames: false })
+  expect(result.groups).toMatchObject([{ title: 'Mood', frameId: 'mood', x: 0, y: 0, w: 948 }])
+  const placed = applyPlan(nodes, result.ops)
+  expect(placed.find(node => node.nodeId === 'wide')!.frameId).toBe('mood')
+  expect(placed.find(node => node.nodeId === 'far')!.frameId).toBeNull()
+})
+
+it('keeps a Tidy partition fixed when growth would capture an outsider', () => {
+  const nodes = [frame('f', 'F', { w: 368, h: 720 }),
+    node('a', { x: 24, y: 56, frameId: 'f' }), node('b', { x: 24, y: 376, frameId: 'f' }),
+    node('outside', { kind: 'text', x: 450, y: 56, w: 200, h: 120 })]
+  const extra = { mode: 'inPlace' as const, nodeIds: ['a', 'b'] }
+  const result = plan(nodes, extra)
+  expect(result.ops).toEqual([])
+  expect(result.untouched).toEqual(['a', 'b'])
+  const placed = applyPlan(nodes, result.ops)
+  expect(placed.at(-1)!.frameId).toBeNull()
+  expect(plan(placed.reverse(), extra).ops).toEqual([])
+})
+
+it('checks growth from protruding children and skips only the unsafe partition', () => {
+  const nodes = [frame('f', 'F', { w: 400, h: 1000 }),
+    node('a', { x: 24, y: 56, frameId: 'f' }), node('b', { x: 24, y: 450, frameId: 'f' }),
+    node('edge', { x: 180, y: 800, h: 100, frameId: 'f' }),
+    node('outside', { x: 410, y: 56, w: 120, h: 120 }),
+    node('loose-a', { x: 2000 }), node('loose-b', { x: 2100 })]
+  const extra = { mode: 'inPlace' as const, nodeIds: ['a', 'b', 'loose-a', 'loose-b'], columns: 1 as const }
+  const result = plan(nodes, extra)
+  expect(result.untouched).toEqual(['a', 'b'])
+  expect(result.ops).toMatchObject([{ op: 'node.layout', nodeId: 'loose-b' }])
+  expect(plan([...nodes].reverse(), extra)).toEqual(result)
+  expect(plan(applyPlan(nodes, result.ops), extra).ops).toEqual([])
+})
+
+it('does not eject a member into a competing smaller frame after growth', () => {
+  const nodes = [frame('f', 'F', { w: 368, h: 720 }), frame('other', 'Other', { x: -400, y: 0, w: 660, h: 720 }),
+    node('a', { x: 24, y: 56, frameId: 'f' }), node('b', { x: 24, y: 376, frameId: 'f' })]
+  const result = plan(nodes, { mode: 'inPlace', nodeIds: ['a', 'b'] })
+  expect(result.untouched).toEqual(['a', 'b'])
+  expect(result.ops).toEqual([])
+})
+
+it('keeps a stale framed selection fixed even if tidying would restore geometric membership', () => {
+  const nodes = [frame('f', 'F'), node('a', { x: 24, y: 56, frameId: 'f' }), node('b', { x: 1500, frameId: 'f' })]
+  expect(plan(nodes, { mode: 'inPlace', nodeIds: ['a', 'b'] })).toMatchObject({ ops: [], untouched: ['a', 'b'] })
 })
 
 it('in place requires a selection and keeps members in each innermost frame while growing ancestors', () => {
@@ -526,4 +622,73 @@ it('open-canvas members avoid the final growth of other selected frame partition
   expect(placed.find(node => node.nodeId === 'open')!.frameId).toBeNull()
   expect(placed.find(node => node.nodeId === 'open')!.y).toBeGreaterThanOrEqual(placed.find(node => node.nodeId === 'f')!.h + NODE_GAP)
   expect(plan(placed, extra).ops).toEqual([])
+})
+
+it('in-place 6-column layout of 108 open-canvas nodes forms 18 rows, ignores nodeIds order, creates no frames and excludes later nodes while avoiding them as obstacles', () => {
+  const items = Array.from({ length: 108 }, (_, index) => node(`n-${String(index).padStart(3, '0')}`, {
+    kind: index % 3 === 0 ? 'image' : index % 3 === 1 ? 'video' : 'text',
+    category: ['Characters', 'Shots', 'Notes'][index % 3]!,
+    x: (index % 9) * 380,
+    y: Math.floor(index / 9) * 360,
+  }))
+  const ids = items.map(item => item.nodeId)
+  const forward = plan(items, { mode: 'inPlace', nodeIds: ids, columns: 6 })
+  const reversed = plan(items, { mode: 'inPlace', nodeIds: [...ids].reverse(), columns: 6 })
+  expect(reversed).toEqual(forward)
+  expect(organizePlanDigest(reversed)).toBe(organizePlanDigest(forward))
+  expect(forward.ops.some(op => op.op === 'frame.create')).toBe(false)
+  expect(forward.groups).toHaveLength(1)
+  expect(forward.groups[0]).toMatchObject({ frameId: null, title: '' })
+  const placed = applyPlan(items, forward.ops)
+  expect(new Set(placed.map(item => item.x)).size).toBe(6)
+  expect(new Set(placed.map(item => item.y)).size).toBe(18)
+
+  const added = node('n-108', { x: 0, y: 0, w: 320, h: 320 })
+  const withAdded = plan([...items, added], { mode: 'inPlace', nodeIds: ids, columns: 6 })
+  expect(withAdded.groups[0]!.nodeIds).not.toContain('n-108')
+  expect(withAdded.ops.some(op => 'nodeId' in op && op.nodeId === 'n-108')).toBe(false)
+  expect(organizePlanDigest(withAdded)).not.toBe(organizePlanDigest(forward))
+  const placedWithAdded = applyPlan([...items, added], withAdded.ops)
+  expect(placedWithAdded.find(item => item.nodeId === 'n-108')).toMatchObject({ x: 0, y: 0 })
+  expect(Math.min(...placedWithAdded.filter(item => item.nodeId !== 'n-108').map(item => item.y))).toBeGreaterThanOrEqual(added.y + added.h + NODE_GAP)
+})
+
+it('groups mode creates titled frames in exact group and member order without rewriting categories, avoids outside nodes, and is idempotent', () => {
+  const items = [
+    node('shot-2', { kind: 'image', title: 'Shot 2', category: 'Misc', x: 0, y: 0 }),
+    node('char-b', { kind: 'image', title: 'Hero B', category: 'Misc', x: 400, y: 0 }),
+    node('shot-1', { kind: 'video', title: 'Shot 1', category: 'Misc', x: 800, y: 0 }),
+    node('char-a', { kind: 'image', title: 'Hero A', category: 'Misc', x: 1200, y: 0 }),
+    node('outside', { kind: 'text', title: 'Late note', x: 0, y: 500 }),
+  ]
+  const groups = [
+    { title: 'Story Beats', nodeIds: ['shot-1', 'shot-2'] },
+    { title: 'Characters', nodeIds: ['char-a', 'char-b'] },
+  ]
+  const result = plan(items, { mode: 'groups', groups, columns: 2 })
+  expect(result.groups.map(group => ({ title: group.title, nodeIds: group.nodeIds }))).toEqual([
+    { title: 'Story Beats', nodeIds: ['shot-1', 'shot-2'] },
+    { title: 'Characters', nodeIds: ['char-a', 'char-b'] },
+  ])
+  expect(result.ops.filter(op => op.op === 'frame.create').map(op => op.title)).toEqual(['Story Beats', 'Characters'])
+  const placed = applyPlan(items, result.ops)
+  // Exact group order: Story Beats frame sits to the left of Characters frame.
+  const beatsFrame = placed.find(item => item.kind === 'frame' && item.frame?.title === 'Story Beats')!
+  const charsFrame = placed.find(item => item.kind === 'frame' && item.frame?.title === 'Characters')!
+  expect(beatsFrame.x).toBeLessThan(charsFrame.x)
+  // Exact member order inside each group: shot-1 before shot-2, char-a before char-b.
+  expect(placed.find(item => item.nodeId === 'shot-1')!.x).toBeLessThan(placed.find(item => item.nodeId === 'shot-2')!.x)
+  expect(placed.find(item => item.nodeId === 'char-a')!.x).toBeLessThan(placed.find(item => item.nodeId === 'char-b')!.x)
+  // Outside node stays untouched and categories are untouched.
+  expect(placed.find(item => item.nodeId === 'outside')).toMatchObject({ x: 0, y: 500 })
+  expect(placed.find(item => item.nodeId === 'shot-1')!.category).toBe('Misc')
+  // Re-running with the same groups on the placed canvas is idempotent.
+  expect(plan(placed, { mode: 'groups', groups, columns: 2 }).ops).toEqual([])
+
+  // An all-deleted groups proposal keeps an empty scope and never deletes unrelated empty frames.
+  const emptyFrame = frame('empty-frame', 'Keep me', { x: 0, y: 0, w: 400, h: 300 })
+  const stale = plan([emptyFrame], { mode: 'groups', groups: [{ title: 'Gone', nodeIds: ['deleted-node'] }], removeEmptyFrames: true })
+  expect(stale.groups).toEqual([])
+  expect(stale.ops).toEqual([])
+  expect(stale.removedFrames).toEqual([])
 })

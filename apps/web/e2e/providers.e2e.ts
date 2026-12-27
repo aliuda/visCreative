@@ -659,7 +659,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     try {
       await legacy.goto(host.url)
       await legacy.waitForSelector('.react-flow__pane')
-      await expect.poll(() => sent).toEqual([['providers.list', ['includeNotices']], ['providers.list', []]])
+      await expect.poll(() => sent).toEqual([['providers.list', ['includeNoticeGuidance', 'includeNotices']], ['providers.list', []]])
       await legacy.getByRole('button', { name: '设置', exact: true }).click()
       const dialog = legacy.getByRole('dialog', { name: '设置', exact: true })
       await dialog.getByRole('button', { name: /^OpenAI connection fixture/ }).click()
@@ -684,6 +684,67 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
       expect(pageErrors).toEqual([])
     } finally {
       await legacy.close()
+      await admin.call('providers.update', { config })
+    }
+  })
+
+  it('guides retiring default models in Settings and the canvas prompt without silently rewriting config', async () => {
+    const path = join(dir, 'providers.json')
+    const config = JSON.parse(readFileSync(path, 'utf8'))
+    const openai = config.providers.find((provider: any) => provider.type === 'openai')!
+    const seeded = {
+      ...config,
+      providers: config.providers.map((provider: any) => provider.id === openai.id
+        ? { ...provider, imageModels: [{ id: 'gpt-image-2', label: 'gpt-image-2' }] }
+        : provider),
+      defaults: { ...config.defaults, image: { provider: openai.id, model: 'gpt-image-2' } },
+    }
+    await admin.call('providers.update', { config: seeded })
+    const beforeBytes = readFileSync(path, 'utf8')
+    const screenshots = join(tmpdir(), 'vis-retiring-model-guidance')
+    mkdirSync(screenshots, { recursive: true })
+    const view = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
+    view.setDefaultTimeout(10_000)
+    view.on('pageerror', error => pageErrors.push(error.message))
+    let createdId: string | undefined
+    try {
+      await view.goto(host.url)
+      await view.waitForSelector('.react-flow__pane')
+      await view.getByRole('button', { name: '设置', exact: true }).click()
+      const dialog = view.getByRole('dialog', { name: '设置', exact: true })
+      await dialog.getByRole('button', { name: '默认模型与额度', exact: true }).click()
+      await dialog.getByText('当前默认模型将于 2027-02-10 停用，建议提前切换替代模型。', { exact: true }).waitFor()
+      await view.screenshot({ path: join(screenshots, 'settings-default-retiring.png'), animations: 'disabled' })
+      // Opening Settings and viewing guidance never rewrites providers.json on its own.
+      expect(readFileSync(path, 'utf8')).toBe(beforeBytes)
+
+      await dialog.getByRole('button', { name: '改用 gpt-image-2.6-sunburst', exact: true }).click()
+      expect(readFileSync(path, 'utf8')).toBe(beforeBytes)
+      await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
+      await dialog.getByText('配置已保存', { exact: true }).waitFor()
+      const updated = JSON.parse(readFileSync(path, 'utf8'))
+      expect(updated.defaults.image).toEqual({ provider: openai.id, model: 'gpt-image-2.6-sunburst' })
+      expect(updated.providers.find((provider: any) => provider.id === openai.id).imageModels.map((m: any) => m.id)).toEqual(['gpt-image-2', 'gpt-image-2.6-sunburst'])
+      await dialog.getByRole('button', { name: '关闭设置', exact: true }).click()
+
+      const created = await admin.call('canvas.apply', {
+        requestId: crypto.randomUUID(),
+        ops: [{ op: 'node.create', tempId: 'retiring', kind: 'image', title: 'Retiring shot', x: 1100, y: 0, w: 360, h: 240, prompt: 'Morning courtyard', generation: { provider: openai.id, model: 'gpt-image-2', params: {} } }],
+      })
+      createdId = created.idMap.retiring
+      await view.locator(`.react-flow__node[data-id="${createdId}"]`).waitFor()
+      await view.getByRole('button', { name: '适应画布', exact: true }).click()
+      await view.locator(`.react-flow__node[data-id="${createdId}"] .vis-node-label`).click()
+      const retiringNotice = view.locator('.vis-prompt-shell').getByRole('status').filter({ hasText: 'gpt-image-2 将于 2027-02-10 停用' })
+      await retiringNotice.waitFor()
+      await view.screenshot({ path: join(screenshots, 'canvas-prompt-retiring.png'), animations: 'disabled' })
+      await retiringNotice.getByRole('button', { name: '切换到 gpt-image-2.6-sunburst', exact: true }).click()
+      await retiringNotice.waitFor({ state: 'detached' })
+      await expect.poll(async () => (await admin.call('canvas.get')).nodes.find((node: any) => node.nodeId === createdId)?.generation?.model).toBe('gpt-image-2.6-sunburst')
+      expect(pageErrors).toEqual([])
+    } finally {
+      await view.close()
+      if (createdId) await admin.call('canvas.apply', { requestId: crypto.randomUUID(), ops: [{ op: 'node.delete', nodeId: createdId }] })
       await admin.call('providers.update', { config })
     }
   })

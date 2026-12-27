@@ -11,10 +11,10 @@
 :is(.library-panel-close, .library-entity-clear):hover { background: var(--vis-node); color: var(--vis-text); }
 .library-panel-tools { padding: 12px 16px; border-bottom: 1px solid var(--vis-panel-border); }
 .library-search-row { display: flex; gap: 8px; margin-bottom: 10px; }
-.library-panel input:not([type=checkbox]), .library-dialog input:not([type=checkbox]), .library-dialog select { min-width: 0; width: 100%; font: inherit; color: var(--vis-text); background: var(--vis-bg); padding: 7px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
+.library-panel input:not([type=checkbox]), .library-dialog input:not([type=checkbox]), .library-dialog select, .library-preview-tags input:not([type=checkbox]) { min-width: 0; width: 100%; font: inherit; color: var(--vis-text); background: var(--vis-bg); padding: 7px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); }
 .library-search-row > button { flex: none; }
-.library-panel input:focus, .library-dialog input:focus, .library-dialog select:focus { outline: 1px solid var(--vis-focus); }
-.library-panel button:focus-visible, .library-dialog button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
+.library-panel input:focus, .library-dialog input:focus, .library-dialog select:focus, .library-preview-tags input:focus { outline: 1px solid var(--vis-focus); }
+.library-panel button:focus-visible, .library-dialog button:focus-visible, .library-preview-tags button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
 .library-run-actions { display: flex; align-items: center; gap: 6px; }
 .library-run-actions > button:first-child { flex: none; }
 .library-session-button { display: flex; align-items: center; gap: 8px; max-width: 180px; flex: 0 1 auto; }
@@ -111,7 +111,26 @@ dialog.library-dialog[open] { display: flex; }
 .library-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .library-dialog .library-check { flex-direction: row; align-items: flex-start; gap: 8px; line-height: 1.5; }
 .library-check input { accent-color: var(--vis-accent); margin-top: 3px; }
-.library-panel [role=alert], .library-dialog [role=alert] { color: var(--vis-danger); overflow-wrap: anywhere; }
+.library-panel [role=alert], .library-dialog [role=alert], .library-preview-tags [role=alert] { color: var(--vis-danger); overflow-wrap: anywhere; }
+/* Lightbox portals to document.body outside .library-panel, so its preview tags carry their own layout rules. */
+.library-preview-tags { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--vis-panel-border); outline: none; }
+.library-preview-tags form { display: flex; flex-direction: column; gap: 8px; }
+.library-preview-tags label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--vis-text-dim); }
+.library-preview-tags input { font-size: 13px; }
+.library-preview-tags small { font-size: 11px; line-height: 1.5; }
+.library-preview-tags form > button { align-self: flex-end; }
+.library-detail form:focus, .library-preview-tags form:focus { outline: none; }
+.library-tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.library-tag-chips > * { max-width: 100%; padding: 2px 8px; font-size: 11px; line-height: 18px; border-radius: 10px; border: 1px solid var(--vis-panel-border); background: var(--vis-node); color: var(--vis-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-tag-chips > button:hover { color: var(--vis-text); }
+.library-field-problem { color: var(--vis-warn); line-height: 1.5; overflow-wrap: anywhere; }
+.library-shared-use { color: var(--vis-text-dim); line-height: 1.5; }
+.library-label-conflict { padding: 10px 12px; border: 1px solid var(--vis-warn); border-radius: var(--vis-radius-sm); font-size: 12px; line-height: 1.6; }
+.library-label-conflict p { margin: 0; }
+.library-label-conflict ul { margin: 6px 0; padding-left: 16px; }
+.library-label-conflict > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.library-panel .library-label-conflict[role=alert], .library-preview-tags .library-label-conflict[role=alert] { display: block; margin: 0; color: var(--vis-text); }
+.library-preview-tags [role=alert] { margin: 4px 0 0; font-size: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (max-width: 1000px) {
   .library-panel:not(.is-docked) { position: absolute; z-index: 12; right: 0; top: 40px; bottom: 0; width: min(460px, 92vw); box-shadow: var(--vis-shadow); }
 }

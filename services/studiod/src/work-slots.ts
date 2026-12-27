@@ -6,26 +6,29 @@ type QueuedWork = WorkSlotsView['queue'][number]
 type SlotSource = {
   queue(): QueuedWork[]
   activate(spaceId: string, workItemId: string): void
+  goesOn(spaceId: string, workItemId: string): boolean
 }
 
 // Immediate app.db write transactions serialize reservations across all projects; project state remains in each space.db.
 export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
   let draining = false
-  const key = (spaceId?: string) => spaceId ? `work.slotLimit.${spaceId}` : 'work.slotLimit'
-  function limit(spaceId?: string): number | null {
+  const key = (spaceId: string) => `work.slotLimit.${spaceId}`
+  function limit(spaceId: string): number | null {
     const value = db.select().from(a.settings).where(eq(a.settings.key, key(spaceId))).get()?.value
-    return typeof value === 'number' ? value : spaceId ? null : 6
+    return typeof value === 'number' ? value : null
   }
   function reserve(spaceId: string, workItemId: string) {
     return db.transaction(tx => {
-      const rows = tx.select().from(a.workSlots).all()
-      const existing = rows.find(row => row.workItemId === workItemId)
+      const existing = tx.select().from(a.workSlots).where(eq(a.workSlots.workItemId, workItemId)).get()
       if (existing) {
         if (existing.spaceId !== spaceId) throw VisError.of('forbidden', 'work.slot_other_project', {}, 'Work item slot belongs to another project')
         return true
       }
       const projectLimit = limit(spaceId)
-      if (rows.length >= limit()! || (projectLimit !== null && rows.filter(row => row.spaceId === spaceId).length >= projectLimit)) return false
+      if (projectLimit !== null) {
+        const occupied = tx.select({ id: a.workSlots.workItemId }).from(a.workSlots).where(eq(a.workSlots.spaceId, spaceId)).limit(projectLimit).all()
+        if (occupied.length >= projectLimit) return false
+      }
       tx.insert(a.workSlots).values({ workItemId, spaceId, acquiredAt: now() }).run()
       return true
     }, { behavior: 'immediate' })
@@ -36,19 +39,26 @@ export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
       if (row?.spaceId === spaceId) tx.delete(a.workSlots).where(eq(a.workSlots.workItemId, workItemId)).run()
     }, { behavior: 'immediate' })
   }
+  function waiting() {
+    return source.queue().sort((left, right) => left.waitingSince - right.waitingSince || left.workItemId.localeCompare(right.workItemId))
+  }
   function view(): WorkSlotsView {
-    const rows = db.select().from(a.workSlots).all()
+    const rows = db.select({ spaceId: a.workSlots.spaceId }).from(a.workSlots).all()
+    const counts = new Map<string, number>()
+    for (const row of rows) counts.set(row.spaceId, (counts.get(row.spaceId) ?? 0) + 1)
     return {
-      used: rows.length, limit: limit()!,
-      bySpace: db.select().from(a.spaces).all().filter(space => space.deletedAt === null).map(space => ({ spaceId: space.id, used: rows.filter(row => row.spaceId === space.id).length, limit: limit(space.id) })),
-      queue: source.queue().sort((left, right) => left.waitingSince - right.waitingSince || left.workItemId.localeCompare(right.workItemId)),
+      used: rows.length,
+      bySpace: db.select().from(a.spaces).all().filter(space => space.deletedAt === null).map(space => ({
+        spaceId: space.id, used: counts.get(space.id) ?? 0, limit: limit(space.id),
+      })),
+      queue: waiting(),
     }
   }
   function drain() {
     if (draining) return
     draining = true
     try {
-      for (const queued of view().queue) {
+      for (const queued of waiting()) {
         if (!reserve(queued.spaceId, queued.workItemId)) continue
         try { source.activate(queued.spaceId, queued.workItemId) }
         catch (error) {
@@ -61,16 +71,17 @@ export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
     } finally { draining = false }
   }
   return {
+    /** False when everybody who holds a slot is idle: none will free up before the author does something */
+    mayFree: (spaceId: string) => db.select().from(a.workSlots).where(eq(a.workSlots.spaceId, spaceId)).all().some(row => source.goesOn(row.spaceId, row.workItemId)),
     reserve, release, view, drain,
     setLimit(params: MethodParams<'work.setSlotLimit'>) {
-      if (params.spaceId) {
-        const space = db.select().from(a.spaces).where(eq(a.spaces.id, params.spaceId)).get()
-        if (!space) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
-        if (space.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-      }
-      if (params.limit === null && !params.spaceId) throw VisError.of('invalid_params', 'work.slot_limit_required', {}, 'Global limit cannot be null')
+      const space = db.select().from(a.spaces).where(eq(a.spaces.id, params.spaceId)).get()
+      if (!space) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+      if (space.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
       db.transaction(tx => {
-        tx.insert(a.settings).values({ key: key(params.spaceId), value: params.limit }).onConflictDoUpdate({ target: a.settings.key, set: { value: params.limit } }).run()
+        const setting = key(params.spaceId)
+        if (params.limit === null) tx.delete(a.settings).where(eq(a.settings.key, setting)).run()
+        else tx.insert(a.settings).values({ key: setting, value: params.limit }).onConflictDoUpdate({ target: a.settings.key, set: { value: params.limit } }).run()
       }, { behavior: 'immediate' })
       drain()
       return view()

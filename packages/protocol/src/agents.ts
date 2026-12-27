@@ -21,6 +21,8 @@ export const AgentDescriptor = z.object({
     models: z.boolean(),
     effort: z.boolean(),
     approvals: z.boolean(),
+    // The adapter can compact a conversation on request; absent means it cannot
+    compact: z.boolean().optional(),
   }),
 })
 export type AgentDescriptor = z.infer<typeof AgentDescriptor>

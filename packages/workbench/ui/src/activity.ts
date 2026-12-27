@@ -1,4 +1,4 @@
-import { PlanPayload, type TranscriptItem } from '@vis/protocol'
+import { PlanPayload, type SessionCommand, type TranscriptItem } from '@vis/protocol'
 import { describeError, formatter, messagesFor, type Locale } from '@vis/ui-kit'
 import { sessionMessages } from './messages'
 import { groupTranscript } from './toolGroups'
@@ -24,8 +24,9 @@ export function localizedToolLabel(name: string, locale: Locale = 'zh-CN'): stri
   return typeof label === 'string' ? label : undefined
 }
 
-export function activityText(items: TranscriptItem[], turnId: string, locale: Locale = 'zh-CN'): string {
+export function activityText(items: TranscriptItem[], turnId: string, locale: Locale = 'zh-CN', command?: SessionCommand | null): string {
   const m = messagesFor(sessionMessages, locale)
+  if (command === 'compact') return m.compactingContext
   const current = items.filter(item => item.turnId === turnId)
   if (current.some(item => item.kind === 'approval' && (item.payload as { status?: string })?.status === 'pending')) return m.waitingConfirmation
   if (groupTranscript(current).some(group => group.kind === 'images' && group.calls.some(pair => pair.call && !pair.result))) return m.viewingImages

@@ -353,6 +353,27 @@ it.each([false, true])('Send now retains a claimed work batch interrupted during
   expect(messages().every(message => message.ackedAt !== null)).toBe(true)
 })
 
+it.each(['readiness', 'dispatch'])('a Stop that the Agent answers by withholding the message is no failure and is not retried (%s)', async phase => {
+  service.dispose()
+  const onTurnFailed = vi.fn(() => ({ text: 'Go on', handOverId: 'hand_over_1' })), onWorkFailure = vi.fn()
+  service = createSessionService({ db, runtime, now: () => ++clock, onTurnFailed, onWorkFailure })
+  let withhold!: () => void, entered!: () => void
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const wait = () => { entered(); return new Promise<void>((_, reject) => { withhold = () => reject(new DispatchError('rejected', 'Stopped before the task was sent')) }) }
+  if (phase === 'readiness') runtime.ensureReady = wait
+  else runtime.dispatchTurn = wait
+  service.sendMessage({ requestId: id(), sessionId, text: 'The task', refs: [] })
+  await started
+  await service.stop({ requestId: id(), sessionId, turnId: service.list({}).sessions[0]!.activeTurnId! })
+  withhold()
+  await service.idle()
+  expect(db.select().from(s.turns).all().map(turn => turn.status)).toEqual(['interrupted'])
+  expect(service.list({}).sessions[0]).toMatchObject({ activeTurnId: null, queuePaused: true, queuedMessageCount: 0 })
+  expect(service.getTranscript({ sessionId }).items.filter(item => item.kind === 'notice')).toEqual([])
+  expect(onTurnFailed).not.toHaveBeenCalled()
+  expect(onWorkFailure.mock.calls.filter(([, failure]) => failure.reason !== 'turn_unreported')).toEqual([])
+})
+
 it('Send now preserves a work batch rejected during dispatch and still sends the selected draft first', async () => {
   let rejectDispatch!: () => void
   let entered!: () => void

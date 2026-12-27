@@ -5,6 +5,7 @@ import { newId, VisError } from '@vis/domain'
 import { ApprovalPayload, isMediaKind, type ApprovalDecision, type MethodParams } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, runIdempotent, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { readSessionSummary, upsertItem } from '@vis/workbench-core'
+import { refuseWhileHandedOver } from './work-deletion'
 
 const TTL_MS = 10 * 60_000
 export function createTextDeletionService(db: SpaceDb, role: SpaceRole, now = Date.now) {
@@ -23,6 +24,7 @@ export function createTextDeletionService(db: SpaceDb, role: SpaceRole, now = Da
   return {
     request(params: MethodParams<'text.requestDelete'>, sessionId: string, turnId: string) {
       const result = runIdempotent(db, { requestId: params.requestId, method: 'text.requestDelete', params: { ...params, sessionId } }, tx => {
+        refuseWhileHandedOver(tx, sessionId, { nodeId: params.nodeId })
         const node = tx.select().from(s.nodes).where(and(eq(s.nodes.id, params.nodeId), isNull(s.nodes.deletedAt))).get()
         const slot = tx.select().from(s.slots).where(and(eq(s.slots.nodeId, params.nodeId), eq(s.slots.slotKey, 'main'), isNull(s.slots.deletedAt))).get()
         if (!node || !(isMediaKind(node.kind) || (node.kind === 'text' && node.format !== 'code')) || !slot) throw VisError.of('invalid_params', 'writing.manuscript_required', {}, 'A live manuscript or media node is required')

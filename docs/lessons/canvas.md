@@ -1,5 +1,26 @@
 # Canvas core lessons
 
+## A preview response can arrive after events it already includes
+
+- **Symptom:** the Organize overview opened as stale, or never went stale after a quick edit.
+- **Cause:** events written before the preview transaction can be delivered after its response, and events written during the request can be delivered before it. Neither the arrival order nor a flag set while loading tells them apart.
+- **Instead:** keep the highest event sequence and any connection gap seen since the request started. Compare them with the preview's `eventSeq` when it arrives, and afterwards mark the overview stale only for a newer sequence or a gap.
+- **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md#organize-overview-suggest-settings-and-frame-release-in-the-ui-2026-12-27), `packages/canvas/ui/src/CanvasView.tsx`.
+
+## A matching layout digest can hide a changed setting
+
+- **Symptom:** a preview still applies after its character was renamed or moved to another band.
+- **Cause:** a single row can change its meaning without changing any coordinate. Projected script pointers can also keep naming a card after its main version changes.
+- **Instead:** resolve exact versions and current projections in the same transaction. Compare the review token as well as the operation digest before writing.
+- **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md#local-pipeline-preview-and-frame-release) and `organize-pipeline.test.ts`.
+
+## Growing a frame can change a distant card's parent
+
+- **Symptom:** Tidy captures an outside note or changes a distant working document's frame. Undo can leave that document in the wrong frame.
+- **Cause:** translating a frame preserves stored parents. A later layout batch containing any frame recomputes every live parent from geometry, including previously stale ones.
+- **Instead:** check initial membership and project all final rectangles with the same center and area rules as the writer. Skip unsafe growth, then pack loose cards against the accepted bounds.
+- **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md#group-resolution-and-tidy-safety), `writeLayoutBatch` and `inPlace`.
+
 ## Agents only see an error's reason and params
 
 - **Symptom:** diagnostics placed only in other `VisError` details fields (such as the failing patch op) reach the UI but never an Agent using `vis` or `vis mcp`.
@@ -117,3 +138,10 @@
 - **Cause:** which panel serves a shot depends on every storyboard and their order. Replaying that later needs every past state, and anything decided in between has already used the old answer.
 - **Instead:** run the selection the consumer runs before and after the Agent's batch, inside the write transaction, and refuse the batch if the protected result changed. Include everything the selection reads, order too, and compare only what the consumer uses. Do not add a second rule on the consumer's side: when the two disagree, a write that passes one is undone or billed by the other.
 - **Found in:** [RFC 0061](../rfc/0061-author-media.md), `packages/canvas/core/src/media-guard.ts` (`watchShots`).
+
+## A frame that grows takes in whatever its new area covers
+
+- **Symptom:** Frame by category with one wide categorized card grew an anchored 500px frame to 948px, and the frame took in an unrelated loose card and a hidden working document.
+- **Cause:** the planner avoided visible obstacles only when placing cards. The server then reassigns every live node, working documents included, to the innermost frame around its center.
+- **Instead:** after placing in-place frames, project every node the run leaves alone against the final frame rectangles and compare with its parent before the run. If a reused frame or a grown ancestor would change one, give that partition a new frame instead and pack the rest again; in scoped runs keep new frames clear of hidden working documents' centers.
+- **Found in:** `packages/canvas/layout/src/index.ts` (`partitions`) and `organization.test.ts`.

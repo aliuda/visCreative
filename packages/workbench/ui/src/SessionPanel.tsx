@@ -1,3 +1,5 @@
+import type { HandOverHost } from './hand-over-host'
+import type { HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
 import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
@@ -16,7 +18,7 @@ import { HabitDraftCard, type HabitDraftHost } from './HabitDraftCard'
 import { MemoryProposalCard, type MemoryProposalHost } from './MemoryProposalCard'
 import { GenerationResult } from './GenerationResult'
 import { type ProjectOption, type SkillOption, WorkspaceDialog, type WorkspaceInput, type DirectoryPicker } from './WorkspaceDialog'
-import { mentionQuery, slashSkillQuery, plainTextSummary, workMessageText } from './workspaceUtils'
+import { compactCommand, mentionQuery, slashSkillQuery, plainTextSummary, workMessageText } from './workspaceUtils'
 import { EMPTY_TREE_VIEW, WorkTree, type WorkTreeView, type WorkTreeProps } from './work/WorkTree'
 import { WorkCardMenu } from './work/WorkCardMenu'
 import { agentTabLabels, isRunning, mainSession } from './work/sessionPanelModel'
@@ -28,6 +30,10 @@ import { AttachmentPreview, Attachments } from './Attachments'
 import { MarkdownImageContext, useLocalImageImport, useViewedImagePaths, type ViewedImageHost, type ViewedImagePaths, type ViewedImageResolution, type ViewedImagesProps } from './ViewedImages'
 import { ATTACHMENT_ACCEPT, type AttachmentDraft } from './attachmentState'
 import { ApprovalModePicker } from './ApprovalModePicker'
+import { HandOverDialog } from './HandOverDialog'
+import { handOverMessages } from './hand-over-messages'
+import { HandOverStatus } from './HandOverStatus'
+import { firstSight, HandOverReportCard, handOverReportId } from './HandOverReport'
 import { anchoredScrollTop } from './history'
 import { pendingAgentConfigTurns } from './agentConfig'
 import { skillCopyMessages, sessionMessages } from './messages'
@@ -78,6 +84,8 @@ export type SessionPanelProps = ViewedImageHost & {
   hasMore: boolean
   onLoadMore(): Promise<void>
   onSetApprovalMode(sessionId: string, mode: ApprovalMode): Promise<void>
+  /** Absent where hand-overs do not exist; the permission menu then leaves the entry out (RFC 0062) */
+  handOver?: HandOverHost | undefined
   onResumeQueue(sessionId: string): Promise<void>
   onClearQueue(sessionId: string): Promise<void>
   onReopenQueue(sessionId: string): Promise<void>
@@ -108,6 +116,8 @@ export type SessionPanelProps = ViewedImageHost & {
   onAgentOptions(sessionId: string): Promise<AgentModelOption[]>
   onSetAgentConfig(sessionId: string, config: SessionSummary['agentConfig']): Promise<void>
   onSend(text: string): Promise<void>
+  /** Compact the Agent's context; rejects with the reason when it cannot start */
+  onCompact(sessionId: string): Promise<void>
   onStop(sessionId: string): void
   onSendNow(sessionId: string, messageId: string): Promise<void>
   stopCancelsWork?: ReadonlySet<string>
@@ -178,7 +188,7 @@ export function SessionPanel(p: SessionPanelProps) {
           {p.showProjectSwitcher !== false ? <ProjectSwitcher {...p} /> : null}
           <div className="vis-workspace-create"><button className="vis-workspace-new" disabled={!project} aria-label={m.startCreating} aria-describedby={createTooltipId} onClick={() => setDialog('workspace')}><PlusIcon /></button><span id={createTooltipId} role="tooltip" className="vis-create-tooltip">{m.startCreating}</span></div>
         </div> : <header className="vis-session-heading">
-          <div className="vis-session-heading-row"><button aria-label={m.backToList} onClick={() => p.onSelect(null)}>←</button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
+          <div className="vis-session-heading-row"><button type="button" aria-label={m.backToList} title={m.backToList} onClick={() => p.onSelect(null)}>←</button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
           <div className="vis-session-heading-row"><span className="vis-slim-status">{expandedWork ? statusLabels(locale)[expandedWork.status] : ''}</span>{workSessions.length > 1 ? <div role="tablist" aria-label={m.agent} className="vis-agent-tabs" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
             event.preventDefault()
@@ -332,6 +342,19 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
     } else if (el && stick.current) el.scrollTop = el.scrollHeight
   })
   useEffect(() => { stick.current = true }, [p.session.sessionId])
+  // RFC 0062: the author comes back to a finished hand-over with nothing said since. The report then starts at its top, once,
+  // unless they are reading elsewhere or typing.
+  const newest = items.findLast(item => item.kind === 'user' || (item.kind === 'notice' && handOverReportId(item.payload) !== undefined))
+  const reportAt = useRef<number | null>(null)
+  const showReport = (card: HTMLElement) => {
+    const el = scroller.current
+    if (!el || !stick.current) return
+    const typing = p.text.trim() && document.activeElement === composerInput.current
+    if (!firstSight(handOverReportId(newest!.payload)!) || typing) { el.scrollTop = el.scrollHeight; return }
+    el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
+    reportAt.current = el.scrollTop
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 1
+  }
   useEffect(() => {
     const el = scroller.current
     if (!el) return
@@ -354,7 +377,8 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
         }}
         onScroll={e => {
           const el = e.currentTarget
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          // Where the report was shown, near the end is not the end: following it would cut off the report's edge
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < (el.scrollTop === reportAt.current ? 1 : 40)
           if (historyPending.current) captureHistoryPosition()
         }}
       >
@@ -368,7 +392,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
         {historyError ? <span role="alert">{describeError(historyError, locale)}</span> : null}
         {previewError ? <span role="alert">{describeError(previewError, locale)}</span> : null}
         {groups.map(group => group.kind === 'work'
-          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={viewedImages} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} turnStartedAt={p.session.activeTurnStartedAt} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
+          ? <WorkBlock key={group.itemId} block={group} expanded={group.active || group.turnId === latestTurnId} viewedImages={viewedImages} onStop={() => p.onStop(p.session.sessionId)} silentSince={group.active ? p.session.silentSince : null} turnStartedAt={p.session.activeTurnStartedAt} command={group.active ? p.session.activeCommand : null} items={items} jobs={p.generationJobs} onToggle={() => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight }} />
           : group.kind === 'result'
             ? <GenerationResult key={group.job.jobId} job={group.job} archived={archived} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} onLocateRef={p.onLocateRef} onAddRef={p.onAddRef} onAddAssetRef={p.onAddAssetRef} />
             : group.kind === 'sceneProposal'
@@ -384,9 +408,10 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
             : group.item.kind === 'approval'
             ? <ApprovalCard key={group.item.itemId} approval={group.item.payload as ApprovalPayload} onRespond={p.onRespondApproval} onLocateNode={p.onLocateRef}
               batch={p.scriptBatches?.get((group.item.payload as ApprovalPayload).batchId ?? '')} {...(p.onGetBatch ? { onGetBatch: p.onGetBatch } : {})} {...(p.onRespondBatch ? { onRespondBatch: p.onRespondBatch } : {})} {...(p.resolveBatchShots ? { resolveBatchShots: p.resolveBatchShots } : {})} />
-            : <Item canSendNow={!blocked && !queued && (!agentsLoaded || agents.some(agent => agent.kind === p.session.agentKind))} onSendNow={messageId => p.onSendNow(p.session.sessionId, messageId)} stopCancelsWork={p.stopCancelsWork?.has(p.session.sessionId) ?? false} blocked={blocked} agentKind={p.session.agentKind} key={group.item.itemId} item={group.item} streaming={streaming.has(group.item.itemId)} states={p.messageStates} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} />)}
+            : <Item canSendNow={!blocked && !queued && (!agentsLoaded || agents.some(agent => agent.kind === p.session.agentKind))} onSendNow={messageId => p.onSendNow(p.session.sessionId, messageId)} stopCancelsWork={!p.session.activeCommand && (p.stopCancelsWork?.has(p.session.sessionId) ?? false)} blocked={blocked} agentKind={p.session.agentKind} key={group.item.itemId} item={group.item} streaming={streaming.has(group.item.itemId)} states={p.messageStates} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} handOverHost={p.handOver} handOverSummary={p.session.handOver} onReportShown={group.item === newest ? showReport : undefined} />)}
       </div>
-      {p.timelineReviewHost ? <TimelineReviewStrip sessionId={p.session.sessionId} host={p.timelineReviewHost} /> : null}
+      {p.timelineReviewHost ? <TimelineReviewStrip sessionId={p.session.sessionId} host={p.timelineReviewHost} folded={newest?.kind === 'notice'} /> : null}
+      <HandOverStatus summary={p.session.handOver} lead={p.session.handOver?.leadSessionId === p.session.sessionId} host={p.handOver} messageInput={composerInput} />
       <Composer {...p} inputRef={composerInput} />
       {previewAsset ? <AttachmentPreview asset={previewAsset} src={p.assetUrl(previewAsset.assetVersionId)} onClose={() => { previewRequest.current++; setPreviewAsset(null) }} /> : null}
       {previewLocal ? <AttachmentPreview asset={{ assetVersionId: previewLocal.handle, kind: 'image', displayName: previewLocal.name }} src={previewLocal.src} onClose={() => setPreviewLocal(null)} /> : null}
@@ -398,17 +423,17 @@ function SkillIcon() {
   return <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3.5C6 2 3.5 2 1.5 2.5v10C4 12 6 12.5 8 14c2-1.5 4-2 6.5-1.5v-10C12.5 2 10 2 8 3.5Zm0 0V14" /></svg>
 }
 
-function Item({ canSendNow, onSendNow, stopCancelsWork, blocked, agentKind, item, streaming, states, resolveRef, onLocateRef, resolveAsset, assetUrl, posterUrl }: { canSendNow: boolean; onSendNow(messageId: string): Promise<void>; stopCancelsWork: boolean; blocked: boolean; agentKind: AgentKind; item: TranscriptItem; streaming: boolean; states: SessionPanelProps['messageStates'] } & Pick<SessionPanelProps, 'resolveRef' | 'onLocateRef' | 'resolveAsset' | 'assetUrl' | 'posterUrl'>) {
+function Item({ canSendNow, onSendNow, stopCancelsWork, blocked, agentKind, item, streaming, states, resolveRef, onLocateRef, resolveAsset, assetUrl, posterUrl, handOverHost, handOverSummary, onReportShown }: { canSendNow: boolean; onSendNow(messageId: string): Promise<void>; stopCancelsWork: boolean; blocked: boolean; agentKind: AgentKind; item: TranscriptItem; streaming: boolean; states: SessionPanelProps['messageStates']; handOverHost?: HandOverHost | undefined; handOverSummary?: HandOverSummary | undefined; onReportShown?: ((card: HTMLElement) => void) | undefined } & Pick<SessionPanelProps, 'resolveRef' | 'onLocateRef' | 'resolveAsset' | 'assetUrl' | 'posterUrl'>) {
   const agents = useAgents()
   const m = useMessages(sessionMessages)
-  const { locale } = useLocale()
   const format = useFormat()
   const stateLabels: Partial<Record<DeliveryState, string>> = { draft: m.deliveryDraft, submitted: m.deliverySubmitted, unknown: m.deliveryUnknown, rejected: m.deliveryRejected, withdrawn: m.deliveryWithdrawn }
   const payload = item.payload as any
   switch (item.kind) {
     case 'user': {
       const state: DeliveryState | undefined = states.get(payload?.messageId) ?? payload?.deliveryState
-      const label = state === 'draft' && blocked ? m.deliveryEnded : state ? stateLabels[state] : undefined
+      // A command's own notice reports how it ended; delivery states describe messages
+      const label = payload?.command ? undefined : state === 'draft' && blocked ? m.deliveryEnded : state ? stateLabels[state] : undefined
       return (
         <div className="vis-item is-user">
           <div className="vis-user-heading">{m.you} <time dateTime={new Date(item.createdAt).toISOString()}>· {format.time(item.createdAt)}</time></div>
@@ -423,10 +448,18 @@ function Item({ canSendNow, onSendNow, stopCancelsWork, blocked, agentKind, item
       // react-markdown does not render raw HTML, so tags in Agent output never execute
       return <div className={`vis-item is-assistant is-markdown${streaming ? ' is-streaming' : ''}`}><div className="vis-agent-heading"><AgentIcon kind={agentKind} />{agentLabel(agents, agentKind)}</div><div className="vis-message-markdown"><AgentMarkdown>{payload?.text ?? ''}</AgentMarkdown></div></div>
     case 'notice':
-      return <div className="vis-item is-notice">{transcriptNotice(payload, locale)}</div>
+      return <NoticeItem payload={payload} handOverHost={handOverHost} handOverSummary={handOverSummary} assetUrl={assetUrl} posterUrl={posterUrl} onReportShown={onReportShown} />
     default:
       return null
   }
+}
+
+/** Notice entries keep their old rendering unless they announce an ended hand-over this panel can report. */
+export function NoticeItem({ payload, handOverHost, handOverSummary, assetUrl, posterUrl, onReportShown }: { payload: Parameters<typeof transcriptNotice>[0]; handOverHost?: HandOverHost | undefined; handOverSummary?: HandOverSummary | undefined; onReportShown?: ((card: HTMLElement) => void) | undefined } & Pick<SessionPanelProps, 'assetUrl' | 'posterUrl'>) {
+  const { locale } = useLocale()
+  const handOverId = handOverHost ? handOverReportId(payload) : undefined
+  if (handOverHost && handOverId) return <HandOverReportCard key={handOverId} handOverId={handOverId} host={handOverHost} summary={handOverSummary} assetUrl={assetUrl} posterUrl={posterUrl} onShown={onReportShown} />
+  return <div className="vis-item is-notice">{transcriptNotice(payload, locale)}</div>
 }
 
 function SendNow({ messageId, onSend, cancelsWork }: { messageId: string; onSend(messageId: string): Promise<void>; cancelsWork: boolean }) {
@@ -493,9 +526,15 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   // Only the answer to the current query: an older one could put a stale asset under Enter during the debounce
   const libraryAssets = found.query === nodeQuery ? found.assets.filter(item => matches(item.name)) : []
   const options = [...nodes.map(node => ({ node })), ...libraryAssets.map(item => ({ item }))]
-  const count = mode === 'skill' ? filtered.length : options.length
+  const session = p.sessions.find(session => session.sessionId === p.openSessionId)
+  const canCompact = agents.some(agent => agent.kind === session?.agentKind && agent.capabilities.compact)
+  // Commands are offered only while the slash word is the whole message, never from the Skill button
+  const commandCount = mode === 'skill' && slash && canCompact && /^\/[^\s/]*$/.test(text.trim()) && 'compact'.startsWith(query.toLowerCase()) ? 1 : 0
+  // A bare / keeps the first Skill under Enter
+  const firstIndex = commandCount && !query && filtered.length ? commandCount : 0
+  const count = mode === 'skill' ? commandCount + filtered.length : options.length
   useEffect(() => { if (pickerOpen && mode === 'skill') p.onRefreshSkills?.() }, [pickerOpen, mode, p.onRefreshSkills])
-  useEffect(() => { setIndex(0) }, [query])
+  useEffect(() => { setIndex(firstIndex) }, [query, firstIndex, mode])
   // Library results arrive after the query changed; keep the highlight on an existing option
   useEffect(() => { setIndex(value => Math.min(value, Math.max(0, count - 1))) }, [count])
   useEffect(() => { picker.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' }) }, [index, count])
@@ -568,21 +607,54 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      if (mode === 'skill') { const skill = filtered[Math.min(index, filtered.length - 1)]; if (skill) choose(skill) } else { const option = options[Math.min(index, options.length - 1)]; if (option) chooseOption(option) }
+      if (mode === 'skill' && index < commandCount) chooseCompact()
+      else if (mode === 'skill') { const skill = filtered[Math.min(index - commandCount, filtered.length - 1)]; if (skill) choose(skill) } else { const option = options[Math.min(index, options.length - 1)]; if (option) chooseOption(option) }
       return true
     }
     return false
   }
 
   const archived = p.workTree?.items.some(item => item.sessions.some(session => session.sessionId === p.openSessionId && session.archived)) ?? false
-  const session = p.sessions.find(session => session.sessionId === p.openSessionId)
   const owner = p.workTree?.items.find(item => item.workItemId === session?.workItemId)
   const workEnded = !!owner && (owner.status !== 'in_progress' && owner.waitingSlotSince === null || owner.sessions.some(agent => agent.sessionId === session?.sessionId && agent.archived))
   const registered = !agentsLoaded || agents.some(agent => agent.kind === session?.agentKind)
   const running = Boolean(session?.activeTurnId)
+  const hm = useMessages(handOverMessages)
+  const [handingOver, setHandingOver] = useState(false)
+  const handedOver = session?.handOver?.status === 'active' ? session.handOver : undefined
+  // The message box asks for the task until it is on its way
+  const awaitingTask = handedOver?.awaitingTask && handedOver.leadSessionId === session?.sessionId && !running && !session?.queuedMessageCount
   const stopping = running && !text.trim()
   const [resumeError, setResumeError] = useState<unknown>(null)
+  const [compactHint, setCompactHint] = useState(false)
+  useEffect(() => { setCompactHint(false) }, [text])
+  const command = canCompact ? compactCommand(text) : null
+  // Compaction leaves everything else in the composer alone, and must not resume a paused queue
+  const compact = async () => {
+    if (!session || sending || !registered) return
+    setSending(true)
+    setResumeError(null)
+    setPickerOpen(false)
+    setSlash(null)
+    try {
+      await p.onCompact(session.sessionId)
+      setText(current => current === text ? '' : current)
+    } catch (error) { setResumeError(error)
+    } finally {
+      setSending(false)
+    }
+  }
+  /** From a partly typed word the first Enter completes it and the next one runs it */
+  function chooseCompact() {
+    if (command === 'run') { void compact(); return }
+    setText('/compact')
+    setPickerOpen(false)
+    setSlash(null)
+    textarea.current?.focus()
+  }
   const send = async () => {
+    if (command === 'run') return compact()
+    if (command === 'arguments') { setCompactHint(true); return }
     const body = text.trim()
     if (!body || sending || attachmentsBlocked || !registered) return
     setSending(true)
@@ -631,14 +703,14 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
         </div> : null}
         {pickerOpen && mode === 'skill' ? <div ref={picker} className="vis-popover vis-skill-picker">
           <input ref={search} aria-label={m.searchSkill} placeholder={m.searchSkill} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={pickerKey} />
-          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{filtered.map((skill, itemIndex) => <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{p.selectedSkills.some(selected => selected.path === skill.path) ? ' ✓' : ''}</strong><span>{skill.description}</span></button>)}{!filtered.length ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
+          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div><button type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(0)} onClick={chooseCompact}><strong>/compact</strong><span>{running ? m.compactBusy : m.compactDescription}</span></button></div> : null}{commandCount && filtered.length ? <div className="vis-mention-group" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{p.selectedSkills.some(selected => selected.path === skill.path) ? ' ✓' : ''}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
           <div className="vis-popover vis-skill-picker-actions"><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(true) }}>{m.importSkill}</button><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(false) }}>{m.manage}</button></div>
         </div> : null}
         <textarea
           ref={textarea}
           value={text}
           aria-label={m.messageAgent}
-          placeholder={m.messagePlaceholder}
+          placeholder={awaitingTask ? hm.taskPlaceholder : m.messagePlaceholder}
           aria-controls={mentionListShown || pickerOpen && mode === 'skill' ? pickerId : undefined}
           onChange={e => { setText(e.target.value); trigger(e.target) }}
           // Caret moves by click or arrow keys change which word the caret is in
@@ -654,16 +726,19 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
             <input ref={fileInput} type="file" accept={ATTACHMENT_ACCEPT} multiple hidden aria-label={m.chooseAttachments} onChange={event => { p.onImportFiles(event.currentTarget.files ?? []); event.currentTarget.value = '' }} />
             <button type="button" className="vis-ref-add" aria-label={m.importAsset} title={m.importAssetTitle} onClick={() => fileInput.current?.click()}>{m.importAssetSymbol}</button>
             <button ref={skillButton} className="vis-ref-add" type="button" aria-label={m.skill} aria-expanded={pickerOpen && mode === 'skill'} onClick={() => { setMode('skill'); setPickerOpen(value => mode !== 'skill' || !value); setSlash(null); setQuery(''); queueMicrotask(() => search.current?.focus()) }}>{m.addSkill}</button>
-            {session && agents.some(agent => agent.kind === session.agentKind && agent.capabilities.approvals) ? <ApprovalModePicker mode={session.approvalMode ?? 'ask'} onSave={mode => p.onSetApprovalMode(session.sessionId, mode)} /> : null}
+            {session && !handedOver && agents.some(agent => agent.kind === session.agentKind && agent.capabilities.approvals) ? <ApprovalModePicker mode={session.approvalMode ?? 'ask'} onSave={mode => p.onSetApprovalMode(session.sessionId, mode)}
+              handOver={p.handOver && !owner?.parentId ? { onChoose: () => setHandingOver(true), ...(workEnded ? { blocked: 'handover.session_busy' } : {}) } : undefined} /> : null}
             {session && agents.some(agent => agent.kind === session.agentKind && agent.capabilities.models) ? <AgentConfigPicker key={session.sessionId} session={session} pending={false} onOptions={p.onAgentOptions} onSave={p.onSetAgentConfig} /> : null}
           </div>
-          <button type="button" className={`vis-send-button${stopping ? ' is-stop' : ''}`} aria-label={stopping ? m.stop : m.send} title={stopping ? m.stop : m.sendHint} disabled={!stopping && (!text.trim() || sending || attachmentsBlocked)} onClick={() => { if (stopping && p.openSessionId) p.onStop(p.openSessionId); else void send() }}>
+          <button type="button" className={`vis-send-button${stopping ? ' is-stop' : ''}`} aria-label={stopping ? m.stop : m.send} title={stopping ? m.stop : m.sendHint} disabled={!stopping && (!text.trim() || sending || attachmentsBlocked && !command)} onClick={() => { if (stopping && p.openSessionId) p.onStop(p.openSessionId); else void send() }}>
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{stopping ? <rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor" stroke="none" /> : <path d="M8 13V3m-4 4 4-4 4 4" />}</svg>
           </button>
         </div>
       </div>
+      {handingOver && session && p.handOver ? <HandOverDialog sessionId={session.sessionId} host={p.handOver} onClose={() => setHandingOver(false)} taskInput={textarea} /> : null}
       {p.pendingAgentConfig ? <span className="vis-composer-hint" role="status">{m.nextTurn}</span> : null}
-      {running && !workEnded && (text.trim() || (session?.queuedMessageCount ?? 0) > 0) ? <span className="vis-composer-hint" role="status">{m.sendAfterTurn}</span> : null}
+      {compactHint ? <span className="vis-composer-hint" role="alert">{m.compactNoArguments}</span> : null}
+      {running && !workEnded && !command && (text.trim() || (session?.queuedMessageCount ?? 0) > 0) ? <span className="vis-composer-hint" role="status">{m.sendAfterTurn}</span> : null}
       {session?.queuePaused ? <span className="vis-composer-hint" role="status">{m.queuePaused}</span> : null}
       {resumeError ? <span role="alert">{describeError(resumeError, locale)}</span> : null}
     </fieldset>

@@ -48,6 +48,14 @@ export function providerContract(name: string, factory: (scenario: ContractScena
       expect(creates()).toBe(1)
     }))
 
+    it('asks right before the charged request, so a refusal there sends nothing', async () => run('normal', async ({ adapter, request, creates }) => {
+      expect(adapter.marksSending).toBe(true)
+      const sending = vi.fn(() => { throw new ProviderError('rejected', 'Nothing may be sent any more') })
+      await expect(adapter.submit(request, { idempotencyKey: 'contract-sending', sending })).rejects.toThrow('Nothing may be sent any more')
+      expect(sending).toHaveBeenCalledOnce()
+      expect(creates()).toBe(0)
+    }))
+
     it.each([false, true])('queries a lost submit without a second paid create (lookup disabled: %s)', async withoutLookup => run('lost', async ({ adapter: original, request, creates, recoversLost }, observed) => {
       const adapter = { ...original }
       if (withoutLookup) delete adapter.findTaskByIdempotencyKey

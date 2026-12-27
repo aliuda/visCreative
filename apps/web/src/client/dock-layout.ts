@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 export type DockTab = 'library' | 'sessions'
 /** width is one pane's custom width; null follows the default for the window. split is a wish: it shows only where it fits. */
@@ -84,22 +84,54 @@ function startingProject(): string | undefined {
   try { return new URLSearchParams(location.search).get('space') ?? localStorage.getItem('vis.project') ?? undefined } catch { return undefined }
 }
 
-export function useDockLayout(projectId: string | undefined): [DockLayout, (patch: Partial<DockLayout>) => void] {
-  const [stored, setStored] = useState(() => ({ projectId, layout: readDockLayout(projectId ?? startingProject()) }))
+/**
+ * The dock of the open project. Until the first project is known the page already shows the dock of the one it expects, and the
+ * author can use it: opening keeps those changes, so that finding the project does not take them back.
+ */
+export type DockState = {
+  projectId: string | undefined
+  layout: DockLayout
+  opening: { expected: string | undefined; early: Partial<DockLayout> } | null
+  /** The layout holds early changes that no storage has yet */
+  unsaved: boolean
+}
+
+export function startDock(projectId: string | undefined, expected: string | undefined, storage?: DockStorage): DockState {
+  return { projectId, layout: readDockLayout(projectId ?? expected, storage), opening: projectId ? null : { expected: expected || undefined, early: {} }, unsaved: false }
+}
+
+/** Another project is open now. Early changes go to the project they were made for, or to the first one if none was expected. */
+export function openDock(state: DockState, projectId: string | undefined, storage?: DockStorage): DockState {
+  const layout = readDockLayout(projectId, storage)
+  const { expected, early } = state.opening ?? { expected: undefined, early: {} }
+  if (!projectId || !Object.keys(early).length || (expected && expected !== projectId)) return { projectId, layout, opening: null, unsaved: false }
+  return { projectId, layout: { ...layout, ...early }, opening: null, unsaved: true }
+}
+
+export function changeDock(state: DockState, patch: Partial<DockLayout>): DockState {
+  const { projectId, opening } = state
+  return { projectId, layout: { ...state.layout, ...patch }, opening: opening && { ...opening, early: { ...opening.early, ...patch } }, unsaved: false }
+}
+
+/** Also returns whose layout it is: the open project, or the one expected while the page finds it. */
+export function useDockLayout(projectId: string | undefined): [DockLayout, (patch: Partial<DockLayout>) => void, string | undefined] {
+  const [stored, setStored] = useState(() => startDock(projectId, startingProject()))
   let current = stored
   if (stored.projectId !== projectId) {
     // Read while rendering, so a project never shows one frame of the previous project's dock
-    current = { projectId, layout: readDockLayout(projectId) }
+    current = openDock(stored, projectId)
     setStored(current)
   }
+  // In the commit itself: a change right after it writes the storage at once and must not be overwritten by this older layout
+  useLayoutEffect(() => { if (current.unsaved && current.projectId) writeDockLayout(current.projectId, current.layout) }, [current])
   // Callbacks that awaited a project switch act on the project now open, not on the one they were created for
   const latest = useRef(current)
   latest.current = current
   const update = useCallback((patch: Partial<DockLayout>) => {
-    const next = { projectId: latest.current.projectId, layout: { ...latest.current.layout, ...patch } }
+    const next = changeDock(latest.current, patch)
     latest.current = next
     if (next.projectId) writeDockLayout(next.projectId, next.layout)
     setStored(next)
   }, [])
-  return [current.layout, update]
+  return [current.layout, update, current.projectId ?? current.opening?.expected]
 }

@@ -103,7 +103,7 @@ beforeEach(() => {
     'thread/resume': p => ({ thread: { id: p.threadId } }),
     'turn/start': () => ({ turn: { id: `t${servers.length}`, status: 'inProgress' } }),
   }
-  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext, skills: projectContext.skills.map(skill => skill.name) } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i) }, now: () => ++clock })
+  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext, skills: projectContext.skills.map(skill => skill.name) } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i), compactSession: i => runtime.compactSession!(i) }, now: () => ++clock })
   runtimeContext = { db, report: e => sessions.handleAgentEvent(e), stream: e => streamed.push(e) }
   runtimeOptions = {
     spawn: (_command, args, options) => {
@@ -286,6 +286,22 @@ describe('A single turn', () => {
     expect(approve).not.toHaveBeenCalled()
   })
 
+  it('Lists a form it cannot fill in once the running turn is handed over', async () => {
+    const sid = newSession()
+    const sent = send(sid, 'Go')
+    await sessions.idle()
+    const server = servers[0]!
+    const form = { serverName: 'other', mode: 'form', message: 'Name?', requestedSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } }
+    const ask = async () => { const id = server.request('mcpServer/elicitation/request', form); await until(() => server.answers.has(id)); return server.answers.get(id) }
+    const report = vi.spyOn(sessions, 'handleAgentEvent')
+    expect(await ask()).toEqual({ action: 'decline' })
+    expect(report.mock.calls.filter(([event]) => event.type === 'refused')).toEqual([])
+    db.insert(s.handOvers).values({ id: 'ho', leadSessionId: sid, sessionIds: [sid], status: 'active', limits: { image: 0, video: 0, audio: 0 }, startSeq: 0, startedAt: 1 }).run()
+    db.update(s.sessions).set({ handOverId: 'ho' }).where(eq(s.sessions.id, sid)).run()
+    expect(await ask()).toEqual({ action: 'decline' })
+    expect(report.mock.calls.map(([event]) => event).filter(event => event.type === 'refused')).toEqual([{ type: 'refused', sessionId: sid, turnId: turnOf(sent.messageId).id, reason: 'handover.form_required', subject: 'Codex' }])
+  })
+
   it.each([null, 'work_parent'])('Native instructions and turns carry the current parent work item: %s', async parentId => {
     workContext = { workItemId: 'work_1', parentId, hasChildren: false }
     const sid = newSession()
@@ -345,6 +361,7 @@ describe('A single turn', () => {
       config: { mcp_servers: { vis: { command: '/usr/bin/node', args: ['/opt/vis/vis.mjs', 'mcp'], env: { VIS_SOCKET: '/tmp/vis.sock', VIS_AGENT_TOKEN: 'spc_1.tok1' } } } },
     })
     const instructions = server.requests('thread/start')[0]!.params.developerInstructions
+    expect(instructions).toContain(sandbox.AUTHOR_RULES)
     expect(instructions).toContain('You cannot run shell commands or modify files; deliver everything to the canvas.')
     expect(instructions).not.toContain('You may run commands, edit files')
     const workItemId = db.select().from(s.sessions).where(eq(s.sessions.id, sid)).get()!.workItemId
@@ -831,6 +848,19 @@ describe('Model catalog probing', () => {
 })
 
 describe('Failure and interruption', () => {
+  it('does not send the task after Stop during model resolution', async () => {
+    handlers['model/list'] = () => 'hang'
+    agentConfig = { model: null, effort: null, serviceTier: null }
+    const sessionId = newSession()
+    const { messageId } = send(sessionId, 'Hold')
+    await until(() => servers[0]?.requests('model/list').length === 1)
+    const server = servers[0]!
+    await sessions.stop({ requestId: 'stop', sessionId, turnId: turnOf(messageId).id })
+    server.send({ id: server.requests('model/list')[0]!.id, result: { data: [] } })
+    await sessions.idle()
+    expect(server.requests('turn/start')).toEqual([])
+  })
+
   it('disposes a failed spawn that never emits exit after recording its startup failure', async () => {
     handlers['initialize'] = () => 'hang'
     const sid = newSession()
@@ -952,5 +982,93 @@ describe('Failure and interruption', () => {
     servers[0]!.exit()
     await until(() => turnOf(a.messageId).status === 'interrupted')
     expect(message(a.messageId).deliveryState).toBe('delivered')
+  })
+})
+
+describe('Compacting on request', () => {
+  const compaction = { id: 'cc1', type: 'contextCompaction' }
+  const turn = (turnId: string) => db.select().from(s.turns).where(eq(s.turns.id, turnId)).get()!
+  const lastNotice = (sessionId: string) => sessions.getTranscript({ sessionId }).items.findLast(entry => entry.kind === 'notice')!.payload as any
+  /** A session with one finished turn, then a compaction accepted by a second app-server */
+  async function compacting(respond: Record<string, Handler> = {}) {
+    const sid = newSession()
+    const sent = send(sid, 'A')
+    await sessions.idle()
+    servers[0]!.notify('turn/completed', { threadId: 'thr_new', turn: { id: 't1', status: 'completed' } })
+    await until(() => turnOf(sent.messageId).status === 'completed')
+    Object.assign(handlers, respond)
+    const { turnId } = sessions.compact({ requestId: `r${++req}`, sessionId: sid })
+    await sessions.idle()
+    return { sid, turnId, server: servers[1]! }
+  }
+
+  it('resumes the same thread, sends no message, and completes once the compaction item and the turn have', async () => {
+    const { sid, turnId, server } = await compacting()
+    expect(server.requests('thread/resume')[0]!.params).toMatchObject({ threadId: 'thr_new' })
+    expect(server.requests('thread/compact/start').map(request => request.params)).toEqual([{ threadId: 'thr_new' }])
+    expect([...server.requests('turn/start'), ...server.requests('thread/start')]).toEqual([])
+    server.notify('turn/started', { threadId: 'thr_new', turn: { id: 'c1', status: 'inProgress' } })
+    server.notify(...item('started', 'c1', compaction))
+    server.notify(...item('completed', 'c1', compaction))
+    await until(() => notices(sid).includes('context_compacted'))
+    expect(turn(turnId).status).toBe('running')
+    server.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'c1', status: 'completed' } })
+    await until(() => turn(turnId).status === 'completed')
+    expect(notices(sid)).toEqual(['context_compacted'])
+    expect(server.exited).toBe(true)
+  })
+
+  it('reports the reason in plain text without credentials, and calls a turn that compacted nothing a failure', async () => {
+    const failed = await compacting()
+    const error = { message: JSON.stringify({ error: { message: 'Incorrect API key provided: sk-test-abcdef12345' } }) }
+    failed.server.notify('turn/started', { threadId: 'thr_new', turn: { id: 'c1', status: 'inProgress' } })
+    failed.server.notify('error', { error, willRetry: false, threadId: 'thr_new', turnId: 'c1' })
+    failed.server.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'c1', status: 'failed', error } })
+    await until(() => turn(failed.turnId).status === 'failed')
+    expect(lastNotice(failed.sid)).toMatchObject({ code: 'compact_failed', params: { detail: 'Incorrect API key provided: [redacted]' } })
+
+    servers = []
+    const empty = await compacting()
+    empty.server.notify('turn/started', { threadId: 'thr_new', turn: { id: 'c2', status: 'inProgress' } })
+    empty.server.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'c2', status: 'completed' } })
+    await until(() => turn(empty.turnId).status === 'failed')
+    expect(lastNotice(empty.sid).params.detail).toBe('The Agent finished without compacting the conversation')
+  })
+
+  it('never opens a replacement thread when the conversation is gone, and names an outdated Codex', async () => {
+    const gone = await compacting({ 'thread/resume': () => ({ error: { code: -32600, message: 'thread not found: thr_new' } }) })
+    expect(turn(gone.turnId).status).toBe('failed')
+    expect([...gone.server.requests('thread/start'), ...gone.server.requests('thread/compact/start')]).toEqual([])
+    expect(lastNotice(gone.sid).params.detail).toContain('thread not found')
+    expect(db.select().from(s.sessions).where(eq(s.sessions.id, gone.sid)).get()!.agentResumeId).toBe('thr_new')
+
+    servers = []
+    const old = await compacting({ 'thread/resume': p => ({ thread: { id: p.threadId } }), 'thread/compact/start': () => ({ error: { code: -32601, message: 'unknown method' } }) })
+    expect(turn(old.turnId).status).toBe('failed')
+    expect(lastNotice(old.sid).params.detail).toContain('This Codex version cannot compact on request')
+  })
+
+  it('Stop interrupts the native turn, even when it is asked for before Codex names that turn', async () => {
+    const { sid, turnId, server } = await compacting({ 'turn/interrupt': () => {
+      setImmediate(() => servers[1]!.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'c1', status: 'interrupted' } }))
+      return {}
+    } })
+    const stopping = sessions.stop({ requestId: `r${++req}`, sessionId: sid, turnId })
+    server.notify('turn/started', { threadId: 'thr_new', turn: { id: 'c1', status: 'inProgress' } })
+    await stopping
+    await until(() => turn(turnId).status === 'interrupted')
+    expect(server.requests('turn/interrupt').map(request => request.params)).toEqual([{ threadId: 'thr_new', turnId: 'c1' }])
+    expect(lastNotice(sid).code).toBe('compact_stopped')
+  })
+
+  it('shows one retry notice while Codex reconnects, and a crash ends the compaction as not done', async () => {
+    const { sid, turnId, server } = await compacting()
+    server.notify('error', { error: { message: 'stream disconnected' }, willRetry: true, threadId: 'thr_new', turnId: 'c1' })
+    server.notify('error', { error: { message: 'stream disconnected' }, willRetry: true, threadId: 'thr_new', turnId: 'c1' })
+    await until(() => notices(sid).includes('compact_retrying'))
+    server.exit()
+    await until(() => turn(turnId).status === 'interrupted')
+    expect(notices(sid)).toEqual(['compact_retrying', 'compact_failed'])
+    expect(lastNotice(sid).params.detail).toBe('Codex exited before the turn finished')
   })
 })

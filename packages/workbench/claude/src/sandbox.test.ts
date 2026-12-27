@@ -419,3 +419,58 @@ it('Windows resolves a tilde read against the real home before deciding workspac
   respond(sessionId, 'deny')
   await expect(pending).resolves.toMatchObject({ behavior: 'deny' })
 })
+
+describe('a hand-over with a Keychain sign-in', () => {
+  const handOver = { role: 'lead' as const, limits: { image: 1, video: 1, audio: 0 } }
+  async function turn(sessionId: string, turnId: string, handedOver: boolean) {
+    await runtime.dispatchTurn({ sessionId, turnId, sessionTitle: 'Test', titleSource: 'user', text: 'Test', inputSnapshotId: 'snapshot', refs: [], resumeId: 'earlier-conversation', ...(handedOver ? { handOver } : {}) })
+    const { command, args, env } = launched.at(-1)!
+    const { abortController: _, canUseTool, spawnClaudeCodeProcess: __, ...rest } = sdk
+    const result = { command, args, env, sdk: rest, canUseTool }
+    await runtime.terminateTurn!({ sessionId, turnId })
+    return result
+  }
+  beforeEach(() => {
+    delete options.env!.ANTHROPIC_AUTH_TOKEN
+    options.issueToken = () => ({ token: 'fake-vis-token', tokenHash: `test-hash-${++sequence}` })
+  })
+
+  it('gets the full tools and the author’s own configuration folder, and the next turn is restricted again', async () => {
+    const { sessionId } = sessions.create({ requestId: requestId(), agentKind: 'claude' })
+    const before = await turn(sessionId, 'turn-1', false)
+    const handed = await turn(sessionId, 'turn-2', true)
+    const { canUseTool: afterAsks, ...after } = await turn(sessionId, 'turn-3', false)
+    const { canUseTool: beforeAsks, ...first } = before
+    expect(after).toEqual(first)
+    expect([beforeAsks, afterAsks]).toEqual([undefined, undefined])
+    expect(first).toMatchObject({ command: '/sdk/claude', sdk: { permissionMode: 'dontAsk', tools: ['Read', 'Glob', 'Grep'] } })
+
+    expect(handed.command).toBe('/usr/bin/sandbox-exec')
+    expect(handed.args[1]).not.toContain('mach-lookup')
+    expect(handed.sdk).toMatchObject({ permissionMode: 'default', resume: 'earlier-conversation', settingSources: [], strictMcpConfig: true })
+    expect(handed.sdk).not.toHaveProperty('tools')
+    expect(handed.canUseTool).toBeTypeOf('function')
+    // Claude names its Keychain item after this variable once it is set, so naming even the default folder hides the sign-in.
+    for (const env of [handed.env, handed.sdk.env!]) expect(env).not.toHaveProperty('CLAUDE_CONFIG_DIR')
+    expect(handed.env.HOME).toBe(join(root, 'home'))
+  })
+
+  it('passes on a configuration folder the author chose', async () => {
+    options.env!.CLAUDE_CONFIG_DIR = join(root, 'chosen')
+    const { sessionId } = sessions.create({ requestId: requestId(), agentKind: 'claude' })
+    const handed = await turn(sessionId, 'turn-1', true)
+    expect(handed.env.CLAUDE_CONFIG_DIR).toBe(join(root, 'chosen'))
+    expect(handed.command).toBe('/usr/bin/sandbox-exec')
+    expect(handed.args[1]).not.toContain('mach-lookup')
+    expect(handed.sdk.permissionMode).toBe('default')
+    expect(handed.sdk).not.toHaveProperty('tools')
+    expect(handed.canUseTool).toBeTypeOf('function')
+  })
+
+  it('is refused, not restricted, without a sandbox', async () => {
+    options.sandboxAvailable = () => false
+    const { sessionId } = sessions.create({ requestId: requestId(), agentKind: 'claude' })
+    await expect(turn(sessionId, 'turn-1', true)).rejects.toMatchObject({ kind: 'rejected' })
+    expect(launched).toEqual([])
+  })
+})

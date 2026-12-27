@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { LibraryAsset, MediaKind } from '@vis/protocol'
 import { CloseIcon, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { mediaMessages } from './messages'
-import { emptyFilters, type AssetPage } from './state'
+import { emptyFilters, labelsEditable, type AssetPage } from './state'
 import { MediaSection } from './MediaSection'
-import { MediaDetail } from './MediaDetail'
+import { MediaDetail, type ListedAsset } from './MediaDetail'
 import { BulkEdit } from './BulkEdit'
 
 export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
@@ -18,14 +18,17 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
   const [filters, setFilters] = useState(emptyFilters)
   const [entities, setEntities] = useState<ReadonlyMap<string, string>>(new Map())
   const [selected, setSelected] = useState<Map<string, LibraryAsset>>(new Map())
-  const [detail, setDetail] = useState<LibraryAsset>()
+  const [detail, setDetail] = useState<ListedAsset>()
   const [bulk, setBulk] = useState(false)
   const [group, setGroup] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [facets, setFacets] = useState<Partial<Record<MediaKind, AssetPage['facets']>>>({})
   const onFacets = useCallback((kind: MediaKind, value: AssetPage['facets']) => setFacets(previous => ({ ...previous, [kind]: value })), [])
-  const onItems = useCallback((items: LibraryAsset[]) => {
-    setDetail(previous => previous ? items.find(item => item.assetId === previous.assetId) ?? previous : previous)
+  const onItems = useCallback((items: LibraryAsset[], read: number) => {
+    setDetail(previous => {
+      const asset = previous && items.find(item => item.assetId === previous.asset.assetId)
+      return asset ? { asset, read } : previous
+    })
   }, [])
   const tags = useMemo(() => [...new Set(Object.values(facets).flatMap(value => value?.tags.map(tag => tag.name) ?? []))].sort((a, b) => a.localeCompare(b)), [facets])
   const params = useMemo(() => ({ ...filters, query, entityId: host.entityId }), [filters, query, host.entityId])
@@ -44,6 +47,8 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
     })
     return () => { active = false; clearTimeout(timer); off() }
   }, [host])
+  // The row may be older than what an event already brought, so it opens with the lowest order
+  const open = useCallback((asset: LibraryAsset) => setDetail({ asset, read: 0 }), [])
   const select = (asset: LibraryAsset) => {
     setSelected(previous => {
       const next = new Map(previous)
@@ -52,6 +57,8 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
       return next
     })
   }
+  // Bulk edit goes away with the rights to it, and does not come back by itself when they return
+  if (bulk && !labelsEditable(host)) setBulk(false)
   return <div className="library-media-tab">
     <div inert={!!detail}>
     <div className="library-media-filters">
@@ -61,12 +68,12 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
     </div>
     {selected.size ? <div className="library-selection-bar"><span>{m.selected(format.number(selected.size))}</span>{host.labels !== false ? <button onClick={() => setBulk(true)}>{m.bulk}</button> : null}{renderGroupIntoSetting ? <button onClick={() => setGroup(true)}>{m.group}</button> : null}<button onClick={() => setSelected(new Map())}>{m.clear}</button></div> : null}
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
-    <div className="library-media-sections">{(['audio', 'image', 'video'] as const).map(kind => <MediaSection key={kind} kind={kind} host={host} filters={params} selected={ids} entities={entities} onSelect={select} onOpen={setDetail} onFacets={onFacets} onItems={onItems} />)}</div>
+    <div className="library-media-sections">{(['audio', 'image', 'video'] as const).map(kind => <MediaSection key={kind} kind={kind} host={host} filters={params} selected={ids} entities={entities} onSelect={select} onOpen={open} onFacets={onFacets} onItems={onItems} />)}</div>
     {/* Read-only hosts (cloud viewers, reviewers) have no Import button and ignore drops, so the hint would point nowhere. */}
     {host.importFiles ? <p className="library-empty-hint">{m.emptyHint}</p> : null}
     </div>
-    {detail ? <MediaDetail key={detail.assetId} host={host} initial={detail} entities={entities} onClose={() => setDetail(undefined)} /> : null}
-    {bulk ? <BulkEdit host={host} assets={[...selected.values()]} onClose={() => { setBulk(false); setSelected(new Map()) }} /> : null}
+    {detail ? <MediaDetail key={detail.asset.assetId} host={host} initial={detail} entities={entities} onClose={() => setDetail(undefined)} /> : null}
+    {bulk && labelsEditable(host) ? <BulkEdit host={host} assets={[...selected.values()]} onClose={() => { setBulk(false); setSelected(new Map()) }} onWithdrawn={() => setBulk(false)} /> : null}
     {/* B2 integration: the shell injects GroupIntoSettingDialog without sharing ownership of settings files. */}
     {group ? renderGroupIntoSetting?.([...selected.keys()], () => { setGroup(false); setSelected(new Map()) }) : null}
   </div>

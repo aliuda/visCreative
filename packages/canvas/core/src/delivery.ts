@@ -2,7 +2,7 @@ import { checkSlotDelivery, type DeliveryOutcome, newId, VisError } from '@vis/d
 import type { MediaKind, NodeGeneration } from '@vis/protocol'
 import { and, appendEvent, eq, isNull, spaceSchema as s, type SpaceTx } from '@vis/storage'
 import { fitNodeToAsset } from './fit'
-import { authorMedia, authorWorkPending } from './media-guard'
+import { authorMedia, authorSetShot, authorWorkPending } from './media-guard'
 import { defaultNodeSize, placeNewNode } from './placement'
 import { liveNodeRects, readJobInputNodes, readNodes } from './views'
 import { createNodeWithSlot, mediaVersionKind, insertOperation, writeSlotRevision } from './write'
@@ -10,6 +10,11 @@ import { workTextOnly, type SpaceRole } from './roles'
 
 // RFC 0059: generation never targets a work; the gateway refuses it first, and this holds for every other path
 const assertProject = (role: SpaceRole) => { if (role.spaceKind !== 'project') workTextOnly('generation') }
+
+/** RFC 0062: an unsent batch step gives way when the author has set its shot, in its own node or in another one. */
+export function batchStepWanted(tx: SpaceTx, jobId: string): boolean {
+  return !tx.select({ shot: s.deliveryBindings.shot }).from(s.deliveryBindings).where(eq(s.deliveryBindings.jobId, jobId)).all().some(({ shot }) => shot && authorSetShot(tx, shot))
+}
 
 /**
  * Deliver a registered output using its persisted binding (implements CanvasDeliveryPort). Must run inside a write transaction:

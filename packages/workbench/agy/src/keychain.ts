@@ -49,7 +49,7 @@ export function signatureVerifier(codesign = '/usr/bin/codesign', timeoutMs = 10
     let key: string
     try {
       const info = statSync(path)
-      key = `${path}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+      key = `${path}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
     } catch { return Promise.resolve(false) }
     const known = verdicts.get(key)
     if (known !== undefined) return Promise.resolve(known)

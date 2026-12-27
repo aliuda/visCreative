@@ -1,6 +1,7 @@
 .vis-model-picker { position: relative; min-width: 0; }
-.vis-model-trigger { border: 0; background: transparent; color: var(--vis-text-dim); font-size: 11px; padding: 4px 0; text-align: left; }
-.vis-model-trigger > svg { vertical-align: middle; margin-left: 6px; }
+.vis-model-trigger { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--vis-text-dim); font-size: 11px; padding: 4px 0; text-align: left; max-width: 100%; }
+.vis-model-trigger-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-model-trigger > svg { flex: none; }
 .vis-model-trigger:hover { color: var(--vis-text); }
 .vis-model-warning { color: var(--vis-warn); }
 .vis-model-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 30; width: 300px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px)); display: flex; flex-direction: column; overflow: hidden; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); padding: 12px; }
@@ -12,6 +13,7 @@
 .vis-model-list button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vis-model-list button > svg { flex: none; }
 .vis-model-list button > small { flex: none; font-size: 10px; padding: 2px 4px; border-radius: 3px; background: var(--vis-node); }
+.vis-model-list button > small.is-deprecated { color: var(--vis-warn); border: 1px solid currentColor; background: transparent; }
 .vis-model-list .is-unconfigured { color: var(--vis-text-faint); }
 .vis-param-segments button[aria-pressed=true] { background: var(--vis-accent-soft); border-color: var(--vis-accent); }
 .vis-model-params { flex: 0 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid var(--vis-panel-border); margin-top: 12px; padding-top: 8px; }
@@ -30,6 +32,17 @@
 /* 与设置对话框的下拉框保持一致：去掉原生外观，用 SVG 箭头 */
 .vis-model-params select { appearance: none; padding-right: 26px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0a0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 7px center; background-size: 13px; }
 
-/* 所选模型被删除时的提示：单独一行、小号，不挤占触发按钮 */
-.vis-model-removed { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 11px; color: var(--vis-warn); white-space: nowrap; }
-.vis-model-removed button { height: 20px; padding: 0 8px; font-size: 11px; }
+/* The removed-model notice takes a full line above the footer controls, so it never squeezes them; its button ends where the send button ends. */
+.vis-model-removed { flex: 0 0 100%; display: flex; align-items: center; gap: 12px; font-size: 11px; line-height: 1.5; color: var(--vis-warn); }
+.vis-model-removed > span { flex: 1; min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
+.vis-model-removed > button { flex: none; padding: 2px 8px; font-size: 11px; background: transparent; }
+
+.vis-model-retiring { flex: 0 0 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 6px 0 4px; border-top: 1px solid var(--vis-panel-border); font-size: 11px; line-height: 1.45; color: var(--vis-warn); }
+.vis-model-retiring > span { max-width: 100%; overflow-wrap: anywhere; }
+.vis-model-retiring-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.vis-model-retiring-actions > button { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; font-size: 11px; background: transparent; }
+.vis-model-retiring-actions > button.vis-model-retiring-dismiss { border-color: transparent; color: var(--vis-text-dim); padding-inline: 4px; }
+.vis-model-retiring-actions > button.vis-model-retiring-dismiss:hover { color: var(--vis-text); }
+.vis-prompt-shell.is-expanded .vis-model-retiring { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.vis-prompt-shell.is-expanded .vis-model-retiring > span { flex: 1 1 200px; }
+.vis-prompt-shell.is-expanded .vis-model-retiring-actions { margin-left: auto; }

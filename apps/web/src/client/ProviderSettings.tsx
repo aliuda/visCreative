@@ -1,5 +1,5 @@
 import { CloseIcon, IconButton, describeError, type Locale, messagesFor, useFormat, useLocale, useMessages } from '@vis/ui-kit'
-import { defaultParams, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
+import { defaultParams, retirementStatus, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
 import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { MySkills } from './MySkills'
@@ -278,14 +278,14 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     }
   }
 
-  function savedSlotLimit(spaceId = '') {
-    return spaceId ? knownSlots?.bySpace.find(space => space.spaceId === spaceId)?.limit ?? null : knownSlots!.limit
+  function savedSlotLimit(spaceId: string) {
+    return knownSlots?.bySpace.find(space => space.spaceId === spaceId)?.limit ?? null
   }
 
-  async function saveSlotLimit(spaceId = '') {
+  async function saveSlotLimit(spaceId: string) {
     if (busy || !Object.hasOwn(slotLimits, spaceId)) return
     const limit = slotLimits[spaceId]!
-    if ((limit === null && !spaceId) || (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 32))) {
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 32)) {
       setError('slotInvalid')
       return
     }
@@ -293,7 +293,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     setError(null)
     setStatus(null)
     try {
-      setKnownSlots(await rpc.call<WorkSlotsView>('work.setSlotLimit', { ...(spaceId ? { spaceId } : {}), limit }))
+      setKnownSlots(await rpc.call<WorkSlotsView>('work.setSlotLimit', { spaceId, limit }))
       setSlotLimits(current => {
         const next = { ...current }
         delete next[spaceId]
@@ -307,16 +307,16 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     }
   }
 
-  function slotLimitField(label: string, spaceId = '') {
+  function slotLimitField(label: string, spaceId: string) {
     const limit = Object.hasOwn(slotLimits, spaceId) ? slotLimits[spaceId]! : savedSlotLimit(spaceId)
     const invalid = limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 32)
     return <div className="provider-settings-key-entry" key={spaceId}>
       <div className="provider-settings-field">
         <label htmlFor={`${prefix}-slot-${spaceId}`}>{label}</label>
-        <input id={`${prefix}-slot-${spaceId}`} type="number" min={1} max={32} step={1} required={!spaceId} placeholder={spaceId ? m.unlimited : undefined} disabled={Boolean(busy)} value={limit === null || Number.isNaN(limit) ? '' : limit} aria-invalid={invalid} onKeyDown={event => {
+        <input id={`${prefix}-slot-${spaceId}`} type="number" min={1} max={32} step={1} placeholder={m.unlimited} disabled={Boolean(busy)} value={limit === null || Number.isNaN(limit) ? '' : limit} aria-invalid={invalid} onKeyDown={event => {
           if (event.key === 'Enter') { event.preventDefault(); void saveSlotLimit(spaceId) }
         }} onChange={event => {
-          const value = spaceId && event.currentTarget.value === '' && !event.currentTarget.validity.badInput ? null : event.currentTarget.valueAsNumber
+          const value = event.currentTarget.value === '' && !event.currentTarget.validity.badInput ? null : event.currentTarget.valueAsNumber
           setSlotLimits(current => {
             const next = { ...current }
             if (value === savedSlotLimit(spaceId)) delete next[spaceId]
@@ -383,12 +383,53 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     }
   }
 
+  function switchDraftModel(providerId: string, kind: Kind, fromModelId: string, toModelId: string, forceDefault = false) {
+    setDraft(current => {
+      const targetProvider = current.providers.find(item => item.id === providerId)
+      if (!targetProvider) return current
+      const type = knownCatalog.providerTypes.find(item => item.type === targetProvider.type)
+      const replacement = type?.knownModels.find(item => item.kind === kind && item.id === toModelId)
+      const key = `${kind}Models` as const
+      const existing = targetProvider[key]
+      const nextModels = existing.some(item => item.id === toModelId)
+        ? existing
+        : [...existing, { id: toModelId, label: replacement?.label ?? toModelId }]
+      const defaults = { ...current.defaults }
+      if (forceDefault || (defaults[kind]?.provider === providerId && defaults[kind]?.model === fromModelId)) {
+        defaults[kind] = { provider: providerId, model: toModelId }
+      }
+      return {
+        ...current,
+        providers: current.providers.map(item => item.id === providerId ? { ...item, [key]: nextModels } : item),
+        defaults,
+      }
+    })
+    setStatus(null)
+  }
+
   function defaults(kind: Kind) {
     const groups = [
       ...builtins.map(provider => ({ id: provider.id, label: provider.label, models: provider.models.filter(model => model.kind === kind && !isSceneInputModel(provider.id, model.id)), keyMissing: false })),
       ...draft.providers.filter(provider => serviceStatus(provider) !== 'unavailable').map(provider => ({ id: provider.id, label: provider.label, models: provider[`${kind}Models`], keyMissing: serviceStatus(provider) === 'keyMissing' })),
     ].filter(group => group.models.length)
     const selected = draft.defaults[kind]
+    const selectedProvider = selected ? draft.providers.find(item => item.id === selected.provider) : undefined
+    const selectedType = selectedProvider ? knownCatalog.providerTypes.find(type => type.type === selectedProvider.type) : undefined
+    const selectedNotice = selected ? selectedType?.knownModels.find(model => model.kind === kind && model.id === selected.model)?.notice : undefined
+    const defaultRetirement = selected && selectedProvider && selectedNotice?.kind === 'deprecated'
+      ? {
+          notice: selectedNotice,
+          status: retirementStatus(selectedNotice),
+          replacements: (selectedNotice.replacements ?? [])
+            .filter(id => id !== selected.model)
+            .map(id => {
+              const saved = selectedProvider[`${kind}Models`].find(item => item.id === id)
+              const listed = selectedType?.knownModels.find(item => item.kind === kind && item.id === id)
+              return saved || listed ? { id, label: saved?.label || listed?.label || id } : null
+            })
+            .filter((item): item is { id: string; label: string } => item !== null),
+        }
+      : null
     return (
       <div className="provider-settings-field" key={kind}>
         <label htmlFor={`${prefix}-default-${kind}`}>{m.settingsDefaultModel(kindLabel[kind])}</label>
@@ -406,6 +447,14 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
           <option value="">{kind === 'audio' ? m.settingsBuiltinDefaultMock : m.settingsBuiltinDefault}</option>
           {groups.map(group => <optgroup key={group.id} label={group.label}>{group.models.map((model, index) => <option key={index} value={JSON.stringify([group.id, model.id])}>{model.label || model.id || m.settingsUnnamedModel}{group.keyMissing ? m.settingsMissingKeySuffix : ''}</option>)}</optgroup>)}
         </select>
+        {defaultRetirement ? <div className="provider-settings-default-retirement" role="status">
+          <span>{defaultRetirement.notice.retiresOn
+            ? (defaultRetirement.status === 'retired' ? m.settingsDefaultModelRetired(defaultRetirement.notice.retiresOn) : m.settingsDefaultModelRetiring(defaultRetirement.notice.retiresOn))
+            : text(defaultRetirement.notice.text)}</span>
+          {defaultRetirement.replacements.length ? <div className="provider-settings-replacement-actions">
+            {defaultRetirement.replacements.map(replacement => <button key={replacement.id} type="button" disabled={Boolean(busy)} onClick={() => switchDraftModel(selected!.provider, kind, selected!.model, replacement.id, true)}>{m.settingsUseReplacementDefault(replacement.label)}</button>)}
+          </div> : null}
+        </div> : null}
         {fieldError(`defaults.${kind}`)}
       </div>
     )
@@ -601,6 +650,24 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                     </div>
                     {!readOnly ? <button type="button" aria-label={m.settingsRemoveModel(kindLabel[kind], model.label || format.number(index + 1))} onClick={() => edit({ ...provider, [`${kind}Models`]: provider[`${kind}Models`].filter((_, i) => i !== index) })}>{m.delete}</button> : null}
                     {notice ? <p className="provider-settings-hint provider-settings-model-notice-text">{noticeBadge(notice)} {text(notice.text)}</p> : null}
+                    {!readOnly && notice?.kind === 'deprecated' && notice.replacements?.length ? (() => {
+                      const isCurrentDefault = draft.defaults[kind]?.provider === provider.id && draft.defaults[kind]?.model === model.id
+                      const actions = notice.replacements
+                        .filter(id => id !== model.id)
+                        .map(id => {
+                          const existing = provider[`${kind}Models`].find(item => item.id === id)
+                          const listed = descriptor?.knownModels.find(item => item.kind === kind && item.id === id)
+                          if (!existing && !listed) return null
+                          const label = existing?.label || listed?.label || id
+                          if (!existing) return { id, buttonLabel: isCurrentDefault ? m.settingsSwitchToReplacement(label) : m.settingsAddReplacementModel(label) }
+                          if (isCurrentDefault) return { id, buttonLabel: m.settingsSetDefaultReplacement(label) }
+                          return null
+                        })
+                        .filter((item): item is { id: string; buttonLabel: string } => item !== null)
+                      return actions.length ? <div className="provider-settings-model-replacements">
+                        {actions.map(action => <button key={action.id} type="button" onClick={() => switchDraftModel(provider.id, kind, model.id, action.id)}>{action.buttonLabel}</button>)}
+                      </div> : null
+                    })() : null}
                   </div>
                   })}
                   {!readOnly ? <button type="button" onClick={() => edit({ ...provider, [`${kind}Models`]: [...provider[`${kind}Models`], { id: '', label: '' }] })}>{m.settingsCustomModel}</button> : null}
@@ -618,6 +685,11 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
             {section === 'guardrails' || section === 'defaults' ? <section aria-labelledby={`${prefix}-guardrails-title`}>
               <h2 id={`${prefix}-guardrails-title`}>{section === 'defaults' ? m.settingsDefaultsLimits : m.settingsGuardrails}</h2>
               {knownCatalog.agentIsolation === 'none' ? <p className="provider-settings-isolation-notice">{m.settingsNoAgentIsolation}</p> : null}
+              {section === 'defaults' && !choosingType ? <section className="provider-settings-defaults" aria-labelledby={`${prefix}-defaults-title`}>
+                <h3 id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
+                {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
+                <div>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
+              </section> : null}
               <h3 id={`${prefix}-limits-title`}>{m.settingsGenerationLimits}</h3>
               <p className="provider-settings-hint">{m.settingsAgentLimitsHint}</p>
               <p className="provider-settings-hint">{m.settingsConcurrentHint}</p>
@@ -632,12 +704,16 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                 }} />
                 {fieldError(`limits.${key}`)}
               </div>)}
-              {knownSlots ? <>
+              {knownSlots && projects.length ? <>
                 <h3>{m.settingsSlotLimits}</h3>
                 <p className="provider-settings-hint">{m.settingsSlotHint}</p>
-                {slotLimitField(m.settingsGlobalLimit)}
                 {projects.map(project => slotLimitField(m.settingsProjectLimit(project.name), project.spaceId))}
               </> : null}
+            </section> : null}
+            {section !== 'defaults' ? <section className="provider-settings-defaults" hidden aria-labelledby={`${prefix}-defaults-title`}>
+              <h3 id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
+              {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
+              <div>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
             </section> : null}
           </div>
           {/* Outside the scrolling content, so the page underneath cannot scroll into view */}
@@ -665,11 +741,6 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
             <div className="provider-settings-chooser-actions"><button type="button" onClick={closeChooser}>{m.settingsChooserBack}</button></div>
           </div> : null}
         </div>
-        <section className="provider-settings-defaults" hidden={section !== 'defaults' || choosingType} aria-labelledby={`${prefix}-defaults-title`}>
-          <h3 id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
-          {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
-          <div>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
-        </section>
         <div className="provider-settings-messages">
           {error ? <p className="provider-settings-error" role="alert">{error === 'slotInvalid' ? m.settingsSlotInvalid : m[error.key](error.details[locale])}</p> : null}
           {attempted && !validation.success ? <p className="provider-settings-error" role="alert">{m.settingsValidationError(draft.providers.some((_, index) => index !== providerIndex && Object.keys(errors).some(path => path.startsWith(`providers.${index}.`))))}</p> : null}

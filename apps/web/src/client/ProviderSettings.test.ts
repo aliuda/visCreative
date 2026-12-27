@@ -30,6 +30,20 @@ const render = (value = catalog, initialSection?: 'guardrails') => renderToStati
 }))
 
 describe('Audio service settings and agent generation limits', () => {
+  it('renders only project run limits and retains independent generation limits', () => {
+    const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
+      catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() },
+      onClose() {}, onUpdated() {}, initialSection: 'guardrails', projects: [{ spaceId: 'one', name: 'First' }, { spaceId: 'two', name: 'Second' }],
+      slots: { used: 8, queue: [], bySpace: [{ spaceId: 'one', used: 1, limit: 2 }, { spaceId: 'two', used: 7, limit: null }] },
+    }) }))
+    expect(html).not.toContain('Global limit')
+    expect(html).toContain('First limit')
+    expect(html).toContain('Second limit')
+    expect(html).toMatch(/id="[^"]*-slot-one"[^>]*value="2"/)
+    expect(html).toMatch(/id="[^"]*-slot-two"[^>]*value=""/)
+    expect(html).toMatch(/id="[^"]*-maxConcurrent"[^>]*value="3"/)
+  })
+
   it('renders unavailable services read-only with a reason while keeping removal enabled', () => {
     const unavailable: ProviderCatalog = { ...catalog, providers: [{
       id: 'removed', type: 'community', label: 'Removed service', baseUrl: 'https://example.invalid',
@@ -170,6 +184,27 @@ describe('Quick-pick model notices', () => {
       expect(html).not.toContain('provider-settings-model-notice')
     }
   })
+
+  it('offers author-confirmed replacement buttons on deprecated saved rows and deprecated defaults in both locales', () => {
+    const guidedRetiring = { ...retiring, retiresOn: '2027-02-10', replacements: ['gpt-image-2.6-sunburst'] }
+    const guided: ProviderCatalog = {
+      ...saved,
+      providerTypes: [type('image', [
+        { id: 'gpt-image-2.6-sunburst', kind: 'image', label: 'gpt-image-2.6-sunburst' },
+        { id: 'gpt-image-2', kind: 'image', label: 'gpt-image-2', notice: guidedRetiring },
+      ])],
+    }
+    const zh = render(guided)
+    expect(zh).toContain('切换到 gpt-image-2.6-sunburst')
+    expect(zh).toContain('当前默认模型将于 2027-02-10 停用，建议提前切换替代模型。')
+    expect(zh).toContain('改用 gpt-image-2.6-sunburst')
+
+    const en = english(guided)
+    expect(en).toContain('Switch to gpt-image-2.6-sunburst')
+    expect(en).toContain('This default model retires on 2027-02-10. Consider switching to a replacement.')
+    expect(en).toContain('Use gpt-image-2.6-sunburst')
+    expect(en).not.toContain('停用')
+  })
 })
 
 describe('Catalog reads and saves against a daemon from before notices', () => {
@@ -191,13 +226,27 @@ describe('Catalog reads and saves against a daemon from before notices', () => {
     expect(await client.list()).toBe(catalog)
     expect((await client.update(config(8))).limits.dailyImage).toBe(8)
     expect(sent(call)).toEqual([
-      ['providers.update', 'config,includeNotices'], ['providers.update', 'config'],
+      ['providers.update', 'config,includeNoticeGuidance,includeNotices'], ['providers.update', 'config'],
       ['providers.list', ''], ['providers.update', 'config'],
     ])
     // A reconnect may reach a restarted, newer daemon, so the client asks again.
     client.reset()
     await client.list()
-    expect(sent(call).slice(4)).toEqual([['providers.list', 'includeNotices'], ['providers.list', '']])
+    expect(sent(call).slice(4)).toEqual([['providers.list', 'includeNoticeGuidance,includeNotices'], ['providers.list', '']])
+
+    // A daemon that supports includeNotices but predates includeNoticeGuidance falls back to basic notices only.
+    const basicNoticeDaemon = vi.fn(async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+      if ('includeNoticeGuidance' in params) throw refusal('(parameters): Unrecognized key: "includeNoticeGuidance"')
+      return method === 'providers.update' ? { ...catalog, limits: (params.config as ProviderConfig).limits } : catalog
+    })
+    const basicClient = createProviderCatalogClient({ call: basicNoticeDaemon })
+    await basicClient.list()
+    await basicClient.update(config(9))
+    expect(sent(basicNoticeDaemon)).toEqual([
+      ['providers.list', 'includeNoticeGuidance,includeNotices'],
+      ['providers.list', 'includeNotices'],
+      ['providers.update', 'config,includeNotices'],
+    ])
   })
 
   it('passes other invalid params on, and keeps only the outcome of a request sent on the current socket', async () => {
@@ -208,15 +257,15 @@ describe('Catalog reads and saves against a daemon from before notices', () => {
     })
     const client = createProviderCatalogClient({ call: current })
     await expect(client.update(config(0))).rejects.toBe(invalid)
-    expect(sent(current)).toEqual([['providers.update', 'config,includeNotices']])
+    expect(sent(current)).toEqual([['providers.update', 'config,includeNoticeGuidance,includeNotices']])
     await client.list()
-    expect(sent(current).at(-1)).toEqual(['providers.list', 'includeNotices'])
+    expect(sent(current).at(-1)).toEqual(['providers.list', 'includeNoticeGuidance,includeNotices'])
 
     // An older daemon reports the unknown key next to a real config error: the retry returns the config error itself.
     const both = refusal(`${invalid.message}; (parameters): Unrecognized key: "includeNotices"`)
     const older = vi.fn(async (_method: string, params: Record<string, unknown> = {}): Promise<unknown> => { throw 'includeNotices' in params ? both : invalid })
     await expect(createProviderCatalogClient({ call: older }).update(config(0))).rejects.toBe(invalid)
-    expect(sent(older)).toEqual([['providers.update', 'config,includeNotices'], ['providers.update', 'config']])
+    expect(sent(older)).toEqual([['providers.update', 'config,includeNoticeGuidance,includeNotices'], ['providers.update', 'config']])
 
     // A refusal that arrives after the socket was replaced says nothing about the new daemon, so the client asks it afresh.
     let refuse!: () => void
@@ -229,7 +278,11 @@ describe('Catalog reads and saves against a daemon from before notices', () => {
     refuse()
     expect(await before).toBe(catalog)
     await reconnecting.list()
-    expect(sent(late)).toEqual([['providers.list', 'includeNotices'], ['providers.list', 'includeNotices'], ['providers.list', 'includeNotices']])
+    expect(sent(late)).toEqual([
+      ['providers.list', 'includeNoticeGuidance,includeNotices'],
+      ['providers.list', 'includeNoticeGuidance,includeNotices'],
+      ['providers.list', 'includeNoticeGuidance,includeNotices'],
+    ])
   })
 })
 

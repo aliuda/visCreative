@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { LocaleProvider, type Locale } from '@vis/ui-kit'
 import { CanvasView, selectCanvasNode, type CanvasViewProps } from './CanvasView'
 import { OrganizationPreview } from './OrganizationPreview'
+import { OrganizeGroupEditor } from './OrganizeGroupEditor'
 import type { NodeView } from '@vis/protocol'
 import { numberedReferences } from './prompt-references'
 
@@ -32,7 +33,7 @@ describe('Canvas UI language', () => {
 it.each([['en', 'Import manuscript', 'Text'], ['zh-CN', '导入文稿', '文本']] as const)('draws a different icon on every %s creation toolbar button', (locale, importLabel, textLabel) => {
   const html = renderToStaticMarkup(createElement(LocaleProvider, {
     locale, setLocale() {}, children: createElement(CanvasView, {
-      nodes: [], assetUrl: (id: string) => id, library: { label: 'Library', open: false, toggle() {} },
+      nodes: [], assetUrl: (id: string) => id, library: { label: 'Library', open: false, toggle() {} }, onOrganize: async () => {},
     } as unknown as CanvasViewProps),
   }))
   const toolbar = html.slice(html.indexOf('data-canvas-obstacle="bottom"')).split('class="vis-toolbar-more"')[0]!
@@ -54,6 +55,63 @@ it('The English organization preview preserves original titles of reused frames'
   }))
   expect(html).toContain('>未分类</text>')
   expect(html).toContain('Uncategorized 0 nodes')
+})
+
+it.each([
+  ['en', 'Open canvas 2 nodes', 'Characters 1 node · Open canvas 1 node'],
+  ['zh-CN', '画布空白区 2 个', '人物 1 个 · 画布空白区 1 个'],
+] as const)('The %s organization preview labels open-canvas in-place groups and includes node tooltips', (locale, openLabel, mixedLabel) => {
+  const nodes: NodeView[] = [
+    { nodeId: 'n1', kind: 'image', title: 'Hero ref', category: 'Characters', x: 0, y: 0, w: 320, h: 320, z: 0, layoutRevision: 0, slots: [] },
+    { nodeId: 'n2', kind: 'text', title: null, x: 400, y: 0, w: 320, h: 200, z: 1, layoutRevision: 0, slots: [] },
+  ]
+  const openHtml = renderToStaticMarkup(createElement(LocaleProvider, {
+    locale, setLocale() {}, children: createElement(OrganizationPreview, {
+      nodes, ops: [], groups: [{ frameId: null, title: '', nodeIds: ['n1', 'n2'], x: 0, y: 0, w: 720, h: 320 }],
+    }),
+  }))
+  expect(openHtml).toContain(`<p>${openLabel}</p>`)
+  expect(openHtml).toContain('<title>Hero ref · Characters</title>')
+  expect(openHtml).toContain('<title>n2</title>')
+
+  const mixedHtml = renderToStaticMarkup(createElement(LocaleProvider, {
+    locale, setLocale() {}, children: createElement(OrganizationPreview, {
+      nodes, ops: [], groups: [
+        { frameId: 'f1', title: locale === 'en' ? 'Characters' : '人物', nodeIds: ['n1'], x: 0, y: 0, w: 400, h: 400 },
+        { frameId: null, title: '', nodeIds: ['n2'], x: 500, y: 0, w: 320, h: 200 },
+      ],
+    }),
+  }))
+  expect(mixedHtml).toContain(`<p>${mixedLabel}</p>`)
+  expect(mixedHtml).toContain('vis-preview-node is-image')
+  expect(mixedHtml).toContain('vis-preview-node is-text')
+  expect(mixedHtml).toContain('vis-preview-groups')
+  expect(mixedHtml).toContain('Hero ref')
+})
+
+it.each(['en', 'zh-CN'] as const)('renders OrganizeGroupEditor controls, validation and outside-scope picker in %s', locale => {
+  const nodes: NodeView[] = [
+    { nodeId: 'n1', kind: 'image', title: 'Hero ref', x: 0, y: 0, w: 320, h: 320, z: 0, layoutRevision: 0, slots: [] },
+    { nodeId: 'n2', kind: 'video', title: 'Shot 1', x: 400, y: 0, w: 320, h: 320, z: 1, layoutRevision: 0, slots: [] },
+    { nodeId: 'n3', kind: 'text', title: 'Notes', x: 800, y: 0, w: 320, h: 200, z: 2, layoutRevision: 0, slots: [] },
+  ]
+  const html = renderToStaticMarkup(createElement(LocaleProvider, {
+    locale, setLocale() {}, children: createElement(OrganizeGroupEditor, {
+      nodes,
+      disabled: false,
+      groups: [
+        { id: 'g1', title: 'Opening', nodeIds: ['n1'] },
+        { id: 'g2', title: '', nodeIds: ['n2'] },
+      ],
+      onChange() {},
+    }),
+  }))
+  expect(html).toContain('Hero ref')
+  expect(html).toContain('Shot 1')
+  expect(html).toContain('Notes')
+  expect(html).toContain('role="alert"')
+  expect(html).toContain('aria-invalid="true"')
+  if (locale === 'en') expect(html).not.toMatch(/[\u3400-\u9fff]/)
 })
 
 

@@ -23,7 +23,7 @@ async function setup(threads: () => Promise<{ threads: CommentThreadView[] }> = 
     if (method === 'providers.list') return { providers: [], defaults: {}, limits: {} }
     if (method === 'agents.list') return { agents: [] }
     if (method === 'work.inbox') return { groups: [], counts: { unread: 0, unresolved: 0, bySpace: [] } }
-    if (method === 'work.slots') return { used: 0, limit: 6, bySpace: [], queue: [] }
+    if (method === 'work.slots') return { used: 0, bySpace: [], queue: [] }
     if (method === 'comment.list') return threads()
     if (method === 'presence.update') return {}
     throw new Error(`unexpected method ${method}`)

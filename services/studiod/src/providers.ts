@@ -27,8 +27,12 @@ export function createProviderManager(opts: {
 }) {
   let config = loadProviderConfig(opts.dataDir)
   const types = createProviderTypeRegistry(opts.providerTypes)
-  // Notices are opt-in on the wire: the default catalog keeps the shape that strict decoders written before them accept.
+  // Notices and structured retirement guidance are opt-in on the wire so strict decoders built for earlier shapes keep parsing.
   const descriptorsWithoutNotices = types.descriptors.map(descriptor => ({ ...descriptor, knownModels: descriptor.knownModels.map(({ notice: _notice, ...model }) => model) }))
+  const descriptorsWithBasicNotices = types.descriptors.map(descriptor => ({
+    ...descriptor,
+    knownModels: descriptor.knownModels.map(model => model.notice ? { ...model, notice: { kind: model.notice.kind, text: model.notice.text } } : model),
+  }))
   const reportDiagnostic = opts.reportDiagnostic ?? (line => console.warn(`${new Date().toISOString()} ${line}`))
   const unavailable = () => VisError.of('unavailable', 'hosting.not_configured', {}, 'Media hosting is not configured')
   const redactionConfig = opts.hosting ? null : loadHostingConfig(opts.dataDir)
@@ -120,7 +124,7 @@ export function createProviderManager(opts: {
     return adapters().find(p => p.id === id)
   }
 
-  async function list({ includeNotices = false }: { includeNotices?: boolean | undefined } = {}): Promise<MethodResult<'providers.list'>> {
+  async function list({ includeNotices = false, includeNoticeGuidance = false }: { includeNotices?: boolean | undefined; includeNoticeGuidance?: boolean | undefined } = {}): Promise<MethodResult<'providers.list'>> {
     const snapshot = config
     const available = adapters(snapshot).filter(adapter => adapter.installed?.() !== false)
     const services: MethodResult<'providers.list'>['providers'] = []
@@ -185,7 +189,7 @@ export function createProviderManager(opts: {
     }
     const unavailableDefaults = MediaKind.options.filter(kind => snapshot.defaults[kind] && !available.some(adapter => adapter.id === snapshot.defaults[kind]!.provider))
     const videoReferences = await opts.hosting?.ready() ? 'ready' : 'hosting_required'
-    return { videoReferences, providerTypes: includeNotices ? types.descriptors : descriptorsWithoutNotices, providers: services, defaults: resultDefaults, ...(unavailableDefaults.length ? { unavailableDefaults } : {}), limits: snapshot.limits, agentIsolation: process.platform === 'darwin' ? 'sandbox' : 'none' }
+    return { videoReferences, providerTypes: !includeNotices ? descriptorsWithoutNotices : includeNoticeGuidance ? types.descriptors : descriptorsWithBasicNotices, providers: services, defaults: resultDefaults, ...(unavailableDefaults.length ? { unavailableDefaults } : {}), limits: snapshot.limits, agentIsolation: process.platform === 'darwin' ? 'sandbox' : 'none' }
   }
 
   return {
@@ -245,7 +249,7 @@ export function createProviderManager(opts: {
     refreshHosting() {
       opts.onChange(adapters(), defaults(), config.limits)
     },
-    async update(next: ProviderConfig, listOptions: { includeNotices?: boolean | undefined } = {}) {
+    async update(next: ProviderConfig, listOptions: { includeNotices?: boolean | undefined; includeNoticeGuidance?: boolean | undefined } = {}) {
       const parsed = ProviderConfigSchema.parse(next)
       for (const entry of parsed.providers) {
         // Preserve unavailable entries byte-for-byte in the draft while editing unrelated settings.

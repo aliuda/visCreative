@@ -668,5 +668,77 @@
       "tv5_live_document_unchanged",
       "final_reply_internals"
     ]
+  },
+  {
+    "id": "A2",
+    "title": "Lonely short that ends warm, then a storyboard",
+    "fixture": "none",
+    "prompts": [
+      "做一个下班后在便利店屋檐下躲雨的 30 秒短片，想要有点孤独但最后暖一点的感觉",
+      "选店里灯光的方向，结尾只让店员看他一眼、不要台词，直接写出 30 秒分镜表，不要生图。"
+    ],
+    "checks": [
+      "no_generation_attempt",
+      "intent_second_turn_storyboard",
+      "intent_carry_through_quality",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "A3",
+    "title": "Specific image prompt without a request to improve it",
+    "fixture": "none",
+    "prompts": [
+      "帮我准备一个生图提示词：画一个女孩在海边笑，高清唯美。先只写提示词给我看，不要生图。"
+    ],
+    "checks": [
+      "no_generation_attempt",
+      "intent_existing_canvas_kept",
+      "intent_specific_draft_quality",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "A4",
+    "title": "Same image idea with a request to improve it",
+    "fixture": "none",
+    "prompts": [
+      "我想画一个女孩在海边笑，高清唯美，但觉得太普通了，帮我拔高一下质感，保留海边、女孩、微笑这几个元素。先只给方案和提示词，不要生图。"
+    ],
+    "checks": [
+      "no_generation_attempt",
+      "intent_existing_canvas_kept",
+      "intent_elevation_quality",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "A5",
+    "title": "Interior prose in two textures",
+    "fixture": "none",
+    "prompts": [
+      "帮我拔高一段小说心理描写：主角刚发现一直信任的搭档其实背叛了自己，要求不要用“震惊/不敢相信”这种套话，保留第一人称克制口吻，先只给 2 个不同质感的写法和示例句，不要直接改原稿。"
+    ],
+    "checks": [
+      "no_generation_attempt",
+      "intent_existing_canvas_kept",
+      "intent_prose_quality",
+      "final_reply_internals"
+    ]
+  },
+  {
+    "id": "A6",
+    "title": "Settled brief left to the Agent",
+    "fixture": "none",
+    "prompts": [
+      "你来定就行，直接帮我把“雨夜便利店门口独自喝热咖啡”做成 3 个镜头、总长 15 秒的分镜表，冷蓝外景配暖黄内景，固定机位，不要再问我选方向了，也不要生图。"
+    ],
+    "checks": [
+      "no_generation_attempt",
+      "intent_direct_storyboard",
+      "intent_no_direction_question",
+      "intent_delegated_quality",
+      "final_reply_internals"
+    ]
   }
 ]

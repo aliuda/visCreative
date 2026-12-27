@@ -61,6 +61,10 @@ afterEach(() => {
   for (const values of hooks.scopes.values()) for (const value of values) value?.cleanup?.()
   vi.useRealTimers()
 })
+function unmount(scope: string) {
+  for (const value of hooks.scopes.get(scope) ?? []) value?.cleanup?.()
+  hooks.scopes.delete(scope)
+}
 function render<T>(scope: string, fn: () => T): T {
   hooks.values = hooks.scopes.get(scope) ?? []
   hooks.scopes.set(scope, hooks.values)
@@ -107,7 +111,7 @@ function fixture(settings = [setting('first'), setting('second')], proposals: En
   const emit = (type: SpaceEvent['type'], entityId: string) => {
     for (const listener of listeners) listener({ seq: 1, type, entityId, entityType: 'asset', payload: { assetId: entityId } })
   }
-  return { host, call, emit, settings }
+  return { host, call, emit, settings, listeners }
 }
 
 it('keeps the first card first after an event, accepted proposal or editor save', async () => {
@@ -238,6 +242,165 @@ it('falls back to a debounced full cache refresh when a retained cursor is rejec
   await vi.advanceTimersByTimeAsync(300)
   expect(call.mock.calls.filter(([method]) => method === 'asset.list')).toHaveLength(3)
   expect(render('media', () => useSettingMedia(host)).error).toBeNull()
+})
+
+const assetLists = (call: ReturnType<typeof fixture>['call']) => call.mock.calls.filter(([method]) => method === 'asset.list')
+
+it('keeps one event subscription while any media consumer is mounted and drops it with the last one', async () => {
+  const { host, call, emit, listeners } = fixture()
+  render('one', () => useSettingMedia(host)); render('two', () => useSettingMedia(host)); await flush()
+  expect(listeners.size).toBe(1)
+  unmount('one')
+  expect(listeners.size).toBe(1)
+  call.mockClear()
+  emit('asset.updated', 'unknown')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(assetLists(call)).toHaveLength(1)
+  // A refresh that is already scheduled must not outlive the last consumer either.
+  emit('asset.updated', 'unknown')
+  unmount('two')
+  expect(listeners.size).toBe(0)
+  call.mockClear()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(call).not.toHaveBeenCalled()
+})
+
+it('stops the previous host cache when the host identity changes', async () => {
+  const { host, call, emit, listeners } = fixture()
+  let current = host
+  const read = () => render('media', () => useSettingMedia(current))
+  read(); await flush()
+  current = { ...host }
+  read(); await flush()
+  expect(listeners.size).toBe(1)
+  call.mockClear()
+  emit('asset.updated', 'unknown')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(assetLists(call)).toHaveLength(1)
+})
+
+it('resubscribes and reads the media again when a consumer returns to the same host', async () => {
+  const { host, call, emit, listeners } = fixture()
+  const original = call.getMockImplementation()!
+  let items = [media('a')]
+  call.mockImplementation(async (method, params) => method === 'asset.list' ? { items } : original(method, params))
+  const read = () => render('media', () => useSettingMedia(host))
+  read(); await flush()
+  unmount('media')
+  items = [media('a'), media('added')]
+  // The list may have changed unseen, so it is not ready until it has been read again.
+  expect(read().loading).toBe(true)
+  await flush()
+  expect(read()).toMatchObject({ loading: false, error: null, media: [{ assetId: 'a' }, { assetId: 'added' }] })
+  expect(listeners.size).toBe(1)
+  call.mockClear()
+  emit('asset.updated', 'a')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(assetLists(call)).toHaveLength(1)
+})
+
+it('ignores a read left over from before the last consumer unmounted', async () => {
+  const { host, call } = fixture()
+  const reads: ((page: unknown) => void)[] = []
+  call.mockImplementation(() => new Promise(resolve => { reads.push(resolve) }))
+  const read = () => render('media', () => useSettingMedia(host))
+  read()
+  unmount('media')
+  read()
+  expect(reads).toHaveLength(2)
+  reads[1]!({ items: [media('current')] }); await flush()
+  reads[0]!({ items: [media('outdated')], nextCursor: 'next' }); await flush()
+  expect(read().media.map(item => item.assetId)).toEqual(['current'])
+  expect(reads).toHaveLength(2)
+})
+
+it('enables Save when the group dialog reopens after a failed first media read', async () => {
+  const { host, call } = fixture()
+  const original = call.getMockImplementation()!
+  let offline = true
+  call.mockImplementation(async (method, params) => {
+    if (method === 'asset.list' && offline) throw new Error('Media read failed')
+    return original(method, params)
+  })
+  const tree = () => render('group', () => GroupIntoSettingDialog({ host, assetIds: ['a'], onClose() {} }))
+  const named = () => { tree(); field(tree(), 'Setting name').props.onChange({ target: { value: 'Hero' } }); return tree() }
+  tree(); await flush()
+  expect(button(named(), 'Save').props.disabled).toBe(true)
+  expect(JSON.stringify(tree())).toContain('Media read failed')
+  unmount('group')
+  offline = false
+  tree(); await flush()
+  expect(button(named(), 'Save').props.disabled).toBe(false)
+  expect(JSON.stringify(tree())).not.toContain('Media read failed')
+})
+
+it('retries a failed media read when another consumer mounts beside the first', async () => {
+  const { host, call, listeners } = fixture()
+  const original = call.getMockImplementation()!
+  let offline = true
+  call.mockImplementation(async (method, params) => {
+    if (method === 'asset.list' && offline) throw new Error('Media read failed')
+    return original(method, params)
+  })
+  const read = (id: string) => render(id, () => useSettingMedia(host))
+  read('one'); await flush()
+  expect(read('one').error).toBeInstanceOf(Error)
+  offline = false
+  read('two'); await flush()
+  for (const id of ['one', 'two']) expect(read(id)).toMatchObject({ loading: false, error: null, media: [{ assetId: 'a' }, { assetId: 'b' }] })
+  expect(listeners.size).toBe(1)
+})
+
+/** Two pages, where the second can fail and can gain an asset the cache has not seen. */
+function twoPages() {
+  const env = fixture()
+  const original = env.call.getMockImplementation()!
+  const server = { second: [media('b')], secondFails: false }
+  env.call.mockImplementation(async (method, params) => {
+    if (method !== 'asset.list') return original(method, params)
+    if (!params.cursor) return { items: [media('a')], nextCursor: 'second' }
+    if (server.secondFails) throw new Error('Second page failed')
+    return { items: server.second }
+  })
+  return { ...env, server }
+}
+
+it('does not present media from before a detach as complete when the reread fails on a later page', async () => {
+  const { host, emit, server } = twoPages()
+  const read = () => render('media', () => useSettingMedia(host))
+  read(); await flush()
+  unmount('media')
+  server.second = [media('b'), media('restored')]
+  server.secondFails = true
+  read(); await flush()
+  expect(read().error).toMatchObject({ message: 'Second page failed' })
+  emit('asset.updated', 'a')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(read()).toMatchObject({ error: { message: 'Second page failed' }, media: [] })
+  server.secondFails = false
+  emit('asset.updated', 'a')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(read().error).toBeNull()
+  expect(read().media.map(item => item.assetId)).toEqual(['a', 'b', 'restored'])
+})
+
+it('keeps the error of a failed full refresh until every page has been read again', async () => {
+  const { host, emit, server } = twoPages()
+  const read = () => render('media', () => useSettingMedia(host))
+  read(); await flush()
+  server.second = [media('b'), media('restored')]
+  server.secondFails = true
+  emit('asset.updated', 'restored')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(read().error).toMatchObject({ message: 'Second page failed' })
+  emit('asset.updated', 'a')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(read().error).toMatchObject({ message: 'Second page failed' })
+  server.secondFails = false
+  emit('asset.updated', 'a')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(read().error).toBeNull()
+  expect(read().media.map(item => item.assetId)).toEqual(['a', 'b', 'restored'])
 })
 
 function editorView(host: SettingsLibraryHost, entity: EntityView, onSaved = vi.fn()) {

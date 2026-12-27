@@ -1,0 +1,1 @@
+ALTER TABLE `organize_proposals` ADD `groups` text;

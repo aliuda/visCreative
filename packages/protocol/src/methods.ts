@@ -14,6 +14,7 @@ import { hosting, providers } from './providers'
 import { proxy } from './proxy'
 import { capabilities, fs, guide, preferences, runtime, skill, space } from './runtime'
 import { session } from './session'
+import { handOver } from './hand-over'
 import { agents } from './agents'
 import { work } from './work'
 import { previz } from './previz'
@@ -53,7 +54,7 @@ export const LIBRARY_METHODS = {
     callers: both,
     command: ['asset', 'list'],
     summary: 'List the project media library',
-    description: 'Page through this project\'s media (images, video and audio). Each item has its name, category, tags, latest version, the nodes that use it and the settings it belongs to. category: null means uncategorized (by effective category: the asset\'s own category, otherwise that of the newest node using it). labeled: false lists only assets never labeled; usage may be used or unused; unused derived assets (extracted frames and the like) appear only with usage: unused or a query. For Agents each item carries context (titles and generation prompts of the nodes using it): label from that first and open the asset.get path only when it is not enough. The first page carries facets (category and tag counts). limit defaults to 100, at most 200; page with nextCursor.',
+    description: 'Page through this project\'s media (images, video and audio). Pass assetId to look up one media asset directly (including archived or unused derived assets). Each item has its name, category, tags, latest version, the nodes that use it and the settings it belongs to. category: null means uncategorized (by effective category: the asset\'s own category, otherwise that of the newest node using it). labeled: false lists only assets never labeled; usage may be used or unused; unused derived assets (extracted frames and the like) appear only with usage: unused or a query. For Agents each item carries context (titles and generation prompts of the nodes using it): label from that first and open the asset.get path only when it is not enough. The first page carries facets (category and tag counts). limit defaults to 100, at most 200; page with nextCursor.',
   },
   'asset.update': {
     ...assetLibrary.update,
@@ -128,6 +129,10 @@ const CORE_METHODS = {
   'session.agentOptions': { ...session.agentOptions, callers: ui, summary: '列出会话可选的模型与思考强度' },
   'session.setAgentConfig': { ...session.setAgentConfig, callers: ui, summary: '设置会话的模型与思考强度' },
   'session.setApprovalMode': { ...session.setApprovalMode, callers: ui, summary: '设置会话的权限模式' },
+  'handOver.plan': { ...handOver.plan, callers: ui, summary: '读取会话能否托管以及剩余额度' },
+  'handOver.start': { ...handOver.start, callers: ui, summary: '把会话托管给 Agent，直到任务完成' },
+  'handOver.end': { ...handOver.end, callers: ui, summary: '结束托管' },
+  'handOver.report': { ...handOver.report, callers: ui, summary: '读取托管报告' },
   'session.rename': { ...session.rename, callers: ui, summary: '手动重命名会话' },
   'session.resetTitle': { ...session.resetTitle, callers: ui, summary: '恢复会话自动命名' },
   'session.setTitle': {
@@ -138,6 +143,7 @@ const CORE_METHODS = {
     description: 'Names the session associated with the token for the current task. The trimmed title is 1–24 characters. Available only during an active turn; does not accept sessionId. If the user has named the session, returns applied: false, reason: user_named and the current title; preserve that title. An identical title causes no write or event. Requires requestId: identical retries return the first result; different content returns idempotency_conflict.',
   },
   'session.sendMessage': { ...session.sendMessage, callers: ui, summary: '发送消息' },
+  'session.compact': { ...session.compact, callers: ui, summary: '压缩会话上下文' },
   'session.stop': { ...session.stop, callers: ui, summary: '停止回合' },
   'session.sendNow': { ...session.sendNow, callers: ui, summary: '停止当前回合并立即发送排队消息' },
   'session.respondApproval': { ...session.respondApproval, callers: ui, summary: '审批 Agent 操作' },
@@ -213,9 +219,11 @@ const CORE_METHODS = {
   // C019 §7.3: hosted projects only; local studiod has no agent history and answers nothing / an empty list.
   'canvas.revertOperation': { ...canvas.revertOperation, callers: ui, summary: '撤回 Agent 的一次画布修改', description: '撤回经授权写入的一次 Agent 操作，整步原子执行，撤回记入当前编辑者的撤销栈。内容已被他人修改、节点被引用或新增了插槽时返回 revision_conflict（canvas.history_conflict），不做任何修改；已撤回或已超出可撤回记录时返回 nothing。须携带 requestId。' },
   'canvas.agentOperations': { ...canvas.agentOperations, callers: ui, summary: '列出可撤回的 Agent 画布修改' },
-  'canvas.organize': { ...canvas.organize, callers: ui, summary: '整理画布', description: '按类别、剧本或原地整理画布，整步原子执行并可一次撤销。服务端在写事务内用同一规划器重新计算，planDigest 与预览不一致时返回 revision_conflict（canvas.organize_plan_changed），界面重新预览；超过 1000 个节点返回 invalid_params（canvas.organize_too_large）；没有可整理的内容返回 invalid_params（canvas.organize_nothing）。只改位置、尺寸、框和整理后为空的框，不改内容与类别。须携带 requestId。' },
+  'canvas.organize': { ...canvas.organize, callers: ui, summary: '整理画布', description: '按类别、剧本、原地或自定义命名分组整理画布，整步原子执行并可一次撤销。服务端在写事务内用同一规划器重新计算，planDigest 与预览不一致时返回 revision_conflict（canvas.organize_plan_changed），界面重新预览；超过 1000 个节点返回 invalid_params（canvas.organize_too_large）；没有可整理的内容返回 invalid_params（canvas.organize_nothing）。只改位置、尺寸、框和整理后为空的框，不改内容与类别。须携带 requestId。' },
+  'canvas.organize.preview': { ...canvas.organizePreview, callers: ui, summary: '预览本地画布按创作阶段整理的结果' },
+  'canvas.frame.release': { ...canvas.frameRelease, callers: ui, summary: '解散单个画框并保留内容' },
   'canvas.organize.propose': { ...canvas.organizePropose, callers: agent, summary: 'Suggest organizing canvas nodes; the author previews and decides',
-    description: 'You cannot move or resize existing nodes (canvas.layout_protected); suggest an organize instead. mode: category (frames by node category), script (frames per script, rows by shot, columns by role) or inPlace (a grid where the nodes are, at least two nodeIds). Omit nodeIds for the whole canvas. reason is one sentence the author sees. Propose at most once per finished batch of results, and only when the area is visibly disordered. A new proposal from this session replaces its pending one. Nothing moves until the author applies it, and you are not told when they do. Requires requestId.' },
+    description: 'You cannot move or resize existing nodes (canvas.layout_protected); suggest an organize instead. mode: groups (ordered named frames from groups: [{ title, nodeIds }]; preserves exact group and member order without rewriting node.category, and the author can edit titles, order or membership before applying), category (frames by existing node.category; set category with node.setMeta first if you want semantic frames), script (frames per script, rows by shot, columns by role) or inPlace (a grid in existing frames or open canvas, at least two nodeIds; creates no frames or headings, ignores nodeIds order and keeps current spatial reading order). Omit nodeIds for whole-canvas category or script organize; an explicit nodeIds or groups list fixes scope and excludes nodes added later. reason is display-only prose (one sentence the author sees) and does not affect grouping, titles or order. Propose at most once per finished batch of results, and only when the area is visibly disordered. A new proposal from this session replaces its pending one. Nothing moves until the author applies it, and you are not told when they do. Requires requestId.' },
   'canvas.organize.proposals': { ...canvas.organizeProposals, callers: both, summary: 'List organize suggestions and their states' },
   'canvas.organize.resolve': { ...canvas.organizeResolve, callers: ui, summary: '应用或忽略整理建议' },
   'canvas.get': {
@@ -296,7 +304,7 @@ const CORE_METHODS = {
     ...scriptBatch.start,
     callers: both,
     summary: 'Start a script generation batch',
-    description: 'Generates shot images or videos from a storyboard as a server-managed batch that survives page closure and restarts. Agent requests enter pending_approval without submitting any jobs and must wait for user approval in the approval card. Rejection yields rejected; no response within 24 hours yields expired. No parameter bypasses approval. Approved batches count toward the daily total, but not the agent daily limit. Use script.batch.get to wait for results. By default, the first frame of a continuous shot references the previous shot’s frame image. Shots in strictShotIds instead wait for the previous shot’s video to finish and extract its last frame. Requires requestId; retries do not duplicate submissions or charges.',
+    description: 'Generates shot images or videos from a storyboard as a server-managed batch that survives page closure and restarts. Agent requests enter pending_approval without submitting any jobs and must wait for user approval in the approval card. Rejection yields rejected; no response within 24 hours yields expired. No parameter bypasses approval. During a hand-over the batch starts at once instead, leaves out shots already requested in it and shots whose picture or clip the author set (listed in leftAlone; do not replace those another way), and is refused as a whole when it does not fit the author’s limit. Approved batches count toward the daily total, but not the agent daily limit. Use script.batch.get to wait for results. By default, the first frame of a continuous shot references the previous shot’s frame image. Shots in strictShotIds instead wait for the previous shot’s video to finish and extract its last frame. Requires requestId; retries do not duplicate submissions or charges.',
   },
   'script.batch.get': {
     ...scriptBatch.get,
@@ -402,7 +410,7 @@ const CORE_METHODS = {
     callers: both,
     command: ['work', 'dispatch'],
     summary: 'Dispatch a child work item',
-    description: 'Any session in a root work item can dispatch a child work item and agent session. Set model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Child reports are delivered automatically and wake a new turn, so polling is unnecessary. Child agents cannot see the parent’s chat history; include goals, reference node IDs, deliverables and acceptance criteria in brief. activate: true activates immediately. When global execution slots are full, queued: true leaves the item in todo awaiting a slot; do not retry. Only one level of dispatch is supported: child work items cannot dispatch children and should report to their parent. Requires requestId; identical retries return the first result.',
+    description: 'Any session in a root work item can dispatch a child work item and agent session. Set model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig. Read work.agentOptions for exact ids and confirm agentConfig through work.get. Child reports are delivered automatically and wake a new turn, so polling is unnecessary. Child agents cannot see the parent’s chat history; include goals, reference node IDs, deliverables and acceptance criteria in brief. activate: true activates immediately. When the project reaches its run limit, queued: true leaves the item in todo awaiting a slot; do not retry. Only one level of dispatch is supported: child work items cannot dispatch children and should report to their parent. Requires requestId; identical retries return the first result.',
   },
   'work.agentOptions': {
     ...work.agentOptions, callers: both, command: ['work', 'agent', 'options'],
@@ -419,7 +427,7 @@ const CORE_METHODS = {
     callers: both,
     command: ['work', 'activate'],
     summary: 'Activate a todo work item',
-    description: 'Moves the caller’s own todo child work item to in_progress, creating a session and delivering brief if none exists. When slots are full, queued: true waits for a slot. An incompatible status returns invalid_transition with the current status. Requires requestId.',
+    description: 'Moves the caller’s own todo child work item to in_progress, creating a session and delivering brief if none exists. When the project reaches its run limit, queued: true waits for a slot. An incompatible status returns invalid_transition with the current status. Requires requestId.',
   },
   'work.recall': {
     ...work.recall,
@@ -459,8 +467,8 @@ const CORE_METHODS = {
   'work.update': { ...work.update, callers: ui, summary: '编辑工作项' },
   'work.markRead': { ...work.markRead, callers: ui, summary: '标记工作项消息已读' },
   'work.changes': { ...work.changes, callers: ui, summary: '读取本轮激活以来的改动' },
-  'work.slots': { ...work.slots, callers: ui, summary: '读取全局运行名额' },
-  'work.setSlotLimit': { ...work.setSlotLimit, callers: ui, summary: '设置 同时运行上限' },
+  'work.slots': { ...work.slots, callers: ui, summary: '读取各项目运行名额' },
+  'work.setSlotLimit': { ...work.setSlotLimit, callers: ui, summary: '设置项目同时运行上限' },
   'events.subscribe': { ...events.subscribe, callers: ui, summary: '订阅空间事件' },
   'space.deletePlan': { ...space.deletePlan, callers: ui, summary: '读取删除项目影响' },
   'space.delete': { ...space.delete, callers: ui, summary: '删除项目' },

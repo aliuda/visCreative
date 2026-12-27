@@ -6,12 +6,12 @@ import { readNodes } from '@vis/canvas-core'
 import type { GenerationService } from '@vis/generation'
 import { METHODS } from '@vis/protocol'
 import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure } from '@vis/protocol'
-import { ackReviewedWorkReport, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
-import { readAgentOptions, readSessionSummary, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
+import { ackReviewedWorkReport, activeHandOver, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, sessionHandOver, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { goesOn, queued, readAgentOptions, readSessionSummary, releaseHold, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
 
 export type WorkServiceActor = { sessionId: string; workItemId: string }
 type WorkActorSource = () => WorkServiceActor | undefined
-export type WorkSlots = { reserve(spaceId: string, workItemId: string): boolean; release(spaceId: string, workItemId: string): void }
+export type WorkSlots = { reserve(spaceId: string, workItemId: string): boolean; release(spaceId: string, workItemId: string): void; mayFree?(spaceId: string): boolean }
 type WorkMethod = 'list' | 'get' | 'create' | 'reparent' | 'activate' | 'move' | 'reopen' | 'submitReview' | 'report' | 'reply' | 'review' | 'update' | 'markRead' | 'changes' | 'deletePlan'
 export type WorkService = {
   [M in WorkMethod]: (params: MethodParams<`work.${M}`>, actor?: WorkServiceActor) => MethodResult<`work.${M}`>
@@ -26,8 +26,14 @@ export type WorkService = {
   recall(params: MethodParams<'work.recall'>, actor?: WorkServiceActor): Promise<MethodResult<'work.recall'>>
   inbox(spaceName?: string): MethodResult<'work.inbox'>
   activateQueued(workItemId: string): MethodResult<'work.activate'> | null
+  /** RFC 0062: ends the wait for a slot of the work these sessions do; returns the titles of what had waited */
+  stopWaiting(t: SpaceTx, sessionIds: string[]): string[]
+  /** An Agent works on this item, or will without anybody doing anything */
+  goesOn(workItemId: string): boolean
   queued(): { workItemId: string; title: string; waitingSince: number }[]
   notifySessionFailure(t: SpaceTx, failure: WorkFailure, key: string): void
+  /** The brief this session has to read before anything else, or undefined once an Agent has had one */
+  firstBrief(t: SpaceTx, sessionId: string): MessageRow | undefined
   recoverRecalls(): Promise<void>
 }
 
@@ -76,10 +82,12 @@ export function nodeLabel(node: NodeView | undefined) {
 
 export function createWorkService(deps: {
   db: SpaceDb; spaceId: string; rootPath: string
-  sessions: Pick<SessionService, 'stop'> & Partial<Pick<SessionService, 'notifyWorkActivated'>>; generation: Pick<GenerationService, 'cancel'>; slots: WorkSlots; now?: () => number
+  sessions: Pick<SessionService, 'stop'> & Partial<Pick<SessionService, 'notifyWorkActivated'>>; generation: Pick<GenerationService, 'cancel'> & Partial<Pick<GenerationService, 'closeHandOver'>>; slots: WorkSlots; now?: () => number
   assertAgent?: (kind: string) => void
   runtime?: Pick<AgentRuntimePort, 'agentOptions'>
   cancelSessionMedia?: (sessionId: string) => void | Promise<void>
+  /** RFC 0062: the author took this work item out of the task it was part of */
+  onLeft?: (t: SpaceTx, workItemId: string) => void
 }): WorkService {
   const { db, spaceId, rootPath, sessions, generation, slots } = deps
   const now = deps.now ?? Date.now
@@ -174,7 +182,8 @@ export function createWorkService(deps: {
     const reports = history.filter(message => isChildReport(message) && message.createdAt >= notice.createdAt)
     if (reports.some(report => report.createdAt > notice.createdAt || messageOrder(t, report.id) > messageOrder(t, notice.id))) return null
     const turnOrder = t.select({ order: sql<number>`${s.turns}.rowid` }).from(s.turns).where(eq(s.turns.id, failure.turnId)).get()?.order ?? 0
-    const resumed = t.select({ id: s.turns.id }).from(s.turns).where(and(inArray(s.turns.sessionId, sessionIds), ne(s.turns.id, failure.turnId),
+    // A command such as /compact is the author's upkeep, not the Agent resuming work
+    const resumed = t.select({ id: s.turns.id }).from(s.turns).innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(and(inArray(s.turns.sessionId, sessionIds), isNull(s.messages.command), ne(s.turns.id, failure.turnId),
       sql`(${s.turns.startedAt} > ${notice.createdAt} or (${s.turns.startedAt} = ${notice.createdAt} and ${s.turns}.rowid > ${turnOrder}))`)).get()
     return resumed ? null : failure
   }
@@ -198,7 +207,7 @@ export function createWorkService(deps: {
       return { silentSince: summary.silentSince, agentConfig: summary.agentConfig, sessionId: session.id, agentKind: session.agentKind, title: session.title, activeTurnId: active?.id ?? null, doing, lastActivityAt, archived: session.archivedAt !== null }
     })
     const latestTurns = linked.map(session => t.select({ id: s.turns.id, status: s.turns.status, deliveryId: s.messages.workDeliveryId }).from(s.turns)
-      .innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(eq(s.turns.sessionId, session.id))
+      .innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(and(eq(s.turns.sessionId, session.id), isNull(s.messages.command)))
       .orderBy(desc(s.messages.queueOrder), desc(s.turns.endedAt)).get())
     const failure = [...history].reverse().flatMap(message => {
       const failure = message.kind === 'failure' && message.from.kind === 'system' ? message.from.failure : undefined
@@ -295,7 +304,14 @@ export function createWorkService(deps: {
   function addMessage(t: SpaceTx, input: Pick<MessageRow, 'workItemId' | 'kind' | 'from' | 'to' | 'body'> & Partial<Pick<MessageRow, 'refs' | 'replyTo' | 'targetSessionId' | 'authorInput'>>) {
     const message = t.insert(s.workMessages).values({ id: newId('workMessage', now()), ...input, createdAt: now() }).returning().get()
     appendEvent(t, { type: 'work.messageAdded', entityType: 'workMessage', entityId: message.id, payload: messageView(message) }, now())
+    showWaiting(t, message.targetSessionId)
     return message
+  }
+
+  /** RFC 0062: mail starts no turn in a session on hold, so its summary is what says that something waits there. */
+  function showWaiting(t: SpaceTx, sessionId: string | null) {
+    const session = sessionId ? t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get() : undefined
+    if (session?.held) appendEvent(t, { type: 'session.updated', entityType: 'session', entityId: session.id, payload: readSessionSummary(t, session.id) }, now())
   }
 
   function from(actor?: WorkServiceActor): WorkMessageFrom {
@@ -369,7 +385,7 @@ export function createWorkService(deps: {
       id: s.turns.id, sessionId: s.turns.sessionId, status: s.turns.status, endedAt: s.turns.endedAt,
       deliveryId: s.messages.workDeliveryId, messageCreatedAt: s.messages.createdAt,
     }).from(s.turns).innerJoin(s.messages, eq(s.messages.id, s.turns.messageId))
-      .where(inArray(s.turns.sessionId, sessionIds))
+      .where(and(inArray(s.turns.sessionId, sessionIds), isNull(s.messages.command)))
       .orderBy(asc(sql`coalesce(${s.turns.startedAt}, ${s.messages.submittedAt})`), asc(sql`${s.turns}.rowid`)).all()
     const rejectedTurns = new Set(history.flatMap(message => message.from.kind === 'system' && message.from.failure?.reason === 'dispatch_rejected' ? [message.from.failure.turnId] : []))
     const rejected = new Map<string, typeof turns[number]>()
@@ -441,7 +457,40 @@ export function createWorkService(deps: {
     return { key, wakeParent: notices < 2, detail: JSON.stringify({ unfinishedJobs, reply }), unfinishedJobs, reply }
   }
 
-  function linkedSession(t: SpaceTx, item: WorkRow, agentKind?: WorkRow['agentKind'], agentConfig: SessionSummary['agentConfig'] = { model: null, effort: null, serviceTier: null }) {
+  /** Still open, and not part of a hand-over (RFC 0062): what that has sent finishes, and what it has not went with it. */
+  const ownJob = (job: typeof s.generationJobs.$inferSelect) => !TERMINAL_JOBS.includes(job.status) && job.handOverId === null
+
+  /** RFC 0062: the author takes this item out of the task it was part of. Read again, because that may have changed it. */
+  function leave(t: SpaceTx, item: WorkRow): WorkRow {
+    deps.onLeft?.(t, item.id)
+    return row(t, item.id)
+  }
+  /**
+   * The author asks for work here, so a hold on its session is lifted. A freed slot and an Agent start work without this, and
+   * a move that says nothing to the Agent, such as a rejection without feedback, asks for none.
+   */
+  function wanted(t: SpaceTx, workItemId: string) {
+    const session = mainSession(t, workItemId)
+    if (session) releaseHold(t, session.id)
+  }
+
+  /** RFC 0062: an Agent that belongs to a hand-over, also an ended one, may only start or message children of the same one: others would spend outside the count. */
+  function sameHandOver(t: SpaceTx, item: WorkRow, actor?: WorkServiceActor) {
+    if (!actor) return
+    const session = mainSession(t, item.id) ?? t.select().from(s.sessions).where(eq(s.sessions.workItemId, item.id)).get()
+    if (session?.held) throw VisError.of('forbidden', 'handover.held', {}, 'This child was part of an earlier hand-over, and only the author can continue it. Do the work yourself or dispatch a new child')
+    const own = sessionHandOver(t, actor.sessionId)
+    if (!own) return
+    if (session?.handOverId !== own.id) throw VisError.of('forbidden', 'handover.other_work', {}, 'Child work items created before the hand-over cannot be started or messaged during it. Do the work here or dispatch a new child')
+  }
+
+  /** A child waiting for a slot its own lead holds would never start, and the hand-over would never end. */
+  function startedNow(t: SpaceTx, result: { item: WorkItemView; queued: boolean }, actor?: WorkServiceActor) {
+    if (result.queued && actor && activeHandOver(t, actor.sessionId)) throw VisError.of('busy', 'handover.no_slot', {}, 'No execution slot is free, and a hand-over does not wait for one. Do this work yourself')
+    return result
+  }
+
+  function linkedSession(t: SpaceTx, item: WorkRow, agentKind?: WorkRow['agentKind'], agentConfig: SessionSummary['agentConfig'] = { model: null, effort: null, serviceTier: null }, dispatchedBy?: WorkServiceActor) {
     let session = mainSession(t, item.id) ?? t.select().from(s.sessions).where(eq(s.sessions.workItemId, item.id)).orderBy(asc(s.sessions.createdAt), asc(s.sessions.id)).get()
     if (session) {
       deps.assertAgent?.(session.agentKind)
@@ -451,9 +500,19 @@ export function createWorkService(deps: {
     const kind = agentKind ?? item.agentKind
     if (!kind) throw VisError.of('invalid_params', 'work.agent_kind_required', {}, 'Agent kind is required for initial activation')
     deps.assertAgent?.(kind)
-    session = t.insert(s.sessions).values({ id: newId('session', now()), workItemId: item.id, agentKind: kind, title: item.title, titleSource: 'user', workDir: item.workDir, agentModel: agentConfig.model, reasoningEffort: agentConfig.effort, serviceTier: agentConfig.serviceTier, createdAt: now() }).returning().get()
+    // RFC 0062: recorded here, once. A child of an ended hand-over belongs to it too, so an ended lead cannot spend through it.
+    const handOver = dispatchedBy && sessionHandOver(t, dispatchedBy.sessionId)
+    session = t.insert(s.sessions).values({ id: newId('session', now()), workItemId: item.id, handOverId: handOver?.id ?? null, agentKind: kind, title: item.title, titleSource: 'user', workDir: item.workDir, agentModel: agentConfig.model, reasoningEffort: agentConfig.effort, serviceTier: agentConfig.serviceTier, createdAt: now() }).returning().get()
+    if (handOver?.status === 'active') t.update(s.handOvers).set({ sessionIds: [...handOver.sessionIds, session.id] }).where(eq(s.handOvers.id, handOver.id)).run()
     appendEvent(t, { type: 'session.created', entityType: 'session', entityId: session.id, payload: readSessionSummary(t, session.id) }, now())
     return session.id
+  }
+
+  const addBrief = (t: SpaceTx, item: WorkRow, sessionId: string) => addMessage(t, { workItemId: item.id, kind: 'brief', from: { kind: 'system' }, to: 'child', targetSessionId: sessionId, body: item.brief })
+  function briefs(t: SpaceTx, workItemId: string) {
+    const rows = t.select().from(s.workMessages).where(and(eq(s.workMessages.workItemId, workItemId), eq(s.workMessages.kind, 'brief'))).all()
+    const carried = (brief: MessageRow, state: 'draft' | 'delivered') => brief.deliveryId !== null && !!t.select({ id: s.messages.id }).from(s.messages).where(and(eq(s.messages.workDeliveryId, brief.deliveryId), eq(s.messages.deliveryState, state))).get()
+    return { rows, had: rows.some(brief => brief.ackedAt !== null || carried(brief, 'delivered')), waiting: rows.find(brief => brief.ackedAt === null && (brief.deliveryId === null || carried(brief, 'draft'))) }
   }
 
   function start(t: SpaceTx, item: WorkRow, reserved: string[], agentKind?: WorkRow['agentKind'], keepBaseline = false) {
@@ -471,7 +530,7 @@ export function createWorkService(deps: {
       statusChangedAt: item.status === (acquired ? 'in_progress' : 'todo') ? item.statusChangedAt : now(), archivedAt: null,
     }).where(eq(s.workItems.id, item.id)).run()
     if (acquired) {
-      if (!keepBaseline && item.brief) addMessage(t, { workItemId: item.id, kind: 'brief', from: { kind: 'system' }, to: 'child', targetSessionId: sessionId, body: item.brief })
+      if (!keepBaseline && item.brief && (item.parentId === null || !briefs(t, item.id).waiting)) addBrief(t, item, sessionId)
       t.update(s.workMessages).set({ targetSessionId: sessionId }).where(and(eq(s.workMessages.workItemId, item.id), eq(s.workMessages.to, 'child'), isNull(s.workMessages.targetSessionId))).run()
     }
     return { item: emit(t, item.id), queued: !acquired }
@@ -481,7 +540,6 @@ export function createWorkService(deps: {
     const id = newId('workItem', now()), at = now()
     const workDir = workDirectory(id, params.title, parent, 'workDir' in params ? params.workDir : undefined)
     t.insert(s.workItems).values({ id, parentId: parent?.id ?? null, title: params.title, brief: params.brief ?? '', workDir, createdBy: actor ? { kind: 'agent', sessionId: actor.sessionId } : { kind: 'user' }, agentKind: 'agentKind' in params ? params.agentKind : params.chat?.agentKind ?? null, reviewBy: 'reviewBy' in params ? params.reviewBy ?? 'user' : 'user', createdAt: at, statusChangedAt: at }).run()
-    mkdirSync(workDir, { recursive: true })
     return row(t, id)
   }
 
@@ -503,7 +561,12 @@ export function createWorkService(deps: {
   async function completeRecall(requestId: string, plan: RecallPlan) {
     if (plan.finished) return
     for (const item of plan.items) {
-      for (const session of db.select({ id: s.sessions.id }).from(s.sessions).where(eq(s.sessions.workItemId, item.workItemId)).all()) await deps.cancelSessionMedia?.(session.id)
+      for (const session of db.select({ id: s.sessions.id }).from(s.sessions).where(eq(s.sessions.workItemId, item.workItemId)).all()) {
+        await deps.cancelSessionMedia?.(session.id)
+        // A lead recalled its child: what the child has not sent goes, what it has sent finishes (RFC 0062)
+        const handOver = activeHandOver(db, session.id)
+        if (handOver) db.transaction(t => generation.closeHandOver?.(t, { handOverId: handOver.id, sessionId: session.id }), { behavior: 'immediate' })?.()
+      }
     }
     for (const stop of plan.stops) {
       const active = db.select().from(s.turns).where(and(eq(s.turns.id, stop.turnId), inArray(s.turns.status, [...ACTIVE_TURNS]))).get()
@@ -571,8 +634,9 @@ export function createWorkService(deps: {
       const item = row(t, params.workItemId), targets = affected(t, item)
       if (item.parentId) recalling(t, item.parentId)
       const stops: DeletePlan['stops'] = [], cancelledJobs: DeletePlan['cancelledJobs'] = []
-      for (const target of targets) {
-        recalling(t, target.id)
+      for (const before of targets) {
+        recalling(t, before.id)
+        const target = leave(t, before)
         if (target.waitingSlotSince !== null) {
           t.update(s.workItems).set({ waitingSlotSince: null, revision: target.revision + 1 }).where(eq(s.workItems.id, target.id)).run()
           emit(t, target.id)
@@ -581,7 +645,7 @@ export function createWorkService(deps: {
         for (const session of linked) {
           t.update(s.sessions).set({ queuePaused: true }).where(eq(s.sessions.id, session.id)).run()
           stops.push(...t.select().from(s.turns).where(and(eq(s.turns.sessionId, session.id), inArray(s.turns.status, [...ACTIVE_TURNS]))).all().map(turn => ({ sessionId: session.id, turnId: turn.id })))
-          cancelledJobs.push(...t.select().from(s.generationJobs).where(eq(s.generationJobs.sessionId, session.id)).all().filter(job => !TERMINAL_JOBS.includes(job.status)).map(job => ({ jobId: job.id, providerCancelled: false })))
+          cancelledJobs.push(...t.select().from(s.generationJobs).where(eq(s.generationJobs.sessionId, session.id)).all().filter(ownJob).map(job => ({ jobId: job.id, providerCancelled: false })))
         }
       }
       return { workItemIds: targets.map(target => target.id), cancelledJobs, stops, finished: false, ...(suppressParentDelivery ? { suppressParentDelivery: true } : {}) }
@@ -603,11 +667,12 @@ export function createWorkService(deps: {
       if (failure.reason === 'turn_silent' && !item.parentId) return
       const id = `wmsg_failure_${item.id}_${key}`
       if (t.select().from(s.workMessages).where(eq(s.workMessages.id, id)).get()) return
-      const parent = item.parentId ? t.select().from(s.workItems).where(eq(s.workItems.id, item.parentId)).get() : null
-      const target = parent?.archivedAt === null && (!unreported || unreported.wakeParent) ? mainSession(t, parent.id) : null
+      // RFC 0062: news of a session on hold goes to the author. A parent it has now would be woken by work that has ended.
+      const parent = item.parentId && !session.held ? t.select().from(s.workItems).where(eq(s.workItems.id, item.parentId)).get() : null
+      const target = parent?.archivedAt === null && (!unreported || unreported.wakeParent) ? activeHandOver(t, failure.sessionId)?.leadSessionId ?? mainSession(t, parent.id)?.id : undefined
       const message = t.insert(s.workMessages).values({ id, workItemId: item.id, kind: 'failure', from: { kind: 'system', failure },
         // start() retargets 'parent' messages without a session, which would deliver a stale notice long after the fact.
-        to: parent && (!unreported || target) ? 'parent' : 'user', targetSessionId: target?.id ?? null,
+        to: parent && (!unreported || target) ? 'parent' : 'user', targetSessionId: target ?? null,
         body: unreported
           ? `Work item “${item.title}”: ${FAILURE_REASONS.turn_unreported}${unreported.unfinishedJobs ? ` Unfinished generation jobs: ${unreported.unfinishedJobs}.` : ''}${unreported.reply ? `\nChild's last reply:\n${unreported.reply}` : ''}`
           : failure.reason === 'turn_silent'
@@ -615,9 +680,22 @@ export function createWorkService(deps: {
           : `Work item “${item.title}” failed: ${FAILURE_REASONS[failure.reason]}${failure.detail ? ` — ${failure.detail}` : ''}`, createdAt: now(),
       }).returning().get()
       appendEvent(t, { type: 'work.messageAdded', entityType: 'workMessage', entityId: id, payload: messageView(message) }, now())
+      showWaiting(t, message.targetSessionId)
       t.update(s.workItems).set({ revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
       emit(t, item.id)
-      if (target) queueMicrotask(() => sessions.notifyWorkActivated?.(target.id))
+      if (target) queueMicrotask(() => sessions.notifyWorkActivated?.(target))
+    },
+    // Asked where every turn starts, so no path to the first one of a child can leave its brief out. The author of top-level
+    // work writes to it themselves, and what they typed may be the task of a hand-over: that goes first.
+    firstBrief(t, sessionId) {
+      const workItemId = t.select({ id: s.sessions.workItemId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id
+      const item = workItemId ? t.select().from(s.workItems).where(eq(s.workItems.id, workItemId)).get() : undefined
+      if (!item?.brief || item.parentId === null) return undefined
+      const { rows, had, waiting } = briefs(t, item.id)
+      // A description the author adds to work that has long begun is no first brief
+      const begun = () => !!t.select({ id: s.turns.id }).from(s.turns).innerJoin(s.sessions, eq(s.sessions.id, s.turns.sessionId)).where(eq(s.sessions.workItemId, item.id)).get()
+      if (!rows.length) return begun() ? undefined : addBrief(t, item, sessionId)
+      return !had && waiting?.targetSessionId === sessionId ? waiting : undefined
     },
     isDeleting,
     deletePlan(params, actor) {
@@ -676,6 +754,7 @@ export function createWorkService(deps: {
       checkActor(actor, true)
       return mutate('create', params, actor, (t, reserved) => {
         const item = createItem(t, params)
+        mkdirSync(item.workDir, { recursive: true })
         return params.chat ? start(t, item, reserved, params.chat.agentKind) : { item: emit(t, item.id), queued: false }
       })
     },
@@ -730,17 +809,19 @@ export function createWorkService(deps: {
       return mutate('dispatch', params, actor, (t, reserved, _released, currentActor) => {
         const parent = dispatchParent(t, currentActor)
         const item = createItem(t, params, currentActor, parent)
-        linkedSession(t, item, params.agentKind, params.agentConfig)
+        linkedSession(t, item, params.agentKind, params.agentConfig, currentActor)
         t.update(s.workItems).set({ revision: parent.revision + 1 }).where(eq(s.workItems.id, parent.id)).run()
         emit(t, parent.id)
-        const result = params.activate === false ? { item: emit(t, item.id), queued: false } : start(t, item, reserved, params.agentKind)
+        const result = params.activate === false ? { item: emit(t, item.id), queued: false } : startedNow(t, start(t, item, reserved, params.agentKind), currentActor)
+        // Only now: a refused child leaves no directory behind
+        mkdirSync(item.workDir, { recursive: true })
         return result
       }, getActor)
     },
     reparent(params, actor) {
       checkActor(actor, true)
       return mutate('reparent', params, actor, t => {
-        const item = row(t, params.workItemId)
+        let item = row(t, params.workItemId)
         if (params.parentId === item.id) throw VisError.of('invalid_params', 'work.reparent_self', {}, 'Cannot move a work item under itself')
         if (t.select({ id: s.workItems.id }).from(s.workItems).where(eq(s.workItems.parentId, item.id)).get()) throw VisError.of('invalid_params', 'work.reparent_has_children', {}, 'It still has children')
         if (params.parentId !== null) {
@@ -750,11 +831,16 @@ export function createWorkService(deps: {
         }
         const oldParentId = item.parentId
         if (oldParentId === params.parentId) return { item: view(t, item.id), oldParentId }
+        item = leave(t, item)
         t.update(s.workItems).set({ parentId: params.parentId, revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
         const pending = and(eq(s.workMessages.workItemId, item.id), eq(s.workMessages.to, 'parent'), inArray(s.workMessages.kind, ['done', 'failure', ...NEEDS_REPLY]), isNull(s.workMessages.ackedAt))
         const batches = new Set(t.select({ deliveryId: s.workMessages.deliveryId }).from(s.workMessages).where(pending).all().flatMap(message => message.deliveryId ? [message.deliveryId] : []))
         // Preserve records already shown in the old session; clear unacknowledged batches so the new parent can claim them again.
-        t.update(s.workMessages).set({ targetSessionId: params.parentId ? mainSession(t, params.parentId)?.id ?? null : null, deliveryId: null, deliveredAt: null, redelivered: false }).where(pending).run()
+        // RFC 0062: what a child on hold had written before goes to the author, like news about it: it would wake its new parent
+        const target = params.parentId ? mainSession(t, params.parentId)?.id ?? null : null
+        const receivers = new Set([target, ...t.select({ id: s.workMessages.targetSessionId }).from(s.workMessages).where(pending).all().map(message => message.id)])
+        const held = !!t.select({ id: s.sessions.id }).from(s.sessions).where(and(eq(s.sessions.workItemId, item.id), eq(s.sessions.held, true))).get()
+        t.update(s.workMessages).set({ ...(held ? { to: 'user' as const } : {}), targetSessionId: held ? null : target, deliveryId: null, deliveredAt: null, redelivered: false }).where(pending).run()
         for (const deliveryId of batches) {
           const draft = t.select({ id: s.messages.id }).from(s.messages).where(and(eq(s.messages.workDeliveryId, deliveryId), eq(s.messages.deliveryState, 'draft'))).get()
           // Retry draft bodies are frozen; withdraw the entire draft and requeue other reports in the same batch.
@@ -766,6 +852,7 @@ export function createWorkService(deps: {
             appendEvent(t, { type: 'message.stateChanged', entityType: 'message', entityId: message.id, payload: { messageId: message.id, deliveryState: 'withdrawn' } }, now())
           }
         }
+        for (const sessionId of receivers) showWaiting(t, sessionId)
         for (const parentId of [oldParentId, params.parentId]) {
           if (!parentId) continue
           const parent = row(t, parentId)
@@ -779,10 +866,23 @@ export function createWorkService(deps: {
       checkActor(actor)
       return mutate('activate', params, actor, (t, reserved) => {
         const item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision); transition(item, ['todo'])
+        sameHandOver(t, item, actor)
         if (!actor) resetUnreportedWakes(t, item.id)
-        return start(t, item, reserved, params.agentKind, item.pendingFeedback)
+        const result = startedNow(t, start(t, item, reserved, params.agentKind, item.pendingFeedback), actor)
+        if (!actor) wanted(t, item.id)
+        return result
       })
     },
+    stopWaiting(t, sessionIds) {
+      const items = t.select().from(s.workItems).where(and(isNotNull(s.workItems.waitingSlotSince),
+        inArray(s.workItems.id, t.select({ id: s.sessions.workItemId }).from(s.sessions).where(inArray(s.sessions.id, sessionIds))))).all()
+      for (const item of items) {
+        t.update(s.workItems).set({ waitingSlotSince: null, revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
+        emit(t, item.id)
+      }
+      return items.map(item => item.title)
+    },
+    goesOn: id => db.select({ id: s.sessions.id }).from(s.sessions).where(eq(s.sessions.workItemId, id)).all().some(session => goesOn(db, session.id)),
     // Runs on every event flush, so it must not build full views: that blocked the event loop for hundreds of milliseconds.
     queued() {
       return db.select({ workItemId: s.workItems.id, title: s.workItems.title, waitingSince: s.workItems.waitingSlotSince }).from(s.workItems)
@@ -804,23 +904,25 @@ export function createWorkService(deps: {
     async recall(params, actor) {
       checkActor(actor)
       const plan = mutate('recall', params, actor, (t): RecallPlan => {
-        const item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision)
+        let item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision)
         if (item.status === 'todo' && item.waitingSlotSince !== null) {
+          if (!actor) item = leave(t, item)
           t.update(s.workItems).set({ waitingSlotSince: null, revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
           return { items: [emit(t, item.id)], cancelledJobs: [], stops: [], releasedIds: [], finished: true }
         }
         transition(item, ['in_progress', 'in_review'])
         const targets = affected(t, item).filter(target => target.status !== 'done')
         const stops: RecallPlan['stops'] = [], cancelledJobs: RecallPlan['cancelledJobs'] = [], releasedIds: string[] = []
-        for (const target of targets) {
-          recalling(t, target.id)
-          if (!actor) resetUnreportedWakes(t, target.id)
+        for (const before of targets) {
+          recalling(t, before.id)
+          if (!actor) resetUnreportedWakes(t, before.id)
+          const target = actor ? before : leave(t, before)
           const linked = t.select().from(s.sessions).where(eq(s.sessions.workItemId, target.id)).all()
           for (const session of linked) {
             t.update(s.sessions).set({ queuePaused: true }).where(eq(s.sessions.id, session.id)).run()
             const active = t.select().from(s.turns).where(and(eq(s.turns.sessionId, session.id), inArray(s.turns.status, [...ACTIVE_TURNS]))).get()
             if (active) stops.push({ sessionId: session.id, turnId: active.id })
-            const jobs = t.select().from(s.generationJobs).where(eq(s.generationJobs.sessionId, session.id)).all().filter(job => !TERMINAL_JOBS.includes(job.status))
+            const jobs = t.select().from(s.generationJobs).where(eq(s.generationJobs.sessionId, session.id)).all().filter(ownJob)
             cancelledJobs.push(...jobs.map(job => ({ jobId: job.id, providerCancelled: false })))
           }
           const recall = addMessage(t, { workItemId: target.id, kind: 'recall', from: from(actor), to: 'child', targetSessionId: mainSession(t, target.id)?.id ?? null, body: '工作项已回收；产物和历史保留。' })
@@ -845,9 +947,10 @@ export function createWorkService(deps: {
     // Board dragging changes status only: it neither interrupts active turns or generation nor cascades to children; the UI warns that work is still running.
     move(params) {
       return mutate('move', params, undefined, (t, reserved, released) => {
-        const item = row(t, params.workItemId); revision(item, params.expectedRevision)
+        let item = row(t, params.workItemId); revision(item, params.expectedRevision)
         const to = params.status, fromStatus = item.status
         if (to === fromStatus) return { item: view(t, item.id), queued: false }
+        item = leave(t, item)
         if (to === 'in_progress') {
           resetUnreportedWakes(t, item.id)
           const linked = mainSession(t, item.id) ?? t.select().from(s.sessions).where(eq(s.sessions.workItemId, item.id)).get()
@@ -860,9 +963,11 @@ export function createWorkService(deps: {
           }
           // Treat todo as activation; moving back from review preserves the review baseline and sends no message, so the Agent waits for the user; treat done as reopening.
           // Cards that have never had a session (e.g. dragged straight from todo to done) require agentKind when entering from any column.
-          return fromStatus === 'todo' ? start(t, item, reserved, params.agentKind, item.pendingFeedback)
+          const result = fromStatus === 'todo' ? start(t, item, reserved, params.agentKind, item.pendingFeedback)
             : fromStatus === 'in_review' ? start(t, { ...item, pendingFeedback: true }, reserved, params.agentKind, true)
               : start(t, { ...item, pendingFeedback: false, activationSeq: currentSeq(t) }, reserved, params.agentKind)
+          if (fromStatus !== 'in_review') wanted(t, item.id)
+          return result
         }
         if (fromStatus === 'in_progress') {
           // Leaving in_progress releases slots: pause all session queues, finish the current turn without starting another, and resume on reactivation.
@@ -875,16 +980,22 @@ export function createWorkService(deps: {
     reopen(params, actor) {
       checkActor(actor, true)
       return mutate('reopen', params, actor, (t, reserved) => {
-        const item = row(t, params.workItemId); revision(item, params.expectedRevision)
+        let item = row(t, params.workItemId); revision(item, params.expectedRevision)
         resetUnreportedWakes(t, item.id)
+        item = leave(t, item)
+        // A session on hold goes on with what waits there. The brief goes with it only if the Agent never had one; see firstBrief.
+        let goingOn = false
         if (params.resumeSessionId) {
           const session = t.select().from(s.sessions).where(and(eq(s.sessions.id, params.resumeSessionId), eq(s.sessions.workItemId, item.id))).get()
           const draft = session && t.select().from(s.messages).where(and(eq(s.messages.sessionId, session.id), eq(s.messages.deliveryState, 'draft'), isNull(s.messages.workDeliveryId))).get()
-          if (!session || !draft) throw VisError.of('invalid_params', 'work.queued_message_required', {}, 'The session must belong to this work item and have an unsent user message')
+          goingOn = !!session?.held && queued(t, session.id)
+          if (!session || !draft && !goingOn) throw VisError.of('invalid_params', 'work.queued_message_required', {}, 'The session must belong to this work item and have an unsent user message')
           t.update(s.sessions).set({ archivedAt: null, queuePaused: false }).where(eq(s.sessions.id, session.id)).run()
+          releaseHold(t, session.id)
         } else transition(item, ['done'])
         if (params.note) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.note, authorInput: !actor })
-        const result = start(t, { ...item, pendingFeedback: !!params.note, activationSeq: currentSeq(t) }, reserved, undefined, item.status === 'in_progress')
+        const result = start(t, { ...item, pendingFeedback: goingOn || !!params.note, activationSeq: goingOn && item.activationSeq !== null && item.status !== 'done' ? item.activationSeq : currentSeq(t) }, reserved, undefined, goingOn || item.status === 'in_progress')
+        if (!params.resumeSessionId) wanted(t, item.id)
         return result
       })
     },
@@ -892,7 +1003,8 @@ export function createWorkService(deps: {
       checkActor(actor, true)
       return mutate('submitReview', params, actor, (t, _, released) => {
         // Users judge completion themselves; child work items need not finish first.
-        const item = row(t, params.workItemId); revision(item, params.expectedRevision); transition(item, ['in_progress'])
+        let item = row(t, params.workItemId); revision(item, params.expectedRevision); transition(item, ['in_progress'])
+        item = leave(t, item)
         t.update(s.workItems).set({ status: 'in_review', reviewReportId: null, revision: item.revision + 1, statusChangedAt: now() }).where(eq(s.workItems.id, item.id)).run()
         released.push(item.id)
         return emit(t, item.id)
@@ -906,13 +1018,14 @@ export function createWorkService(deps: {
         if (!item.parentId) throw VisError.of('forbidden', 'work.root_report_forbidden', {}, 'Root workspaces should reply directly to the user')
         transition(item, ['in_progress'])
         if (params.kind === 'done') childrenDone(t, item)
-        const parentSession = mainSession(t, item.parentId)
+        // The lead of a hand-over need not be the parent's first session
+        const parentSessionId = activeHandOver(t, actor.sessionId)?.leadSessionId ?? mainSession(t, item.parentId)?.id ?? null
         const working = readChanges(t, item).changes.flatMap(change => {
           const node = t.select({ kind: s.nodes.kind, purpose: s.nodes.purpose, deletedAt: s.nodes.deletedAt }).from(s.nodes).where(eq(s.nodes.id, change.nodeId)).get()
           return node?.kind === 'text' && node.purpose === 'working' && node.deletedAt === null ? [change.nodeId] : []
         })
         const refs = working.length ? { ...params.refs, nodeIds: [...new Set([...(params.refs?.nodeIds ?? []), ...working])] } : params.refs ?? {}
-        const message = addMessage(t, { workItemId: item.id, kind: params.kind, from: from(actor), to: 'parent', targetSessionId: parentSession?.id ?? null, body: params.body, refs, authorInput: !actor })
+        const message = addMessage(t, { workItemId: item.id, kind: params.kind, from: from(actor), to: 'parent', targetSessionId: parentSessionId, body: params.body, refs, authorInput: !actor })
         t.update(s.workItems).set({ revision: item.revision + 1, ...(params.kind === 'done' ? { status: 'in_review', reviewReportId: message.id, statusChangedAt: now() } : {}) }).where(eq(s.workItems.id, item.id)).run()
         if (params.kind === 'done') released.push(item.id)
         return { messageId: message.id, item: emit(t, item.id) }
@@ -921,7 +1034,7 @@ export function createWorkService(deps: {
     reply(params, actor) {
       checkActor(actor)
       return mutate('reply', params, actor, t => {
-        const item = row(t, params.workItemId, true); ownChild(item, actor)
+        const item = row(t, params.workItemId, true); ownChild(item, actor); sameHandOver(t, item, actor)
         const original = params.replyTo ? t.select().from(s.workMessages).where(and(eq(s.workMessages.id, params.replyTo), eq(s.workMessages.workItemId, item.id))).get() : undefined
         if (params.replyTo && !original) throw VisError.of('not_found', 'work.reply_not_found', {}, 'Message to reply to does not exist')
         if (original && !(NEEDS_REPLY as readonly string[]).includes(original.kind)) throw VisError.of('invalid_params', 'work.reply_kind_invalid', {}, 'Only question, blocked or escalation messages can be replied to')
@@ -933,6 +1046,11 @@ export function createWorkService(deps: {
         const childSession = mainSession(t, item.id)
         const message = addMessage(t, { workItemId: item.id, kind: 'reply', from: from(actor), to: 'child', targetSessionId: childSession?.id ?? null, body: params.body, refs: params.refs ?? {}, replyTo: original?.id ?? null, authorInput: !actor })
         if (original) t.update(s.workMessages).set({ resolvedBy: message.id }).where(eq(s.workMessages.id, original.id)).run()
+        // Where the child cannot run it stays on hold, so the reply waits in sight. A Stop from before the end does not keep it.
+        if (!actor && childSession?.held && item.status === 'in_progress') {
+          t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, childSession.id)).run()
+          wanted(t, item.id)
+        }
         t.update(s.workItems).set({ revision: item.revision + 1 }).where(eq(s.workItems.id, item.id)).run()
         emit(t, item.id)
         return { messageId: message.id }
@@ -941,7 +1059,7 @@ export function createWorkService(deps: {
     review(params, actor) {
       checkActor(actor)
       return mutate('review', params, actor, (t, reserved) => {
-        const item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision); transition(item, ['in_review'])
+        let item = row(t, params.workItemId); ownChild(item, actor); revision(item, params.expectedRevision); transition(item, ['in_review'])
         if (actor && item.reviewBy !== 'parent') throw VisError.of('forbidden', 'work.user_review_required', {}, 'This work item is reviewed by the user')
         // A review bound to the revision the reviewer read has handled that revision's report, so an unclaimed copy must not
         // wake it again after this turn. Without expectedRevision the current report may be a newer one it never saw, so it
@@ -949,13 +1067,17 @@ export function createWorkService(deps: {
         if (actor && item.reviewReportId && params.expectedRevision !== undefined) ackReviewedWorkReport(t, actor.sessionId, item.reviewReportId, now())
         if (params.decision === 'approve') {
           if (actor) childrenDone(t, item)
+          else item = leave(t, item)
           return { item: setStatus(t, item, 'done'), queued: false }
         }
         if (actor && !params.feedback) throw VisError.of('invalid_params', 'work.feedback_required', {}, 'Rejection requires feedback')
+        sameHandOver(t, item, actor)
         if (!actor) resetUnreportedWakes(t, item.id)
         // Without user feedback, only change status and do not notify the Agent.
         if (params.feedback) addMessage(t, { workItemId: item.id, kind: 'review_feedback', from: from(actor), to: 'child', targetSessionId: mainSession(t, item.id)?.id ?? null, body: params.feedback, authorInput: !actor })
-        return start(t, { ...item, pendingFeedback: true }, reserved, params.agentKind, true)
+        const result = startedNow(t, start(t, { ...item, pendingFeedback: true }, reserved, params.agentKind, true), actor)
+        if (!actor && params.feedback) wanted(t, item.id)
+        return result
       })
     },
     update(params, actor) {

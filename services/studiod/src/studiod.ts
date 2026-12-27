@@ -20,6 +20,7 @@ import type { UploadRequest } from './tos-upload'
 import { listen } from './server'
 import { type AgentRuntimes, createSpaceRegistry, type SpaceRegistry } from './space-host'
 import { hasActiveMediaTasks } from './media-tasks'
+import { createKeepAwake } from './keep-awake'
 import { syncDirectory } from './transfer-client'
 import { Transfers } from './transfers'
 import { listenCloudUploads } from './cloud-upload-server'
@@ -204,6 +205,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       mapSubmitError: providers.mapSubmitError,
       onSubmitError: providers.logSubmitError,
       quotaForSpace: quota.forSpace,
+      keepAwake: createKeepAwake,
       onTransient: (spaceId: string, event: Parameters<Gateway['publishTransient']>[1]) => publishTransient(spaceId, event),
     }
     spaces = createSpaceRegistry({ appDb, dataDir: opts.dataDir, now, host: hostOptions })
@@ -279,7 +281,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let idleSince: number | undefined
   const idleTimer = setInterval(() => {
     const { activeTurns, activeJobs } = gateway.activity()
-    const idle = !transfers?.busy && gateway.uiConnections() === 0 && activeTurns === 0 && activeJobs === 0 && spaces.opened().every(host => !hasActiveMediaTasks(host.db))
+    const idle = !transfers?.busy && gateway.uiConnections() === 0 && activeTurns === 0 && activeJobs === 0 && spaces.opened().every(host => !hasActiveMediaTasks(host.db) && !host.handOver.active())
     if (!idle) { idleSince = undefined; return }
     idleSince ??= now()
     if (now() - idleSince >= (opts.idleExitMs ?? IDLE_EXIT_MS)) void stop('idle')

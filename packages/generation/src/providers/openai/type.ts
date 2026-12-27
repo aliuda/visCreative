@@ -13,6 +13,8 @@ const openaiDocs = (id: string): ModelDocLink[] => [
 // OpenAI deprecations page, checked 2026-12-01: announced 2026-11-10, shutdown 2027-02-10, replaced by GPT Image 2.6.
 const gptImage2Retirement: ModelNotice = {
   kind: 'deprecated',
+  retiresOn: '2027-02-10',
+  replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
   text: { zh: 'OpenAI 将于 2027-02-10 停用此模型，建议改用 gpt-image-2.6-sunburst 或 gpt-image-2.6-flare。', en: 'OpenAI retires this model on 2027-02-10. Switch to gpt-image-2.6-sunburst or gpt-image-2.6-flare.' },
 }
 const notices: Partial<Record<(typeof OPENAI_MODELS)[number], ModelNotice>> = { 'gpt-image-2': gptImage2Retirement, 'gpt-image-2-2026-04-21': gptImage2Retirement }

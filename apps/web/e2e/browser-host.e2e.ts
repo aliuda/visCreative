@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, mkdtempSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -44,7 +44,7 @@ const NODES = [
 ] as unknown as NodeView[]
 const EDITOR = { collaboration: true, role: 'editor', write: true, exportReady: true, assetUpload: true }
 const STILL = { assetVersionId: 'av_still', assetId: 'asset_still', version: 1, kind: 'image', mime: 'image/png', width: 1, height: 1 }
-const ASSET = { assetId: 'asset_still', kind: 'image', origin: 'import', displayName: 'Harbor still', category: null, effectiveCategory: null, tags: [], archived: false, revision: 1, createdAt: 1,
+const ASSET = { assetId: 'asset_still', kind: 'image', origin: 'import', displayName: 'Harbor still', category: null as string | null, effectiveCategory: null as string | null, tags: [] as string[], archived: false, revision: 1, createdAt: 1,
   labeledBy: null, userFields: [], latest: STILL, versionCount: 1, usage: { count: 1, nodeIds: ['cloud-image'] }, entityIds: [] }
 
 let dir: string
@@ -102,7 +102,7 @@ function startSite(): Promise<void> {
 
 type Socket = { frames: any[]; closed: boolean; route: WebSocketRoute }
 /** The canvas socket, answered like the collaboration host answers an editor of this project. */
-async function routeCanvas(context: BrowserContext) {
+async function routeCanvas(context: BrowserContext, asset: typeof ASSET) {
   const collab = createMockCollaborationHost()
   const sockets: Socket[] = []
   const tasks = new Map<string, number>()
@@ -123,14 +123,14 @@ async function routeCanvas(context: BrowserContext) {
       if (request.method === 'slot.history') return reply({ versions: [], hasMore: false })
       if (request.method === 'font.list') return reply({ fonts: [] })
       if (request.method === 'model.list') return reply({ models: [] })
-      if (request.method === 'asset.list') return reply({ items: request.params.kind === 'image' && !request.params.archived ? [ASSET] : [], facets: { categories: [], tags: [] } })
+      if (request.method === 'asset.list') return reply({ items: (!request.params.kind || request.params.kind === 'image') && !request.params.archived ? [asset] : [], facets: { categories: [], tags: [] } })
       if (request.method === 'asset.versions') return reply({ versions: [STILL] })
-      if (request.method === 'asset.update') return reply({ ...ASSET, ...request.params, revision: ASSET.revision + 1, labeledBy: 'user' })
+      if (request.method === 'asset.update') return reply({ ...asset, ...request.params, revision: asset.revision + 1, labeledBy: 'user' })
       // Writes are accepted and recorded per socket; the tests read them from the socket's frames.
       if (request.method === 'canvas.apply') return reply({ operationId: `op-${socket.frames.length}`, idMap: {} })
       if (request.method === 'asset.get') {
         const video = request.params.assetVersionId === 'av_export'
-        return reply({ assetId: 'asset', assetVersionId: request.params.assetVersionId, version: 1, kind: video ? 'video' : 'image', mime: video ? 'video/mp4' : 'image/png', width: 1, height: 1, ...(video ? { durationMs: 2000 } : {}) })
+        return reply({ assetId: video ? 'asset_export' : STILL.assetId, assetVersionId: request.params.assetVersionId, version: 1, kind: video ? 'video' : 'image', mime: video ? 'video/mp4' : 'image/png', width: 1, height: 1, ...(video ? { durationMs: 2000 } : {}) })
       }
       if (request.method === 'media.process') {
         const task = { taskId: `task-${tasks.size + 1}`, status: 'running', operation: request.params.operation, nodeId: request.params.nodeId, slotId: request.params.slotId, createdAt: Date.now(), progress: 0.5 }
@@ -152,7 +152,7 @@ async function routeCanvas(context: BrowserContext) {
 }
 
 const problems: string[] = []
-async function open(fragment?: string) {
+async function open(fragment?: string, asset = ASSET) {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2, reducedMotion: 'reduce', acceptDownloads: true })
   // Runs in every frame before its own scripts, outside the page's CSP: it only records what the CSP refuses.
   await context.addInitScript(() => {
@@ -160,7 +160,7 @@ async function open(fragment?: string) {
     ;(window as any).cspViolations = seen
     document.addEventListener('securitypolicyviolation', event => seen.push(`${event.violatedDirective} ${event.blockedURI}`))
   })
-  const canvas = await routeCanvas(context)
+  const canvas = await routeCanvas(context, asset)
   const page = await context.newPage()
   page.setDefaultTimeout(8000)
   page.on('pageerror', error => problems.push(`pageerror: ${error.message}`))
@@ -443,6 +443,70 @@ describe.skipIf(!ready)('W4 browser host: the hosted editor embedded by a websit
     for (const name of ['Save changes', 'Archive media', 'Unarchive media', 'Looks right']) expect(await detail.getByRole('button', { name, exact: true }).count(), name).toBe(0)
     expect(updates()).toHaveLength(1)
     expect(canvas.latest().frames.filter(frame => /^(entity|series|library|session)\./.test(frame.method))).toEqual([])
+    expect(await frame.evaluate(() => (window as any).cspViolations)).toEqual([])
+    await context.close()
+  })
+
+  it('shows a viewer the saved name, category and tags in Chinese, with nothing to edit, save or suggest', async () => {
+    const { context, page, canvas, child } = await open(`project=${PROJECT}&locale=zh`, { ...ASSET, displayName: '黎明港口', category: '场景', effectiveCategory: '场景', tags: ['港口', '黎明'] })
+    await child.locator('.react-flow__node[data-id="cloud-image"]').waitFor()
+    await expect.poll(async () => (await ofType(page, 'connection')).at(-1)).toEqual({ v: 1, type: 'connection', state: 'live' })
+    await child.locator('.react-flow__node[data-id="cloud-image"] img').dblclick()
+    const preview = child.getByRole('dialog', { name: '媒体预览', exact: true })
+    const field = (name: string) => preview.getByRole('textbox', { name, exact: true })
+    await expect.poll(() => field('名称').inputValue()).toBe('黎明港口')
+    // An unsaved draft disappears with the role, together with everything worked out from it
+    await field('名称').fill('未保存的名称')
+    canvas.push('runtime.hostChanged', { capabilities: { role: 'viewer', write: false, exportReady: false, assetUpload: false } })
+    await expect.poll(() => field('名称').inputValue()).toBe('黎明港口')
+    expect([await field('类别').inputValue(), await field('标签').inputValue()]).toEqual(['场景', '港口, 黎明'])
+    const facetReads = () => canvas.latest().frames.filter(frame => frame.method === 'asset.list' && frame.params.limit === 1).length
+    const before = facetReads()
+    for (const name of ['名称', '类别', '标签']) {
+      expect(await field(name).getAttribute('readonly'), name).not.toBeNull()
+      await field(name).focus()
+      await page.keyboard.press('Enter')
+    }
+    expect(await preview.getByRole('button', { name: '保存修改', exact: true }).count()).toBe(0)
+    expect(await preview.getByText('用逗号分隔', { exact: false }).count()).toBe(0)
+    expect(facetReads()).toBe(before)
+    expect(canvas.latest().frames.filter(frame => frame.method === 'asset.update')).toEqual([])
+    // A viewer has nothing unsaved, so the backdrop closes the preview
+    mkdirSync(join(tmpdir(), 'vis-asset-metadata'), { recursive: true })
+    await page.screenshot({ path: join(tmpdir(), 'vis-asset-metadata/04-readonly-viewer.png'), animations: 'disabled' })
+    await preview.locator('.vis-preview-stage').click({ position: { x: 20, y: 20 } })
+    await expect.poll(() => preview.count()).toBe(0)
+    await context.close()
+  })
+
+  it('edits tags in canvas preview for an editor and turns read-only on viewer downgrade', async () => {
+    const { context, page, frame, canvas, child } = await open()
+    await child.getByText('Cloud still', { exact: true }).first().waitFor()
+    await expect.poll(async () => (await ofType(page, 'connection')).at(-1)).toEqual({ v: 1, type: 'connection', state: 'live' })
+
+    // Open Lightbox on the cloud image and expand Details.
+    await child.locator('.react-flow__node[data-id="cloud-image"] img').dblclick()
+    const preview = child.getByRole('dialog', { name: 'Media preview', exact: true })
+    await preview.waitFor()
+    expect(await preview.getByRole('button', { name: 'Details', exact: true }).getAttribute('aria-pressed')).toBe('true')
+    const tags = preview.getByRole('textbox', { name: 'Tags', exact: true })
+    await expect.poll(() => tags.isEnabled(), { timeout: 10_000 }).toBe(true)
+
+    // Editor adds tags directly from preview via Enter.
+    await tags.fill('harbor, dawn')
+    await tags.press('Enter')
+    const updates = () => canvas.latest().frames.filter(f => f.method === 'asset.update')
+    await expect.poll(() => updates().length).toBe(1)
+    expect(updates()[0].params).toEqual({ assetId: 'asset_still', expectedRevision: 1, tags: ['harbor', 'dawn'] })
+
+    // Role downgrades live to viewer: tags stay visible read-only, Save/hint vanish, Enter sends no write.
+    canvas.push('runtime.hostChanged', { capabilities: { role: 'viewer', write: false, exportReady: false, assetUpload: false } })
+    await expect.poll(() => tags.getAttribute('readonly')).not.toBeNull()
+    expect(await tags.inputValue()).toBe('harbor, dawn')
+    expect(await preview.getByRole('button', { name: 'Save changes', exact: true }).count()).toBe(0)
+    await tags.focus()
+    await page.keyboard.press('Enter')
+    expect(updates()).toHaveLength(1)
     expect(await frame.evaluate(() => (window as any).cspViolations)).toEqual([])
     await context.close()
   })

@@ -52,6 +52,7 @@ export function memoryAwareDelivery(canvas: CanvasDeliveryPort<SpaceTx>, now: ()
       return outcome
     },
     ...(canvas.reservePlaceholder ? { reservePlaceholder: (tx: SpaceTx, input: { bindingId: string }) => canvas.reservePlaceholder!(tx, input) } : {}),
+    ...(canvas.batchStepWanted ? { batchStepWanted: (tx: SpaceTx, input: { jobId: string }) => canvas.batchStepWanted!(tx, input) } : {}),
     ...(canvas.releasePlaceholders ? {
       releasePlaceholders(tx: SpaceTx, input: { jobId: string; byAgent?: boolean }) {
         canvas.releasePlaceholders!(tx, input)

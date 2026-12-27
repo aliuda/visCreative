@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { createMemoryService, type MemoryService } from '@vis/library-core'
+import { createMemoryService, forgetMemoryDelivery, type MemoryService } from '@vis/library-core'
 import { estimateTokens, HABIT_LIMITS, habitSectionTokens, HABITS_LABEL, isMemoryForgotten, MEMORY_BUDGET, type HabitLine } from '@vis/protocol'
 import type { CanvasDeliveryPort } from '@vis/domain'
 import { appendEvent, eq, openSpaceDb, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
@@ -189,4 +189,14 @@ it('marks memory stale inside the transaction of generation delivery and of plac
     // The release reports the node; its slot's anchor goes with it, before the transaction commits
     expect(stale(onPlaceholder)).toBe('anchor_gone')
   })
+})
+
+it('sends the whole block again after the Agent compacted its context', () => {
+  memory.create({ requestId: rid(), entry: { kind: 'do_not', title: 'No crowds', statement: 'Empty streets' } })
+  const first = dispatch('sessionA')!.block!
+  dispatch('sessionB')
+  expect(dispatch('sessionA')!.block).toBeUndefined()
+  db.transaction(tx => forgetMemoryDelivery(tx, 'sessionA'))
+  expect(dispatch('sessionA')!.block).toBe(first)
+  expect(dispatch('sessionB')!.block).toBeUndefined()
 })

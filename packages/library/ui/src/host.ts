@@ -21,6 +21,8 @@ export type LibraryCoreHost = {
    * no labeling run, and reads no settings. Absent means true.
    */
   settings?: boolean | undefined
+  /** Stable project scope for preserving unsaved preview drafts across host object re-creation; falls back to the host reference. */
+  draftScope?: string | object | undefined
   sendLibraryTask(task: LibraryTask): Promise<void>
   openSession(sessionId: string): void
 }

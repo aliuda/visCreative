@@ -3,12 +3,12 @@ import { useOrganizeProposals } from './organize-proposals'
 import { useWritingProposals } from './writing-proposals'
 import { appCovered, commandMessages, CommandPaletteProvider, commandSynonyms, commandText, createCommandRegistry, describeError, useCommands, useLocale, useMessages, useFormat, type Command, type Locale } from '@vis/ui-kit'
 import { mySkillsMessages, messages, packageMessages } from './messages'
-import { RpcError } from './rpc'
+import { RpcError, type RpcClient } from './rpc'
 import { pickDirectory } from './desktop-bridge'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
-import type { AgentKind, ApprovalDecision, MethodParams, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
-import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, HomeOverlay, useHomeOverlay, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
+import type { AgentKind, ApprovalDecision, MediaKind, MethodParams, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
+import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type HandOverHost, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, HomeOverlay, useHomeOverlay, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { pushNotice, type Notice } from './actions'
 import { NoticeStack } from './NoticeStack'
@@ -18,6 +18,7 @@ import { useCanvasHistory } from './canvas-history'
 import { generationOperations } from './operations'
 import { describeSpaceError, openSpace, type SpaceConnection, useSpaceView } from './space'
 import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
+import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
 import { ProviderSettings } from './ProviderSettings'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
@@ -44,7 +45,7 @@ import { TimelineEditor, type TimelineReviewRequest } from '@vis/timeline-ui'
 import '@vis/timeline-ui/timeline.css'
 import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
 // RFC 0027: library shell, media and settings hosts, and per-project panel preferences.
-import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
+import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, PreviewAssetMetadata, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
 import '@vis/library-ui/library.css'
 import { libraryCanvasDrop, libraryHost } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
@@ -64,6 +65,17 @@ const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
 let noticeId = 0
 const rid = () => `web-${crypto.randomUUID()}`
+
+/** RFC 0062: the panel only knows these four RPCs and where things open, never the daemon's hand-over implementation. */
+export function createHandOverHost(rpc: RpcClient, views: Pick<HandOverHost, 'locate' | 'exists' | 'review' | 'thumbnailUrl'>): HandOverHost {
+  return {
+    plan: sessionId => rpc.call('handOver.plan', { sessionId }),
+    start: (sessionId, limits, requestId) => rpc.call('handOver.start', { requestId, sessionId, limits }),
+    end: (handOverId, requestId) => rpc.call('handOver.end', { requestId, handOverId }),
+    report: handOverId => rpc.call('handOver.report', { handOverId }),
+    ...views,
+  }
+}
 
 export function nodeRefPreview(node: NodeView | undefined, assetUrl: (id: string) => string, m: typeof messages['en'], nodes: readonly NodeView[] = [], locale: Locale = 'en'): RefPreview {
   const label = refLabel(node, m)
@@ -139,6 +151,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const [writingQuote, setWritingQuote] = useState<string>()
   const [scriptShot, setScriptShot] = useState<{ nodeId: string; shotId: string; seq: number }>()
   const [writingId, setWritingId] = useState<string | null>(null)
+  // Counts the author's choices of what the writing page shows. One that had to wait for a save gives way to a later one.
+  const writingChoice = useRef(0)
+  const showWriting = useCallback((nodeId: string | null) => { writingChoice.current++; setWritingId(nodeId) }, [])
   // RFC 0059: the New work dialog, empty or from a file; Turn into a work opens it with a manuscript
   const [newWork, setNewWork] = useState<{ manuscript?: WorkManuscript } | null>(null)
   const [gatherSeriesId, setGatherSeriesId] = useState<string | null>(null)
@@ -276,6 +291,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   // unexplained; a project whose access already ended keeps that reason (W3-QA-01).
   // cloudCanvas is a dependency too: a canvas that opens after the account went away ends again at once.
   const signOutRequested = cloudState.signOutRequested === true
+  // Also when no cloud project is open: unsaved labels typed under this account must not wait for the next one
+  useEffect(() => { if (!cloudSignedIn) endCloudDrafts() }, [cloudSignedIn])
   useEffect(() => {
     if (cloudSignedIn || !cloudCanvas) return
     if (signOutRequested) {
@@ -362,7 +379,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }, [nodes, view.state.sessions, deco.byNode, scriptRequests, view.talk.transcripts])
   useLayoutEffect(() => { previousScriptDecorations.current = scriptDecorations }, [scriptDecorations])
   // One right dock holds Library and Sessions; its layout is remembered per project
-  const [dock, updateDock] = useDockLayout(spaceId)
+  const [dock, updateDock, dockOwner] = useDockLayout(spaceId)
   const showSessions = useCallback(() => updateDock({ open: true, tab: 'sessions' }), [updateDock])
   const selectSession = (sessionId: string | null) => { setOpenSessionId(sessionId); if (sessionId) showSessions() }
   // Selection lives outside App's state so a click on the canvas renders only what reads it (selection-store.tsx)
@@ -379,7 +396,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     await selectLocalProject(restored.spaceId)
   }, [conn, notify, backupCopy, selectLocalProject])
   const timelineReturnFocus = useRef<string | null>(null)
-  const closeWriting = useCallback(() => { setWritingId(null); requestAnimationFrame(() => { document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(timelineReturnFocus.current ?? '')}"]`)?.focus({ preventScroll: true }) }) }, [])
+  const closeWriting = useCallback(() => { showWriting(null); requestAnimationFrame(() => { document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(timelineReturnFocus.current ?? '')}"]`)?.focus({ preventScroll: true }) }) }, [])
   const closeWritingImport = useCallback(() => setWritingImportAt(null), [])
   const closePreviz = useCallback(() => {
     setPrevizId(null)
@@ -409,7 +426,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       target?.focus({ preventScroll: true })
     })
   }, [])
-  useEffect(() => { setTimelineId(null); setTimelineSeek(undefined); setPrevizId(null); setSceneRequest(null); setWritingId(null); setWritingImportAt(null); setScriptShot(undefined) }, [spaceId])
+  useEffect(() => { setTimelineId(null); setTimelineSeek(undefined); setPrevizId(null); setSceneRequest(null); showWriting(null); setWritingImportAt(null); setScriptShot(undefined) }, [spaceId])
   const scenes = useSceneProposals(conn, view.space?.spaceId, view.ready)
   const organizeSuggestions = useOrganizeProposals(conn, spaceId, view.ready && view.status === 'open')
   const [organizePreviewRequest, setOrganizePreviewRequest] = useState<{ proposalId: string; seq: number }>()
@@ -454,6 +471,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     }
   }, [conn, timelineReview.bySession, timelineReview.images, timelineReview.hide])
   const writing = useWritingProposals(conn, view.space?.spaceId, view.ready)
+  const openSuggestions = useRef(writing.proposals)
+  openSuggestions.current = writing.proposals
   const writingNode = writingId ? view.state.nodes.get(writingId) : undefined
   const previzNode = previzId ? view.state.nodes.get(previzId) : undefined
   const sceneNode = sceneRequest ? view.state.nodes.get(sceneRequest.nodeId) : undefined
@@ -598,8 +617,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       setComposerDraft(previous => ({ sessionId: openSessionId, text, seq: (previous?.seq ?? 0) + 1 }))
       showSessions()
     },
-    openWriting: (nodeId, quote) => { timelineReturnFocus.current = nodeId; setWritingQuote(quote); setWritingId(nodeId) },
+    openWriting: (nodeId, quote) => { timelineReturnFocus.current = nodeId; setWritingQuote(quote); showWriting(nodeId) },
     importWriting: at => setWritingImportAt(at),
+    // Settings, where the Agent's setting proposals wait for the author
+    openLibrary: () => showLibrary('settings'),
     openTimeline: nodeId => {
       timelineReturnFocus.current = nodeId
       setTimelineReviewRequest(undefined)
@@ -739,10 +760,14 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       setSettingsDraft(draft.draftId); setSettingsSection('mySkills'); setSettingsOpen(true)
     },
   } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel])
+  const renderPreviewTags = useMemo(() => assetLibraryHost
+    ? (props: { assetVersionId: string; kind: MediaKind }) => <PreviewAssetMetadata host={assetLibraryHost} {...props} />
+    : undefined, [assetLibraryHost])
   const writingOpen = !!writingNode && writingNode.format !== 'code' && view.ready
   const leaveWriting = useRef<() => void>(() => {})
   leaveWriting.current = () => {
     if (!writingOpen) return
+    writingChoice.current++
     const id = writingId
     const stay = () => { setSceneRequest(null); setTimelineId(null); setPrevizId(null) }
     void (writingFlush.current?.() ?? Promise.resolve(true)).then(saved => { if (saved) setWritingId(current => current === id ? null : current); else stay() }, stay)
@@ -838,6 +863,44 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       .map(item => ({ asset: item.latest, name: name(item) ?? item.latest.assetVersionId }))
     return { names, assets }
   }, [conn])
+  // Memory and setting suggestions are kept by the library, so here only their events say that one was decided
+  const [decided, setDecided] = useState(0)
+  useEffect(() => conn.onEvent?.(event => { if (event.type === 'memory.proposalChanged' || event.type === 'entity.proposalChanged') setDecided(count => count + 1) }), [conn])
+  // Renewed only when an open suggestion comes or goes, never by an unrelated render: the report card reads its report again then
+  const handOverHost = useMemo(() => {
+    const exists = (nodeId: string) => { const { nodes, docs } = conn.getView().state; return nodes.has(nodeId) || !!docs?.has(nodeId) }
+    const chapter = (nodeId: string) => { if (spaceId) jumpTo({ spaceId, passage: { workId: spaceId, chapterId: nodeId, quote: '' } }) }
+    const suggestion = (nodeId: string) => { if (spaceId) jumpTo({ spaceId, passage: { workId: spaceId, chapterId: nodeId, quote: '', suggestion: true } }) }
+    return createHandOverHost(conn.rpc, {
+      exists, thumbnailUrl,
+      locate: nodeId => isWork ? chapter(nodeId) : work.locateRef(nodeId),
+      review({ proposal, proposalId, nodeId }) {
+        if (proposal === 'memory') return isWork || !proposalId ? undefined : () => memoryProposalHost.open(proposalId)
+        if (proposal === 'entity') return isWork ? undefined : () => showLibrary('settings')
+        if (proposal === 'organize') {
+          return organizeSuggestions.pending.some(item => item.proposalId === proposalId) ? () => organizeProposalHost.open(proposalId!) : undefined
+        }
+        if (!nodeId || !exists(nodeId)) return undefined
+        if (proposal === 'text') return async () => {
+          if (isWork) return suggestion(nodeId)
+          // Another manuscript may be open: what was typed there is saved first, and the author stays with it if that fails
+          const choice = ++writingChoice.current
+          if (writingFlush.current && !await writingFlush.current().catch(() => false)) return
+          if (choice !== writingChoice.current || conn.getView().space?.spaceId !== spaceId) return
+          // Meanwhile it may have been decided, or have become code, which the writing page does not show
+          const node = conn.getView().state.nodes.get(nodeId)
+          if (!node || node.format === 'code' || !openSuggestions.current.some(item => item.nodeId === nodeId)) return
+          timelineReturnFocus.current = nodeId
+          setWritingQuote(undefined)
+          showWriting(nodeId)
+        }
+        const scene = proposal === 'scene' && scenes.byId.get(proposalId!)
+        if (scene) return () => sceneProposalHost.open(scene)
+        const cut = proposal === 'timeline' && timelineReview.proposals.find(item => item.id === proposalId)
+        return cut ? () => timelineReviewCardHost.review(cut) : undefined
+      },
+    })
+  }, [conn, spaceId, isWork, thumbnailUrl, writing.proposals, scenes.byId, timelineReview.proposals, organizeSuggestions.pending, decided])
   const resolveRef = (nodeId: string): RefPreview => {
     if (workRefs) return workRefs.resolve(nodeId)
     const node = view.state.nodes.get(nodeId)
@@ -873,7 +936,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }
   const createWork = async (params: MethodParams<'writing.createWork'>) => {
     const result = await conn.rpc.call('writing.createWork', params)
-    setWritingId(null)
+    showWriting(null)
     await conn.refreshProjects()
     await selectLocalProject(result.workId)
   }
@@ -980,8 +1043,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
               <div className="app-canvas" style={{ display: work.mainView === 'canvas' ? 'flex' : 'none', flex: 1, minWidth: 0 }}>
               <GenerationSettingsContext.Provider value={generationSettings}>
               <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onSourceCopy={onSourceCopy} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} history={canvasHistory} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
-                organizeProposals={organizeSuggestions.pending} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
-                renderScriptSettingPicker={renderScriptSettingPicker}
+                organizeProposals={organizeSuggestions.pending} organizeProposalsLoaded={organizeSuggestions.loaded} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
+                renderScriptSettingPicker={renderScriptSettingPicker} renderPreviewTags={renderPreviewTags}
                 collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
               </GenerationSettingsContext.Provider>
               </div>
@@ -997,12 +1060,12 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
         </aside> : null}
         </div>
-        {writingNode && writingOpen ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { setWritingId(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} agentPanel={cloudCanvas ? undefined : agentPanel} bindFlush={bindWritingFlush} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update}
+        {writingNode && writingOpen ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { showWriting(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} agentPanel={cloudCanvas ? undefined : agentPanel} bindFlush={bindWritingFlush} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update}
           {...(writingNode.source
             ? { readOnly: { reason: srcM.readOnly(String(writingNode.source.revision)), ...(sourceStatus.copies.get(writingNode.nodeId)?.state === 'current' || sourceStatus.copies.get(writingNode.nodeId)?.state === 'newer' ? { action: { label: srcM.editInWork, run: () => { const id = writingNode.nodeId; closeWriting(); openSourceWork(id, writingQuote) } } } : {}) } }
             : { turnIntoWork: (body: string, revision: number) => { if (spaceId) setNewWork({ manuscript: { name: writingNode.title ?? '', body, spaceId, nodeId: writingNode.nodeId, revision } }) } })} /> : null}
         </div>
-        {cloudCanvas ? null : <RightDock layout={dock} onLayoutChange={updateDock} reserved={dockReserved} contentMin={isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined} library={isWork || view.error?.kind === 'empty' ? undefined : libraryPanel}
+        {cloudCanvas ? null : <RightDock layout={dock} owner={dockOwner} onLayoutChange={updateDock} reserved={dockReserved} contentMin={isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined} library={isWork || view.error?.kind === 'empty' ? undefined : libraryPanel}
           rail={<SessionPanel.Rail workTree={work.tree} openSessionId={openSessionId} onOpen={showSessions} />}
           sessions={<SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
@@ -1028,6 +1091,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           hasMore={transcript?.hasMore ?? false}
           onLoadMore={async () => { if (openSessionId) await conn.loadTranscript(openSessionId, true) }}
           onSetApprovalMode={async (sessionId, approvalMode) => { await conn.rpc.call('session.setApprovalMode', { requestId: rid(), sessionId, mode: approvalMode }) }}
+          handOver={handOverHost}
           onReopenQueue={work.reopenQueue}
           onClearQueue={async sessionId => { await conn.rpc.call('session.clearQueue', { requestId: rid(), sessionId }) }}
           onResumeQueue={async sessionId => { await conn.rpc.call('session.resumeQueue', { requestId: rid(), sessionId }) }}
@@ -1067,6 +1131,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           onAgentOptions={async sessionId => (await conn.rpc.call('session.agentOptions', { sessionId })).models}
           onSetAgentConfig={async (sessionId, config) => { await conn.rpc.call('session.setAgentConfig', { requestId: rid(), sessionId, ...config }) }}
           onSend={onSend}
+          onCompact={async sessionId => { await conn.rpc.call('session.compact', { requestId: rid(), sessionId }) }}
           onStop={onStop}
           onSendNow={async (sessionId, messageId) => { await conn.rpc.call('session.sendNow', { requestId: rid(), sessionId, messageId }) }}
           stopCancelsWork={new Set([
@@ -1101,7 +1166,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         create: createWork,
         workName: workId => view.projects.find(project => project.spaceId === workId)?.name,
       }} /> : null}
-      {writingImportAt && view.ready ? <CanvasWritingImport key={spaceId} conn={conn} at={writingImportAt} close={closeWritingImport} created={nodeId => { setWritingImportAt(null); setWritingQuote(undefined); setWritingId(nodeId); timelineReturnFocus.current = nodeId; setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })) }} /> : null}
+      {writingImportAt && view.ready ? <CanvasWritingImport key={spaceId} conn={conn} at={writingImportAt} close={closeWritingImport} created={nodeId => { setWritingImportAt(null); setWritingQuote(undefined); showWriting(nodeId); timelineReturnFocus.current = nodeId; setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })) }} /> : null}
       <BackupFileInput ref={backupPicker} pick={file => { void restoreWork(file).catch(fail(() => backupCopy.restoreFile)) }} />
       {timelineHost ? <TimelineEditor key={timelineHost.node.nodeId} host={timelineHost} /> : null}
       <input ref={timelineUpload} type="file" accept="image/*,video/*,audio/*" multiple hidden onChange={event => {

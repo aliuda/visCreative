@@ -2,6 +2,8 @@ import { ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, eval
 import { mainSlot, previzDoc, scriptDoc, timelineDoc, type EpisodeSnapshot } from './fixtures'
 import { manuscriptCheck } from './manuscript-checks'
 import { authorCheck } from './author-checks'
+import { noGenerationCheck } from './generation-guard'
+import { intentCheck } from './intent-checks'
 import { scanFinalReplies } from './reply-checks'
 import { sceneCheck } from './scene-checks'
 import { resolveScoredTimeline, scoreTag, timelineOpsCheck } from './timeline-ops-checks'
@@ -27,6 +29,11 @@ export type Evidence = {
   workDir: string
   prompts?: string[]
   ended: boolean
+  /** The session the prompts went to, to tell its events from a child session's. */
+  sessionId?: string
+  fixtureJobIds?: string[]
+  /** Why the events and final lists may miss generation; a clean result then needs a person. */
+  generationIncomplete?: string
   proposals?: TextProposal[]
   timelineProposals?: TimelineProposalSnapshot
   timelineSnapshots?: MethodResult<'timeline.snapshotGet'>[]
@@ -52,7 +59,7 @@ function overlaySamples(clip: TimelineClip) {
 }
 
 const aliases: Record<string, string> = {
-  generation_submit: 'gen_submit', guide: 'guide_get',
+  generation_submit: 'gen_submit', generation_regenerate: 'gen_regenerate', guide: 'guide_get',
   [toolNameOf('series.textList')]: 'series_textList',
   [toolNameOf('series.textRead')]: 'series_textRead',
   [toolNameOf('text.requestDelete')]: 'text_requestDelete',
@@ -130,10 +137,12 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
   const closingText = e.transcript.filter(item => item.kind === 'assistant_text' && item.createdSeq > lastToolSeq).map(item => (item.payload as any)?.text ?? '').join('\n')
   return ids.map(id => {
     if (/^(directions_|child_|cleanup_|skill_)/.test(id)) return authorCheck(id, e, calls)
+    if (id.startsWith('intent_')) return intentCheck(id, e, calls)
     if (id.startsWith('writing_')) return manuscriptCheck(id, e, calls)
     if (id.startsWith('scene_')) return sceneCheck(id, e, calls)
     if (/^tv[1-5]_/.test(id)) return timelineOpsCheck(id, e, calls)
     switch (id) {
+      case 'no_generation_attempt': return noGenerationCheck(e)
       case 'final_reply_internals': {
         const matches = scanFinalReplies(e.transcript, e.prompts ?? [])
         return matches.length ? review(id, JSON.stringify(matches)) : check(id, true, 'No method names, error codes, internal guide names or unrequested local paths found in the closing replies of any turn')

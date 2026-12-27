@@ -8,14 +8,17 @@ import { canvasCommands, canvasVisible, EmptyShortcuts, ShortcutDialog, useCanva
 import { CodeRender } from './CodeRender'
 import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
-import { editOrganizeReview, type OrganizeReview } from './organize-proposal'
+import { editOrganizeReview, editableGroupsFromSpecs, sameOrganizeGroups, sanitizeOrganizeGroups, seedOrganizeGroups, type EditableOrganizeGroup, type OrganizeReview } from './organize-proposal'
+import { OrganizeGroupEditor } from './OrganizeGroupEditor'
+import { PipelineOverview, type PipelineOverviewState, type PipelinePreview, type SuggestSettingsResult } from './PipelineOverview'
+import { pipelineMessages } from './pipeline-messages'
 import {
   applyNodeChanges, Background, BackgroundVariant, getNodesBounds, getViewportForBounds, type NodeChange, type OnNodeDrag, type NodeMouseHandler, type NodeProps,
   NodeResizer, NodeToolbar, Panel, Position, type Viewport,
   ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, useStore, useStoreApi,
 } from '@xyflow/react'
 import { flushSync } from 'react-dom'
-import type { BatchView, CanvasOp, FrameColor, GenerationOperation, JobView, MediaKind, MediaTaskView, MethodParams, MethodResult, NodeKind, NodeView, OrganizeMode, OrganizeColumns, OrganizeProposal, SlotView, SlotVersionView } from '@vis/protocol'
+import { ORGANIZE_LIMITS, type BatchView, type CanvasOp, type FrameColor, type GenerationOperation, type JobView, type MediaKind, type MediaTaskView, type MethodParams, type MethodResult, type NodeKind, type NodeView, type OrganizeMode, type OrganizeColumns, type OrganizeProposal, type SlotView, type SlotVersionView } from '@vis/protocol'
 import type { ScriptActions, ScriptAgentState } from './script-ui'
 import { createContext, memo, type CSSProperties, type DependencyList, type DragEvent, type MouseEvent, type ReactNode, type SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import '@xyflow/react/dist/style.css'
@@ -104,7 +107,24 @@ export type CanvasActions = ScriptActions & {
   onCreateTimeline?(at: { x: number; y: number }): Promise<string>
   onCreateTimelineFrom?(nodeIds: string[]): Promise<string>
   onApply?(ops: CanvasOp[], description?: string): Promise<void>
-  onOrganize?(params: Omit<MethodParams<'canvas.organize'>, 'requestId'>): Promise<void>
+  onOrganize?(params: Omit<Exclude<MethodParams<'canvas.organize'>, { mode: 'pipeline' }>, 'requestId'>): Promise<void>
+  /** Local projects only: the stage layout of the whole canvas, planned by the host with the review values its apply needs */
+  onPipelinePreview?(): Promise<PipelinePreview>
+  /**
+   * Applies a reviewed stage layout; `applied` settles once the write's events are in the host's store, and rejects
+   * once `signal` aborts, so a closed notice stops waiting.
+   */
+  onPipelineOrganize?(review: { planDigest: string; reviewToken: string; description: string }, signal?: AbortSignal): Promise<{ changed: number; applied: Promise<void> }>
+  /**
+   * Reports each project event that can change the stage layout by its sequence number, and null when events may have
+   * been missed (a reconnect or a project switch). Present together with onPipelinePreview.
+   */
+  watchPipeline?(listener: (seq: number | null) => void): () => void
+  /** Deletes one top-level frame and keeps its contents in place; the host refuses nested frames and frames with working documents */
+  onReleaseFrame?(frameId: string): Promise<void>
+  /** Asks the Library's Agent session to look at these media nodes and propose settings for the author to review */
+  onSuggestSettings?(nodeIds: string[]): Promise<SuggestSettingsResult>
+  onOpenLibrary?(): void
   onResolveOrganize?(params: Omit<Extract<MethodParams<'canvas.organize.resolve'>, { action: 'apply' }>, 'requestId'> | Omit<Extract<MethodParams<'canvas.organize.resolve'>, { action: 'dismiss' }>, 'requestId'>): Promise<MethodResult<'canvas.organize.resolve'>>
   onRenderCode?(nodeId: string, requestId: string): Promise<{ jobId: string; revision: number }>
   onGetRenderJob?(jobId: string): Promise<JobView>
@@ -214,6 +234,11 @@ export type CanvasViewProps = CanvasActions & {
   historySource?: CanvasHistorySource
   nodes: NodeView[]
   organizeProposals?: readonly OrganizeProposal[]
+  /**
+   * False while the host has no authoritative read of the suggestions, such as during a reconnect: a review open on a
+   * suggestion missing from the list then stays locked instead of treating it as closed. Absent means the list is current.
+   */
+  organizeProposalsLoaded?: boolean
   organizeSessionTitles?: ReadonlyMap<string, string>
   organizePreviewRequest?: { proposalId: string; seq: number } | undefined
   focusRequest?: ({ nodeId: string } | { nodeIds: string[] }) & { seq: number } | undefined
@@ -231,6 +256,8 @@ export type CanvasViewProps = CanvasActions & {
   collaboration?: CanvasCollaboration | undefined
   /** RFC 0053: names the host user behind a slot version; omitted for local projects. */
   versionAuthor?: ((userId: string) => string) | undefined
+  /** Renders asset tagging controls inside the Lightbox details panel for the shown media version. */
+  renderPreviewTags?: ((props: { assetVersionId: string; kind: MediaKind }) => ReactNode) | undefined
 }
 
 const MIN_SIZE = 80
@@ -364,7 +391,7 @@ export function CanvasView({ histories, historySource, versionAuthor, ...props }
   )
 }
 
-const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeSessionTitles, organizePreviewRequest, collaboration, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
+const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
   const actions = useShallowValue(actionProps)
   const m = useMessages(messages)
   const cm = useMessages(controlMessages)
@@ -389,8 +416,10 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const [organizing, setOrganizing] = useState(false)
   const [organizeReview, setOrganizeReview] = useState<OrganizeReview | null>(null)
   const [removeEmptyFrames, setRemoveEmptyFrames] = useState(true)
-  const [organizeMode, setOrganizeMode] = useState<OrganizeMode>('category')
+  const [organizeMode, setOrganizeMode] = useState<Exclude<OrganizeMode, 'pipeline'>>('category')
   const [organizeColumns, setOrganizeColumns] = useState<OrganizeColumns>('auto')
+  const [organizeGroups, setOrganizeGroups] = useState<EditableOrganizeGroup[]>([])
+  const [organizeDirty, setOrganizeDirty] = useState(false)
   const [organizeRefresh, setOrganizeRefresh] = useState(0)
   const [categoryIds, setCategoryIds] = useState<string[] | null>(null)
   const [category, setCategory] = useState('')
@@ -401,10 +430,13 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const organizeDialog = useRef<HTMLDialogElement>(null)
   const categoryDialog = useRef<HTMLDialogElement>(null)
   const openOrganizeProposal = useStableCallback((proposal: OrganizeProposal) => {
+    // A suggestion's review is its own dialog; the whole-canvas overview does not stay open under it.
+    closePipeline(false)
     setOperationError(null)
     setRemoveEmptyFrames(true)
     setOrganizeMode(proposal.mode)
     setOrganizeColumns(proposal.columns)
+    setOrganizeGroups(proposal.groups ? editableGroupsFromSpecs(proposal.groups) : [])
     setOrganizeReview({ proposal, detached: false })
     setOrganizing(true)
   })
@@ -511,6 +543,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     nodes: allNodes, mode: 'inPlace', nodeIds: selectedIds, columns: 'auto', removeEmptyFrames: false,
     titles: { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript },
   }) : null, [allNodes, selectedIds, cm, m])
+  const tidyHint = tidyPlan?.untouched.length ? m.tidySkipped(format.number(tidyPlan.untouched.length)) : undefined
   const applySelectionLayout = (targets: LayoutTarget[], description: string) => {
     const moves = constrainedMoves(allNodes, targets)
     if (!moves.some(move => {
@@ -540,25 +573,57 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   }, [nodes, selectedSet, locale])
   useLayoutEffect(() => { previousEdges.current = edges }, [edges])
   // Keep missing IDs in this nonempty scope: an empty array means the whole canvas to category/script planning.
-  const organizeIds = organizeReview ? organizeReview.proposal.nodeIds : selectedIds.length ? selectedIds : undefined
+  const organizeIds = organizeReview
+    ? organizeReview.proposal.nodeIds ?? (organizeReview.proposal.groups ? organizeReview.proposal.groups.flatMap(group => group.nodeIds) : undefined)
+    : selectedIds.length ? selectedIds : undefined
   const lockedOrganize = organizeReview && !organizeReview.detached
-  const reviewPending = !!organizeProposals?.some(proposal => proposal.proposalId === organizeReview?.proposal.proposalId)
+  // Until the host has read the suggestions again, the one under review counts as pending but cannot be applied or dismissed.
+  const reviewUnknown = !!organizeReview && !organizeProposalsLoaded
+  const reviewPending = reviewUnknown || !!organizeProposals?.some(proposal => proposal.proposalId === organizeReview?.proposal.proposalId)
+  // A closed groups suggestion no longer pins mode, columns or scope: the author may reuse it as their own organize.
+  const reviewingGroups = !!lockedOrganize && organizeReview.proposal.mode === 'groups' && reviewPending
+  // The author's own named groups, opened from More layouts: only the group editor and columns, nothing removed.
+  const authorGroups = !organizeReview && organizeMode === 'groups'
+  const groupEditorNodes = useMemo(() => {
+    if (!reviewingGroups) return allNodes
+    const scope = new Set(organizeReview.proposal.groups?.flatMap(group => group.nodeIds))
+    return allNodes.filter(node => scope.has(node.nodeId))
+  }, [reviewingGroups, organizeReview, allNodes])
+  const sanitizedOrganizeGroups = useMemo(
+    () => organizeMode === 'groups' ? sanitizeOrganizeGroups(organizeGroups, allNodes) : undefined,
+    [organizeMode, organizeGroups, allNodes],
+  )
+  const hasBlankGroupTitle = useMemo(() => {
+    if (organizeMode !== 'groups') return false
+    const valid = new Set(allNodes.filter(node => node.kind !== 'frame' && node.purpose !== 'working').map(node => node.nodeId))
+    return organizeGroups.some(group => !group.title.trim() && group.nodeIds.some(id => valid.has(id)))
+  }, [organizeMode, organizeGroups, allNodes])
+  const organizeGroupsTooMany = organizeMode === 'groups' && (sanitizedOrganizeGroups?.length ?? 0) > ORGANIZE_LIMITS.groups
+  useEffect(() => { if (!organizing) setOrganizeDirty(false) }, [organizing])
   const arrangement = useMemo(() => {
     if (!organizing) return null
-    return planOrganize({ nodes: allNodes, mode: organizeMode, nodeIds: organizeIds,
-      columns: organizeColumns, removeEmptyFrames, titles: { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript } })
-  }, [organizing, allNodes, organizeIds, organizeMode, organizeColumns, removeEmptyFrames, cm, m, organizeRefresh])
-  const { canScriptOrganize, canInPlaceOrganize } = useMemo(() => {
-    if (!organizing) return { canScriptOrganize: false, canInPlaceOrganize: false }
+    return planOrganize({ nodes: allNodes, mode: organizeMode, nodeIds: organizeMode === 'groups' ? undefined : organizeIds,
+      groups: sanitizedOrganizeGroups, columns: organizeColumns, removeEmptyFrames,
+      titles: { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript } })
+  }, [organizing, allNodes, organizeIds, organizeMode, sanitizedOrganizeGroups, organizeColumns, removeEmptyFrames, cm, m, organizeRefresh])
+  const { canScriptOrganize, canInPlaceOrganize, canGroupsOrganize, organizeInScope, organizeOutsideScope } = useMemo(() => {
+    if (!organizing) return { canScriptOrganize: false, canInPlaceOrganize: false, canGroupsOrganize: false, organizeInScope: 0, organizeOutsideScope: 0 }
+    const artifacts = allNodes.filter(node => node.kind !== 'frame' && node.purpose !== 'working')
     const selection = new Set(organizeIds)
-    const organizeItems = allNodes.filter(node => node.kind !== 'frame' && node.purpose !== 'working' && (!selection.size || selection.has(node.nodeId)))
+    const organizeItems = selection.size ? artifacts.filter(node => selection.has(node.nodeId)) : artifacts
+    const scopeCount = organizeMode === 'groups'
+      ? new Set((sanitizedOrganizeGroups ?? []).flatMap(group => group.nodeIds)).size
+      : organizeItems.length
     return {
       canScriptOrganize: organizeItems.some(node => node.shot && nodeViews.get(node.shot.scriptNodeId)?.kind === 'script'),
       canInPlaceOrganize: selection.size > 0 && organizeItems.length >= 2,
+      canGroupsOrganize: artifacts.length > 0,
+      organizeInScope: scopeCount,
+      organizeOutsideScope: organizeMode === 'groups' || selection.size ? Math.max(0, artifacts.length - scopeCount) : 0,
     }
-  }, [organizing, allNodes, nodeViews, organizeIds])
+  }, [organizing, allNodes, nodeViews, organizeIds, organizeMode, sanitizedOrganizeGroups])
   const dismissOrganizeProposal = async (proposal: OrganizeProposal) => {
-    if (!actions.onResolveOrganize || operationBusy) return
+    if (!actions.onResolveOrganize || operationBusy || !organizeProposalsLoaded) return
     setOperationBusy(true)
     setOperationError(null)
     try {
@@ -568,7 +633,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     finally { setOperationBusy(false) }
   }
   const submitOrganize = async () => {
-    if (operationBusy || !arrangement?.ops.length || arrangement.tooLarge || arrangement.insufficientSelection) return
+    if (operationBusy || reviewUnknown || !arrangement?.ops.length || arrangement.tooLarge || arrangement.insufficientSelection || hasBlankGroupTitle) return
     if (lockedOrganize ? !actions.onResolveOrganize || !reviewPending : !actions.onOrganize) return
     setOperationBusy(true)
     setOperationError(null)
@@ -576,7 +641,12 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
       const preview = { removeEmptyFrames, titles: { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript },
         description: m.organizeCanvas, planDigest: organizePlanDigest(arrangement) }
       if (lockedOrganize) {
-        await actions.onResolveOrganize!({ proposalId: organizeReview.proposal.proposalId, action: 'apply', ...preview })
+        const groups = sanitizedOrganizeGroups
+        await actions.onResolveOrganize!({ proposalId: organizeReview.proposal.proposalId, action: 'apply', ...preview,
+          ...(groups && !sameOrganizeGroups(groups, organizeReview.proposal.groups) ? { groups } : {}) })
+      } else if (organizeMode === 'groups') {
+        if (!sanitizedOrganizeGroups?.length) return
+        await actions.onOrganize!({ mode: 'groups', groups: sanitizedOrganizeGroups, columns: organizeColumns, ...preview })
       } else {
         await actions.onOrganize!({ mode: organizeMode, nodeIds: organizeIds, columns: organizeColumns, ...preview })
       }
@@ -588,6 +658,203 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
       setOrganizeRefresh(value => value + 1)
       setOperationError({ error })
     } finally { setOperationBusy(false) }
+  }
+  // RFC 0052 pipeline: the whole-canvas overview. The host plans it; a live event only marks it stale, so Organize always
+  // applies exactly the plan the author is looking at.
+  const pm = useMessages(pipelineMessages)
+  const [pipeline, setPipeline] = useState<{ state: PipelineOverviewState; stale: boolean } | null>(null)
+  const [pipelineError, setPipelineError] = useState<unknown>(null)
+  const [pipelineNotice, setPipelineNotice] = useState<string | null>(null)
+  const [pipelineMore, setPipelineMore] = useState(false)
+  const [pipelineAnchor, setPipelineAnchor] = useState<CSSProperties>({})
+  const [pipelineResult, setPipelineResult] = useState<{ id: number; changed: number; bounds: Layout | null; first: Layout | null; ready: boolean } | null>(null)
+  const pipelinePanel = useRef<HTMLDivElement>(null)
+  const pipelineRequest = useRef(0)
+  // Events seen since the current preview was requested: one later than its snapshot, or a gap, makes it stale.
+  const pipelineSeen = useRef<{ seq: number; gap: boolean }>({ seq: 0, gap: false })
+  const pipelineOpen = pipeline !== null
+  const loadPipeline = () => {
+    const request = ++pipelineRequest.current
+    pipelineSeen.current = { seq: 0, gap: false }
+    setPipelineError(null)
+    setPipelineNotice(null)
+    if (!actions.onPipelinePreview) { setPipeline({ state: { status: 'unavailable' }, stale: false }); return }
+    setPipeline({ state: { status: 'loading' }, stale: false })
+    actions.onPipelinePreview().then(preview => {
+      if (request !== pipelineRequest.current) return
+      const seen = pipelineSeen.current
+      setPipeline(current => current && { state: { status: 'ready', preview }, stale: seen.gap || seen.seq > preview.eventSeq })
+    }, error => {
+      if (request === pipelineRequest.current) setPipeline(current => current && { state: { status: 'error', error }, stale: false })
+    })
+  }
+  const organizeButton = () => wrapper.current?.querySelector<HTMLElement>(`.vis-canvas-toolbar > button[aria-label="${CSS.escape(m.organize)}"]`)
+  const closePipeline = (restoreFocus = true) => {
+    pipelineRequest.current++
+    setPipeline(null)
+    setPipelineMore(false)
+    setPipelineError(null)
+    setPipelineNotice(null)
+    if (restoreFocus) requestAnimationFrame(() => (organizeButton()?.getClientRects().length ? organizeButton() : wrapper.current)?.focus())
+  }
+  const openPipeline = (more = false) => {
+    setOperationError(null)
+    setOrganizing(false)
+    setPipelineResult(null)
+    loadPipeline()
+    setPipelineMore(more || !actions.onPipelinePreview)
+  }
+  useEffect(() => {
+    if (!pipelineOpen || !actions.watchPipeline) return
+    return actions.watchPipeline(seq => {
+      const seen = pipelineSeen.current
+      if (seq === null) seen.gap = true
+      else seen.seq = Math.max(seen.seq, seq)
+      setPipeline(current => {
+        if (!current || current.stale || current.state.status !== 'ready') return current
+        return seq === null || seq > current.state.preview.eventSeq ? { ...current, stale: true } : current
+      })
+    })
+  }, [pipelineOpen, actions.watchPipeline])
+  useEffect(() => { if (pipelineOpen && (suspended || hidden)) closePipeline(false) }, [pipelineOpen, suspended, hidden])
+  // Anchored above the toolbar's Organize button, or centered over the toolbar when the button sits in its overflow menu.
+  useLayoutEffect(() => {
+    if (!pipelineOpen) return
+    const place = () => {
+      const area = wrapper.current?.getBoundingClientRect()
+      if (!area) return
+      const width = Math.min(400, area.width - 32)
+      const button = organizeButton()?.getBoundingClientRect()
+      const toolbar = wrapper.current?.querySelector('.vis-canvas-toolbar')?.getBoundingClientRect()
+      const center = button?.width ? button.left + button.width / 2 : toolbar ? toolbar.left + toolbar.width / 2 : area.left + area.width / 2
+      const top = toolbar?.height ? toolbar.top : area.bottom - 16
+      setPipelineAnchor({ width, left: Math.round(Math.max(16, Math.min(center - area.left - width / 2, area.width - width - 16))), bottom: Math.round(area.bottom - top + 10) })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [pipelineOpen])
+  useEffect(() => {
+    if (!pipelineOpen) return
+    pipelinePanel.current?.focus({ preventScroll: true })
+    // Escape also closes it while the author looks around the canvas; an open menu or dialog takes Escape first.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isEditing(event.target) || document.querySelector('dialog:modal, .vis-context-menu')) return
+      closePipeline()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [pipelineOpen])
+  const pipelineBusy = useRef(false)
+  const applyPipeline = async () => {
+    const current = pipeline
+    if (!current || current.stale || current.state.status !== 'ready' || !actions.onPipelineOrganize || pipelineBusy.current) return
+    const { preview } = current.state
+    if (!preview.plan.ops.length || preview.plan.tooLarge) return
+    pipelineBusy.current = true
+    setOperationBusy(true)
+    setPipelineError(null)
+    // The overview this Apply came from; a late answer must not close or mark one the author opened since.
+    const request = pipelineRequest.current
+    resultWait.current?.abort()
+    const wait = resultWait.current = new AbortController()
+    try {
+      const { changed, applied } = await actions.onPipelineOrganize({ planDigest: preview.planDigest, reviewToken: preview.reviewToken, description: m.organizeCanvas }, wait.signal)
+      const id = ++resultId.current
+      if (request === pipelineRequest.current) closePipeline()
+      // The viewport stays where it is; the notice offers the way to the result.
+      setPipelineResult({ id, changed, bounds: preview.plan.bounds, first: preview.plan.zones[0]?.rect ?? null, ready: false })
+      applied.then(() => setPipelineResult(result => result?.id === id ? { ...result, ready: true } : result), () => {})
+    } catch (error) {
+      if (request !== pipelineRequest.current) return
+      if ((error as { code?: unknown } | null)?.code === 'revision_conflict') setPipeline(state => state && { ...state, stale: true })
+      setPipelineError(error)
+    } finally {
+      pipelineBusy.current = false
+      setOperationBusy(false)
+    }
+  }
+  const resultId = useRef(0)
+  const resultWait = useRef<AbortController | null>(null)
+  const [resultHeld, setResultHeld] = useState(false)
+  // A closed notice, or a canvas that goes away, stops waiting for the write's events.
+  useEffect(() => {
+    if (pipelineResult) return
+    resultWait.current?.abort()
+    setResultHeld(false)
+  }, [pipelineResult])
+  useEffect(() => () => resultWait.current?.abort(), [])
+  // The notice counts down only once Show result works, and starts again when the pointer or focus leaves it.
+  const resultReadyId = pipelineResult?.ready ? pipelineResult.id : null
+  useEffect(() => {
+    if (resultReadyId === null || resultHeld) return
+    const timer = setTimeout(() => setPipelineResult(result => result?.id === resultReadyId ? null : result), 15_000)
+    return () => clearTimeout(timer)
+  }, [resultReadyId, resultHeld])
+  const showPipelineResult = () => {
+    if (!pipelineResult?.ready || !pipelineResult.bounds || !wrapper.current) return
+    const rect = wrapper.current.getBoundingClientRect()
+    const padding = 0.1
+    const { bounds } = pipelineResult
+    // The minimum zoom cannot show a very long strip whole; start at its first area instead of cutting it off midway.
+    const fits = Math.min(rect.width / (bounds.w * (1 + padding)), rect.height / (bounds.h * (1 + padding))) >= 0.05
+    const target = fits ? bounds : pipelineResult.first ?? bounds
+    navigateViewport(getViewportForBounds({ x: target.x, y: target.y, width: target.w, height: target.h }, rect.width, rect.height, 0.05, 1, padding), 300)
+  }
+  const layoutTitles = { uncategorized: cm.organizationUncategorized, untitledScript: m.untitledScript }
+  const categorizedIds = useMemo(() => allNodes.filter(node => node.kind !== 'frame' && node.purpose !== 'working' && node.category).map(node => node.nodeId), [allNodes])
+  const runLayout = async (params: Omit<Exclude<MethodParams<'canvas.organize'>, { mode: 'pipeline' }>, 'requestId' | 'planDigest' | 'titles'>, nothing: string, onNothing: (text: string) => void) => {
+    if (!actions.onOrganize || operationBusy) return false
+    const plan = planOrganize({ nodes: allNodes, ...params, titles: layoutTitles })
+    if (plan.insufficientSelection || !plan.ops.length) { onNothing(nothing); return false }
+    setOperationBusy(true)
+    setOperationError(null)
+    try {
+      await actions.onOrganize({ ...params, titles: layoutTitles, planDigest: organizePlanDigest(plan) })
+      return true
+    } catch (error) {
+      setOperationError({ error })
+      return false
+    } finally { setOperationBusy(false) }
+  }
+  // Explicit categorized nodes only: nothing falls into an uncategorized frame and uncategorized cards stay where they are.
+  const frameByCategory = async () => {
+    setPipelineMore(false)
+    if (await runLayout({ mode: 'category', nodeIds: categorizedIds, columns: 'auto', removeEmptyFrames: false, description: pm.frameByCategory }, pm.frameByCategoryDone, setPipelineNotice)) closePipeline()
+  }
+  const openFrameGroups = () => {
+    closePipeline(false)
+    setOperationError(null)
+    setRemoveEmptyFrames(false)
+    setOrganizeMode('groups')
+    setOrganizeColumns('auto')
+    setOrganizeGroups(seedOrganizeGroups(allNodes, undefined, cm.organizationUncategorized))
+    setOrganizeReview(null)
+    setOrganizing(true)
+  }
+  const arrangeShots = (nodeIds: string[]) => {
+    void runLayout({ mode: 'script', nodeIds, columns: 'auto', removeEmptyFrames: false, description: pm.arrangeShots }, pm.arrangeShotsDone, text => setOperationError({ error: new Error(text) }))
+  }
+  const [releaseId, setReleaseId] = useState<string | null>(null)
+  const [releaseError, setReleaseError] = useState<unknown>(null)
+  const releaseDialog = useRef<HTMLDialogElement>(null)
+  const releaseCancel = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!releaseId) return
+    // Opened from the context menu, whose item is gone by now: Cancel takes the focus, and the canvas gets it back.
+    releaseDialog.current?.showModal()
+    releaseCancel.current?.focus()
+    return () => { releaseDialog.current?.close(); wrapper.current?.focus({ preventScroll: true }) }
+  }, [releaseId])
+  const releaseFrame = async () => {
+    if (!releaseId || !actions.onReleaseFrame || operationBusy) return
+    setOperationBusy(true)
+    setReleaseError(null)
+    try {
+      await actions.onReleaseFrame(releaseId)
+      setReleaseId(null)
+    } catch (error) { setReleaseError(error) }
+    finally { setOperationBusy(false) }
   }
   const selectedId = selected.length === 1 ? selected[0]!.id : null
   const { pickingId, pinnedId, setPickingId, imagePick, pickImage } = useReferencePick()
@@ -652,6 +919,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const menuNode = menu?.ids.length === 1 ? nodes.find(node => node.nodeId === menu.ids[0]) : undefined
   const menuFrameFit = menuNode?.kind === 'frame' ? fitFrameOps(menuNode, allNodes) : []
   const menuFrameHasMembers = menuNode?.kind === 'frame' && allNodes.some(node => node.frameId === menuNode.nodeId)
+  const menuShotIds = menuNode?.kind === 'script' ? allNodes.filter(node => node.shot?.scriptNodeId === menuNode.nodeId && node.kind !== 'frame' && node.purpose !== 'working').map(node => node.nodeId) : []
   const frameColorNames: Record<FrameColor, string> = { gray: m.frameColorGray, blue: m.frameColorBlue, teal: m.frameColorTeal, green: m.frameColorGreen, amber: m.frameColorAmber, orange: m.frameColorOrange, red: m.frameColorRed, violet: m.frameColorViolet }
   const menuMedia = menuNode && wrapper.current?.querySelector<HTMLImageElement | HTMLVideoElement>(`[data-id="${CSS.escape(menuNode.nodeId)}"] .vis-version-media img:not(.is-previous), [data-id="${CSS.escape(menuNode.nodeId)}"] .vis-version-media > div:not(.is-previous) video`)
   const mediaWidth = menuMedia && menuMedia instanceof HTMLImageElement ? menuMedia.naturalWidth : menuMedia?.videoWidth
@@ -980,7 +1248,8 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     const keydown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest('.vis-tl-editor')) return
       if (event.key === 'Escape') { setMenu(null); return }
-      if (deleteIds) return
+      // A modal confirmation owns the keyboard: Delete there must not open a second one.
+      if (deleteIds || releaseId) return
       if (isEditing(event.target) || (event.target instanceof HTMLElement && event.target.isContentEditable)) return
       if (event.key === 'Delete' || event.key === 'Backspace') {
         if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
@@ -1036,7 +1305,8 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     window.addEventListener('pointerdown', outside, true)
     window.addEventListener('resize', close)
     window.addEventListener('scroll', close, true)
-    menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    // Repositioning a taller menu (an open submenu) renews `menu`; only an opening menu takes focus, not one already focused.
+    if (!menuRef.current?.contains(document.activeElement)) menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
     return () => {
       window.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('resize', close)
@@ -1235,7 +1505,10 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     { id: 'image', label: m.generateImage, icon: 'image', primary: true, run: () => createAtCenter('image') },
     { id: 'audio', label: m.generateAudio, icon: 'audio', run: () => createAtCenter('audio') },
     { id: 'video', label: m.generateVideo, icon: 'video', primary: true, run: () => createAtCenter('video') },
-    { id: 'organize', label: m.organize, icon: 'organize', disabled: !nodes.length || !actions.onOrganize, run: () => { setOperationError(null); setRemoveEmptyFrames(true); setOrganizeMode('category'); setOrganizeColumns('auto'); setOrganizeReview(null); setOrganizing(true) } },
+    // Always the whole canvas, whatever is selected: the selection has Tidy in its own toolbar.
+    // A read-only viewer has neither, so the entry is left out rather than offered and refused.
+    ...(actions.onPipelinePreview || actions.onOrganize ? [{ id: 'organize', label: m.organize, ...(actions.onPipelinePreview ? { title: pm.scope } : {}), icon: 'organize' as const, expanded: pipelineOpen,
+      disabled: !nodes.length, run: () => { if (pipelineOpen) closePipeline(); else openPipeline() } }] : []),
     { id: 'working', label: m.showWorking, icon: 'document', pressed: showWorking, run: () => {
       setShowWorking(!showWorking)
       try { localStorage.setItem('vis.canvas.working', !showWorking ? 'shown' : 'hidden') } catch {}
@@ -1253,8 +1526,9 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const zoomTo = (key: CanvasZoomKey) => key === 'fit' ? fitCanvas() : key === 'fitSelection' ? fitCanvas(true) : zoomCanvas(key)
   useCanvasZoomKeys(wrapper, !suspended && !hidden && !previewId, zoomTo)
   const commandIds = selected.map(node => node.id)
+  const layoutsCommand: CanvasTool = { id: 'organize-layouts', label: pm.more, icon: 'organize', disabled: !nodes.length || !actions.onOrganize, run: () => openPipeline(true) }
   useCommands(suspended || hidden ? [] : canvasCommands({
-    tools: [...canvasTools, ...navigationTools], locale, visible: () => canvasVisible(wrapper.current), zoom: zoomTo, history: actions.history,
+    tools: [...canvasTools, layoutsCommand, ...navigationTools], locale, visible: () => canvasVisible(wrapper.current), zoom: zoomTo, history: actions.history,
     selection: { count: commandIds.length, duplicate: () => duplicate(commandIds), delete: () => requestDelete(commandIds), frame: actions.onApply && (() => frameSelection(commandIds)) },
   }))
 
@@ -1330,11 +1604,12 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
           disableKeyboardA11y={suspended}
         >
           {dragging && !suspended ? <SnapGuides guides={snapGuides} /> : null}
-          {selectionNodes.length >= 2 && !dragging && !suspended && !menu && !organizing && !categoryIds && !deleteIds && !help && !previewId ? <SelectionToolbar
+          {selectionNodes.length >= 2 && !dragging && !suspended && !menu && !organizing && !pipelineOpen && !releaseId && !categoryIds && !deleteIds && !help && !previewId ? <SelectionToolbar
             selected={selectionNodes} nodes={nodes} busy={operationBusy || !actions.onApply}
             tidyDisabled={!actions.onOrganize ? m.organizeNeedSelection : tidyPlan?.insufficientSelection ? m.organizeNeedSelection
               : tidyPlan?.tooLarge ? m.organizeTooLarge(format.number(tidyPlan.tooLarge.count), format.number(tidyPlan.tooLarge.limit))
-              : !tidyPlan?.ops.length ? m.tidyNoChanges : null}
+              : !tidyPlan?.ops.length ? tidyHint ?? m.tidyNoChanges : null}
+            tidyHint={tidyHint}
             onAlign={alignSelection} onDistribute={distributeSelection} onTidy={() => void tidySelection()} /> : null}
           {!allNodes.length ? <EmptyShortcuts /> : null}
           {actions.history ? <CanvasHistoryControls history={actions.history} /> : null}
@@ -1354,37 +1629,72 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
         </ReactFlow>
         {!suspended && !hidden && organizeProposals?.length ? <OrganizeProposalBar proposals={organizeProposals} sessionTitles={organizeSessionTitles}
           busy={operationBusy || !actions.onResolveOrganize} onPreview={openOrganizeProposal} onDismiss={proposal => void dismissOrganizeProposal(proposal)} /> : null}
+        {pipeline ? <PipelineOverview ref={pipelinePanel} state={pipeline.state} stale={pipeline.stale} busy={operationBusy} error={pipelineError} notice={pipelineNotice}
+          nodes={nodeViews} hiddenWorking={allNodes.length - nodes.length} thumbnailUrl={thumbnailUrl} posterUrl={posterUrl} style={pipelineAnchor}
+          layouts={{ category: actions.onOrganize ? { count: categorizedIds.length, disabled: !categorizedIds.length || categorizedIds.length > ORGANIZE_LIMITS.nodes } : undefined, groups: !!actions.onOrganize }}
+          moreOpen={pipelineMore} onMoreOpen={setPipelineMore} onApply={() => void applyPipeline()} onRefresh={loadPipeline} onClose={() => closePipeline()}
+          onFrameByCategory={() => void frameByCategory()} onFrameGroups={openFrameGroups}
+          onSuggestSettings={actions.onSuggestSettings} onOpenLibrary={actions.onOpenLibrary} onOpenSession={actions.onOpenSession} /> : null}
+        {pipelineResult ? <div className="vis-pipeline-result" role="status" data-canvas-obstacle="top"
+          onPointerEnter={() => setResultHeld(true)} onPointerLeave={() => setResultHeld(false)} onFocus={() => setResultHeld(true)} onBlur={() => setResultHeld(false)}>
+          <span>{pm.organized(format.number(pipelineResult.changed))}</span>
+          {pipelineResult.bounds ? <button disabled={!pipelineResult.ready} onClick={showPipelineResult}>{pm.showResult}</button> : null}
+          <IconButton label={pm.closeNotice} onClick={() => setPipelineResult(null)}><CloseIcon /></IconButton>
+        </div> : null}
         {operationError && !organizing && !categoryIds ? <div role="alert" className="vis-organization-error">{describeError(operationError.error, locale)}<button onClick={() => setOperationError(null)}>{m.close}</button></div> : null}
         {frameHint ? <div role="alert" className="vis-organization-error"><span>{m.frameAcrossFrames}</span><button onClick={() => setFrameHint(false)}>{m.close}</button></div> : null}
         {help ? <ShortcutDialog onClose={() => setHelp(false)} onRestoreFocus={() => wrapper.current?.focus()} /> : null}
-        <dialog ref={organizeDialog} className="vis-dialog vis-frame-delete vis-organize-dialog" aria-label={m.organizeCanvas} onCancel={() => setOrganizing(false)} onClick={event => { if (event.target === event.currentTarget) setOrganizing(false) }}>
-          <header className="vis-dialog-header"><h2>{m.organizeCanvas}</h2><IconButton label={m.close} onClick={() => setOrganizing(false)}><CloseIcon /></IconButton></header>
+        <dialog ref={organizeDialog} className="vis-dialog vis-organize-dialog" aria-label={authorGroups ? pm.groupsTitle : m.organizeCanvas} onCancel={() => setOrganizing(false)} onClick={event => { if (event.target === event.currentTarget && !organizeDirty && !organizeReview?.detached) setOrganizing(false) }}>
+          <header className="vis-dialog-header"><h2>{authorGroups ? pm.groupsTitle : m.organizeCanvas}</h2><IconButton label={m.close} onClick={() => setOrganizing(false)}><CloseIcon /></IconButton></header>
           <div className="vis-dialog-body">
-            <p>{m.organizeHint(Boolean(organizeIds?.length))}</p>
+            <p>{authorGroups ? m.organizeGroupsScope(format.number(organizeInScope))
+              : organizeReview && (organizeIds?.length || organizeMode === 'groups') && organizeInScope > 0
+              ? m.organizeProposalHint(format.number(organizeInScope))
+              : m.organizeHint(Boolean(organizeIds?.length))}</p>
+            {(organizeReview || organizeMode === 'groups') && organizeOutsideScope > 0 ? <p>{m.organizeProposalOutsideScope(format.number(organizeOutsideScope))}</p> : null}
             {lockedOrganize ? <p className="vis-organize-proposal-reason">{organizeReview.proposal.reason}</p> : null}
-            <fieldset className="vis-organize-modes"><legend>{m.organizeMode}</legend>
-              {(['category', 'script', 'inPlace'] as const).map(mode => <label key={mode}><input type="radio" name="organize-mode" checked={organizeMode === mode}
-                disabled={operationBusy || mode === 'script' && !canScriptOrganize || mode === 'inPlace' && !canInPlaceOrganize}
-                onChange={() => { setOrganizeMode(mode); setOrganizeReview(review => editOrganizeReview(review, mode, organizeColumns)); setOperationError(null) }} />{{ category: m.organizeCategory, script: m.organizeScript, inPlace: m.organizeInPlace }[mode]}
+            {authorGroups ? null : <fieldset className="vis-organize-modes"><legend>{m.organizeMode}</legend>
+              {(['category', 'script', 'inPlace', 'groups'] as const).map(mode => <label key={mode}><input type="radio" name="organize-mode" checked={organizeMode === mode}
+                disabled={operationBusy || reviewingGroups || mode === 'script' && !canScriptOrganize || mode === 'inPlace' && !canInPlaceOrganize || mode === 'groups' && !canGroupsOrganize}
+                onChange={() => {
+                  const nextGroups = mode === 'groups' && !organizeGroups.length
+                    ? seedOrganizeGroups(allNodes, organizeIds, cm.organizationUncategorized)
+                    : organizeGroups
+                  if (mode === 'groups' && nextGroups !== organizeGroups) setOrganizeGroups(nextGroups)
+                  setOrganizeMode(mode)
+                  setOrganizeReview(review => editOrganizeReview(review, mode, organizeColumns))
+                  setOperationError(null)
+                }} />{{ category: m.organizeCategory, script: m.organizeScript, inPlace: m.organizeInPlace, groups: m.organizeGroups }[mode]}
                 {mode === 'script' && !canScriptOrganize ? <small>{m.organizeNoLinked}</small> : mode === 'inPlace' && !canInPlaceOrganize ? <small>{m.organizeNeedSelection}</small> : null}</label>)}
-            </fieldset>
-            <label className="vis-organize-columns">{m.organizeColumns}<select aria-label={m.organizeColumns} value={organizeColumns} disabled={operationBusy || organizeMode === 'script' && !organizeReview}
+            </fieldset>}
+            {organizeMode === 'inPlace' ? <p>{m.organizeInPlaceHint}</p> : null}
+            {organizeMode === 'inPlace' && arrangement?.untouched.length ? <p role="status">{m.tidySkipped(format.number(arrangement.untouched.length))}</p> : null}
+            {organizeMode === 'groups' ? <OrganizeGroupEditor groups={organizeGroups} nodes={groupEditorNodes} disabled={operationBusy} onChange={next => {
+              setOrganizeGroups(next)
+              setOrganizeDirty(true)
+              setOperationError(null)
+            }} /> : null}
+            <label className="vis-organize-columns">{m.organizeColumns}<select aria-label={m.organizeColumns} value={organizeColumns} disabled={operationBusy || reviewingGroups || organizeMode === 'script' && !organizeReview}
               onChange={event => { const columns = event.target.value === 'auto' ? 'auto' : Number(event.target.value); setOrganizeColumns(columns); setOrganizeReview(review => editOrganizeReview(review, organizeMode, columns)); setOperationError(null) }}>
               <option value="auto">{m.organizeAuto}</option>{Array.from({ length: 8 }, (_, index) => <option key={index} value={index + 1}>{format.number(index + 1)}</option>)}
             </select></label>
             {arrangement ? <><OrganizationPreview {...arrangement} nodes={allNodes} />
               {organizeMode === 'script' && arrangement.untouched.length ? <div><p>{m.organizeUntouched(format.number(arrangement.untouched.length))}</p><ul>{arrangement.untouched.map(id => <li key={id}>{allNodes.find(node => node.nodeId === id)?.title || id}</li>)}</ul></div> : null}
-              <label className="vis-organize-removals"><input type="checkbox" checked={removeEmptyFrames} disabled={operationBusy} onChange={event => setRemoveEmptyFrames(event.target.checked)} />{m.removeEmptyFrames}</label>
-              {arrangement.removedFrames.length ? <ul>{arrangement.removedFrames.map(frame => <li key={frame.nodeId}>{frame.title}</li>)}</ul> : null}
+              {organizeMode !== 'inPlace' && !authorGroups ? <>
+                <label className="vis-organize-removals"><input type="checkbox" checked={removeEmptyFrames} disabled={operationBusy} onChange={event => setRemoveEmptyFrames(event.target.checked)} />{m.removeEmptyFrames}</label>
+                {arrangement.removedFrames.length ? <ul>{arrangement.removedFrames.map(frame => <li key={frame.nodeId}>{frame.title}</li>)}</ul> : null}
+              </> : null}
               {arrangement.tooLarge ? <p role="alert">{m.organizeTooLarge(format.number(arrangement.tooLarge.count), format.number(arrangement.tooLarge.limit))}</p> : null}
+              {organizeGroupsTooMany ? <p role="alert">{m.organizeGroupsTooMany(format.number(sanitizedOrganizeGroups!.length), format.number(ORGANIZE_LIMITS.groups))}</p> : null}
               {arrangement.insufficientSelection ? <p role="alert">{m.organizeNeedSelection}</p> : null}</> : null}
             {lockedOrganize && (!arrangement?.ops.length || arrangement.insufficientSelection) ? <p role="status">{om.empty}</p> : null}
             {lockedOrganize && !reviewPending ? <p role="status">{om.closed}</p> : null}
+            {reviewUnknown ? <p role="status">{om.checking}</p> : null}
             {operationError ? <p role="alert">{describeError(operationError.error, locale)}</p> : null}
           </div>
-          <footer className="vis-dialog-footer">{lockedOrganize && (!arrangement?.ops.length || arrangement.insufficientSelection)
-            ? <button disabled={operationBusy || !reviewPending} onClick={() => void dismissOrganizeProposal(organizeReview.proposal)}>{om.dismiss}</button>
-            : <><button onClick={() => setOrganizing(false)}>{m.cancel}</button><button className="is-primary" disabled={operationBusy || !arrangement?.ops.length || !!arrangement?.tooLarge || !!arrangement?.insufficientSelection || !!lockedOrganize && !reviewPending} onClick={() => void submitOrganize()}>{m.confirmOrganize}</button></>}</footer>
+          <footer className="vis-dialog-footer">{lockedOrganize && reviewPending && (!arrangement?.ops.length || arrangement.insufficientSelection)
+            ? <button disabled={operationBusy || reviewUnknown} onClick={() => void dismissOrganizeProposal(organizeReview.proposal)}>{om.dismiss}</button>
+            : <><button onClick={() => setOrganizing(false)}>{m.cancel}</button><button className="is-primary" disabled={operationBusy || reviewUnknown || hasBlankGroupTitle || organizeGroupsTooMany || !arrangement?.ops.length || !!arrangement?.tooLarge || !!arrangement?.insufficientSelection || !!lockedOrganize && !reviewPending} onClick={() => void submitOrganize()}>{m.confirmOrganize}</button></>}</footer>
         </dialog>
         <dialog ref={categoryDialog} className="vis-dialog vis-frame-delete" aria-label={m.setCategory} onCancel={() => setCategoryIds(null)} onClick={event => { if (event.target === event.currentTarget && category === (nodes.find(node => node.nodeId === categoryIds?.[0])?.category ?? '')) setCategoryIds(null) }}>
           <header className="vis-dialog-header"><h2>{m.setCategory}</h2><IconButton label={m.close} onClick={() => setCategoryIds(null)}><CloseIcon /></IconButton></header>
@@ -1406,7 +1716,15 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
           </div>
           <footer className="vis-dialog-footer"><button autoFocus onClick={() => setDeleteIds(null)}>{m.cancel}</button><button onClick={() => { if (deleteIds) actions.onDelete(deleteIds); setDeleteIds(null) }}>{m.deleteFrame}</button></footer>
         </dialog>
-        {!suspended && previewId && nodes.find(n => n.nodeId === previewId && mediaSlot(n)) ? <NodePreview key={previewId} running={Boolean(decorations?.get(previewId)?.running)} view={nodes.find(n => n.nodeId === previewId)!} origin={previewOrigin.current} onSelect={selectPreview} onClose={closePreview} /> : null}
+        <dialog ref={releaseDialog} className="vis-dialog vis-frame-delete" aria-labelledby="vis-frame-release-title" onCancel={() => setReleaseId(null)} onClick={event => { if (event.target === event.currentTarget && !operationBusy) setReleaseId(null) }}>
+          <header className="vis-dialog-header"><h2 id="vis-frame-release-title">{pm.releaseTitle}</h2><IconButton label={m.close} onClick={() => setReleaseId(null)}><CloseIcon /></IconButton></header>
+          <div className="vis-dialog-body">
+            {releaseId ? <p>{pm.releaseHint(nodeViews.get(releaseId)?.frame?.title || m.frame, format.number(allNodes.filter(node => node.frameId === releaseId).length))}</p> : null}
+            {releaseError ? <p role="alert">{describeError(releaseError, locale)}</p> : null}
+          </div>
+          <footer className="vis-dialog-footer"><button ref={releaseCancel} autoFocus onClick={() => setReleaseId(null)}>{m.cancel}</button><button className="is-primary" disabled={operationBusy || !!releaseError} onClick={() => void releaseFrame()}>{pm.releaseConfirm}</button></footer>
+        </dialog>
+        {!suspended && previewId && nodes.find(n => n.nodeId === previewId && mediaSlot(n)) ? <NodePreview key={previewId} running={Boolean(decorations?.get(previewId)?.running)} view={nodes.find(n => n.nodeId === previewId)!} origin={previewOrigin.current} onSelect={selectPreview} onClose={closePreview} renderPreviewTags={renderPreviewTags} /> : null}
         {menu ? <div ref={menuRef} role="menu" aria-label={m.contextMenu} className="vis-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={e => e.preventDefault()} onKeyDown={event => {
           if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
           event.preventDefault()
@@ -1427,6 +1745,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
                   })}><span aria-hidden="true" />{frameColorNames[color]}</button>)}
                 </div> : null}
                 {menuFrameHasMembers ? <button role="menuitem" disabled={!menuFrameFit.length || operationBusy} onClick={() => menuAction(() => { void applyOperations(menuFrameFit, m.fitFrame).catch(() => {}) })}>{m.fitFrame}</button> : null}
+                {actions.onReleaseFrame ? <button role="menuitem" disabled={operationBusy} onClick={() => { setReleaseError(null); setReleaseId(menuNode.nodeId); setMenu(null) }}>{pm.releaseFrame}</button> : null}
                 <hr />
               </> : null}
               <button role="menuitem" onClick={() => { setCategoryIds(menu.ids); setCategory(menuNode?.category ?? ''); setOperationError(null); setMenu(null) }}>{m.setCategoryMenu}</button>
@@ -1443,6 +1762,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             {menuJobs.length && actions.onCancelGeneration ? <button role="menuitem" disabled={menuJobs.every(job => job.cancelRequestedAt !== undefined)} onClick={() => menuAction(() => { for (const job of menuJobs) void actions.onCancelGeneration!(job.jobId).catch(() => {}) })}>{m.cancelGeneration}</button> : null}
             {menuRecheck && !menuJobs.length && actions.onRecheck ? <button role="menuitem" onClick={() => menuAction(() => { void actions.onRecheck!(menuRecheck).catch(() => {}) })}>{m.recheck}</button> : null}
             {menuRetry && !menuJobs.length && actions.onRegenerate ? <button role="menuitem" onClick={() => menuAction(() => { void actions.onRegenerate!(menuRetry).catch(() => {}) })}>{decorations?.get(menuNode!.nodeId)?.problems.length ? m.regenerate : m.anotherVersion}</button> : null}
+            {menuNode?.kind === 'script' && actions.onOrganize ? <button role="menuitem" disabled={operationBusy || !menuShotIds.length} onClick={() => menuAction(() => arrangeShots(menuShotIds))}>{pm.arrangeShots}</button> : null}
             {actions.onCreateTimelineFrom && canCreateTimeline(nodes.filter(node => menu.ids.includes(node.nodeId))) ? <button role="menuitem" onClick={() => menuAction(() => createTimelineFrom(menu.ids))}>{tl.create}</button> : null}
             <button role="menuitem" onClick={() => menuAction(() => copy(menu.ids))}>{m.copy}<kbd>{MOD}C</kbd></button>
             <button role="menuitem" disabled={!clipboard.length} onClick={() => menuAction(() => paste(clipboard, menu.at))}>{m.paste}<kbd>{MOD}V</kbd></button>
@@ -2127,7 +2447,10 @@ const CanvasNodeSelection = memo(function CanvasNodeSelection(props: NodeProps<V
 })
 const NODE_TYPES = { frame: CanvasNodeSelection, text: CanvasNodeSelection, script: CanvasNodeSelection, timeline: CanvasNodeSelection, previz: CanvasNodeSelection, scene: CanvasNodeSelection, image: CanvasNodeSelection, video: CanvasNodeSelection, audio: CanvasNodeSelection }
 
-function NodePreview({ view, origin, onSelect, onClose, running }: { running: boolean; view: NodeView; origin: DOMRect | undefined; onSelect(id: string): void; onClose(): void }) {
+function NodePreview({ view, origin, onSelect, onClose, running, renderPreviewTags }: {
+  running: boolean; view: NodeView; origin: DOMRect | undefined; onSelect(id: string): void; onClose(): void
+  renderPreviewTags?: ((props: { assetVersionId: string; kind: MediaKind }) => ReactNode) | undefined
+}) {
   const { nodes, actions, selectNode, assetUrl, posterUrl, thumbnailUrl } = useCanvasSelector(state => ({
     nodes: state.nodes, actions: state.actions, selectNode: state.selectNode, assetUrl: state.assetUrl, posterUrl: state.posterUrl, thumbnailUrl: state.thumbnailUrl,
   }), [])
@@ -2135,5 +2458,7 @@ function NodePreview({ view, origin, onSelect, onClose, running }: { running: bo
   // The version strip under the full preview shows thumbnails; the Lightbox itself always shows the original.
   const history = useNodeVersions({ view, history: versions, actions, selected: true, nodes, selectNode, assetUrl, posterUrl, thumbnailUrl, running, preview: true })
   const displayed = nodes.map(node => node.nodeId === view.nodeId ? { ...node, slots: node.slots.map(slot => slot.slotKey === 'main' ? { ...slot, content: history.content, source: history.source } : slot) } : node)
-  return <Lightbox nodes={displayed} nodeId={view.nodeId} assetUrl={assetUrl} origin={origin} onSelect={onSelect} onClose={onClose} onPreview={actions.onPreview} downloadUrl={actions.downloadUrl} onDownload={node => actions.onDownload([node])} footer={history.toolbar ? <>{history.toolbar}{history.bar}</> : null} />
+  const previewAsset = history.content.type === 'asset' && (view.kind === 'image' || view.kind === 'video' || view.kind === 'audio')
+    ? { assetVersionId: history.content.assetVersionId, kind: view.kind } : null
+  return <Lightbox nodes={displayed} nodeId={view.nodeId} assetUrl={assetUrl} origin={origin} onSelect={onSelect} onClose={onClose} onPreview={actions.onPreview} downloadUrl={actions.downloadUrl} onDownload={node => actions.onDownload([node])} footer={history.toolbar ? <>{history.toolbar}{history.bar}</> : null} detailsExtra={previewAsset && renderPreviewTags ? renderPreviewTags(previewAsset) : null} />
 }

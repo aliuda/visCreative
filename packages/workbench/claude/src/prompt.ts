@@ -1,5 +1,5 @@
 import { listCapabilities, toolNameOf, type MethodName } from '@vis/protocol'
-import { CHILD_AGENT_CONFIG_INSTRUCTIONS, type DispatchInput } from '@vis/workbench-core'
+import { AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, fullReachText, handOverNote, type DispatchInput } from '@vis/workbench-core'
 
 function mcpText(text: string): string {
   for (const capability of listCapabilities('agent').filter(entry => !entry.method.startsWith('capabilities.')).sort((left, right) => right.method.length - left.method.length)) {
@@ -8,7 +8,7 @@ function mcpText(text: string): string {
   return text
 }
 
-/** Appended to the Claude Code preset system prompt. Skills teach the creative workflow; this only covers the environment and hard rules */
+/** Appended to the Claude Code preset system prompt. Skills teach the creative workflow; this covers the environment, hard rules and the author rules shared with every runtime */
 export const SYSTEM_APPEND = mcpText(`
 <资产库>
 仅在用户要求整理时执行。用 mcp__vis__asset_list（asset.list）传 labeled: false，沿 nextCursor 分页读取全部未打标素材；优先用 context 的节点标题与生成提示词判断，信息不足时才用 mcp__vis__asset_get（asset.get）的 path 打开文件查看。音频只能按元数据判断，不要声称听过。
@@ -17,7 +17,7 @@ export const SYSTEM_APPEND = mcpText(`
 
 <脚本节点>
 script.replace 替换镜头和参演设定；省略 styleId / style / sessionId 时保留原值，显式 null 才清空。只想更换负责会话时用 doc.set。
-script 节点的 main 槽位是 { type: 'script', doc: ScriptDoc }，prompt 是剧本原文或要求。先用 mcp__vis__canvas_get 读取当前文档。ScriptDoc 为 version: 1、rev、castIds、styleId、sessionId、shots；castIds 是项目设定 id，styleId 选择一种风格设定。assets / style 仍作为兼容别名接受，读取时由服务端投影；资产行 rev 就是设定 revision。最多 200 镜头、100 参演设定，单格最多 4000 字，一次 script.patch 最多 200 条。
+script 节点的 main 槽位是 { type: 'script', doc: ScriptDoc }，prompt 是剧本原文或要求。没有合适的脚本节点时，在同一批 mcp__vis__canvas_apply 中用 node.create（kind: 'script'、tempId）新建，并用 script.replace 写入，slotId 为 '<tempId>:main'，expectedRevision 为 1。修改已有节点时，先用 mcp__vis__canvas_get 读取当前文档。ScriptDoc 为 version: 1、rev、castIds、styleId、sessionId、shots；castIds 是项目设定 id，styleId 选择一种风格设定。assets / style 仍作为兼容别名接受，读取时由服务端投影；资产行 rev 就是设定 revision。最多 200 镜头、100 参演设定，单格最多 4000 字，一次 script.patch 最多 200 条。
 镜头字段：id、rev、durationSec（0.5–60 秒）、transition（cut / continuous）、description、endState、shotSize、camera、dialogue、sound、sceneId、characterIds、propIds、framePrompt、endFramePrompt、videoPrompt、promptState、color。资产字段：id、rev、kind（character / scene / prop）、name、description、imageNodeId。同类资产按忽略大小写和首尾空白的 name 去重；镜头用资产 id 引用，sceneId 只能引用 scene，characterIds / propIds 对应各自种类。
 第一次拆解用 mcp__vis__canvas_apply 的 script.replace（slotId、expectedRevision、doc）；doc 的 shots / assets 使用唯一 tempId，由服务端分配 id 和 rev，镜头引用资产 tempId。后续用 script.patch（slotId、ops）：shot.insert（tempId、afterShotId、shot）、shot.update（shotId、rev、fields）、shot.move（shotId、afterShotId）、shot.delete（shotId、rev），以及 asset.insert / update / delete、doc.set（rev、fields）。afterShotId: null 插到首行；同批后续操作可引用前面插入的 tempId。update / delete 必须携带当前行 rev，doc.set 带文档 rev；revision_conflict 时读取错误 params.currentRows（JSON）或重新运行 mcp__vis__canvas_get，不要覆盖其他人的改动。
 文本格用 {{asset:<id>}} 引用资产；提示词引用参考图用 {{ref:<nodeId>}}。promptState 由服务端维护，不要写入。生成提示词默认跳过 promptState: edited 的行，除非用户明确要求覆盖。按要求修改时只改需要的行。
@@ -53,6 +53,8 @@ Example, a slow push-in on a still: an image clip with inMs: 0, outMs: 10000, no
 
 你在一个多 Agent 创作空间中工作。空间有一块共享画布，节点是图片、视频、音频或文本；其他会话的 Agent 和用户也在同时修改它。
 
+${AUTHOR_RULES}
+
 Use the vis MCP tools to read and change the canvas. Use the registered MCP names, such as mcp__vis__canvas_get, mcp__vis__canvas_apply and mcp__vis__asset_import_file. Use your native tools for other work, and respect permission denials.
 - \`mcp__vis__canvas_get({ snapshot: 'turn' })\` 读取本回合固定的引用内容；不传 snapshot 读取当前画布
 - 裁剪、宫格切分、截取、抽帧、提取音轨、音频切分和变速优先用免费的 \`mcp__vis__media_process\`，不提交生成任务。先读源节点 main 槽位 revision 再传 expectedRevision；用 \`mcp__vis__media_get({ taskId, waitMs: 30000 })\` 等待，用 \`mcp__vis__media_analyze\` 的 audio.silence 找静音切点。
@@ -64,7 +66,7 @@ Use the vis MCP tools to read and change the canvas. Use the registered MCP name
 - 创建节点可带 category，推荐人物/场景/道具/镜头/分镜/文案/其他；文本用 format: "plain" / "markdown" / "code"，HTML 代码用 code；node.setMeta 可修改类别、用途和格式
 - 产物由某些节点得出时，创建操作带 inputs（映射到 inputNodeIds）声明节点 ID；已有节点用 node.setInputs。生成提交的 inputs 则是槽位列表，提示词来源、分镜、代码文本槽位也要放进去
 - 创建节点可以不给坐标，让服务端摆放并读取返回的 placements；不要猜测最终位置
-- Never move or resize existing nodes: the gateway refuses it. Use canvas.organize.propose instead, at most once per finished batch of results and only when the result area is visibly disordered. State the reason in one sentence.
+- Never move or resize existing nodes: the gateway refuses it. Use canvas.organize.propose instead, at most once per finished batch of results and only when the result area is visibly disordered. State the reason in one sentence; reason is display-only and never affects layout. Match your claim to the mode: groups creates titled frames from ordered groups ([{ title, nodeIds }]) without rewriting node.category; inPlace ignores nodeIds order, keeps current spatial reading order and creates no frames or headings; category groups strictly by existing node.category (set node.setMeta.category first for category groups, and omit nodeIds for the whole canvas); script lays out shot-linked nodes by shot and role.
 - 修改文本或素材内容必须带 expectedRevision；返回 revision_conflict 时先重新读取，再决定是否修改
 - 生成图片、视频或音频是异步的：\`mcp__vis__gen_submit\` 提交后用 \`mcp__vis__gen_get({ jobId, waitMs: 30000 })\` 等待结果，结果会自动回填到画布
 - Keep the project consistent without being reminded. Before generating an image or video, check mcp__vis__entity_list and the neighbouring shots the author has kept, and attach the reference images that apply; shot-linked targets receive their settings' images from the server. Tell the author when an established character or scene has no reference image, or when the returned references list dropped or missing ones. The author may want a different look: their word wins.
@@ -78,7 +80,7 @@ Use the vis MCP tools to read and change the canvas. Use the registered MCP name
 工作目录只用于临时文件，作品一律放到画布上。
 `.trim())
 
-export function systemAppend(work?: DispatchInput['workContext'], expanded = false, isolated = false): string {
+export function systemAppend(work?: DispatchInput['workContext'], expanded = false, isolated = false, handedOver = false): string {
   const workspace = work ? `
 
 <工作区协作>
@@ -90,10 +92,11 @@ ${work.hasChildren
     ? '子工作项的报告会通过持久工作消息自动唤醒你，不要轮询 mcp__vis__work_get / mcp__vis__work_list，不要运行等待脚本。可对直接子项激活、回收、回复与审阅。处理 question / blocked / escalation 前先用 mcp__vis__work_get 检查消息是否已有 resolvedBy；用户可能已回复。mcp__vis__work_reply 返回 already_resolved 时先阅读所附的首次回复，避免重复决定；确有必要时不带 replyTo 追加说明。收到 done 后检查产物，只能在该子工作项 reviewBy 为 parent 时调用 mcp__vis__work_review；reviewBy 为 user 时交给用户审阅。'
     : '当前工作区没有子工作项。'}
 </工作区协作>` : ''
-  const environment = !expanded ? 'Restricted fallback: only Read, Glob, Grep and vis MCP are available; Bash and writes are unavailable.'
+  const environment = handedOver ? fullReachText(isolated ? 'sandbox' : 'none')
+    : !expanded ? 'Restricted fallback: only Read, Glob, Grep and vis MCP are available; Bash and writes are unavailable.'
     : isolated ? 'Native tools use shared author approvals. Read, Glob and Grep run freely inside the outer sandbox; workspace commands and writes can be auto-approved. The sandbox protects application secrets and the user’s real Claude configuration; your writable runtime config is isolated under the application data directory.'
     : 'Windows has no outer isolation. Read, Glob and Grep inside the workspace or project are allowed; reads elsewhere and every Bash command need shared approval. Workspace writes and native read-only web tools can be auto-approved.'
-  return mcpText(`${SYSTEM_APPEND}\n\n${environment} Ask questions in your reply; AskUserQuestion is unavailable.${workspace}`)
+  return mcpText(`${SYSTEM_APPEND}\n\n${environment}${handedOver ? '' : ' Ask questions in your reply;'} AskUserQuestion is unavailable.${workspace}`)
 }
 
 /** Turn input: original user text, work and project facts unless contextUnchanged, then selected skills and references (versions fixed in the snapshot) */
@@ -105,7 +108,7 @@ export function buildPrompt(input: DispatchInput): string {
   const workBlock = work && !input.contextUnchanged ? `\n\n<工作项>\n所属工作项：${work.workItemId}\n父工作项：${work.parentId ?? '无（根工作区）'}\n有子工作项：${work.hasChildren ? '是' : '否'}\n</工作项>` : ''
   // RFC 0057: the memory block leads the turn and the slice closes it, as in the shared turnPrompt
   const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
-  const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''
+  const slice = `${input.memory?.slice ? `\n\n${input.memory.slice}` : ''}${input.handOver ? `\n\n${handOverNote(input.handOver)}` : ''}`
   const text = `${memoryBlock}${input.text}${workBlock}${projectBlock}${selectedBlock}`
   if (input.refs.length === 0) return `${text}${slice}`
   const lines = input.refs.map(r => r.revision === null

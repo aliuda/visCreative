@@ -7,7 +7,7 @@ import { readActiveJobViews } from '@vis/generation'
 
 import { assertAgentMediaWrite, assertAgentTimelineWrites, guardWorkOps, readNodes, readWorkDocs, validateTimelineRequest } from '@vis/canvas-core'
 
-import { assertRunBudgetLeft, chargeRunRead, recordHistorySearch, requireAgentSession, requireAgentWriteSession } from '@vis/library-core'
+import { assertRunBudgetLeft, chargeRunRead, isMemoryRunMessage, recordHistorySearch, requireAgentSession, requireAgentWriteSession, settingsSuggestionRun } from '@vis/library-core'
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import { type GenerationTarget,
   type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
@@ -15,7 +15,7 @@ import { type GenerationTarget,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
   type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod,
 } from '@vis/protocol'
-import { appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
+import { activeHandOver, appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
 import { resolveAssetPaths } from './asset-paths'
@@ -188,6 +188,17 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return turn
   }
 
+  /**
+   * A Suggest settings turn only proposes (RFC 0052): the author asked for settings to review, so a direct setting write
+   * would skip their decision. Proposals in it must name the turn's own run, which groups them for review and withdrawal.
+   */
+  function assertSuggestionWrite(ctx: Ctx, turn: { turnId: string }, method: string, runId?: string) {
+    const suggestion = settingsSuggestionRun(ctx.host.db, ctx.conn.agent!.sessionId, turn.turnId)
+    if (!suggestion) return
+    if (method !== 'entity.propose') throw VisError.of('forbidden', 'library.suggestion_propose_only', { method, runId: suggestion }, `This Suggest settings task only proposes: submit groups through entity.propose with runId ${suggestion} instead of ${method}`)
+    if (runId !== suggestion) throw VisError.of('invalid_params', 'library.suggestion_run_required', { runId: suggestion }, `Pass this Suggest settings task's runId ${suggestion} to entity.propose`)
+  }
+
   /** Submissions that may cost money, as the author or as this Agent turn; hitting the daily limit leaves a notice in its session */
   function submitGeneration<T>(ctx: Ctx, submit: (caller: { sessionId: string | null; turnId: string | null; inputSnapshotId: string | null }, authorize?: (tx: SpaceTx, targets: readonly GenerationTarget[]) => void) => T): T {
     if (ctx.caller === 'ui') return submit({ sessionId: null, turnId: null, inputSnapshotId: null })
@@ -197,7 +208,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         for (const target of targets) if (target.kind === 'slot') assertAgentMediaWrite(tx, target.slotId)
       })
     } catch (error) {
-      if (error instanceof VisError && error.code === 'quota_exceeded') {
+      // RFC 0062: during a hand-over the report lists refusals; one warning each would bury the conversation by morning
+      if (error instanceof VisError && error.code === 'quota_exceeded' && !activeHandOver(ctx.host.db, ctx.conn.agent!.sessionId)) {
         ctx.host.db.transaction(tx => appendNotice(tx, ctx.conn.agent!.sessionId, turn.turnId, error.code, error.message, Date.now(),
           typeof error.details?.reason === 'string' ? { reason: error.details.reason, params: error.details.params as Record<string, string | number> ?? {} } : undefined))
       }
@@ -324,7 +336,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'entity.link': (p, ctx) => {
       if (ctx.caller === 'agent') {
         if (p.replaceEntityId !== undefined) throw VisError.of('forbidden', 'entity.replace_ui_only', {}, 'Only the user can replace an existing setting with a series setting')
-        agentTurn(ctx)
+        assertSuggestionWrite(ctx, agentTurn(ctx), 'entity.link')
       }
       return ctx.host.seriesEntities.link(p)
     },
@@ -339,14 +351,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'session.list': (p, { host }) => host.sessions.list(p),
     'session.agentOptions': (p, { host }) => host.sessions.agentOptions(p),
     'session.setAgentConfig': (p, { host }) => host.sessions.setAgentConfig(p),
+    'handOver.plan': (p, { host }) => host.handOver.plan(p),
+    'handOver.start': (p, { host }) => host.handOver.start(p),
+    'handOver.end': (p, { host }) => host.handOver.end(p),
+    'handOver.report': (p, { host }) => host.handOver.report(p),
     'session.rename': (p, { host }) => host.sessions.rename(p),
     'session.resetTitle': (p, { host }) => host.sessions.resetTitle(p),
     'session.setTitle': (p, ctx) => {
       agentTurn(ctx)
       return ctx.host.sessions.setTitle(ctx.conn.agent!.sessionId, p)
     },
-    'session.sendMessage': ({ spaceId: _spaceId, ...p }, { host }) => host.sessions.sendMessage(p),
-    'session.stop': (p, { host }) => host.sessions.stop(p),
+    'session.sendMessage': ({ spaceId: _spaceId, ...p }, { host }) => host.sessions.sendMessage(p, isMemoryRunMessage(host.db, p.sessionId, p.requestId) ? 'organizer' : 'author'),
+    'session.compact': (p, { host }) => host.sessions.compact(p),
+    // Stopping the lead of a hand-over ends it; otherwise the app would start the Agent again
+    'session.stop': async (p, { host }) => await host.handOver.stopLead(p) ? { accepted: true as const } : host.sessions.stop(p),
     'session.sendNow': (p, { host }) => host.sessions.sendNow(p),
     'session.respondApproval': (p, { host }) => host.workDeletion.respond(p) ?? host.textDeletion.respond(p) ?? host.sessions.respondApproval(p),
     'session.resumeQueue': (p, { host }) => host.sessions.resumeQueue(p),
@@ -402,6 +420,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         })
       }, { behavior: 'immediate' })
     },
+    'canvas.organize.preview': (_, { host }) => host.canvas.organizePreview(),
+    'canvas.frame.release': (p, { host }) => host.canvas.releaseFrame(p),
     'canvas.organize': (p, { host }) => host.canvas.organize(p),
     'canvas.organize.propose': (p, ctx) => {
       agentTurn(ctx)
@@ -411,7 +431,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (ctx.caller === 'agent') agentTurn(ctx)
       return ctx.host.organizeProposals.list(p)
     },
-    'canvas.organize.resolve': (p, { host }) => host.organizeProposals.resolve(p),
+    'canvas.organize.resolve': (p, { host }) => {
+      const result = host.organizeProposals.resolve(p)
+      // Receipts stored before edited applies were supported can only represent unedited decisions.
+      return { ...result, edited: result.edited ?? false }
+    },
     'canvas.undo': (p, { host }) => host.canvas.undo(p),
     // Settings use the same active-session write gate as canvas operations.
     'entity.list': (p, ctx) => {
@@ -424,21 +448,21 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     'entity.create': (p, ctx) => {
       if (ctx.caller === 'agent') {
-        agentTurn(ctx)
+        assertSuggestionWrite(ctx, agentTurn(ctx), 'entity.create')
         if (p.members !== undefined) throw VisError.of('forbidden', 'entity.members_ui_only', {}, 'Agents must propose member changes for user review')
       }
       return ctx.host.entities.create(p)
     },
     'entity.update': (p, ctx) => {
       if (ctx.caller === 'agent') {
-        agentTurn(ctx)
+        assertSuggestionWrite(ctx, agentTurn(ctx), 'entity.update')
         if (p.members !== undefined) throw VisError.of('forbidden', 'entity.members_ui_only', {}, 'Agents must propose member changes for user review')
       }
       return ctx.host.entities.update(p)
     },
     'entity.delete': (p, { host }) => host.entities.delete(p),
     'entity.propose': (p, ctx) => {
-      agentTurn(ctx)
+      assertSuggestionWrite(ctx, agentTurn(ctx), 'entity.propose', p.runId)
       return ctx.host.entities.propose(ctx.conn.agent!.sessionId, p)
     },
     'entity.proposalList': (p, ctx) => {
@@ -589,6 +613,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'asset.update': (p, { host }) => host.library.update(p),
     'asset.label': (p, ctx) => {
       const actor = workActor(ctx)!
+      assertSuggestionWrite(ctx, agentTurn(ctx), 'asset.label')
       return ctx.host.library.label(p, actor.sessionId)
     },
     'library.state': (_p, ctx) => {
@@ -945,7 +970,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   /**
    * RFC 0057 milestone trigger, checked whenever events moved: each open project with the option on may start one
-   * Organize memory run when it is idle and a global slot is free with nobody queued ahead of it.
+   * Organize memory run when it is idle and its project has capacity with nobody queued ahead of it.
    */
   function autoOrganize() {
     for (const host of deps.spaces.opened()) {
@@ -953,7 +978,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         host.autoOrganize(() => {
           const slots = deps.spaces.workSlots.view()
           const mine = slots.bySpace.find(space => space.spaceId === host.spaceId)
-          return slots.used < slots.limit && !slots.queue.length && (mine?.limit == null || mine.used < mine.limit)
+          return !slots.queue.some(entry => entry.spaceId === host.spaceId) && (mine?.limit == null || mine.used < mine.limit)
         })
       } catch (error) {
         console.error('[gateway] Organize memory trigger failed', error instanceof Error ? error.message : 'unknown error')
@@ -1012,7 +1037,6 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const { changed, snapshot } = pollChanged()
     // A failed forced flush also needs retrying when its inputs have not changed.
     if (!force && !changed && !retryDelay) return
-    nextWorkCardAt = Infinity
     deps.spaces.workSlots.drain()
     autoOrganize()
     const counts = inbox().counts
@@ -1027,7 +1051,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
     lastInbox = serializedInbox
     lastSlots = serializedSlots
-    for (const host of deps.spaces.opened()) { host.workDeletion.expire(); flushWorkCards(host); pins.scan(host) }
+    const opened = deps.spaces.opened()
+    for (const host of opened) host.workDeletion.expire()
+    // Every finished request forces a flush, and a page asks dozens of questions as it opens. Cards come from the database, so
+    // only a write (this flush's own included), another day or a card held back above can change one. Reading all of them
+    // again after each answer blocked a project with some fifty work items for seconds.
+    if (changed || opened.some(host => databaseVersion(host.db) !== snapshot.hosts.get(host))) {
+      nextWorkCardAt = Infinity
+      for (const host of opened) flushWorkCards(host)
+    }
+    for (const host of opened) pins.scan(host)
     for (const conn of conns) {
       const sub = conn.subscription
       if (!sub || conn.phase !== 'ready') continue
@@ -1092,6 +1125,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       agentSession(conn)
     }
 
+    if (method === 'canvas.organize.propose' && params && typeof params === 'object' && 'mode' in params && params.mode === 'pipeline') {
+      throw VisError.of('invalid_params', 'canvas.organize_mode_unsupported', {}, 'Pipeline layout cannot be proposed')
+    }
     const parsed = spec.params.safeParse(params ?? {})
     if (!parsed.success) {
       const detail = method === 'providers.setKey' || method === 'providers.clearKey' || method === 'hosting.setSecret' ? 'Invalid key parameters'
@@ -1143,8 +1179,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (method === 'providers.test') return deps.providers.test((p as MethodParams<'providers.test'>).providerId)
       let result: unknown
       if (method === 'providers.update') {
-        const { config, includeNotices } = p as MethodParams<'providers.update'>
-        result = await deps.providers.update(config, { includeNotices })
+        const { config, includeNotices, includeNoticeGuidance } = p as MethodParams<'providers.update'>
+        result = await deps.providers.update(config, { includeNotices, includeNoticeGuidance })
       }
       else {
         // Key writes bypass the database; even underlying exceptions must not reach general error logs.
@@ -1400,6 +1436,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
         seedWorkCards(host)
         // Copies created or deleted by any path are reindexed, and chapter changes announced, before the reply
         try { return await (handlers[method] as Handler<typeof method>)(p, { conn, caller, host }) }
+        catch (error) {
+          if (caller === 'agent') host.handOver.refused(conn.agent!.sessionId, method, error)
+          throw error
+        }
         finally { try { pins.scan(host) } catch (error) { console.error('[gateway] Pin index scan failed', error instanceof Error ? error.message : 'unknown error') } }
       }
     }

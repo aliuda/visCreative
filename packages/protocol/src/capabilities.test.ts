@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { METHODS, ProjectPackageManifest, capabilities, commandOf, describeCapability, listCapabilities, model } from './index'
 
 describe('capabilities', () => {
+  it.each(['canvas.organize.preview', 'canvas.frame.release'] as const)('keeps %s local to the UI', method => {
+    expect(METHODS[method].callers).toEqual(['ui'])
+    expect(describeCapability(method, 'agent')).toBeUndefined()
+    expect(describeCapability(method, 'ui')).toBeDefined()
+  })
+
   it('keeps generation service connection checks UI-only', () => {
     expect(METHODS['providers.test'].callers).toEqual(['ui'])
     expect(describeCapability('providers.test', 'agent')).toBeUndefined()

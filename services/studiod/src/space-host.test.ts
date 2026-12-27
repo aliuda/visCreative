@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ const defaults = { image: { provider: 'mock' }, video: { provider: 'mock' }, aud
 
 const models: AgentModelOption[] = [{ id: 'model-a', label: '模型 A', isDefault: true, efforts: [{ id: 'high', label: '高' }], defaultEffort: 'high', serviceTiers: [] }]
 
-it('skips removed adapters in the global FIFO and lets users move their cards without starting turns', async () => {
+it('skips removed adapters when draining project queues and lets users move their cards without starting turns', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vis-removed-queue-'))
   const appDb = openAppDb(join(dir, 'app.db'))
   const dispatch = vi.fn(async () => {})
@@ -21,12 +21,13 @@ it('skips removed adapters in the global FIFO and lets users move their cards wi
   try {
     const first = registry.get(registry.create({ requestId: 'a', name: 'A', rootPath: join(dir, 'a') }).spaceId)!
     const second = registry.get(registry.create({ requestId: 'b', name: 'B', rootPath: join(dir, 'b') }).spaceId)!
-    registry.workSlots.setLimit({ limit: 1 })
+    registry.workSlots.setLimit({ spaceId: first.spaceId, limit: 1 })
     const active = first.work.create({ requestId: 'active', title: 'Active', chat: { agentKind: 'codex' } }).item
     const missing = first.work.create({ requestId: 'missing', title: 'Missing' }).item
     first.work.activate({ requestId: 'queue-missing', workItemId: missing.workItemId, agentKind: 'codex' })
     const valid = second.work.create({ requestId: 'valid', title: 'Valid' }).item
-    second.work.activate({ requestId: 'queue-valid', workItemId: valid.workItemId, agentKind: 'codex' })
+    // An old global wait in another project should drain even if the first adapter is unavailable.
+    second.db.update(s.workItems).set({ waitingSlotSince: Date.now(), agentKind: 'codex' }).where(eq(s.workItems.id, valid.workItemId)).run()
     first.db.update(s.sessions).set({ agentKind: 'removed' }).where(eq(s.sessions.workItemId, missing.workItemId)).run()
     first.work.move({ requestId: 'release', workItemId: active.workItemId, status: 'done' })
     expect(() => registry.workSlots.drain()).not.toThrow()
@@ -46,6 +47,89 @@ it('skips removed adapters in the global FIFO and lets users move their cards wi
     appDb.$client.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+describe('the folder of a new project', () => {
+  const subfolders = ['assets', 'skills', 'workspaces']
+  function registryIn(prefix: string) {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    const projects = join(dir, 'projects')
+    vi.stubEnv('VIS_PROJECTS_DIR', projects)
+    const appDb = openAppDb(join(dir, 'app.db'))
+    const registry = createSpaceRegistry({ appDb, dataDir: join(dir, 'data'), host: { runtimes: {}, providers: [], defaults } })
+    let id = 0
+    return {
+      dir, projects, registry,
+      create: (name: string, rootPath?: string) => registry.create({ requestId: `r${++id}`, name, kind: 'project', ...(rootPath ? { rootPath } : {}) }),
+      async close() {
+        vi.unstubAllEnvs()
+        await registry.closeAll()
+        appDb.$client.close()
+        rmSync(dir, { recursive: true, force: true })
+      },
+    }
+  }
+
+  it.each([
+    ['Harbor at dawn: a very long documentary project name', 'Harbor at dawn- a very long documentary project name'],
+    ['Who? "Me" <now> * a|b', 'Who- -Me- -now- - a-b'],
+    ['a/b\\c', 'a-b-c'],
+    ['tab\there', 'tab-here'],
+    ['CON', '_CON'],
+    ['nul.txt', '_nul.txt'],
+    ['Lpt1', '_Lpt1'],
+    ['The end...', 'The end'],
+    ['..', 'project'],
+    ['Night shift', 'Night shift'],
+    ['\u6F6E'.repeat(100), '\u6F6E'.repeat(66)],
+    ['\u7EB8\u9E22', '\u7EB8\u9E22'],
+  ])('keeps the name %j as typed and creates %j', async (name, folder) => {
+    const w = registryIn('vis-project-folder-')
+    try {
+      const project = w.create(name)
+      expect(project).toMatchObject({ name, rootPath: join(w.projects, folder) })
+      expect(w.registry.list()).toMatchObject([{ name, rootPath: join(w.projects, folder) }])
+      // One folder with that exact name, and the folders inside it: nothing landed in a stream or beside the projects
+      expect(readdirSync(w.projects)).toEqual([folder])
+      expect(readdirSync(project.rootPath).sort()).toEqual(subfolders)
+    } finally { await w.close() }
+  })
+
+  it('never puts two projects into one folder, also when only the folder rule made their names equal', async () => {
+    const w = registryIn('vis-project-folders-')
+    try {
+      const names = ['Day 1: dawn', 'Day 1- dawn', 'Day 1? dawn', 'DAY 1: DAWN', 'Day 1: dawn', 'Caf\u00E9', 'Cafe\u0301']
+      const made = names.map(name => w.create(name))
+      expect(made.map(project => project.name)).toEqual(names)
+      expect(made.map(project => project.rootPath)).toEqual(['Day 1- dawn', 'Day 1- dawn (2)', 'Day 1- dawn (3)', 'DAY 1- DAWN (4)', 'Day 1- dawn (5)', 'Caf\u00E9', 'Cafe\u0301 (2)'].map(folder => join(w.projects, folder)))
+      for (const project of made) expect(readdirSync(project.rootPath).sort()).toEqual(subfolders)
+      // One in the trash can come back, so its folder stays taken
+      await w.registry.delete({ requestId: 'trash', spaceId: made[0]!.spaceId })
+      expect(w.create('Day 1: dawn').rootPath).toBe(join(w.projects, 'Day 1- dawn (6)'))
+    } finally { await w.close() }
+  })
+
+  it('leaves tabs and spaces around a name out of the title and the folder', async () => {
+    const w = registryIn('vis-project-trim-')
+    try { expect(w.create('\t Dusk \t')).toMatchObject({ name: 'Dusk', rootPath: join(w.projects, 'Dusk') }) } finally { await w.close() }
+  })
+
+  it('answers a retry with the first folder, and uses a chosen or an unregistered folder as it is', async () => {
+    const w = registryIn('vis-project-retry-')
+    try {
+      const params = { requestId: 'same', name: 'Take: one', kind: 'project' as const }
+      const first = w.registry.create(params)
+      expect(w.registry.create(params)).toEqual(first)
+      expect(readdirSync(w.projects)).toEqual(['Take- one'])
+      const chosen = join(w.dir, 'elsewhere', 'Mine')
+      expect(w.create('Take: one', chosen)).toMatchObject({ name: 'Take: one', rootPath: chosen })
+      // What the author already keeps in a folder of that name stays, as before
+      mkdirSync(join(w.projects, 'Loose'))
+      writeFileSync(join(w.projects, 'Loose', 'notes.txt'), 'mine')
+      expect(w.create('Loose').rootPath).toBe(join(w.projects, 'Loose'))
+      expect(existsSync(join(w.projects, 'Loose', 'notes.txt'))).toBe(true)
+    } finally { await w.close() }
+  })
 })
 
 describe('Model options', () => {

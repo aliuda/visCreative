@@ -8,7 +8,7 @@ import { Transform } from 'node:stream'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { VisError } from '@vis/domain'
 import {
-  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, SHOT_LIMITS, TIMELINE_COMMENT_LIMITS, TIMELINE_SNAPSHOT_LIMITS, UserId,
+  PACKAGE_COLUMNS, PACKAGE_CONTENT_TABLES, PACKAGE_CONTENT_TYPE, PROJECT_PACKAGE_FORMAT_VERSION, PROJECT_PACKAGE_LIMITS, PROJECT_PACKAGE_SUFFIX, ProjectPackageManifest, safeDirectoryName, SHOT_LIMITS, TIMELINE_COMMENT_LIMITS, TIMELINE_SNAPSHOT_LIMITS, UserId,
   type AssetKind, type EntityRef, type PrevizDoc, type SceneDoc, type TimelineDoc,
 } from '@vis/protocol'
 import { latestSpaceMigration, openSpaceDbReadOnly, openSpaceDb, openSpaceDbAtMigration, openSqliteFile, type SpaceDb, type SqliteClient } from '@vis/storage'
@@ -24,11 +24,15 @@ export const PACKAGE_LOCAL_TABLES = [
   'memory_proposals', 'memory_telemetry', 'memory_state',
   // RFC 0057 Phase 2: Organize memory runs belong to this machine's sessions; links travel as content
   'memory_runs', 'memory_run_changes',
+  // RFC 0062: a hand-over belongs to this machine's sessions and jobs
+  'hand_overs',
   // RFC 0059: chapters exist only in works, which never package; a project package that carries one is refused
   'chapters',
 ] as const
 // Present in every space.db: migrations are compared with the product's own, rebuilt sequence state is compared with a fresh database.
 export const PACKAGE_BOOKKEEPING_TABLES = ['__drizzle_migrations', 'sqlite_sequence'] as const
+
+export { safeDirectoryName }
 
 type Check = 'manifest' | 'files' | 'database' | 'schema' | 'migrations' | 'local_rows' | 'rows' | 'references' | 'blobs' | 'counts'
 type Problem = { reason: 'space.package_invalid' | 'space.package_too_new' | 'space.package_too_large'; check: string }
@@ -49,16 +53,6 @@ export function packageError(problem: Problem): VisError {
 }
 
 // -- Export ---------------------------------------------------------
-
-/**
- * One path segment derived from an untrusted project name, safe on every platform: no separators, no drive or stream
- * colons, no control characters, no dot-only or reserved Windows device names. Used for package and project folders.
- */
-export function safeDirectoryName(name: string): string {
-  let safe = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 120).replace(/[.\s]+$/, '')
-  if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(safe)) safe = `_${safe}`
-  return safe || 'project'
-}
 
 export function uniquePath(dir: string, base: string, suffix: string) {
   for (let n = 1; ; n++) {

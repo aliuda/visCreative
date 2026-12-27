@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { workspaceSlug } from './WorkspaceDialog'
-import { mentionQuery, plainTextSummary, shortenDirectory, slashSkillQuery, workMessageText } from './workspaceUtils'
+import { compactCommand, mentionQuery, plainTextSummary, shortenDirectory, slashSkillQuery, workMessageText } from './workspaceUtils'
 
 describe('Workspace display and Skill references', () => {
   it('Node summaries strip Markdown markers while retaining link text, code, and ordinary punctuation', () => {
@@ -53,5 +53,13 @@ describe('workMessageText', () => {
   it('hides delivery IDs from every header in a batch and keeps the source and body', () => {
     const header = (id: string) => `[工作消息 · brief · 来自 系统 · wmsg_${id} · 批次 dlv_1]`
     expect(workMessageText(`${header('a')}\n写第一段\n\n${header('b')}\n写第二段`)).toBe('[工作消息 · brief · 来自 系统]\n写第一段\n\n[工作消息 · brief · 来自 系统]\n写第二段')
+  })
+})
+
+describe('compactCommand', () => {
+  it('runs only as the whole message and flags extra text', () => {
+    expect(['/compact', '  /compact \n'].map(compactCommand)).toEqual(['run', 'run'])
+    expect(['/compact keep the shot list', '/compact\nand go on'].map(compactCommand)).toEqual(['arguments', 'arguments'])
+    expect(['', 'compact', '/compactor', '/comp', 'please /compact', '/Compact'].map(compactCommand)).toEqual([null, null, null, null, null, null])
   })
 })

@@ -9,30 +9,41 @@ export type ProviderCatalogClient = {
   reset(): void
 }
 
-// A daemon from before notices speaks the same protocol version but validates params strictly, so it refuses the flag
-// as an unknown key. Only that refusal means "no notices"; any other invalid_params is a real error and is passed on.
-function refusesNotices(error: unknown) {
-  if (!error || typeof error !== 'object' || (error as { code?: unknown }).code !== 'invalid_params') return false
+// An older daemon speaks the same protocol version but validates params strictly, so it refuses unknown opt-in flags as
+// invalid_params. Check which flag(s) were rejected: a 2026-12-01 daemon accepts includeNotices and refuses only
+// includeNoticeGuidance, while a pre-notices daemon refuses includeNotices (with or without includeNoticeGuidance).
+function refusedFlags(error: unknown): { notices: boolean; guidance: boolean } {
+  if (!error || typeof error !== 'object' || (error as { code?: unknown }).code !== 'invalid_params') return { notices: false, guidance: false }
   const detail = (error as { data?: { detail?: unknown } }).data?.detail
-  return /\bincludeNotices\b/.test(typeof detail === 'string' ? detail : String((error as { message?: unknown }).message ?? ''))
+  const text = typeof detail === 'string' ? detail : String((error as { message?: unknown }).message ?? '')
+  return { notices: /\bincludeNotices\b/.test(text), guidance: /\bincludeNoticeGuidance\b/.test(text) }
 }
 
+type NoticeLevel = 'guidance' | 'notices' | 'none'
+
 export function createProviderCatalogClient(rpc: { call(method: string, params?: unknown): Promise<unknown> }): ProviderCatalogClient {
-  let notices: boolean | undefined
+  let level: NoticeLevel = 'guidance'
   let epoch = 0
   async function call(method: 'providers.list' | 'providers.update', params: Record<string, unknown>): Promise<ProviderCatalog> {
-    if (notices === false) return await rpc.call(method, params) as ProviderCatalog
+    if (level === 'none') return await rpc.call(method, params) as ProviderCatalog
     const asked = epoch
+    const requested: NoticeLevel = level
+    const flags = requested === 'guidance'
+      ? { includeNotices: true, includeNoticeGuidance: true }
+      : { includeNotices: true }
     try {
-      const catalog = await rpc.call(method, { ...params, includeNotices: true }) as ProviderCatalog
-      if (asked === epoch) notices = true
-      return catalog
+      return await rpc.call(method, { ...params, ...flags }) as ProviderCatalog
     } catch (error) {
-      if (!refusesNotices(error)) throw error
+      const refused = refusedFlags(error)
+      if (!refused.notices && !refused.guidance) throw error
       // A refusal from before a reconnect says nothing about the daemon behind the new socket, so ask that one afresh.
       if (asked !== epoch) return call(method, params)
-      notices = false
-      // Params are validated before the handler runs, so the refused request wrote nothing and can be sent again without the flag.
+      // Params are validated before the handler runs, so the refused request wrote nothing and can be retried cleanly.
+      if (requested === 'guidance' && refused.guidance && !refused.notices) {
+        level = 'notices'
+        return call(method, params)
+      }
+      level = 'none'
       return await rpc.call(method, params) as ProviderCatalog
     }
   }
@@ -40,7 +51,7 @@ export function createProviderCatalogClient(rpc: { call(method: string, params?:
     list: () => call('providers.list', {}),
     update: config => call('providers.update', { config }),
     reset() {
-      notices = undefined
+      level = 'guidance'
       epoch++
     },
   }

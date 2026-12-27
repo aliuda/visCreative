@@ -181,8 +181,6 @@ describe.skipIf(!ready)('Web UI', () => {
     const web = await start(join(root, 'apps/web/dist/vis-web.mjs'), env, /(http:\/\/127\.0\.0\.1:\d+\/#t=\S+)/)
     url = web.match[1]!
     admin = await adminClient(join(dir, 'run'))
-    // These existing UI tests share a project and create multiple sessions; work-item integration tests cover slot queuing.
-    await admin.call('work.setSlotLimit', { limit: 32 })
     browser = await chromium.launch({ executablePath: CHROME, headless: true })
     page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
     page.setDefaultTimeout(5000)
@@ -807,7 +805,8 @@ describe.skipIf(!ready)('Web UI', () => {
     await expect.poll(() => preview.locator('output').textContent()).not.toBe(before)
     await page.keyboard.press('0')
     await expect.poll(() => preview.locator('output').textContent()).toBe(fitZoom)
-    await preview.getByRole('button', { name: '详情', exact: true }).click()
+    // Details is open until the author closes it
+    expect(await preview.getByRole('button', { name: '详情', exact: true }).getAttribute('aria-pressed')).toBe('true')
     await page.screenshot({ path: join(tmpdir(), 'vis-j2/image-small-details.png'), animations: 'disabled' })
     await page.keyboard.press('ArrowRight')
     await expect.poll(() => page.locator('.react-flow__node.selected').getAttribute('data-id')).toBe(video.nodeId)

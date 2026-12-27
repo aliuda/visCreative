@@ -213,9 +213,21 @@ export const ModelDocLink = z.strictObject({
 })
 export type ModelDocLink = z.infer<typeof ModelDocLink>
 const ModelDocs = z.array(ModelDocLink).max(6)
-// A vendor fact about a quick-pick model: an announced retirement or a region that serves it. Settings shows it; it never
-// hides the model, blocks a request or rewrites a saved configuration, so a deprecated ID stays selectable and editable.
-export const ModelNotice = z.strictObject({ kind: z.enum(['deprecated', 'region']), text: z.strictObject({ zh: z.string().trim().min(1), en: z.string().trim().min(1) }) })
+const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD date')
+// A vendor fact about a quick-pick model: an announced retirement or a region that serves it. Settings and the canvas prompt
+// show it and may offer author-confirmed replacements; it never hides the model, blocks a request or rewrites a saved
+// configuration, so a deprecated ID stays selectable and editable.
+export const ModelNotice = z.strictObject({
+  kind: z.enum(['deprecated', 'region']),
+  text: z.strictObject({ zh: z.string().trim().min(1), en: z.string().trim().min(1) }),
+  retiresOn: IsoDate.optional(),
+  replacements: z.array(z.string().trim().min(1)).min(1).max(4).optional(),
+}).superRefine((notice, ctx) => {
+  if (notice.kind !== 'deprecated') {
+    if (notice.retiresOn !== undefined) ctx.addIssue({ code: 'custom', path: ['retiresOn'], message: 'retiresOn is only valid for deprecated notices' })
+    if (notice.replacements !== undefined) ctx.addIssue({ code: 'custom', path: ['replacements'], message: 'replacements is only valid for deprecated notices' })
+  }
+})
 export type ModelNotice = z.infer<typeof ModelNotice>
 
 export const ProviderTypeDescriptor = z.strictObject({
@@ -287,11 +299,13 @@ const ProviderCatalog = z.strictObject({
 const KeyStatus = z.strictObject({ providerId: Id, hasKey: z.boolean() })
 
 // Notices arrived after strict decoders of this catalog shipped, so they are opt-in: a response without the flag keeps the
-// earlier shape and an older strict decoder still parses it.
+// earlier shape and an older strict decoder still parses it. Structured retirement dates and replacements are gated by a
+// second opt-in flag so strict decoders built for basic { kind, text } notices keep parsing includeNotices: true replies.
 const includeNotices = z.boolean().optional().describe('Include known-model deprecation and region notices; omitted by default')
+const includeNoticeGuidance = z.boolean().optional().describe('Include structured retirement dates and replacement model IDs on deprecated notices; requires includeNotices')
 export const providers = {
-  list: { params: z.strictObject({ includeNotices }), result: ProviderCatalog },
-  update: { params: z.strictObject({ config: ProviderConfigSchema, includeNotices }), result: ProviderCatalog },
+  list: { params: z.strictObject({ includeNotices, includeNoticeGuidance }), result: ProviderCatalog },
+  update: { params: z.strictObject({ config: ProviderConfigSchema, includeNotices, includeNoticeGuidance }), result: ProviderCatalog },
   setKey: {
     params: z.strictObject({ providerId: Id, apiKey: z.string().trim().min(1) }),
     result: KeyStatus,

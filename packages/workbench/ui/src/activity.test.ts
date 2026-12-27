@@ -26,6 +26,7 @@ describe('Agent activity', () => {
 
   it('English activity, plans, and tool names use the UI dictionary; unknown tools retain their names', () => {
     expect(activityText([], 'turn', 'en')).toBe('Thinking…')
+    expect(activityText([], 'turn', 'en', 'compact')).toBe('Compacting context…')
     expect(activityText([item('assistant_text')], 'turn', 'en')).toBe('Replying…')
     expect(activityText([item('approval', { status: 'pending' })], 'turn', 'en')).toBe('Waiting for your confirmation')
     expect(activityText([item('tool_call', { name: 'vis.canvas_get' })], 'turn', 'en')).toBe('Using Read canvas nodes and slots…')

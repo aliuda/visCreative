@@ -1,5 +1,5 @@
 import type { CanvasOp, JobView, MediaPreview, MediaTaskView, MethodParams, MethodResult, NodeKind, NodeView } from '@vis/protocol'
-import { ASSET_REF_PATTERN, isMediaKind, modelOperations, operationKind, PROMPT_REF_PATTERN } from '@vis/protocol'
+import { ASSET_REF_PATTERN, isMediaKind, modelOperations, operationKind, PROMPT_REF_PATTERN, settingsSuggestionRequestId } from '@vis/protocol'
 import type { CanvasActions } from '@vis/canvas-ui'
 import { assembleScriptTimeline, nodeTitleNumber, readChoice, resolveChoice, scriptPatchParts, timelineMessages } from '@vis/canvas-ui'
 import { describeError, formatter, messagesFor, type Locale } from '@vis/ui-kit'
@@ -11,6 +11,7 @@ import { previzCanvasActions } from './previz-actions'
 import { scriptCanvasActions } from './script-actions'
 import { scriptMessages } from './script-messages'
 import { writerName } from './writers'
+import { settingsSuggestionText } from './library-prompt'
 
 /** `key` names what a notice is about (such as one slot's conflict) so a newer notice replaces it and resolving it can clear it. */
 export type Notice = {
@@ -46,6 +47,8 @@ export function textDownloadName(node: Pick<NodeView, 'title' | 'format'>, now: 
 }
 
 const MEDIA_WIDTH = 320
+// Events that can change a stage layout: the nodes themselves and the Library settings their media belong to.
+const PIPELINE_EVENTS = new Set(['node.created', 'node.updated', 'node.deleted', 'slot.revised', 'entity.created', 'entity.updated', 'entity.deleted', 'asset.versionAdded', 'asset.updated'])
 const rid = () => `web-${crypto.randomUUID()}`
 type PreparedRender = { params: MethodParams<'generation.submit'>; revision: number }
 const renderRequestsByConnection = new WeakMap<SpaceConnection, Map<string, Promise<PreparedRender>>>()
@@ -77,6 +80,23 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
     assertCurrentProject()
     return result
   }
+  /** Settles once the connection's store holds the write's events, so a view of the result shows the result. */
+  const untilApplied = (eventSeq: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    const abort = () => { off(); reject(signal!.reason) }
+    const check = () => {
+      if (signal?.aborted) { abort(); return true }
+      const view = conn.getView()
+      if (view.space?.spaceId !== projectId) { off(); reject(new Error(m().projectChanged)); return true }
+      if (view.state.seq < eventSeq) return false
+      off()
+      resolve()
+      return true
+    }
+    const subscription = conn.subscribe(check)
+    const off = () => { subscription(); signal?.removeEventListener('abort', abort) }
+    signal?.addEventListener('abort', abort, { once: true })
+    check()
+  })
   const apply = (ops: unknown[], description?: string) => call<{ idMap: Record<string, string>; eventSeq: number }>('canvas.apply', { requestId: rid(), ops, ...(description ? { description } : {}) })
   const defaultGeneration = (kind: 'image' | 'video' | 'audio') => {
     const saved = readChoice(`vis.gen.last.${kind}`)
@@ -89,6 +109,7 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
     throw error
   }
   const jobActions = new Map<string, Promise<void>>()
+  const interruptedResolutions = new Map<string, { body: string; requestId: string }>()
   const jobAction = (key: string, work: () => Promise<void>) => {
     const pending = jobActions.get(key)
     if (pending) return pending
@@ -247,10 +268,63 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
     onOrganize: async params => {
       await call('canvas.organize', { ...params, requestId: rid() })
     },
+    onPipelinePreview: () => call<MethodResult<'canvas.organize.preview'>>('canvas.organize.preview', {}),
+    onPipelineOrganize: async (review, signal) => {
+      const result = await call<MethodResult<'canvas.organize'>>('canvas.organize', { requestId: rid(), mode: 'pipeline', removeEmptyFrames: false, ...review })
+      return { changed: result.changed, applied: untilApplied(result.eventSeq, signal) }
+    },
+    watchPipeline: listener => {
+      // Every persistent event counts toward the gap check, not only those that can change a stage layout: a missing
+      // sequence number may have been one that did.
+      let last = conn.getView().state.seq
+      const offEvents = conn.onEvent?.(event => {
+        const gap = event.seq > last + 1
+        last = Math.max(last, event.seq)
+        if (gap) listener(null)
+        else if (PIPELINE_EVENTS.has(event.type)) listener(event.seq)
+      })
+      // A dropped connection may miss events before the resubscription replays or resets them, and another project
+      // never matches the preview: either way the preview can no longer be trusted.
+      let { status, space } = conn.getView()
+      const offView = conn.subscribe(() => {
+        const view = conn.getView()
+        if (view.status !== status || view.space?.spaceId !== space?.spaceId) listener(null)
+        status = view.status
+        space = view.space
+      })
+      return () => { offEvents?.(); offView() }
+    },
+    onReleaseFrame: async frameId => {
+      await call('canvas.frame.release', { requestId: rid(), frameId })
+    },
+    onSuggestSettings: async nodeIds => {
+      const state = await call<MethodResult<'library.state'>>('library.state', {})
+      if (!state.sessionId) return { status: 'no-session' }
+      // A merge run groups the Agent's proposals so the author can review or withdraw them together in the Library.
+      const run = await call<MethodResult<'library.runStart'>>('library.runStart', { requestId: rid(), kind: 'merge' })
+      try {
+        // This request id binds the turn to the run: studiod then refuses every direct setting write in it.
+        await call('session.sendMessage', { requestId: settingsSuggestionRequestId(run.runId), sessionId: run.sessionId, text: settingsSuggestionText(run.runId, nodeIds), refs: [], source: 'task' })
+      } catch (error) {
+        await call('library.runRevert', { requestId: rid(), runId: run.runId }).catch(() => {})
+        throw error
+      }
+      return { status: 'sent', sessionId: run.sessionId }
+    },
     onResolveOrganize: async params => {
-      const result = await call<MethodResult<'canvas.organize.resolve'>>('canvas.organize.resolve', { ...params, requestId: rid() })
-      if (params.action === 'apply' && !result.operationId) notify({ kind: 'info', text: m().organizeNothingLeft })
-      return result
+      // The first write may have committed before the connection dropped. Retry only an identical decision.
+      const body = JSON.stringify(params)
+      const previous = interruptedResolutions.get(params.proposalId)
+      const requestId = previous?.body === body ? previous.requestId : rid()
+      try {
+        const result = await call<MethodResult<'canvas.organize.resolve'>>('canvas.organize.resolve', { ...params, requestId })
+        interruptedResolutions.delete(params.proposalId)
+        if (params.action === 'apply' && !result.operationId) notify({ kind: 'info', text: m().organizeNothingLeft })
+        return result
+      } catch (error) {
+        if (error instanceof RpcError && error.code === 'unavailable') interruptedResolutions.set(params.proposalId, { body, requestId })
+        throw error
+      }
     },
 
     onApply: (ops, description) => {
@@ -438,6 +512,8 @@ export function canvasActions(conn: SpaceConnection, notify: (n: Omit<Notice, 'i
           op: 'node.create', tempId: ids.get(node.nodeId)!, kind: node.kind,
           x: at.x + node.x - left, y: at.y + node.y - top, w: node.w, h: node.h,
           title: m().copyTitle(sourceTitle.slice(0, 60 - suffix.length)),
+          // A copy shares the media version and its Library membership, but is not a new shot take.
+          category: node.category, purpose: node.purpose, format: node.format,
           ...(main?.type === 'text' ? { content: { text: main.body } } : main?.type === 'asset' ? { content: { assetVersionId: main.assetVersionId } } : {}),
           ...(prompt ? { prompt: prompt.content.type === 'text' ? prompt.content.body : '' } : {}),
           ...(node.generation ? { generation: node.generation } : {}),

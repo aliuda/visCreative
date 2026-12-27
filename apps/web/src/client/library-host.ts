@@ -4,6 +4,9 @@ import type { SpaceConnection } from './space'
 import { RpcError } from './rpc'
 import { libraryTaskText } from './library-prompt'
 
+/** NodeTitle in the canvas contract */
+const CARD_TITLE_LIMIT = 60
+
 export function libraryHost(options: {
   conn: SpaceConnection
   close(): void
@@ -95,8 +98,25 @@ export function libraryHost(options: {
       return session ? { title: session.title, agentKind: session.agentKind } : undefined
     },
     ...(options.agentLabel ? { agentLabel: options.agentLabel } : {}),
+    draftScope: spaceId,
     memoryScope: spaceId,
   }
+}
+
+/**
+ * A card title from an asset name, which may be longer: the longest run of whole characters that fits. Lengths count
+ * UTF-16 units like the contract does, and a character of several code points is kept or dropped as one.
+ */
+export function cardTitle(name: unknown): string | undefined {
+  const text = typeof name === 'string' ? name.trim() : ''
+  if (text.length <= CARD_TITLE_LIMIT) return text || undefined
+  const characters = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), part => part.segment) : Array.from(text)
+  let title = ''
+  for (const character of characters) {
+    if (title.length + character.length > CARD_TITLE_LIMIT) break
+    title += character
+  }
+  return title.trim() || undefined
 }
 
 export function libraryCanvasDrop(conn: SpaceConnection, data: DataTransfer, at: { x: number; y: number }, apply: (ops: CanvasOp[]) => Promise<void>, onError: (error: unknown) => void): boolean {
@@ -111,7 +131,8 @@ export function libraryCanvasDrop(conn: SpaceConnection, data: DataTransfer, at:
       if (!isMediaKind(kind)) return
       const w = kind === 'audio' ? 320 : 280
       const h = kind === 'audio' ? 100 : asset.width && asset.height ? Math.max(100, Math.min(420, w * asset.height / asset.width)) : 180
-      return apply([{ op: 'node.create', tempId: 'library-media', kind, title: value.title, ...at, w, h, content: { assetVersionId: asset.assetVersionId } }])
+      const title = cardTitle(value.title)
+      return apply([{ op: 'node.create', tempId: 'library-media', kind, ...(title ? { title } : {}), ...at, w, h, content: { assetVersionId: asset.assetVersionId } }])
     }).catch(onError)
   } catch (error) { onError(error) }
   return true

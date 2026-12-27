@@ -32,46 +32,81 @@ export function snapshotSince(git, sourceCommit, override) {
   return sinceCommit
 }
 
+/** What every published credit calls its Agent. The mirror says that an assistant helped, never which model, version or bot. */
+export const PUBLIC_AGENT_NAME = 'AI Assistant'
+/** Written here and never copied, so nothing an archive trailer says besides its approved address can reach the mirror. */
+const publicTrailer = email => `Co-Authored-By: ${PUBLIC_AGENT_NAME} <${email}>`
+
 export function snapshotCoauthors(git, sinceCommit, sourceCommit) {
-  // Keep bodies as well as Git's parsed trailers: malformed candidates still count, but body text is never copied.
+  // Keep bodies as well as Git's parsed trailers: malformed candidates still count, but body text never earns a credit.
   const records = git(['log', '--format=%B%x00%(trailers:only,unfold=false)%x00', `${sinceCommit}..${sourceCommit}`]).split('\0')
-  const authors = new Map()
+  const emails = new Set()
   let excluded = 0
   let duplicates = 0
   for (let i = 0; i + 1 < records.length; i += 2) {
     const candidates = records[i].split(/\r?\n/).filter(line => /^[ \t]*Co-Authored-By\b/i.test(line))
     excluded += candidates.length
-    // Git normalizes separator spacing. Match from the end to retain the actual trailer, not a body example.
+    // Git normalizes separator spacing. Count each original once, so a body example does not pass for a trailer.
     const normalized = line => line.replace(/^([^:]+):[ \t]*/, '$1: ').trimEnd()
     const originals = new Map()
-    for (const line of candidates) {
-      const key = normalized(line)
-      const lines = originals.get(key) ?? []
-      lines.push(line)
-      originals.set(key, lines)
-    }
-    for (const parsed of records[i + 1].split(/\r?\n(?![ \t])/).reverse()) {
+    for (const line of candidates) originals.set(normalized(line), (originals.get(normalized(line)) ?? 0) + 1)
+    for (const parsed of records[i + 1].split(/\r?\n(?![ \t])/)) {
       if (!/^Co-Authored-By:/i.test(parsed) || /[\r\n]/.test(parsed)) continue
-      const line = originals.get(normalized(parsed))?.pop()
-      if (line === undefined) continue
-      const match = /^Co-Authored-By:[ \t]+([^<>\x00-\x1f\x7f]+?)[ \t]+<([^<>\s]+)>[ \t]*$/i.exec(line)
-      const name = match?.[1].trim()
-      const email = match?.[2].toLowerCase()
-      if (!name || !PUBLIC_AGENT_EMAILS.has(email)) continue
+      const line = normalized(parsed)
+      const left = originals.get(line) ?? 0
+      if (!left) continue
+      originals.set(line, left - 1)
+      const email = /^Co-Authored-By:[ \t]+[^<>\x00-\x1f\x7f]*[^<>\s\x00-\x1f\x7f][ \t]+<([^<>\s]+)>$/i.exec(line)?.[1].toLowerCase()
+      if (!email || !PUBLIC_AGENT_EMAILS.has(email)) continue
       excluded--
-      const key = `${email}\0${name.toLowerCase()}`
-      // Choose the same original spelling even if equivalent trailers differ in case or spacing.
-      const previous = authors.get(key)
-      if (previous !== undefined) duplicates++
-      if (previous === undefined || line < previous) authors.set(key, line)
+      if (emails.has(email)) duplicates++
+      emails.add(email)
     }
   }
-  // Sort by normalized email, then name. Lexical comparison is independent of the machine's locale.
-  const trailers = [...authors].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, line]) => line)
-  return { trailers, excluded, duplicates }
+  // Lexical order is independent of the machine's locale and of the order of the commits.
+  return { trailers: [...emails].sort().map(publicTrailer), excluded, duplicates }
 }
 
+const TRAILER = /^[\s>*+-]*(?:[a-z]+-)*(?:[a-z]+ed|written|built|made|off)-by\s*:/i
+const FOOTER = /^\s*([-*+]\s+)?([^\p{L}\p{N}]*)(?:th(?:is|e)\s+[\w-]+(?:\s+\w+)?\s+(?:was|were|is)\s+)?((?:co-?)?(?:generated|built|created|written|authored|made|produced|drafted|developed|assisted|powered))\s+(?:with|by|using|via)\b\s*:?\s*(.+)$/iu
+const NAME = /^["'`*_(]*(?:the\s+|an?\s+)?(?:(?:help|assistance)\s+(?:of|from)\s+(?:the\s+|an?\s+)?)?(?:\[|\p{Lu}|[\w.-]*\d|(?:ai|llm|assistants?)\b)/u
+
+/**
+ * Whether the summary says who or what made it. That is a line of its own that begins with such words and goes on with a name.
+ * The same words are ordinary prose in the middle of a sentence, and in a list item that goes on to say something.
+ */
+function creditsItself(message) {
+  const lines = message.split(/\r?\n/)
+  return lines.some((line, i) => {
+    if (TRAILER.test(line)) return true
+    const [, bullet, mark, verb, rest] = FOOTER.exec(line) ?? []
+    if (!rest) return false
+    // A wrapped sentence can put these words at the start of a line, but not in capitals
+    const begins = bullet || mark || /^\p{Lu}/u.test(verb) || !lines[i - 1]?.trim()
+    if (!begins) return false
+    const words = rest.replace(/[\s.)*_]+$/, '').split(/\s+/)
+    if (!NAME.test(rest)) return !bullet && words.length === 1
+    return !bullet || rest.startsWith('[') || words.every(word => /^[("'`]*(?:[\p{Lu}\d]|(?:the|an?|ai|llm|assistants?|and|v\d)\b)/u.test(word) && !/[,:;]$/.test(word))
+  })
+}
+
+/** Work-tracking identifiers: ctx_0123abcd, "session_id = 0123…", "Task ID: 0123", "item #12" and "dispatch: 0123abcd", however they are spaced. */
+const GAP = String.raw`[^\S\r\n]*`
+const IDENTIFIER = new RegExp([
+  String.raw`\b(?:task|ctx|msg|dispatch|run|session|item)_[0-9a-f]{8,}\b`,
+  String.raw`(?:\b|_)(?:task|ctx|context|msg|message|dispatch|run|session|item)(?:${GAP}|[_-])id["'\x60]?${GAP}[:=]${GAP}["'\x60<(]*(?=[\w-]*\d)[\w-]+`,
+  String.raw`\b(?:task|ctx|dispatch|run|session|item)${GAP}[:=]${GAP}["'\x60<(]*(?=[0-9a-f-]*\d)[0-9a-f]{8,}\b`,
+  String.raw`\b(?:task|dispatch|session|item)${GAP}(?:#|(?:number|no\.?)${GAP}[:=#]?)${GAP}\d+\b`,
+].join('|'), 'i')
+
+/** What a release summary may not carry: credits come only from publicTrailer, and work-tracking identifiers are internal. */
+const SUMMARY_RULES = [['its own attribution', creditsItself], ['a dispatch identifier', message => IDENTIFIER.test(message)]]
+
 export function snapshotMessage(message, trailers) {
+  // Names the rule, never the matched text, like the privacy check.
+  for (const [rule, matches] of SUMMARY_RULES) if (matches(message)) throw new Error(`the release summary contains ${rule}; remove it`)
+  const approved = new Set([...PUBLIC_AGENT_EMAILS].map(publicTrailer))
+  if (trailers.some(trailer => !approved.has(trailer))) throw new Error('a snapshot credit is not one of the generic public trailers')
   return trailers.length ? `${message.trimEnd()}\n\n${trailers.join('\n')}\n` : message
 }
 

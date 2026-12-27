@@ -26,6 +26,8 @@ describe('0027 library contract', () => {
     expect(assetLibrary.label.params.safeParse({ requestId: 'r', items: [{ assetId: 'a', tags: Array(11).fill('x') }] }).success).toBe(false)
     expect(assetLibrary.update.params.safeParse({ assetId: 'a', expectedRevision: 1, category: 'x'.repeat(21) }).success).toBe(false)
     expect(assetLibrary.update.params.parse({ assetId: 'a', expectedRevision: 1, category: '  角色 ' }).category).toBe('角色')
+    expect(assetLibrary.list.params.parse({ assetId: 'asset_1', kind: 'image' })).toMatchObject({ assetId: 'asset_1', kind: 'image' })
+    expect(assetLibrary.list.params.safeParse({ assetId: '' }).success).toBe(false)
   })
 
   it('has a style kind and requires a reason on proposals', () => {

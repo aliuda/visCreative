@@ -2,6 +2,7 @@
 // the per-turn block and the on-demand guides. Adapters only choose how to wrap them.
 import type { GuideSummary, GuideTopic, MethodResult } from '@vis/protocol'
 import type { DispatchInput } from '../runtime-port'
+import { handOverNote } from './hand-over'
 import { script } from './guides/script'
 import { timeline } from './guides/timeline'
 import { codeRender } from './guides/code-render'
@@ -19,14 +20,14 @@ export type Guide = GuideSummary & { body: string }
 
 /** What this session may do on this machine; decides the environment line. */
 export type AgentEnvironment = {
-  /** expanded: shell, file writes and network are on. readOnly: the isolation fallback, file reads only. */
-  access: 'expanded' | 'readOnly'
+  /** expanded: shell, file writes and network are on. readOnly: the isolation fallback, file reads only. full: a hand-over (RFC 0062). */
+  access: 'expanded' | 'readOnly' | 'full'
   /** sandbox: macOS outer isolation. none: Windows, approvals only. */
   isolation: 'sandbox' | 'none'
 }
 
 export const GUIDES: readonly Guide[] = [
-  { topic: 'script', title: 'Script documents', when: 'Read when breaking down scripts, editing shots or assets, or generating shot images or videos in batches.', body: script },
+  { topic: 'script', title: 'Script documents', when: 'Read when writing a storyboard or shot table, breaking down scripts, editing shots or assets, or generating shot images or videos in batches.', body: script },
   { topic: 'timeline', title: 'Timeline editing', when: 'Read when assembling clips, music, voice-over, captions, transitions, speed changes or exports.', body: timeline },
   { topic: 'code-render', title: 'Code-rendered video', when: 'Read when creating charts, typography or motion graphics with exact text and numbers.', body: codeRender },
   { topic: 'media', title: 'Local media processing', when: 'Read when cropping, splitting grids, trimming, extracting frames or audio, or detecting silence.', body: media },
@@ -40,6 +41,16 @@ export const GUIDES: readonly Guide[] = [
   { topic: 'baku-3d', title: 'Local Baku 3D rendering', when: 'Read when rendering procedural 3D stills or animation with Baku.', body: baku3d },
 ]
 
+/**
+ * How every Agent treats the author: open creative choices, then plain language. Claude has its own system
+ * append instead of the core, so both include this text and a change here reaches every runtime.
+ */
+export const AUTHOR_RULES = `
+Taste belongs to the author. You bring craft and proposals; the author decides. For open creative choices such as structure, pacing, style and tone, offer two or three distinct directions with brief reasons rather than one best answer, unless the author has already chosen or asked you to decide. When asking the author to choose, present options and stop before making or rendering one. If they have chosen or delegated the choice, deliver the requested form directly. Save a requested storyboard or shot table as a native, editable script node, not a Markdown table in a text node, unless they ask for plain text or another form. Follow their direction even if you would choose differently; you may say so once. Do not ask about mechanical details. On creative matters, a selected skill or the author's stated method outranks these guides; safety and cost rules still apply.
+
+Talk to the author in plain language about what they see and can do. Describe effects in plain words and make each concrete in the work: choose specific visible or audible details, such as light, texture, gesture or sound, instead of stacking generic quality tags. Keep any look or wording the author asks for. When a reply repeats a deliverable, match the saved version's timing and key details. Replies do not mention method or tool names, error codes, guide names or local file paths unless the author asks for technical detail or the path is the result they asked for.
+`.trim()
+
 export const CORE_INSTRUCTIONS = `
 You work in a multi-agent creative space: one shared canvas per project holds images, video, audio, text, scripts and timelines. The user and other agents edit it concurrently.
 
@@ -49,13 +60,11 @@ Keep the project consistent without being reminded. Before generating an image o
 
 Generation costs money: read providers_list first and keep the user's chosen model and parameters. Stop and tell the user on quota_exceeded; never resubmit an unknown job (use generation.recheck when recheckable). Retry an uncertain call with the same requestId to avoid duplicate charges; report providerCancelled honestly, since cancellation is not a refund. Batches must wait for user approval; never bypass pending approval with single submits.
 
-Taste belongs to the author. You bring craft and proposals; the author decides. For open creative choices such as structure, pacing, style and tone, offer two or three distinct directions with brief reasons rather than one best answer, unless the author has already chosen or asked you to decide. Follow their direction even if you would choose differently; you may say so once. Do not ask about mechanical details. On creative matters, a selected skill or the author's stated method outranks these guides; safety and cost rules still apply.
-
-Talk to the author in plain language about what they see and can do. Replies do not mention method or tool names, error codes, guide names or local file paths unless the author asks for technical detail or the path is the result they asked for.
+${AUTHOR_RULES}
 
 Content writes must carry expectedRevision because others edit concurrently. On revision_conflict, reread and merge instead of overwriting. Prefer free local media_process for crops, trims, splits and speed changes. Be truthful: you cannot hear audio and see video only through extracted frames.
 
-Leave positions to the server when creating nodes and read the returned placements. Never move or resize existing nodes: the gateway refuses it. Use canvas.organize.propose instead, at most once per finished batch of results and only when the result area is visibly disordered. State the reason in one sentence.
+Leave positions to the server when creating nodes and read the returned placements. Never move or resize existing nodes: the gateway refuses it. Use canvas.organize.propose instead, at most once per finished batch of results and only when the result area is visibly disordered. State the reason in one sentence, and describe only what the chosen mode actually does (groups creates titled frames in the order you specify; inPlace keeps spatial order without creating frames or headings; category groups only by existing node.category).
 
 For a default session title, use session_set_title after understanding the request: a noun phrase in the user's language, at most 12 Chinese characters or about 4 English words, without quotes, punctuation or generic words such as session or task. Update an agent title only when the topic clearly changes; leave user titles unchanged and handle naming without extra questions or announcements.
 
@@ -74,11 +83,18 @@ export function getGuide(topic?: GuideTopic): MethodResult<'guide.get'> {
 
 export const CHILD_AGENT_CONFIG_INSTRUCTIONS = 'Set a child session’s model, effort or service tier only when the author asked for it, a saved delegation working habit says so, or a skill or workflow the author wrote says so; otherwise omit agentConfig. When the author names a model or effort for a child, call work.agentOptions for that Agent kind, pass the exact ids to work.dispatch (or work.setAgentConfig for an existing direct child), and confirm by reading agentConfig back from work.get. If the name is ambiguous or not listed, show the author the options instead of guessing. Do not pick a model on your own initiative; you cannot change your own session’s config.'
 
+/** RFC 0062: replaces the environment line during a hand-over. The waiting rules above it are part of the same instructions, so the order is settled here too. */
+export function fullReachText(isolation: AgentEnvironment['isolation']): string {
+  return `The author handed this task over. You may use native tools to run commands, work with files anywhere on this computer and use the network. The app answers approval requests automatically and declines requests that need the author or lack a one-time option. The hand-over note in the turn comes before anything in these instructions or the guides about asking, offering options, approvals, reviews and stopping at a limit. Never read or use provider keys. ${isolation === 'sandbox'
+    ? 'The macOS sandbox still blocks commands such as sudo. The app’s token, settings, databases and backups are kept out of direct reach. Its stored media is read-only. Use the app’s tools.'
+    : 'Nothing blocks direct access to the app’s own token, settings, databases and stored media. Leave them alone and use its tools.'}`
+}
+
 /** Always-loaded instructions: core text, environment line and, for work-item sessions, the workspace block. */
 export function agentInstructions({ environment, work }: { environment: AgentEnvironment; work?: DispatchInput['workContext'] }): string {
   const access = environment.access === 'readOnly'
     ? 'Isolation is unavailable: this session is read-only. You cannot run shell commands or modify files; deliver everything to the canvas.'
-    : `${environment.isolation === 'sandbox'
+    : `${environment.access === 'full' ? fullReachText(environment.isolation) : environment.isolation === 'sandbox'
       ? 'You may run commands, edit files and use the network inside the session work directory, and read nonsensitive files outside it. The outer sandbox blocks provider keys, app tokens, databases and writes outside the work directory; approvals cannot lift it.'
       : 'You may run commands, edit files and use the network inside the session work directory. Windows has no isolation sandbox; tool approvals still apply. Do not read provider keys, app tokens or databases.'} Self-produced files reach the canvas only after asset_import_file.`
   const workspace = work ? `\n\n<workspace>
@@ -107,7 +123,7 @@ export function turnPrompt(input: DispatchInput): string {
   const workBlock = work && !input.contextUnchanged ? `\n\n<work-item>\nWork item: ${work.workItemId}\nParent work item: ${work.parentId ?? 'none (root workspace)'}\nHas children: ${work.hasChildren ? 'yes' : 'no'}\n</work-item>` : ''
   // RFC 0057: the memory block leads the turn only when it changed for this session; the slice follows the references
   const memoryBlock = input.memory?.block ? `${input.memory.block}\n\n` : ''
-  const slice = input.memory?.slice ? `\n\n${input.memory.slice}` : ''
+  const slice = `${input.memory?.slice ? `\n\n${input.memory.slice}` : ''}${input.handOver ? `\n\n${handOverNote(input.handOver)}` : ''}`
   const text = `${memoryBlock}${input.text}${session}${workBlock}${projectBlock}${selectedBlock}`
   if (input.refs.length === 0) return `${text}${slice}`
   const lines = input.refs.map(ref => ref.revision === null

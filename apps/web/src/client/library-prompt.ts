@@ -26,3 +26,17 @@ export function libraryTaskText(task: LibraryTask): string {
     'Organize metadata only. Do not generate media or call a generation provider.',
   ].join('\n')
 }
+
+/** The overview's Suggest settings: one run of reviewable proposals for exactly these canvas media nodes. */
+export function settingsSuggestionText(runId: string, nodeIds: readonly string[]): string {
+  return [
+    'Library task: suggest settings for canvas media',
+    `runId: ${runId}`,
+    'Read the library guide first: the guide tool with topic library, or vis guide library.',
+    `Canvas media nodes not yet in any setting: ${nodeIds.join(', ')}`,
+    'Read these nodes with canvas.get to find their asset versions, and asset.get for each asset. Read existing settings with entity.list.',
+    'Decide which media show the same character, scene, prop or style. Add media to an existing setting with its entityId, or propose a new one.',
+    'Submit the groups through entity.propose with this runId. Use human-readable names and one sentence of evidence in reason; choose up to four image reference versions.',
+    'Leave media that fit no setting out. The user reviews every proposal. Do not create or update settings directly, do not move canvas nodes, and do not call a generation provider.',
+  ].join('\n')
+}

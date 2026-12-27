@@ -12,7 +12,7 @@ export const codexDescriptor: AgentDescriptor = {
   install: { hint: { zh: '请安装并配置 Codex 后重试', en: 'Install and configure Codex, then retry' }, command: 'npm install -g @openai/codex' },
   envPassthrough: proxyEnvironment,
   forbiddenPaths: ['~/.codex'],
-  capabilities: { resume: true, interrupt: true, models: true, effort: true, approvals: true },
+  capabilities: { resume: true, interrupt: true, models: true, effort: true, approvals: true, compact: true },
 }
 
 export const codexSandbox = { envPassthrough: codexDescriptor.envPassthrough, runtimeDirectory: '.codex', runtimeHomeVariable: 'CODEX_HOME' }

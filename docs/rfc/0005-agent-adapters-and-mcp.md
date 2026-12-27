@@ -92,6 +92,20 @@ Codex 的 `developerInstructions`、dsh overlay 的 `system-prompt.personaSuffix
 
 vis 工具确认直接允许；其他可支持审批请求映射到聊天并等待用户决定；允许时仅授予单次许可，拒绝时按对应版本的协议返回拒绝，外层隔离始终不变。停止回合发 `turn/interrupt`，宽限期内没结束就结束进程。
 
+### Compacting on request (`/compact`, 2026-12-25)
+
+An author can compact a Codex or Claude session's context by sending `/compact` on its own. Verified against Codex 0.180.0 and Claude Agent SDK 0.3.310, each with an isolated home and a local fake model server.
+
+- **It is a turn of its own.** The UI-only method `session.compact` (idempotent by `requestId`) writes a `/compact` message row with `messages.command = 'compact'` and starts a turn for it, so the busy state, elapsed time, Stop, the silence warning and restart recovery apply unchanged. `SessionSummary.activeCommand` tells the UI to say it is compacting. The call returns on acceptance; the transcript reports the outcome.
+- **It is refused, never queued,** while a turn runs (`session.compact_busy`), before the session has a native conversation (`session.compact_empty`), when the workspace cannot run (`session.cannot_run`), while the session is handed over ([RFC 0062](0062-hand-over.md), `session.compact_handed_over`), and for Agents without the `compact` capability (`session.compact_unsupported`). Codex and Claude have it; other Agents still receive `/compact` as ordinary text. A paused queue stays paused, and messages sent meanwhile wait for the compaction to end.
+- **Codex adapter.** `compactSession` is a separate optional port method, so no adapter can deliver the command as a prompt. Codex gets `thread/resume`, then `thread/compact/start { threadId }`. That request answers `{}` before its turn exists, so the turn ID for `turn/interrupt` comes from `turn/started`. A refused resume fails the compaction and never falls back to `thread/start`, which would drop the conversation. Success needs both a completed `contextCompaction` item (or legacy `thread/compacted`) and a completed turn. `-32601` means Codex is too old.
+- **Claude adapter.** The SDK runs a bare `/compact` prompt as its own command on the resumed conversation. A refused compaction still ends with a successful `result`, so success needs a `compact_boundary`; the reason comes from the `status` message's `compact_error`. The summary and command output are not shown as conversation.
+- **Other Agents.** DeepSeek Harness 0.2.2-rc.1 documents commands as outside its ACP interface, so `/compact` would be an ordinary prompt there. Antigravity, MiniMax Code and CodeBuddy list `/compact` for their terminals or have not been checked over ACP; ACP itself has no compaction signal. Turn the capability on only after a probe shows both the command and a reliable result.
+- **Failures** become a transcript notice with the Agent's reason, shortened and with credential-shaped text removed. The native conversation stays as it was. A retry shows one notice.
+- **It is not Agent work.** A command turn never reports a work item failure, never counts as the Agent resuming, cannot be retried as a message, and stopping it leaves the session's other background work running.
+- **After any compaction,** requested or automatic, the next turn resends the session facts and the whole project-memory block.
+- **Limits.** Codex accepts no instructions for the summary, so `/compact` with extra text is refused in the composer for every Agent. Compaction calls the model and uses quota.
+
 ## DeepSeek Harness 适配器
 
 `@vis/agent-deepseek`，每回合启动一次 `dsh --profile acp --patch <空间>/agents/dsh-overlay.yml`（stdio 上的 ACP v1）：

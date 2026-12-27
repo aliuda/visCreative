@@ -10,6 +10,8 @@
 
 每个项目持久保存绝对路径 `rootPath`。默认位置为 `$VIS_PROJECTS_DIR/<项目名>`；没有设置环境变量时为 `~/visCreative/<项目名>`。创建时也可指定绝对路径，项目名用于默认目录名时会清理路径分隔符；不把项目名当成任意路径执行。
 
+Update (2026-12-27): the default folder follows the folder rule of [RFC 0054](0054-project-packages.md) on every platform, so a title such as `Harbor at dawn: part 1` gets the folder `Harbor at dawn- part 1` and works on Windows. The title itself is stored and shown as typed. When another registered project, in the trash or not, already has that folder (compared without case), the new one takes ` (2)`, ` (3)` and so on. A folder the author chose is used as it is, and existing projects keep theirs.
+
 ```text
 <项目 rootPath>/
 ├─ assets/                    项目共享的本地素材文件

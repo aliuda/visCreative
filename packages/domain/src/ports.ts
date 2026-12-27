@@ -21,4 +21,6 @@ export interface CanvasDeliveryPort<Tx> {
    * byAgent: an Agent cancelled it, so a placeholder that has become the author's stays (RFC 0061).
    */
   releasePlaceholders?(tx: Tx, input: { jobId: string; byAgent?: boolean }): void
+  /** Before a batch step of a hand-over is sent (RFC 0062): false when the author has set the shot it was for. */
+  batchStepWanted?(tx: Tx, input: { jobId: string }): boolean
 }

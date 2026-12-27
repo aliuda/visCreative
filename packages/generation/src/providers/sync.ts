@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { replaceRecord } from './ark/persistence'
-import { ProviderError, type DownloadedOutput, type ProviderAdapter, type ProviderRequest } from './types'
+import { ProviderError, type DownloadedOutput, type ProviderAdapter, type ProviderRequest, type SubmitOptions } from './types'
 
 const inflight = new Map<string, Promise<{ externalTaskId: string }>>()
 
@@ -12,7 +12,8 @@ export function stageSyncOutput(opts: {
   providerId: string
   maxBytes: number
   mimeTypes: readonly string[]
-  call(request: ProviderRequest, options: { idempotencyKey: string; signal?: AbortSignal }): Promise<DownloadedOutput[] | { state: 'failed'; error: { code: string; message: string; reason?: string } }>
+  /** Must call options.sending right before the request. */
+  call(request: ProviderRequest, options: SubmitOptions): Promise<DownloadedOutput[] | { state: 'failed'; error: { code: string; message: string; reason?: string } }>
 }): Pick<ProviderAdapter, 'submit' | 'getTask' | 'download' | 'cleanup'> {
   const root = resolve(opts.dataDir, 'generation-sync', createHash('sha256').update(opts.providerId).digest('hex'))
   const taskId = (key: string) => createHash('sha256').update(key).digest('hex')
@@ -38,7 +39,7 @@ export function stageSyncOutput(opts: {
       throw new ProviderError('not_found', 'Synchronous generation task does not exist')
     }
   }
-  async function submit(request: ProviderRequest, options: { idempotencyKey: string; signal?: AbortSignal }) {
+  async function submit(request: ProviderRequest, options: SubmitOptions) {
     options.signal?.throwIfAborted()
     const id = taskId(options.idempotencyKey)
     const dir = directory(id)

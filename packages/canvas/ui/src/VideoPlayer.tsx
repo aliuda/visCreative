@@ -12,7 +12,8 @@ import './media-panels.css'
 
 // Media timecodes and playback rates are technical values and use no digit grouping.
 export const mediaTime = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
-export const isEditing = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable="true"], .vis-tl-editor'))
+/** Keys pressed here belong to a control, not to media shortcuts: text fields, the timeline editor, and everything in the preview's Details, buttons included */
+export const isEditing = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable="true"], .vis-tl-editor, .vis-preview-details'))
 
 export function VideoPlayer({ src, posterSrc, source, hasAlpha = false, compact = false, selected = false, previewWithinPlayer = false, onMetadata, onLoadedData }: { src: string; posterSrc?: string; hasAlpha?: boolean | undefined; source?: SlotView['source']; compact?: boolean; selected?: boolean; previewWithinPlayer?: boolean; onLoadedData?(): void; onMetadata?(width: number, height: number, duration: number): void }) {
   const m = useMessages(mediaMessages)

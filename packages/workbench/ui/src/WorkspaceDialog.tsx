@@ -2,7 +2,7 @@ import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages
 import { isBackdropClick } from './dialogBackdrop'
 import { AgentChoices, AgentUsageHint, usePreferredAgent, useAgents } from './agents'
 import { dialogMessages } from './messages'
-import type { AgentKind, SeriesView, SpaceSeries } from '@vis/protocol'
+import { safeDirectoryName, type AgentKind, type SeriesView, type SpaceSeries } from '@vis/protocol'
 import { type KeyboardEvent, type SyntheticEvent, useEffect, useRef, useState } from 'react'
 import { SeriesFields } from './SeriesProjectDialog'
 import { nextEpisode, type ProjectSeriesInput, type SeriesProjectHost } from './series-model'
@@ -19,8 +19,10 @@ export function workspaceSlug(title: string): string {
   return title.trim().toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[-.]+|[-.]+$/g, '')
 }
 
+/** Focus goes back to where it was; set returnFocus.current before closing to send it on instead. */
 export function useModal(onClose: () => void, hasUnsavedInput = false) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
   useEffect(() => {
     const previous = document.activeElement
     const element = dialog.current!
@@ -28,10 +30,11 @@ export function useModal(onClose: () => void, hasUnsavedInput = false) {
     element.querySelector<HTMLInputElement>('[data-initial-focus]')?.focus()
     return () => {
       element.close()
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+      const target = returnFocus.current ?? previous
+      if (target instanceof HTMLElement && target.isConnected) target.focus()
     }
   }, [])
-  return { ref: dialog, onClick: (event: React.MouseEvent<HTMLDialogElement>) => { if (!hasUnsavedInput && isBackdropClick(event)) onClose() }, onCancel: (event: SyntheticEvent) => { event.preventDefault(); onClose() } }
+  return { ref: dialog, returnFocus, onClick: (event: React.MouseEvent<HTMLDialogElement>) => { if (!hasUnsavedInput && isBackdropClick(event)) onClose() }, onCancel: (event: SyntheticEvent) => { event.preventDefault(); onClose() } }
 }
 
 export function WorkspaceDialog(p: {
@@ -145,7 +148,7 @@ export function ProjectDialog(p: { projectsDir: string; seriesHost?: SeriesProje
     void p.seriesHost?.list().then(items => { if (active) setSeriesItems(items) }, cause => { if (active) setError(cause) })
     return () => { active = false }
   }, [p.seriesHost])
-  const defaultPath = `${p.projectsDir.replace(/\/$/, '')}/${name.trim().replace(/[\\/]/g, '-').replace(/^\.{1,2}$/, '-') || m.projectNameDirectory}`
+  const defaultPath = `${p.projectsDir.replace(/\/$/, '')}/${name.trim() ? safeDirectoryName(name.trim()) : m.projectNameDirectory}`
   const create = async () => {
     if (busy || !name.trim() || (agentKind !== null && !agents.some(agent => agent.kind === agentKind && agent.available))) return
     setBusy(true)

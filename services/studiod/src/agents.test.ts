@@ -70,10 +70,10 @@ describe('Agent registration', () => {
 
   it('pins existing capabilities and credential boundaries without starting any Agent', () => {
     expect([codexDescriptor, deepseekDescriptor].map(agent => agent.capabilities)).toEqual([
-      { resume: true, interrupt: true, models: true, effort: true, approvals: true },
+      { resume: true, interrupt: true, models: true, effort: true, approvals: true, compact: true },
       { resume: true, interrupt: true, models: true, effort: true, approvals: true },
     ])
-    expect(claudeDescriptor.capabilities).toEqual({ resume: true, interrupt: true, models: true, effort: true, approvals: true })
+    expect(claudeDescriptor.capabilities).toEqual({ resume: true, interrupt: true, models: true, effort: true, approvals: true, compact: true })
     expect(codexDescriptor.forbiddenPaths).toContain('~/.codex')
     expect(deepseekDescriptor.forbiddenPaths).toContain('~/.dsh')
     expect(claudeDescriptor.forbiddenPaths).toEqual(['~/.claude', '~/.claude.json', '~/.claude.json.*'])

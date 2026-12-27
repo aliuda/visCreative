@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium, type Browser, type Page } from 'playwright-core'
+import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '../../../packages/generation/src/index'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
@@ -27,6 +27,12 @@ const assetIds: string[] = []
 const errors: string[] = []
 const assetRequests: { method: string; params: { paths?: string[] } }[] = []
 const images = [['Canvas image', 'steelblue'], ['Preview image', 'coral'], ['Second angle', 'seagreen'], ['Detail frame', 'mediumpurple']] as const
+
+/** The images are lazy: Chrome may never load one that is still outside the transcript's viewport. */
+async function expectLoaded(image: Locator) {
+  await image.scrollIntoViewIfNeeded()
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+}
 
 describe('Viewed images in the transcript', () => {
   beforeAll(async () => {
@@ -80,7 +86,7 @@ describe('Viewed images in the transcript', () => {
     await block.getByText('Viewed 5 images', { exact: true }).waitFor()
     await expect.poll(() => block.locator('img').count(), { timeout: 8000 }).toBe(4)
     for (const name of ['Canvas image', 'Preview image', 'scratch-0.png', /^vis-outside-.+\.png$/]) {
-      await expect.poll(() => block.getByRole('img', { name, exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+      await expectLoaded(block.getByRole('img', { name, exact: true }))
     }
     // Local images are served by an opaque handle, never by their path, each with an import button
     for (const name of ['scratch-0.png', /^vis-outside-.+\.png$/]) expect(await block.getByRole('img', { name, exact: true }).getAttribute('src')).toMatch(/^\/local-images\/[^/]+\/[A-Za-z0-9_-]{24}\?t=/)
@@ -108,9 +114,9 @@ describe('Viewed images in the transcript', () => {
     const block = page.getByRole('group', { name: 'Viewed 2 images', exact: true })
     await block.getByText('Viewed 2 images', { exact: true }).waitFor()
     const reply = page.locator('.vis-message-markdown').filter({ hasText: 'Inline' }).last()
-    await expect.poll(() => reply.getByRole('img', { name: 'inline scratch', exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+    await expectLoaded(reply.getByRole('img', { name: 'inline scratch', exact: true }))
     expect(await reply.getByRole('link', { name: 'inline remote', exact: true }).getAttribute('href')).toBe('https://example.com/remote.png')
-    await expect.poll(() => reply.getByRole('img', { name: 'inline outside', exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+    await expectLoaded(reply.getByRole('img', { name: 'inline outside', exact: true }))
     expect(await reply.locator('img').count()).toBe(2)
     // An image next to the viewed one that the Agent never viewed stays text
     expect(await reply.textContent()).toContain('inline unviewed')
@@ -135,7 +141,7 @@ describe('Viewed images in the transcript', () => {
     const block = blocks.last()
     await block.getByText('Viewed 5 images', { exact: true }).waitFor()
     await expect.poll(() => block.locator('img').count(), { timeout: 8000 }).toBe(4)
-    for (const [name] of images) await expect.poll(() => block.getByRole('img', { name, exact: true }).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), { timeout: 8000 }).toBe(true)
+    for (const [name] of images) await expectLoaded(block.getByRole('img', { name, exact: true }))
     const placeholder = block.getByRole('img', { name: 'Not a project asset', exact: true })
     await placeholder.getByText(/^vis-missing-.+\.png$/).waitFor()
     const box = (element: HTMLElement) => {

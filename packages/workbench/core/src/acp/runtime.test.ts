@@ -574,6 +574,96 @@ it('fails an admitted silent turn after ten minutes and hard-stops its process w
   await admitWithTimers({ ...turn, turnId: 'next-turn' })
 })
 
+it('waits longer for an open tool during a hand-over only, and as usual once the tool is done', async () => {
+  options.inactivityTimeoutMs = 100
+  options.handOverToolTimeoutMs = 1000
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'win32' }))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const tool = (server: typeof servers[number], status: string) => server.update({ sessionUpdate: status === 'in_progress' ? 'tool_call' : 'tool_call_update', toolCallId: 'render', title: 'ffmpeg', kind: 'execute', status })
+  const handOver = { role: 'lead' as const, limits: { image: 0, video: 0, audio: 0 } }
+
+  await admitWithTimers()
+  tool(servers[0]!, 'in_progress')
+  await vi.advanceTimersByTimeAsync(100)
+  expect(servers[0]!.signals).toEqual(['SIGKILL'])
+
+  await admitWithTimers({ ...input(), turnId: 'handed', handOver })
+  tool(servers[1]!, 'in_progress')
+  await vi.advanceTimersByTimeAsync(999)
+  expect(servers[1]!.signals).toEqual([])
+  tool(servers[1]!, 'completed')
+  await vi.advanceTimersByTimeAsync(99)
+  expect(servers[1]!.signals).toEqual([])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(servers[1]!.signals).toEqual(['SIGKILL'])
+
+  await admitWithTimers({ ...input(), turnId: 'stuck', handOver })
+  tool(servers[2]!, 'in_progress')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(servers[2]!.signals).toEqual(['SIGKILL'])
+
+  await admitWithTimers({ ...input(), turnId: 'pending', handOver })
+  tool(servers[3]!, 'pending')
+  await vi.advanceTimersByTimeAsync(100)
+  expect(servers[3]!.signals).toEqual(['SIGKILL'])
+})
+
+it('gives a silent tool the rest of the long time when the author hands over while it runs', async () => {
+  options.inactivityTimeoutMs = 100
+  options.handOverToolTimeoutMs = 1000
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'win32' }))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const turn = await admitWithTimers()
+  servers[0]!.update({ sessionUpdate: 'tool_call', toolCallId: 'render', title: 'ffmpeg', kind: 'execute', status: 'in_progress' })
+  await vi.advanceTimersByTimeAsync(50)
+  db.insert(s.handOvers).values({ id: 'ho', leadSessionId: turn.sessionId, sessionIds: [turn.sessionId], status: 'active', limits: { image: 0, video: 0, audio: 0 }, startSeq: 0, startedAt: 1 }).run()
+  db.update(s.sessions).set({ handOverId: 'ho' }).run()
+  await vi.advanceTimersByTimeAsync(949)
+  expect(servers[0]!.signals).toEqual([])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(servers[0]!.signals).toEqual(['SIGKILL'])
+})
+
+it('refuses an Agent that offers only always allow, and says so for the report only during a hand-over', async () => {
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'win32' }))
+  const ask = (server: typeof servers[number], id: number) => server.send({ id, method: 'session/request_permission', params: { sessionId: 'native-session', toolCall: { toolCallId: 'x', kind: 'execute', title: 'make film' },
+    options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }] } })
+  const answer = { outcome: { outcome: 'selected', optionId: 'no' } }
+  const turn = input()
+  await runtime.dispatchTurn(turn)
+  ask(servers[0]!, 1)
+  await expect.poll(() => servers[0]!.answers.get(1)).toEqual(answer)
+  expect(events.some(event => event.type === 'refused')).toBe(false)
+  await runtime.terminateTurn(turn)
+
+  await runtime.dispatchTurn({ ...turn, turnId: 'handed', handOver: { role: 'lead', limits: { image: 0, video: 0, audio: 0 } } })
+  approval.mockClear()
+  ask(servers[1]!, 2)
+  await expect.poll(() => servers[1]!.answers.get(2)).toEqual(answer)
+  expect(approval).not.toHaveBeenCalled()
+  expect(events).toContainEqual({ type: 'refused', sessionId: turn.sessionId, turnId: 'handed', reason: 'handover.always_only', subject: 'make film' })
+})
+
+it('gives no permanent answer in a turn that is taken over while it runs, also to a question that was open', async () => {
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'win32' }))
+  const turn = input()
+  await runtime.dispatchTurn(turn)
+  const ask = (id: number) => servers[0]!.send({ id, method: 'session/request_permission', params: { sessionId: 'native-session', toolCall: { toolCallId: 'x', kind: 'execute', title: 'make film' },
+    options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'never', kind: 'reject_always' }] } })
+  let answer!: (decision: 'allow_once') => void
+  approval.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  ask(1)
+  await expect.poll(() => approval.mock.calls.length).toBe(1)
+
+  db.insert(s.handOvers).values({ id: 'ho', leadSessionId: turn.sessionId, sessionIds: [turn.sessionId], status: 'active', limits: { image: 0, video: 0, audio: 0 }, startSeq: 0, startedAt: 1 }).run()
+  db.update(s.sessions).set({ handOverId: 'ho' }).run()
+  answer('allow_once')
+  ask(2)
+  for (const id of [1, 2]) await expect.poll(() => servers[0]!.answers.get(id)).toEqual({ outcome: { outcome: 'cancelled' } })
+  expect(approval).toHaveBeenCalledTimes(1)
+  expect(events.filter(event => event.type === 'refused')).toEqual([1, 2].map(() => ({ type: 'refused', sessionId: turn.sessionId, turnId: turn.turnId, reason: 'handover.always_only', subject: 'make film' })))
+})
+
 it('pauses inactivity for overlapping pending permissions and restarts the full interval after the last decision', async () => {
   options.inactivityTimeoutMs = 100
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

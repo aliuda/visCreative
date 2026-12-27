@@ -11,6 +11,16 @@ export type MediaHost = {
   importFiles?(files: File[]): Promise<void>
   /** false: names, categories, tags and archiving are shown read-only, as for a role that may not edit. Absent means true. */
   labels?: boolean | undefined
+  /**
+   * The same permission read at the moment of a request. `labels` is fixed when the host object is made, and a save that
+   * waits on a reread can outlive the role it started with. Absent means `labels` alone decides.
+   */
+  labelsEditable?(): boolean
+  /**
+   * Changes every time this permission is lost, or passes to somebody else, even if it is back a moment later. A request
+   * started under one value is not sent under another.
+   */
+  labelsGeneration?(): number
   focusNode(nodeId: string): void
   nodeTitle(nodeId: string): string | undefined
   versions(asset: LibraryAsset): Promise<AssetVersionView[]>

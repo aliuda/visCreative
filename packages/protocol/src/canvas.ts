@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CanvasNodeKind, Id, NodeKind, RequestId, Revision } from './common'
 import { FrameColor } from './work'
+import { EntityKind, EntityMemberRole } from './entity'
 import { SCRIPT_LIMITS, ScriptDoc, ScriptDocInput, ScriptOp, ShotLink } from './script'
 import { PrevizDoc } from './previz'
 import { SceneDoc } from './scene'
@@ -193,11 +194,80 @@ export const CanvasOp = z.discriminatedUnion('op', [
 export type CanvasOp = z.infer<typeof CanvasOp>
 
 // 0052: Organize modes and limits, shared by the preview, canvas.organize and (step d) Agent proposals.
-export const OrganizeMode = z.enum(['category', 'script', 'inPlace'])
+export const OrganizeMode = z.enum(['category', 'script', 'inPlace', 'groups', 'pipeline'])
+const LegacyMode = OrganizeMode.exclude(['pipeline'])
 export type OrganizeMode = z.infer<typeof OrganizeMode>
-export const ORGANIZE_LIMITS = { nodes: 1000, columns: 8 } as const
+
+// Association and payload limits are independent of the number of cards moved.
+export const ORGANIZE_FACT_LIMITS = { associations: 20_000, bytes: 2_000_000 } as const
+export const OrganizeFacts = z.object({
+  version: z.literal(1),
+  truncated: z.boolean().optional(),
+  entities: z.array(z.object({
+    entityId: Id, kind: EntityKind, name: z.string(), rank: z.int().nonnegative(), createdAt: z.int(),
+    pendingSourceNodeId: Id.optional(),
+    coverNodeIds: z.array(Id), refNodeIds: z.array(Id), sameAssetNodeIds: z.array(Id),
+    members: z.array(z.object({ nodeId: Id, role: EntityMemberRole })),
+    sceneViewStillMatches: z.array(z.object({ sceneNodeId: Id, viewId: Id, assetVersionId: Id })),
+  })).max(ORGANIZE_FACT_LIMITS.associations),
+})
+export type OrganizeFacts = z.infer<typeof OrganizeFacts>
+
+const PipelineOverview = {
+  zones: z.array(z.object({
+    key: z.enum(['unlinked', 'docs', 'script', 'characters', 'props_scenes', 'other_assets', 'videos']),
+    rect: z.object(Size), frameId: z.null(), nodeIds: z.array(Id),
+    rows: z.array(z.object({ key: z.string(), nodeIds: z.array(Id) })),
+  })),
+  pinnedFrames: z.array(z.object({ nodeId: Id, frameId: Id.nullable(), memberCount: z.int().nonnegative() })),
+  unclassifiedMediaNodeIds: z.array(Id), inferredNodeIds: z.array(Id), brokenRefs: z.int().nonnegative(),
+}
+export const PipelinePlan = z.object({
+  ...PipelineOverview,
+  bounds: z.object(Size).nullable(),
+  ops: z.array(z.strictObject({ op: z.literal('node.layout'), nodeId: Id, x: z.number(), y: z.number() })),
+  groups: z.array(z.never()), removedFrames: z.array(z.never()), untouched: z.array(Id),
+  tooLarge: z.object({ count: z.int(), limit: z.int() }).optional(),
+})
+export type PipelinePlan = z.infer<typeof PipelinePlan>
+export const ORGANIZE_LIMITS = { nodes: 1000, columns: 8, groups: 50, groupTitle: 60 } as const
 export const OrganizeColumns = z.union([z.literal('auto'), z.int().min(1).max(ORGANIZE_LIMITS.columns)])
 export type OrganizeColumns = z.infer<typeof OrganizeColumns>
+export const OrganizeGroupSpec = z.object({
+  title: z.string().trim().min(1).max(ORGANIZE_LIMITS.groupTitle),
+  nodeIds: z.array(Id).min(1).max(ORGANIZE_LIMITS.nodes),
+})
+export type OrganizeGroupSpec = z.infer<typeof OrganizeGroupSpec>
+export const OrganizeGroups = z.array(OrganizeGroupSpec).min(1).max(ORGANIZE_LIMITS.groups).superRefine((groups, ctx) => {
+  const seen = new Set<string>()
+  for (const [groupIndex, group] of groups.entries()) {
+    for (const [nodeIndex, nodeId] of group.nodeIds.entries()) {
+      if (seen.has(nodeId)) {
+        ctx.addIssue({ code: 'custom', path: [groupIndex, 'nodeIds', nodeIndex], message: 'Each node may appear in at most one group' })
+      }
+      seen.add(nodeId)
+    }
+  }
+  if (seen.size > ORGANIZE_LIMITS.nodes) {
+    ctx.addIssue({ code: 'custom', message: `Groups may include at most ${ORGANIZE_LIMITS.nodes} nodes in total` })
+  }
+})
+
+function refineOrganizeGroups(data: { mode: OrganizeMode; nodeIds?: string[] | undefined; groups?: OrganizeGroupSpec[] | undefined }, ctx: z.RefinementCtx) {
+  if (data.mode === 'groups') {
+    if (!data.groups?.length) {
+      ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Groups mode requires at least one named group' })
+      return
+    }
+    if (data.nodeIds?.length) {
+      ctx.addIssue({ code: 'custom', path: ['nodeIds'], message: 'Groups mode defines its scope through groups, not nodeIds' })
+    }
+    return
+  }
+  if (data.groups !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'groups is only valid when mode is groups' })
+  }
+}
 
 // 0052 step d: an Agent's suggestion to organize. It stores parameters, not a plan: frame titles are localized by the
 // author's UI, so the author's preview replans on the current canvas and its digest guards the apply.
@@ -207,8 +277,9 @@ export type OrganizeProposalStatus = z.infer<typeof OrganizeProposalStatus>
 export const OrganizeProposal = z.object({
   proposalId: Id,
   sessionId: Id,
-  mode: OrganizeMode,
+  mode: LegacyMode,
   nodeIds: z.array(Id).min(1).max(ORGANIZE_LIMITS.nodes).optional(),
+  groups: OrganizeGroups.optional(),
   columns: OrganizeColumns,
   reason: z.string(),
   // Nodes and frames the plan would change when it was proposed.
@@ -286,18 +357,34 @@ export const canvas = {
     result: z.object({ nodes: z.array(NodeView) }),
   },
   // 0052: the UI previews a plan from @vis/canvas-layout; the server replans in the write transaction and applies it only if the digest still matches.
+  organizePreview: {
+    params: z.strictObject({}),
+    result: z.object({
+      ...PipelineOverview, plan: PipelinePlan, facts: OrganizeFacts, planDigest: OrganizeApply.planDigest,
+      reviewToken: z.string(), eventSeq: z.int(), snapshotVersion: z.literal(1),
+    }),
+  },
+  frameRelease: {
+    params: z.strictObject({ requestId: RequestId, frameId: Id }),
+    result: z.object({ operationId: Id, eventSeq: z.int() }),
+  },
   organize: {
-    params: z.object({
+    params: z.discriminatedUnion('mode', [z.strictObject({
+      requestId: RequestId, mode: z.literal('pipeline'), removeEmptyFrames: z.literal(false),
+      planDigest: OrganizeApply.planDigest, reviewToken: z.string().min(1).max(128),
+      description: OrganizeApply.description, titles: OrganizeApply.titles.optional(),
+    }), z.object({
       requestId: RequestId,
-      mode: OrganizeMode,
+      mode: LegacyMode,
       // Absent means the whole canvas; inPlace needs at least two nodes, which the planner enforces.
       nodeIds: z.array(Id).min(1).max(ORGANIZE_LIMITS.nodes).optional(),
+      groups: OrganizeGroups.optional(),
       columns: OrganizeColumns.default('auto'),
       // titles: localized by the caller, for the uncategorized frame in category mode and an untitled script's frame in script mode.
       // description: shown in undo history, as on canvas.apply.
       // planDigest: organizePlanDigest of the previewed plan; a mismatch means the canvas changed since the preview.
       ...OrganizeApply,
-    }),
+    }).superRefine(refineOrganizeGroups)]),
     result: z.object({
       operationId: Id,
       idMap: z.record(z.string(), Id),
@@ -310,11 +397,12 @@ export const canvas = {
   organizePropose: {
     params: z.object({
       requestId: RequestId,
-      mode: OrganizeMode,
+      mode: LegacyMode,
       nodeIds: z.array(Id).min(1).max(ORGANIZE_LIMITS.nodes).optional(),
+      groups: OrganizeGroups.optional(),
       columns: OrganizeColumns.default('auto'),
       reason: z.string().trim().min(1).max(ORGANIZE_PROPOSAL_LIMITS.reason),
-    }),
+    }).superRefine(refineOrganizeGroups),
     result: OrganizeProposal,
   },
   organizeProposals: {
@@ -323,11 +411,12 @@ export const canvas = {
   },
   organizeResolve: {
     params: z.discriminatedUnion('action', [
-      z.object({ requestId: RequestId, proposalId: Id, action: z.literal('apply'), ...OrganizeApply }),
-      z.object({ requestId: RequestId, proposalId: Id, action: z.literal('dismiss') }),
+      z.object({ requestId: RequestId, proposalId: Id, action: z.literal('apply'), groups: OrganizeGroups.optional(), ...OrganizeApply }),
+      z.object({ requestId: RequestId, proposalId: Id, action: z.literal('dismiss'), groups: z.never().optional() }),
     ]),
     result: z.object({
       proposal: OrganizeProposal,
+      edited: z.boolean(),
       // Set when applied, as on canvas.organize.
       operationId: Id.optional(),
       changed: z.int().min(1).optional(),

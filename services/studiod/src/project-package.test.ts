@@ -484,6 +484,17 @@ describe('package and project folder names (RFC 0054)', () => {
     ['tab\there', 'tab-here'],
     ['Console', 'Console'],
     ['', 'project'],
+    ['Harbor at dawn: part "one" <a|b>?*', 'Harbor at dawn- part -one- -a-b---'],
+    ['del\x7fete\n', 'del-ete-'],
+    ['CON .txt', '_CON .txt'],
+    ['com\xB2', '_com\xB2'],
+    ['LPT9.', '_LPT9'],
+    ['conin$', '_conin$'],
+    ['COM0', 'COM0'],
+    ['COM10', 'COM10'],
+    ['null', 'null'],
+    ['. . .', 'project'],
+    ['\u7EB8\u9E22\uFF1A\u7B2C\u4E00\u96C6', '\u7EB8\u9E22\uFF1A\u7B2C\u4E00\u96C6'],
   ])('turns %j into %j', (name, expected) => {
     expect(safeDirectoryName(name)).toBe(expected)
   })
@@ -492,6 +503,28 @@ describe('package and project folder names (RFC 0054)', () => {
     const safe = safeDirectoryName(`${'x'.repeat(119)}.  tail`)
     expect(safe.length).toBeLessThanOrEqual(120)
     expect(safe).not.toMatch(/[.\s]$/)
+    // A reserved name that appears only once the rest is cut off, and dots that only then come last
+    expect(safeDirectoryName(`CON${' '.repeat(120)}tail`)).toBe('_CON')
+    expect(safeDirectoryName(`${'x'.repeat(118)}...tail`)).toBe('x'.repeat(118))
+    // The cut never leaves half a character
+    expect(safeDirectoryName(`${'x'.repeat(119)}\u{1F600}`)).toBe('x'.repeat(119))
+  })
+
+  it('keeps names in every script short enough for file systems that count bytes', () => {
+    const bytes = (value: string) => Buffer.byteLength(value)
+    for (const [label, name, expected] of [
+      ['Chinese', '\u6F6E'.repeat(100), '\u6F6E'.repeat(66)],
+      ['emoji', '\u{1F600}'.repeat(100), '\u{1F600}'.repeat(50)],
+      ['Cyrillic', '\u0416'.repeat(150), '\u0416'.repeat(100)],
+      ['mixed', `a${'\u6F6E'.repeat(100)}`, `a${'\u6F6E'.repeat(66)}`],
+      ['dots at the cut', `${'\u6F6E'.repeat(65)}. . .${'\u6F6E'.repeat(9)}`, '\u6F6E'.repeat(65)],
+    ] as const) {
+      const safe = safeDirectoryName(name)
+      expect(safe, label).toBe(expected)
+      expect(bytes(`${safe} (99).visproject`), label).toBeLessThanOrEqual(255)
+    }
+    expect(safeDirectoryName('\u6F6E'.repeat(66))).toBe('\u6F6E'.repeat(66))
+    expect(safeDirectoryName('x'.repeat(120))).toBe('x'.repeat(120))
   })
 
   it('writes every export inside the chosen folder whatever the project is called', async () => {

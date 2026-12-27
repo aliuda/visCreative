@@ -75,6 +75,8 @@ export const assetLibrary = {
   },
   list: {
     params: z.object({
+      // Look up one media asset directly, including archived or unused derived assets
+      assetId: Id.optional(),
       kind: MediaKind.optional(),
       // null selects uncategorized assets, by effective category
       category: z.string().nullable().optional(),

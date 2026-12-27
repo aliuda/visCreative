@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from 'react'
 import type { CanvasTool } from './CanvasToolbar'
 import { historyMessages } from './history-messages'
 import { controlMessages, messages } from './messages'
+import { pipelineMessages } from './pipeline-messages'
 import { previzMessages } from './previz-messages'
 import { sceneMessages } from './scene-messages'
 import { scriptMessages } from './script-messages'
@@ -104,6 +105,7 @@ const toolText: Record<string, ((locale: Locale, tool: CanvasTool) => Pick<Comma
   audio: locale => commandText(messages, 'generateAudio', locale, commandSynonyms.audio),
   video: locale => commandText(messages, 'generateVideo', locale, commandSynonyms.video),
   organize: locale => commandText(messages, 'organize', locale, commandSynonyms.organize),
+  'organize-layouts': locale => commandText(pipelineMessages, 'more', locale, commandSynonyms.organize),
   working: locale => commandText(messages, 'showWorking', locale, commandSynonyms.working),
   upload: locale => commandText(messages, 'upload', locale, commandSynonyms.upload),
   'zoom-in': locale => commandText(messages, 'zoomInCanvas', locale, commandSynonyms.zoomIn),

@@ -15,6 +15,8 @@ type Bindings = {
   previzDraft?(nodeId: string, text: string): void
   openWriting?(id: string, quote?: string): void
   importWriting?(at: { x: number; y: number }): void
+  /** Shows the asset library; absent where the host has none beside the canvas */
+  openLibrary?(): void
   openTimeline(id: string): void
   focus(id: string): void
   reference(ids: string[]): void
@@ -41,6 +43,7 @@ export function useCanvasCallbacks(conn: SpaceConnection, notify: (notice: Omit<
   useLayoutEffect(() => { current.current = bindings }, [bindings])
   // Waveform caches belong to the loader that fetched them (peaks.ts), so it stays one function per connection and
   // project instead of changing whenever the agents list or a binding does.
+  const library = !!bindings.openLibrary
   const onPreview = useMemo(() => canvasActions(conn, notify).onPreview, [conn, spaceId])
   return useMemo(() => {
     const { generationOperations: _operations, ...callbacks } = canvasActions(conn, notify, () => current.current.locale, key => current.current.dismissNotice?.(key),
@@ -65,6 +68,7 @@ export function useCanvasCallbacks(conn: SpaceConnection, notify: (notice: Omit<
       onScriptAgent: request => sendScriptRequest(conn, request, current.current.locale, record => current.current.record(record)),
       onSelectionChange: ids => current.current.selection(ids),
       onReference: ids => current.current.reference(ids),
+      ...(library ? { onOpenLibrary: () => current.current.openLibrary?.() } : {}),
     }
-  }, [conn, notify, spaceId, bindings.agents, onPreview])
+  }, [conn, notify, spaceId, bindings.agents, onPreview, library])
 }

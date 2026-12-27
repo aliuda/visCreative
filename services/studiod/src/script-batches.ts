@@ -1,11 +1,11 @@
 import { panelFrameCandidates, previzFrameOps } from './previz-frames'
 import { currentShotNode } from './script-batch-plan'
-import type { CanvasService } from '@vis/canvas-core'
+import { authorSetShot, authorShotNodes, type CanvasService } from '@vis/canvas-core'
 import { newId, VisError } from '@vis/domain'
 import { readEntity } from '@vis/library-core'
-import { isPaidProvider, referenceImageLimit, type GenerationService, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
+import { assertHandOverRoom, handOverShots, isPaidProvider, referenceImageLimit, type GenerationService, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
 import { BATCH_APPROVAL_TTL_MS, DAILY_LIMIT_KEY, type ApprovalPayload, type BatchStep, type BatchView, type MethodParams } from '@vis/protocol'
-import { and, appendEvent, eq, inArray, isNull, runIdempotent, sql, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { activeHandOver, and, appendEvent, eq, inArray, isNull, runIdempotent, sql, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { readSessionSummary, upsertItem } from '@vis/workbench-core'
 import type { MediaTaskService } from './media-tasks'
 import { planScriptBatch, type BatchCatalog, type BatchParams, type BatchPlan, type NodeSource, type PlannedStep } from './script-batch-plan'
@@ -15,6 +15,10 @@ type Execution = {
   plan: BatchPlan
   approvalId?: string
   turnId?: string
+  /** RFC 0062: started by an Agent in this hand-over, without approval. Its jobs and nodes are that Agent's. */
+  handOverId?: string
+  /** Its hand-over ended: a copy read before that must not be saved over the cancelled steps */
+  closed?: boolean
   submissions: Record<string, MethodParams<'generation.submit'>>
   extractions: Record<string, MethodParams<'media.process'>>
 }
@@ -25,6 +29,29 @@ const ACTIVE_STATUSES: BatchView['status'][] = [...POLLING_STATUSES, 'paused']
 const active = (view: BatchView) => ACTIVE_STATUSES.includes(view.status)
 const done = (step: BatchStep) => ['succeeded', 'failed', 'skipped', 'cancelled'].includes(step.status)
 const user = { sessionId: null, turnId: null, inputSnapshotId: null, settingsResolved: true }
+const handedOver = (record: RecordView) => record.execution.handOverId !== undefined && record.view.sessionId !== undefined
+/** A batch the author approved stays theirs, as before; one nobody approved belongs to the Agent that asked for it. */
+const submitter = (record: RecordView) => handedOver(record) ? { ...user, sessionId: record.view.sessionId!, turnId: record.execution.turnId ?? null, handOverId: record.execution.handOverId! } : user
+const actorOf = (record: RecordView) => handedOver(record) ? { kind: 'agent' as const, sessionId: record.view.sessionId! } : { kind: 'user' as const }
+
+const viewed = (view: BatchView, shotId: string, role: string) => view.shots.find(shot => shot.shotId === shotId)?.steps.find(step => step.role === role)
+
+/** For the report of a hand-over: shots its batches left alone, and results they never asked for, so no job knows them. */
+export function handOverBatches(tx: SpaceTx, handOverId: string) {
+  const records = tx.select().from(s.scriptBatches).where(sql`json_extract(${s.scriptBatches.execution}, '$.handOverId') = ${handOverId}`).all().map(row => ({ view: row.view, execution: row.execution as Execution }))
+  const leftAlone = [...new Map(records.flatMap(({ view }) => view.leftAlone ?? []).map(shot => [shot.nodeId, shot])).values()].sort((a, b) => a.shotNumber - b.shotNumber)
+  const unsent = records.flatMap(({ view, execution }) => execution.plan.steps.flatMap(({ shotId, role, source, prompt }) => {
+    const step = viewed(view, shotId, role)
+    if (!step || step.jobId || source !== 'generate' || !['failed', 'skipped', 'cancelled'].includes(step.status) || view.leftAlone?.some(shot => shot.shotId === shotId)) return []
+    return [{ kind: role === 'video' ? 'video' as const : 'image' as const, status: step.status === 'cancelled' ? 'cancelled' as const : 'failed' as const, prompt, createdAt: view.createdAt,
+      shot: { scriptNodeId: view.scriptNodeId, shotId, role }, nodeId: step.nodeId }]
+  }))
+  // Asked for and then not sent. One the author cancelled after it was sent stays in the count.
+  const unsentJob = (jobId: string) => tx.select({ status: s.generationJobs.status }).from(s.generationJobs).where(eq(s.generationJobs.id, jobId)).get()?.status === 'cancelled'
+    && !tx.select({ id: s.generationAttempts.id }).from(s.generationAttempts).where(eq(s.generationAttempts.jobId, jobId)).get()
+  const spared = records.flatMap(({ view, execution }) => execution.plan.steps.filter(({ shotId, role }) => { const step = viewed(view, shotId, role); return step?.jobId && step.status === 'skipped' && unsentJob(step.jobId) }).map(({ role }) => role === 'video' ? 'video' as const : 'image' as const))
+  return { leftAlone, unsent, spared }
+}
 
 export function createScriptBatchService(deps: {
   db: SpaceDb
@@ -102,7 +129,7 @@ export function createScriptBatchService(deps: {
   function persist(record: RecordView, expected: BatchView['status'] = 'running') {
     return db.transaction(tx => {
       const current = read(record.view.batchId, tx)
-      if (current.view.status !== expected) {
+      if (current.view.status !== expected || current.execution.closed && !record.execution.closed) {
         Object.assign(record, current)
         return false
       }
@@ -125,7 +152,8 @@ export function createScriptBatchService(deps: {
     const limit = usage.limits[DAILY_LIMIT_KEY[kind]]
     return limit > 0 ? Math.max(0, limit - usage[kind]) : null
   }
-  function plan(params: BatchParams, refresh = false, materialize = false): BatchPlan {
+  /** keep: shot nodes that stay the shot's picture even where a storyboard offers another one. */
+  function plan(params: BatchParams, refresh = false, materialize: false | Parameters<CanvasService['apply']>[0] = false, keep?: ReadonlySet<string>): BatchPlan {
     let nodes = canvas.get({}).nodes
     const node = nodes.find(node => node.nodeId === params.scriptNodeId)
     const slot = node?.slots.find(slot => slot.slotKey === 'main')
@@ -140,10 +168,11 @@ export function createScriptBatchService(deps: {
     for (const { node: previz, panel } of candidates) {
       const role = panel.frameRole === 'last' ? 'last' : 'first'
       const existing = currentShotNode(nodes, params.scriptNodeId, panel.shot!.shotId, role)
+      if (existing && keep?.has(existing.nodeId)) continue
       const content = existing?.slots.find(slot => slot.slotKey === 'main')?.content
       if (content?.type === 'asset' && content.assetVersionId === panel.image) continue
       if (materialize) {
-        canvas.apply({ kind: 'user' }, { requestId: `previz-frame-${newId('job')}`, ops: previzFrameOps(previz, panel, 'frame', nodes) })
+        canvas.apply(materialize, { requestId: `previz-frame-${newId('job')}`, ops: previzFrameOps(previz, panel, 'frame', nodes) })
         nodes = canvas.get({}).nodes
       } else {
         // Dry runs model the free materialization without changing the canvas.
@@ -155,6 +184,39 @@ export function createScriptBatchService(deps: {
     const idsToRead = [...(slot.content.doc.castIds ?? []), ...(slot.content.doc.styleId ? [slot.content.doc.styleId] : [])]
     const settings = idsToRead.map(id => readEntity(db, id)).filter(setting => setting.deletedAt === undefined)
     return planScriptBatch(slot.content.doc, nodes, current, catalog(), remaining(params.media === 'frames' ? 'image' : 'video'), settings)
+  }
+  function shotNumber(scriptNodeId: string, shotId: string): number {
+    const content = canvas.get({ nodeIds: [scriptNodeId] }).nodes[0]?.slots.find(slot => slot.slotKey === 'main')?.content
+    return Math.max(1, content?.type === 'script' ? content.doc.shots.findIndex(shot => shot.id === shotId) + 1 : 1)
+  }
+  /**
+   * RFC 0062: a batch nobody approves. It leaves out every shot whose picture or clip the author set (RFC 0061), and every
+   * shot this hand-over already asked for, so a lost or unknown result is not bought again. It is refused as a whole when the
+   * rest does not fit the author's limit.
+   */
+  function planHandedOver(tx: SpaceTx, handOverId: string, params: BatchParams, actor: Parameters<CanvasService['apply']>[0], refresh = false): BatchPlan {
+    const nodes = canvas.get({}).nodes
+    const authors = authorShotNodes(tx, nodes.filter(node => node.shot?.scriptNodeId === params.scriptNodeId))
+    const first = plan(params, refresh, false, authors)
+    const leftAlone = first.view.shots.flatMap(({ shotId }) => {
+      const node = first.steps.filter(step => step.shotId === shotId).map(step => currentShotNode(nodes, params.scriptNodeId, shotId, step.role)).find(node => node && authors.has(node.nodeId))
+      return node ? [{ shotId, shotNumber: shotNumber(params.scriptNodeId, shotId), nodeId: node.nodeId }] : []
+    })
+    // Another batch may still be on its way to asking for a shot, also one the author approved before the hand-over
+    const planned = records(tx).filter(record => record.view.scriptNodeId === params.scriptNodeId && active(record.view) && record.view.status !== 'pending_approval')
+      .flatMap(record => record.execution.plan.steps.filter(step => !done(viewStep(record, step.key))).map(step => step.key))
+    const requested = new Set([...handOverShots(tx, handOverId, params.scriptNodeId), ...planned])
+    const leftOut = new Set([...first.steps.filter(step => step.source === 'generate' && requested.has(step.key)).map(step => step.shotId), ...leftAlone.map(shot => shot.shotId)])
+    const shotIds = first.view.shots.map(shot => shot.shotId).filter(id => !leftOut.has(id))
+    // With only shots of the author's left out, the batch ends at once and says which
+    if (leftOut.size && !shotIds.length && !leftAlone.length) throw VisError.of('invalid_params', 'handover.already_requested', {}, 'These shots were already requested in this hand-over. Read their jobs; for a second take, submit a single job')
+    const strictShotIds = params.strictShotIds?.filter(id => !leftOut.has(id))
+    const wanted = leftOut.size ? { ...params, shotIds, ...(strictShotIds ? { strictShotIds } : {}) } : params
+    const rest = leftOut.size ? plan(wanted, refresh, false, authors) : first
+    assertHandOverRoom(tx, handOverId, { image: 0, video: 0, ...rest.billed, audio: 0 })
+    // Only now may the canvas change: pictures the author chose in a previz panel become shot frames
+    const batch = plan(wanted, refresh, actor, authors)
+    return leftAlone.length ? { ...batch, view: { ...batch.view, leftAlone } } : batch
   }
   function approval(record: RecordView, status: ApprovalPayload['status'], tx: SpaceTx) {
     if (!record.execution.approvalId || !record.view.sessionId) return
@@ -215,7 +277,7 @@ export function createScriptBatchService(deps: {
     const index = record.view.shots.findIndex(shot => shot.shotId === step.shotId)
     const content = script.slots.find(slot => slot.slotKey === 'main')?.content
     const shotNumber = content?.type === 'script' ? content.doc.shots.findIndex(shot => shot.id === step.shotId) + 1 : index + 1
-    const result = canvas.apply({ kind: 'user' }, {
+    const result = canvas.apply(actorOf(record), {
       requestId,
       ops: [{
         op: 'node.create', tempId: 'target', kind: step.role === 'video' ? 'video' : 'image',
@@ -236,6 +298,11 @@ export function createScriptBatchService(deps: {
     view.error = error instanceof VisError
       ? { code: String(error.details?.reason ?? error.code), message: error.message }
       : { code: 'script.batch_step_failed', message: 'Batch step failed' }
+  }
+  /** The author set this shot after the batch began. */
+  function leaveAlone(record: RecordView, step: PlannedStep, view: BatchStep, nodeId: string) {
+    view.status = 'skipped'
+    record.view.leftAlone = [...record.view.leftAlone ?? [], { shotId: step.shotId, shotNumber: shotNumber(record.view.scriptNodeId, step.shotId), nodeId }]
   }
   async function advance(record: RecordView, step: PlannedStep) {
     let view = viewStep(record, step.key)
@@ -266,7 +333,7 @@ export function createScriptBatchService(deps: {
         if (!persist(record)) return
         const existingTask = db.select().from(s.mediaTasks).where(eq(s.mediaTasks.requestId, record.execution.extractions[step.key]!.requestId)).get()
         if (existingTask) mediaTasks.recoverInterrupted(existingTask.id)
-        const task = await mediaTasks.process({ kind: 'user' }, record.execution.extractions[step.key]!)
+        const task = await mediaTasks.process(actorOf(record), record.execution.extractions[step.key]!)
         afterAwait(record, () => {
           view = viewStep(record, step.key)
           view.mediaTaskId = task.taskId
@@ -281,7 +348,7 @@ export function createScriptBatchService(deps: {
               const content = script.slots.find(slot => slot.slotKey === 'main')?.content
               const index = record.view.shots.findIndex(shot => shot.shotId === step.shotId)
               const shotNumber = content?.type === 'script' ? content.doc.shots.findIndex(shot => shot.id === step.shotId) + 1 : index + 1
-              canvas.apply({ kind: 'user' }, {
+              canvas.apply(actorOf(record), {
                 requestId,
                 ops: [
                   { op: 'node.setMeta', nodeId: view.nodeId, category: '\u955c\u5934', title: `\u955c\u5934 ${shotNumber} \u00b7 \u9996\u5e27`, shot: { scriptNodeId: record.view.scriptNodeId, shotId: step.shotId, role: 'first' } },
@@ -293,6 +360,10 @@ export function createScriptBatchService(deps: {
         })
         return
       } else if (!view.jobId) {
+        // A single request for the same shot may have come first; what this step itself sent is replayed below
+        if (record.execution.handOverId && !record.execution.submissions[step.key] && handOverShots(db, record.execution.handOverId, record.view.scriptNodeId).has(step.key)) {
+          throw VisError.of('invalid_params', 'handover.already_requested', {}, 'This shot was already requested in this hand-over')
+        }
         createTarget(record, step)
         if (!record.execution.submissions[step.key]) {
           const target = mainSlot(record, { nodeId: view.nodeId! })
@@ -310,14 +381,15 @@ export function createScriptBatchService(deps: {
         // A crash after submit but before saving jobId must replay before checking today's remaining quota.
         const submitted = db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, submission.requestId)).get()
         const provider = providers.find(provider => provider.id === step.provider)
-        if (!submitted && (!provider || isPaidProvider(provider)) && remaining(submission.kind === 'video' ? 'video' : 'image') === 0) {
+        if (!submitted && !handedOver(record) && (!provider || isPaidProvider(provider)) && remaining(submission.kind === 'video' ? 'video' : 'image') === 0) {
           record.view.status = 'paused'
           record.view.pausedReason = 'quota'
           view.status = 'queued'
           view.blockedBy = 'quota'
         } else {
-          // User-approved batches count toward total usage, but reserve no Agent quota.
-          const job = generation.submit(user, submission)
+          // User-approved batches count toward total usage, but reserve no Agent quota. In a hand-over the submission itself checks
+          // the Agent quota and the author's limit.
+          const job = generation.submit(submitter(record), submission)
           view.jobId = job.jobId
           view.status = 'running'
         }
@@ -328,6 +400,11 @@ export function createScriptBatchService(deps: {
           if (job.status === 'succeeded') {
             if (job.outputs.some(output => output.delivery.status === 'delivered')) view.status = 'succeeded'
             else fail(view, VisError.of('invalid_params', 'script.batch_delivery_failed', {}, 'The generated output could not be delivered to its target'))
+          } else if (job.status === 'cancelled' && handedOver(record)) {
+            // Not sent: the hand-over ended, or the author has set the shot while the job waited
+            const nodeId = authorSetShot(db, { scriptNodeId: record.view.scriptNodeId, shotId: step.shotId, role: step.role })
+            if (nodeId) leaveAlone(record, step, view, nodeId)
+            else view.status = 'cancelled'
           } else if (['failed', 'cancelled', 'unknown'].includes(job.status)) {
             view.status = 'failed'
             view.error = job.error ?? { code: 'script.batch_job_failed', message: 'Generation job did not succeed' }
@@ -336,11 +413,14 @@ export function createScriptBatchService(deps: {
         return
       }
     } catch (error) {
-      if (error instanceof VisError && error.code === 'quota_exceeded') {
+      // Nobody is there to resume a pause, and a paused batch hides what it finished: mark the shot and go on with the others.
+      if (error instanceof VisError && error.code === 'quota_exceeded' && !handedOver(record)) {
         record.view.status = 'paused'
         record.view.pausedReason = 'quota'
         view.status = 'queued'
         view.blockedBy = 'quota'
+      } else if (handedOver(record) && error instanceof VisError && error.details?.reason === 'canvas.shot_protected') {
+        leaveAlone(record, step, view, (error.details.params as { nodeId: string }).nodeId)
       } else fail(view, error)
     }
     persist(record)
@@ -367,7 +447,8 @@ export function createScriptBatchService(deps: {
           await advance(record, step)
         }
         if (record.view.status === 'running' && record.view.shots.every(shot => shot.steps.every(done))) {
-          record.view.status = record.view.shots.some(shot => shot.steps.some(step => step.status === 'failed')) ? 'failed' : 'succeeded'
+          const ended = (status: BatchStep['status']) => record.view.shots.some(shot => shot.steps.some(step => step.status === status))
+          record.view.status = ended('cancelled') ? 'cancelled' : ended('failed') ? 'failed' : 'succeeded'
           persist(record)
         }
       }
@@ -428,7 +509,7 @@ export function createScriptBatchService(deps: {
       const expected = method === 'resume' ? 'paused' : 'pending_approval'
       if (record.view.status !== expected) throw VisError.of('invalid_params', 'script.batch_status', {}, 'The batch is not in the required state')
       if (method === 'approve') {
-        const next = plan(record.execution.params, true, true)
+        const next = plan(record.execution.params, true, { kind: 'user' })
         record.view.changedShotIds = [...new Set([...Object.keys(record.execution.plan.revisions), ...Object.keys(next.revisions)])].filter(id => record.execution.plan.revisions[id] !== next.revisions[id])
         record.execution.plan = next
         record.view.estimate = next.view.estimate
@@ -444,8 +525,17 @@ export function createScriptBatchService(deps: {
     schedule(true)
     return read(params.batchId).view
   }
-  function cancelRecord(record: RecordView, tx: SpaceTx) {
+  /** Drops the steps that have no job. The others go on: the runner delivers what was sent, and the batch ends by itself. */
+  function closeUnsent(record: RecordView, tx: SpaceTx) {
+    if (record.view.status !== 'running') return
+    record.execution.closed = true
+    for (const shot of record.view.shots) for (const step of shot.steps) if (!done(step) && !step.jobId) { step.status = 'cancelled'; delete step.blockedBy }
+    write(record, tx)
+  }
+  /** all: the Agent cancels its own batch by name. Stopping the Agent leaves what a hand-over already sent. */
+  function cancelRecord(record: RecordView, tx: SpaceTx, all = false) {
     if (!active(record.view)) return
+    if (handedOver(record) && !all) return closeUnsent(record, tx)
     if (record.view.status === 'pending_approval') approval(record, 'denied', tx)
     record.view.status = 'cancelled'
     delete record.view.pausedReason
@@ -460,9 +550,17 @@ export function createScriptBatchService(deps: {
       if (taskId) mediaTasks.cancelTask(taskId)
       if (step.jobId) {
         const job = await generation.get({ jobId: step.jobId })
-        if (!['succeeded', 'failed', 'unknown', 'cancelled'].includes(job.status)) await generation.cancel(user, { requestId: `${record.view.batchId}:${step.jobId}:cancel`, jobId: step.jobId })
+        if (!['succeeded', 'failed', 'unknown', 'cancelled'].includes(job.status)) await generation.cancel(submitter(record), { requestId: `${record.view.batchId}:${step.jobId}:cancel`, jobId: step.jobId })
       }
     }
+  }
+
+  /** Who a repeated request names, when the batch had waited for the author and its session was handed over since: the turn that asked. */
+  function askedBefore(requestId: string, { sessionId }: { sessionId: string }) {
+    const { batchId } = (db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, requestId)).get()?.result ?? {}) as { batchId?: string }
+    const row = batchId ? db.select().from(s.scriptBatches).where(eq(s.scriptBatches.id, batchId)).get() : undefined
+    const { approvalId, turnId } = (row?.execution ?? {}) as Partial<Execution>
+    return approvalId && turnId && row!.view.sessionId === sessionId ? { sessionId, turnId } : undefined
   }
 
   return {
@@ -470,14 +568,19 @@ export function createScriptBatchService(deps: {
     plan: (params: BatchParams) => plan(params).view,
     start(params: MethodParams<'script.batch.start'>, agent?: { sessionId: string; turnId: string }) {
       const { requestId, ...batchParams } = params
-      const result = runIdempotent(db, { requestId, method: 'script.batch.start', params: { ...params, agent } }, tx => {
-        const planned = plan(batchParams, false, !agent)
+      const handOver = agent && activeHandOver(db, agent.sessionId)
+      // A hand-over goes on after a failed turn, so the same request from its next turn is a repeat, not a conflict
+      const by = !handOver ? agent : askedBefore(requestId, agent) ?? { sessionId: agent.sessionId, handOverId: handOver.id }
+      const result = runIdempotent(db, { requestId, method: 'script.batch.start', params: { ...params, agent: by } }, tx => {
+        const planned = handOver ? planHandedOver(tx, handOver.id, batchParams, { kind: 'agent', sessionId: agent.sessionId }) : plan(batchParams, false, agent ? false : { kind: 'user' })
         const batchId = `batch_${newId('job').slice(4)}`
+        const waits = agent && !handOver
         const record: RecordView = {
-          view: { ...planned.view, batchId, status: agent ? 'pending_approval' : 'running', origin: agent ? 'agent' : 'user', ...(agent ? { sessionId: agent.sessionId } : {}), media: params.media, createdAt: now() },
-          execution: { params: batchParams, plan: planned, submissions: {}, extractions: {}, ...(agent ? { approvalId: newId('transcriptItem', now()), turnId: agent.turnId } : {}) },
+          view: { ...planned.view, batchId, status: waits ? 'pending_approval' : 'running', origin: agent ? 'agent' : 'user', ...(agent ? { sessionId: agent.sessionId } : {}), media: params.media, createdAt: now() },
+          execution: { params: batchParams, plan: planned, submissions: {}, extractions: {}, ...(agent ? { turnId: agent.turnId } : {}),
+            ...(waits ? { approvalId: newId('transcriptItem', now()) } : {}), ...(handOver ? { handOverId: handOver.id } : {}) },
         }
-        if (agent) approval(record, 'pending', tx)
+        if (waits) approval(record, 'pending', tx)
         write(record, tx)
         return { batchId }
       }, now)
@@ -507,6 +610,38 @@ export function createScriptBatchService(deps: {
     approve: (params: MethodParams<'script.batch.approve'>) => action('approve', params),
     reject: (params: MethodParams<'script.batch.reject'>) => action('reject', params),
     resume: (params: MethodParams<'script.batch.resume'>) => action('resume', params),
+    /**
+     * RFC 0062, in the transaction that takes a running task over: batches that wait for the author's approval run if they fit,
+     * like one asked for a moment later. The others are refused as a whole; returns why. Start the scheduler after the commit.
+     */
+    takeOver(tx: SpaceTx, handOverId: string, sessionIds: string[]): { sessionId: string; error: VisError }[] {
+      const waiting = records(tx).filter(({ view }) => view.status === 'pending_approval' && view.origin === 'agent' && sessionIds.includes(view.sessionId!) && now() - view.createdAt < BATCH_APPROVAL_TTL_MS)
+      return waiting.flatMap(record => {
+        const sessionId = record.view.sessionId!
+        let refused: VisError | undefined
+        try {
+          const plan = planHandedOver(tx, handOverId, record.execution.params, { kind: 'agent', sessionId }, true)
+          record.view = { ...record.view, ...plan.view, status: 'running' }
+          Object.assign(record.execution, { plan, handOverId })
+        } catch (error) {
+          if (!(error instanceof VisError)) throw error
+          refused = error
+          record.view.status = 'rejected'
+        }
+        approval(record, refused ? 'denied' : 'approved', tx)
+        write(record, tx)
+        return refused ? [{ sessionId, error: refused }] : []
+      })
+    },
+    /** Something was written outside this service's own calls. */
+    wake: () => schedule(true),
+    /** RFC 0062, in the transaction that closes a hand-over, or in which one session leaves it. Call what it returns after the commit. */
+    closeHandOver(tx: SpaceTx, { handOverId, sessionId }: { handOverId: string; sessionId?: string | undefined }) {
+      for (const record of records(tx)) {
+        if (record.execution.handOverId === handOverId && (sessionId === undefined || record.view.sessionId === sessionId)) closeUnsent(record, tx)
+      }
+      return () => schedule(true)
+    },
     async cancelSession(sessionId: string) {
       const cancelled = db.transaction(tx => {
         const rows = tx.select().from(s.scriptBatches).where(and(sql`json_extract(${s.scriptBatches.view}, '$.origin') = 'agent'
@@ -525,7 +660,7 @@ export function createScriptBatchService(deps: {
       owned(params.batchId, sessionId)
       runIdempotent(db, { requestId: params.requestId, method: 'script.batch.cancel', params }, tx => {
         const record = read(params.batchId, tx)
-        cancelRecord(record, tx)
+        cancelRecord(record, tx, true)
         return { batchId: params.batchId }
       }, now)
       schedule(true)

@@ -3,7 +3,7 @@ import {
   MEMORY_REASONS, MEMORY_RUN_LIMITS, memoryLinkKey, parseMemoryEntry,
   type MemoryAutoOrganize, type MemoryEntrySnapshot, type MemoryLinkRow, type MemoryQuoteSource, type MemoryRunBudget, type MemoryRunView, type MethodParams, type MethodResult,
 } from '@vis/protocol'
-import { and, desc, eq, inArray, or, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { and, assertOrganizable, desc, eq, handOverKeeps, inArray, or, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { requireAgentWriteSession } from '../state'
 import { canonicalJson, memoryContentDigest } from './digest'
 import {
@@ -94,8 +94,8 @@ export function dueAutoOrganize(tx: SpaceTx, at: number): { sessionId: string; c
   if (!sessionId) return null
   const session = tx.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()!
   if (session.agentKind !== config.agentKind || session.agentModel !== config.model) return null
-  // A paused queue would hold the task message, leaving a run open with no turn
-  if (session.queuePaused) return null
+  // A paused queue would keep the task message waiting, leaving a run open with no turn; a hand-over keeps the session for its task
+  if (session.queuePaused || handOverKeeps(tx, sessionId)) return null
   const counts = milestoneCounts(tx, config.since.at)
   const due = (config.everyDone !== undefined && counts.done >= config.everyDone) || (config.everyAccepted !== undefined && counts.accepted >= config.everyAccepted)
   return due ? { sessionId, config } : null
@@ -136,6 +136,7 @@ export function startMemoryRun(tx: SpaceTx, params: Pick<MethodParams<'memory.ru
   const sessionId = usableMemorySession(tx)
   if (!sessionId) throw VisError.of('invalid_params', 'memory.session_required', {}, 'Choose a memory session before starting an Organize memory run')
   if (params.sessionId !== sessionId) throw VisError.of('revision_conflict', MEMORY_REASONS.sessionMismatch, {}, 'The memory session changed in another window; choose the session again')
+  assertOrganizable(tx, sessionId)
   if (openRun(tx)) throw VisError.of('busy', MEMORY_REASONS.runAlreadyActive, {}, 'An Organize memory run is already open; accept or revert it first')
   // No work item id in the error: the author sees a plain message and never an internal id
   if (params.scope.kind === 'work_item' && !tx.select({ id: s.workItems.id }).from(s.workItems).where(eq(s.workItems.id, params.scope.workItemId)).get()) {
@@ -164,6 +165,8 @@ export function listMemoryRuns(tx: SpaceTx, params: MethodParams<'memory.runList
 
 /** The request id the UI (or the milestone trigger) sends a run's task message with. */
 export const memoryRunMessageRequestId = (runId: string) => `memory-message-${runId}`
+/** Whether a message is sent for a run: the author pressed Organize, but the turn is the organizer's (RFC 0062). */
+export const isMemoryRunMessage = (tx: SpaceTx, sessionId: string, requestId: string) => tx.select({ id: s.memoryRuns.id }).from(s.memoryRuns).where(eq(s.memoryRuns.sessionId, sessionId)).all().some(run => memoryRunMessageRequestId(run.id) === requestId)
 
 /**
  * Bind the organizer turn: the turn started by the run's own task message or a retry of it. Called when a turn is
@@ -176,17 +179,23 @@ export function bindRunTurn(tx: SpaceTx, input: { sessionId: string; turnId: str
   const turn = tx.select({ messageId: s.turns.messageId }).from(s.turns).where(eq(s.turns.id, input.turnId)).get()
   if (!turn?.messageId) return undefined
   const open = tx.select().from(s.memoryRuns).where(and(eq(s.memoryRuns.sessionId, input.sessionId), sql`${s.memoryRuns.revertedAt} is null and ${s.memoryRuns.acceptedAt} is null`)).all()
-  if (!open.length) return undefined
-  const root = rootMessageId(tx, turn.messageId)
-  for (const run of open) {
-    const sent = tx.select().from(s.idempotencyKeys).where(and(eq(s.idempotencyKeys.requestId, memoryRunMessageRequestId(run.id)), eq(s.idempotencyKeys.method, 'session.sendMessage'))).get()
-    if (!root || (sent?.result as { messageId?: string } | null)?.messageId !== root) continue
-    if (run.turnId === input.turnId) return undefined
-    tx.update(s.memoryRuns).set({ turnId: input.turnId }).where(eq(s.memoryRuns.id, run.id)).run()
-    return { ...run, turnId: input.turnId }
-  }
-  return undefined
+  const run = runOfMessage(tx, turn.messageId, open)
+  if (!run || run.turnId === input.turnId) return undefined
+  tx.update(s.memoryRuns).set({ turnId: input.turnId }).where(eq(s.memoryRuns.id, run.id)).run()
+  return { ...run, turnId: input.turnId }
 }
+
+function runOfMessage(tx: SpaceTx, messageId: string, runs: RunRow[]): RunRow | undefined {
+  const root = runs.length ? rootMessageId(tx, messageId) : undefined
+  return root === undefined ? undefined : runs.find(run => {
+    const sent = tx.select().from(s.idempotencyKeys).where(and(eq(s.idempotencyKeys.requestId, memoryRunMessageRequestId(run.id)), eq(s.idempotencyKeys.method, 'session.sendMessage'))).get()
+    return (sent?.result as { messageId?: string } | null)?.messageId === root
+  })
+}
+
+/** Whether this message is the task of any run, or a retried copy of one: it never becomes part of a hand-over (RFC 0062). */
+export const isOrganizerMessage = (tx: SpaceTx, sessionId: string, messageId: string) =>
+  runOfMessage(tx, messageId, tx.select().from(s.memoryRuns).where(eq(s.memoryRuns.sessionId, sessionId)).all()) !== undefined
 
 /** Hops a retry chain may take back to its first message; far beyond any author's patience, short of a corrupt loop. */
 const RETRY_CHAIN_LIMIT = 500
@@ -195,7 +204,7 @@ const RETRY_CHAIN_LIMIT = 500
  * The first message of a retry chain: Retry withdraws a message and queues a copy under a new id, recorded in its
  * receipt. The receipts are read once and walked in memory, so a long chain costs one query.
  */
-function rootMessageId(tx: SpaceTx, messageId: string): string | undefined {
+export function rootMessageId(tx: SpaceTx, messageId: string): string | undefined {
   const withdrawnBy = new Map(rows<{ messageId: string; withdrawn: string }>(tx, ['messageId', 'withdrawn'], sql`select json_extract(result, '$.messageId') as messageId,
     json_extract(result, '$.withdrawnMessageId') as withdrawn from idempotency_keys where method = 'session.retryMessage'`).map(row => [row.messageId, row.withdrawn]))
   const seen = new Set<string>()

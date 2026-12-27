@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AgentKind, AgentModelOption } from '@vis/protocol'
-import type { SpaceDb } from '@vis/storage'
-import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, createRpcPeer, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
+import { activeHandOver, type SpaceDb } from '@vis/storage'
+import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, type CompactInput, createRpcPeer, type DispatchInput, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt } from './prompt'
 import { SYSTEM_PROXY_FEATURE, type SystemProxyProbe } from './system-proxy'
 import { translate } from './translate'
-import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, prepareSandbox, resolveExecutable } from '@vis/workbench-core'
+import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, stopGroupOnExit, prepareSandbox, resolveExecutable } from '@vis/workbench-core'
 
 /** macOS uses outer Seatbelt protection; Windows has no isolation; other cases without isolation remain read-only. */
 export const SANDBOX = 'read-only'
@@ -54,12 +54,20 @@ type Run = {
   threadId: string | null
   codexTurnId: string | null
   permissionsExpanded: boolean
+  readonly handedOver: boolean
   accepted: boolean
   interrupted: boolean
   ended: boolean
   planRevision: number
   /** Compactions seen this turn as the v2 contextCompaction item and as the legacy thread/compacted notification */
   compactions: { item: number; legacy: number }
+  /** This run only compacts the thread, so it succeeds only if a compaction was seen */
+  compacting: boolean
+  /** Resolves once codexTurnId is known; thread/compact/start answers before its turn exists */
+  identified: Promise<void>
+  identify(): void
+  /** The last error Codex reported without retrying */
+  failure: string | undefined
   fileChanges: Map<string, unknown>
   /** Notifications received before acceptance, processed in order after acceptance */
   backlog: { method: string; params: any }[]
@@ -69,8 +77,13 @@ type Run = {
   exited: Promise<void>
   /** Set once the process tree has been told to stop */
   stopped?: Promise<void>
-  finish(status: TurnStatus): void
+  finish(status: TurnStatus, detail?: string): void
 }
+
+type Step = <T>(p: Promise<T>) => Promise<T>
+type LaunchInput = Pick<CompactInput, 'sessionId' | 'turnId' | 'projectContext' | 'workContext'> & { handOver?: DispatchInput['handOver'] }
+/** Opens the thread and starts the native turn; sent() marks the point after which a lost connection leaves the outcome unknown */
+type Begin = (run: Run, threadParams: Record<string, unknown>, step: Step, opened: (threadId: string) => void, sent: () => void) => Promise<string | null>
 
 /**
  * Start one codex app-server per turn: handshake, start or resume the thread, then start the turn; the process exits when the turn ends.
@@ -91,8 +104,12 @@ export function createCodexRuntime(
 
   const exit = (instanceId: string, reason: string) => exitInstance(db, instanceId, reason, now())
 
-  function prepareLaunch(cwd: string) {
-    const sandbox = prepareSandbox({ cwd, agent: opts.forbiddenPaths ? { ...codexSandbox, forbiddenPaths: opts.forbiddenPaths } : codexSandbox, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) })
+  const sandboxOptions = (cwd: string) => ({ cwd, agent: opts.forbiddenPaths ? { ...codexSandbox, forbiddenPaths: opts.forbiddenPaths } : codexSandbox, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) })
+
+  function prepareLaunch(cwd: string, handOver?: { projectDir: string | undefined }) {
+    const sandbox = prepareSandbox({ ...sandboxOptions(cwd), ...(handOver ? { reach: 'full' as const, projectDir: handOver.projectDir } : {}) })
+    // RFC 0062: a handed-over turn never starts with less, since nobody is there to notice or to answer.
+    if (handOver && sandbox.reach !== 'full') throw new Error(`full reach is not available here${sandbox.notice ? `: ${sandbox.notice}` : ''}`)
     // Unlike the ACP runtime, this adapter does not scrub transcripts, so a proxy login must not reach the Agent's environment.
     for (const key of proxyEnvironment) {
       const value = sandbox.env[key]
@@ -114,8 +131,8 @@ export function createCodexRuntime(
     } catch {}
   }
 
-  function startServer(cwd: string) {
-    const { sandbox, executable, proxied } = prepareLaunch(cwd)
+  function startServer(cwd: string, handOver?: { projectDir: string | undefined }) {
+    const { sandbox, executable, proxied } = prepareLaunch(cwd, handOver)
     const args = [...executable.args, 'app-server', '-c', 'model_reasoning_summary="auto"', ...(systemProxySupported && !proxied ? ['--enable', SYSTEM_PROXY_FEATURE] : [])]
     const child = sandbox.policy
       ? spawn('/usr/bin/sandbox-exec', ['-p', sandbox.policy, executable.command, ...args], { cwd, env: sandbox.env })
@@ -137,6 +154,12 @@ export function createCodexRuntime(
     }
     if (run.ended) return
     switch (method) {
+      case 'turn/started':
+        if (run.compacting && !run.codexTurnId && typeof params?.turn?.id === 'string') {
+          run.codexTurnId = params.turn.id
+          run.identify()
+        }
+        break
       case 'item/started':
       case 'item/completed': {
         const phase = method === 'item/started' ? 'started' : 'completed'
@@ -169,12 +192,21 @@ export function createCodexRuntime(
         compacted(run, 'legacy')
         break
       case 'error':
+        if (params?.willRetry && run.compacting) {
+          // Compaction streams nothing, so a retry is the only sign of why it is slow
+          report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, itemId: `compact_retry:${run.turnId}`, revision: 1, kind: 'notice',
+            payload: { code: 'compact_retrying', message: 'The model service did not answer; the Agent is retrying', reason: 'session.compact_retrying', params: {} } })
+        }
+        if (!params?.willRetry) run.failure = failureText(params?.error)
         if (!params?.willRetry) console.error(`[codex] ${run.sessionId} turn ${run.turnId} failed`, params?.error)
         break
       case 'turn/completed': {
         if (run.codexTurnId && params?.turn?.id !== run.codexTurnId) break
         const status = params?.turn?.status
-        run.finish(run.interrupted || status === 'interrupted' ? 'interrupted' : status === 'completed' ? 'completed' : 'failed')
+        if (run.interrupted || status === 'interrupted') run.finish('interrupted')
+        else if (status !== 'completed') run.finish('failed', failureText(params?.turn?.error) ?? run.failure)
+        else if (run.compacting && !run.compactions.item && !run.compactions.legacy) run.finish('failed', 'The Agent finished without compacting the conversation')
+        else run.finish('completed')
         break
       }
     }
@@ -226,7 +258,10 @@ export function createCodexRuntime(
       }
       case 'mcpServer/elicitation/request': {
         // Approvals only collect allow or deny decisions; they cannot fill required MCP forms for users.
-        if (params?.requestedSchema?.required?.length) return { action: 'decline' }
+        if (params?.requestedSchema?.required?.length) {
+          if (run.handedOver && !disposed && !run.ended && !run.interrupted) report({ type: 'refused', sessionId: run.sessionId, turnId: run.turnId, reason: 'handover.form_required', subject: 'Codex' })
+          return { action: 'decline' }
+        }
         const detail = [`MCP：${params?.serverName ?? ''}`, params?.toolName ? `工具：${params.toolName}` : '', params?.message, params?.url, params?.requestedSchema ? JSON.stringify(params.requestedSchema, null, 2) : ''].filter(Boolean).join('\n')
         const confirmation = typeof params?.message === 'string' ? params.message.match(/^Allow the vis MCP server to run tool "([A-Za-z0-9_-]+)"\?$/) : undefined
         const toolName = typeof params?.toolName === 'string' ? params.toolName : confirmation?.[0] === params?.message ? confirmation?.[1] : undefined
@@ -309,6 +344,158 @@ export function createCodexRuntime(
     await run.exited
   }
 
+  /** Shared by messages and commands: one app-server, its handshake, and the bookkeeping until the turn ends. */
+  async function launch(input: LaunchInput, begin: Begin, compacting = false) {
+    if (disposed) throw new DispatchError('rejected', 'Codex runtime is closed')
+    if (runs.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+    const { token, tokenHash } = opts.issueToken()
+    const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
+    const cwd = opts.workDir(input.sessionId)
+
+    let child: ChildLike
+    let sandbox: ReturnType<typeof prepareSandbox>
+    try {
+      const server = startServer(cwd, input.handOver && { projectDir: input.projectContext?.rootPath })
+      sandbox = server.sandbox
+      child = server.child
+      startingChildren.set(child, processExited(child))
+      if (sandbox.notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: sandbox.notice } })
+    } catch (error) {
+      exit(instanceId, 'start_failed')
+      throw new DispatchError('rejected', `Cannot start Codex: ${errorMessage(error)}`)
+    }
+    child.stderr?.resume()
+
+    let resolveDone!: () => void
+    let identify!: () => void
+    let resolveStartup!: () => void
+    let rejectClosed!: (error: Error) => void
+    const closed = new Promise<never>((_, reject) => { rejectClosed = reject })
+    closed.catch(() => {})
+    const run: Run = {
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      instanceId,
+      child,
+      peer: undefined as unknown as Run['peer'],
+      threadId: null,
+      codexTurnId: null,
+      failure: undefined,
+      permissionsExpanded: !sandbox.notice,
+      // Read at every use: the author may hand over while this turn runs
+      get handedOver() { return Boolean(input.handOver) || (!disposed && activeHandOver(ctx.db, input.sessionId) !== undefined) },
+      accepted: false,
+      interrupted: false,
+      ended: false,
+      planRevision: 0,
+      compactions: { item: 0, legacy: 0 },
+      compacting,
+      identified: new Promise<void>(r => { identify = r }),
+      identify,
+      fileChanges: new Map(),
+      backlog: [],
+      done: new Promise<void>(r => { resolveDone = r }),
+      startup: new Promise<void>(r => { resolveStartup = r }),
+      exited: startingChildren.get(child)!,
+      finish(status, detail) {
+        if (run.ended) return
+        run.ended = true
+        if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
+        exit(instanceId, status)
+        report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(detail ? { detail } : {}) })
+        run.stopped = stop(child, true)
+        resolveDone()
+      },
+    }
+    runs.set(input.sessionId, run)
+    processes.add(run)
+    void run.exited.then(async () => { await run.startup; await run.done; await run.stopped; processes.delete(run) })
+    child.once('error', error => rejectClosed(error))
+    child.once('exit', () => {
+      rejectClosed(new Error('app-server has exited'))
+      // Process exit after acceptance: the turn did not finish normally, so treat it as interrupted (0004)
+      if (run.accepted) run.finish('interrupted', run.interrupted ? undefined : 'Codex exited before the turn finished')
+      else resolveDone()
+    })
+    run.peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
+      onNotification: (method, params) => handleNotification(run, method, params),
+      onRequest: (method, params) => handleRequest(run, method, params),
+      onClose: () => rejectClosed(new Error('app-server connection is closed')),
+    })
+
+    const timeoutMs = opts.startTimeoutMs ?? 60_000
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StartTimeout()), timeoutMs) })
+    const step: Step = p => Promise.race([p, closed, timeout])
+    let turnSent = false
+    let startupFailed = false
+    try {
+      await step(run.peer.request('initialize', { clientInfo: { name: 'vis-creative', title: 'vis creative', version: '0.0.0' }, capabilities: null }))
+      run.peer.notify('initialized')
+      if (input.projectContext) {
+        try {
+          await step(run.peer.request('skills/extraRoots/set', { extraRoots: [input.projectContext.skillsPath] }))
+        } catch (error) {
+          // Older versions without the extra-directory API can still read SKILL.md paths in this turn's directory.
+          if (!(error instanceof RpcRequestError) || error.code !== -32601) throw error
+        }
+      }
+      const instructions = agentInstructions({ environment: { access: input.handOver ? 'full' : sandbox.notice ? 'readOnly' : 'expanded', isolation: sandbox.isolation }, work: input.workContext })
+      const threadParams = {
+        cwd,
+        sandbox: !sandbox.notice ? 'danger-full-access' : SANDBOX,
+        approvalPolicy: APPROVAL_POLICY,
+        developerInstructions: instructions,
+        ...(opts.model ? { model: opts.model } : {}),
+        config: {
+          // RFC 0048: Codex's default reads a cached index, so recent vendor pages such as model guides are missing.
+          web_search: 'live',
+          mcp_servers: {
+            [MCP_SERVER]: { command: opts.visMcp.command, args: opts.visMcp.args, env: { ...nodeChildEnv(opts.visMcp.command), VIS_SOCKET: opts.socketPath, VIS_AGENT_TOKEN: token } },
+          },
+          // Codex does not pass TMPPREFIX through to its shell; without it zsh here-documents hit the blocked /tmp.
+          ...(sandbox.env.TMPPREFIX ? { shell_environment_policy: { set: { TMPPREFIX: sandbox.env.TMPPREFIX } } } : {}),
+        },
+      }
+      const codexTurnId = await begin(run, threadParams, step, threadId => {
+        if (disposed || run.ended || run.interrupted) throw new Error('Turn interrupted during startup')
+        run.threadId = threadId
+        report({ type: 'resume_id', sessionId: input.sessionId, resumeId: threadId })
+        markInstanceReady(db, instanceId, child.pid)
+      }, () => {
+        // Stop can arrive during model discovery. Keep this check and delivery in the same synchronous step.
+        if (disposed || run.ended || run.interrupted) throw new Error('Turn interrupted during startup')
+        turnSent = true
+      })
+      if (disposed) throw new Error('Codex runtime is closed')
+      if (codexTurnId) { run.codexTurnId = codexTurnId; run.identify() }
+    } catch (error) {
+      startupFailed = true
+      if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
+      run.stopped = killTree(child, 'SIGKILL')
+      if (error instanceof StartTimeout) {
+        exit(instanceId, 'start_timeout')
+        // A timeout before turn/start is sent proves Codex did not receive this message
+        throw new DispatchError(turnSent ? 'unknown' : 'rejected', `Waiting for Codex startup exceeded ${Math.round(timeoutMs / 1000)} seconds`)
+      }
+      exit(instanceId, 'start_failed')
+      // An explicit error response means the turn never started; a disconnected connection leaves it uncertain
+      throw new DispatchError(turnSent && !(error instanceof RpcRequestError && error.code !== -32000) ? 'unknown' : 'rejected', `Codex startup failed: ${errorMessage(error)}`)
+    } finally {
+      clearTimeout(timer)
+      startingChildren.delete(child)
+      // Spawn errors need not emit exit; recording the failed startup settles its consumer too.
+      if (startupFailed) resolveDone()
+      resolveStartup()
+    }
+
+    if (run.ended) throw new DispatchError('rejected', 'Turn was terminated during startup')
+    runs.set(input.sessionId, run)
+    run.accepted = true
+    // The turn continues in the background; dispatchTurn only reports acceptance
+    for (const { method, params } of run.backlog.splice(0)) handleNotification(run, method, params)
+  }
+
   return {
     terminateTurn,
     async agentOptions() {
@@ -353,13 +540,18 @@ export function createCodexRuntime(
             }
           }
           if (!await waitForExit()) {
-            child.kill('SIGKILL')
+            if (process.platform === 'darwin') await killTree(child, 'SIGKILL')
+            else child.kill('SIGKILL')
             if (!await waitForExit()) throw new Error('Cannot stop the Codex model catalog probe process')
           }
           startingChildren.delete(child)
         }
         rmSync(cwd, { recursive: true, force: true })
       }
+    },
+
+    async handOverReadiness(sessionId) {
+      return prepareSandbox({ ...sandboxOptions(opts.workDir(sessionId)), reach: 'full', dryRun: true }).reach === 'full' ? { ready: true } : { ready: false, blocked: 'sandbox_unavailable' }
     },
 
     async ensureReady(sessionId) {
@@ -370,111 +562,8 @@ export function createCodexRuntime(
     },
 
     async dispatchTurn(input) {
-      if (disposed) throw new DispatchError('rejected', 'Codex runtime is closed')
-      if (runs.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
-      const { token, tokenHash } = opts.issueToken()
-      const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
-      const cwd = opts.workDir(input.sessionId)
-
-      let child: ChildLike
-      let sandbox: ReturnType<typeof prepareSandbox>
-      try {
-        const server = startServer(cwd)
-        sandbox = server.sandbox
-        child = server.child
-        startingChildren.set(child, processExited(child))
-        if (sandbox.notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: sandbox.notice } })
-      } catch (error) {
-        exit(instanceId, 'start_failed')
-        throw new DispatchError('rejected', `Cannot start Codex: ${errorMessage(error)}`)
-      }
-      child.stderr?.resume()
-
-      let resolveDone!: () => void
-      let resolveStartup!: () => void
-      let rejectClosed!: (error: Error) => void
-      const closed = new Promise<never>((_, reject) => { rejectClosed = reject })
-      closed.catch(() => {})
-      const run: Run = {
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        instanceId,
-        child,
-        peer: undefined as unknown as Run['peer'],
-        threadId: null,
-        codexTurnId: null,
-        permissionsExpanded: !sandbox.notice,
-        accepted: false,
-        interrupted: false,
-        ended: false,
-        planRevision: 0,
-        compactions: { item: 0, legacy: 0 },
-        fileChanges: new Map(),
-        backlog: [],
-        done: new Promise<void>(r => { resolveDone = r }),
-        startup: new Promise<void>(r => { resolveStartup = r }),
-        exited: startingChildren.get(child)!,
-        finish(status) {
-          if (run.ended) return
-          run.ended = true
-          if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
-          exit(instanceId, status)
-          report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status })
-          run.stopped = stop(child, true)
-          resolveDone()
-        },
-      }
-      runs.set(input.sessionId, run)
-      processes.add(run)
-      void run.exited.then(async () => { await run.startup; await run.done; await run.stopped; processes.delete(run) })
-      child.once('error', error => rejectClosed(error))
-      child.once('exit', () => {
-        rejectClosed(new Error('app-server has exited'))
-        // Process exit after acceptance: the turn did not finish normally, so treat it as interrupted (0004)
-        if (run.accepted) run.finish('interrupted')
-        else resolveDone()
-      })
-      run.peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
-        onNotification: (method, params) => handleNotification(run, method, params),
-        onRequest: (method, params) => handleRequest(run, method, params),
-        onClose: () => rejectClosed(new Error('app-server connection is closed')),
-      })
-
-      const timeoutMs = opts.startTimeoutMs ?? 60_000
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StartTimeout()), timeoutMs) })
-      const step = <T>(p: Promise<T>) => Promise.race([p, closed, timeout])
-      let turnSent = false
-      let startupFailed = false
-      try {
-        await step(run.peer.request('initialize', { clientInfo: { name: 'vis-creative', title: 'vis creative', version: '0.0.0' }, capabilities: null }))
-        run.peer.notify('initialized')
-        if (input.projectContext) {
-          try {
-            await step(run.peer.request('skills/extraRoots/set', { extraRoots: [input.projectContext.skillsPath] }))
-          } catch (error) {
-            // Older versions without the extra-directory API can still read SKILL.md paths in this turn's directory.
-            if (!(error instanceof RpcRequestError) || error.code !== -32601) throw error
-          }
-        }
-        const instructions = agentInstructions({ environment: { access: sandbox.notice ? 'readOnly' : 'expanded', isolation: sandbox.isolation }, work: input.workContext })
-        const threadParams = {
-          cwd,
-          sandbox: !sandbox.notice ? 'danger-full-access' : SANDBOX,
-          approvalPolicy: APPROVAL_POLICY,
-          developerInstructions: instructions,
-          ...(opts.model ? { model: opts.model } : {}),
-          config: {
-            // RFC 0048: Codex's default reads a cached index, so recent vendor pages such as model guides are missing.
-            web_search: 'live',
-            mcp_servers: {
-              [MCP_SERVER]: { command: opts.visMcp.command, args: opts.visMcp.args, env: { ...nodeChildEnv(opts.visMcp.command), VIS_SOCKET: opts.socketPath, VIS_AGENT_TOKEN: token } },
-            },
-            // Codex does not pass TMPPREFIX through to its shell; without it zsh here-documents hit the blocked /tmp.
-            ...(sandbox.env.TMPPREFIX ? { shell_environment_policy: { set: { TMPPREFIX: sandbox.env.TMPPREFIX } } } : {}),
-          },
-        }
-        let thread
+      await launch(input, async (run, threadParams, step, opened, sent) => {
+        let thread: any
         // A new thread holds no earlier memory block, so it gets the full current one
         let fresh = !input.resumeId
         try {
@@ -487,55 +576,48 @@ export function createCodexRuntime(
           fresh = true
           thread = await step(run.peer.request('thread/start', threadParams))
         }
-        run.threadId = String(thread?.thread?.id ?? input.resumeId)
-        report({ type: 'resume_id', sessionId: input.sessionId, resumeId: run.threadId })
-        markInstanceReady(db, instanceId, child.pid)
-
-        turnSent = true
-        const started = await step(run.peer.request('turn/start', {
+        opened(String(thread?.thread?.id ?? input.resumeId))
+        const overrides = await turnOverrides(input.agentConfig, request => step(run.peer.request('model/list', request)))
+        sent()
+        const started: any = await step(run.peer.request('turn/start', {
           threadId: run.threadId,
           input: [
             { type: 'text', text: buildPrompt(fresh ? freshConversation(input) : input), text_elements: [] },
             ...(input.projectContext?.skills.filter(skill => input.skills?.includes(skill.name)).map(skill => ({ type: 'skill', name: skill.name, path: skill.path })) ?? []),
           ],
           clientUserMessageId: input.turnId,
-          ...await turnOverrides(input.agentConfig, request => step(run.peer.request('model/list', request))),
+          ...overrides,
         }))
-        if (disposed) throw new Error('Codex runtime is closed')
-        run.codexTurnId = started?.turn?.id ?? null
-      } catch (error) {
-        startupFailed = true
-        if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
-        run.stopped = killTree(child, 'SIGKILL')
-        if (error instanceof StartTimeout) {
-          exit(instanceId, 'start_timeout')
-          // A timeout before turn/start is sent proves Codex did not receive this message
-          throw new DispatchError(turnSent ? 'unknown' : 'rejected', `Waiting for Codex startup exceeded ${Math.round(timeoutMs / 1000)} seconds`)
-        }
-        exit(instanceId, 'start_failed')
-        // An explicit error response means the turn never started; a disconnected connection leaves it uncertain
-        throw new DispatchError(turnSent && !(error instanceof RpcRequestError && error.code !== -32000) ? 'unknown' : 'rejected', `Codex startup failed: ${errorMessage(error)}`)
-      } finally {
-        clearTimeout(timer)
-        startingChildren.delete(child)
-        // Spawn errors need not emit exit; recording the failed startup settles its consumer too.
-        if (startupFailed) resolveDone()
-        resolveStartup()
-      }
+        return started?.turn?.id ?? null
+      })
+    },
 
-      if (run.ended) throw new DispatchError('rejected', 'Turn was terminated during startup')
-      runs.set(input.sessionId, run)
-      run.accepted = true
-      // The turn continues in the background; dispatchTurn only reports acceptance
-      for (const { method, params } of run.backlog.splice(0)) handleNotification(run, method, params)
+    async compactSession(input) {
+      await launch(input, async (run, threadParams, step, opened, sent) => {
+        // No thread/start fallback: an empty replacement thread would silently drop the conversation being compacted
+        const thread: any = await step(run.peer.request('thread/resume', { ...threadParams, threadId: input.resumeId }))
+        opened(String(thread?.thread?.id ?? input.resumeId))
+        sent()
+        try {
+          await step(run.peer.request('thread/compact/start', { threadId: run.threadId }))
+        } catch (error) {
+          if (error instanceof RpcRequestError && error.code === -32601) throw new Error('This Codex version cannot compact on request')
+          throw error
+        }
+        return null
+      }, true)
     },
 
     async interruptTurn({ sessionId, turnId }) {
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId) return
+      stopGroupOnExit(run.child)
       run.interrupted = true
       const grace = new Promise<void>(r => setTimeout(r, opts.interruptGraceMs ?? 5000).unref())
       try {
+        // A compaction learns its turn ID from turn/started, which follows acceptance
+        if (run.compacting && !run.codexTurnId) await Promise.race([run.identified, run.done, grace])
+        if (run.ended) return
         await Promise.race([run.peer.request('turn/interrupt', { threadId: run.threadId, turnId: run.codexTurnId }), grace])
       } catch {
         // If the interrupt request fails, stop the process directly
@@ -585,6 +667,22 @@ function fileChangePaths(changes: unknown): string[] | undefined {
 function stop(child: ChildLike, force = false): Promise<void> {
   try { child.stdin.end() } catch { /* already exited */ }
   return killTree(child, force ? 'SIGKILL' : 'SIGTERM')
+}
+
+/**
+ * What Codex said went wrong, short enough for a transcript line. Codex passes a server's JSON error body through as text,
+ * and such bodies can quote part of the credential they rejected.
+ */
+function failureText(error: any): string | undefined {
+  if (typeof error?.message !== 'string') return
+  let text: string = error.message
+  try {
+    const body = JSON.parse(text)
+    const inner = body?.error?.message ?? body?.message ?? body?.detail
+    if (typeof inner === 'string') text = inner
+  } catch { /* Plain text already */ }
+  text = text.replace(/\b(?:sk|sess)-[\w*.-]+|\bBearer\s+\S+|\beyJ[\w.-]+/gi, '[redacted]').replace(/\/\/[^/\s@]+@/g, '//').replace(/\s+/g, ' ').trim()
+  return text ? text.length > 300 ? `${text.slice(0, 300)}…` : text : undefined
 }
 
 function errorMessage(error: unknown): string {

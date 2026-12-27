@@ -1,6 +1,6 @@
 import { newId, VisError } from '@vis/domain'
 import { ApprovalPayload, type MethodParams } from '@vis/protocol'
-import { and, appendEvent, eq, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { activeHandOver, and, appendEvent, eq, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { appendNotice, readSessionSummary, upsertItem } from '@vis/workbench-core'
 import type { WorkService, WorkServiceActor } from './work-service'
 
@@ -12,6 +12,11 @@ const deleteId = (approvalId: string, workItemId: string) => `${approvalId}:dele
 function update(tx: SpaceTx, row: typeof s.transcriptEntries.$inferSelect, payload: ApprovalPayload, at: number) {
   upsertItem(tx, { sessionId: row.sessionId, turnId: row.turnId, itemId: row.itemId, revision: row.revision + 1, kind: 'approval', payload }, at)
   appendEvent(tx, { type: 'session.updated', entityType: 'session', entityId: row.sessionId, payload: readSessionSummary(tx, row.sessionId) }, at)
+}
+
+/** RFC 0062: nobody is there to confirm, and a card that waits would only expire. The refusal is listed in the report. */
+export function refuseWhileHandedOver(tx: SpaceTx, sessionId: string, about: Record<string, string> = {}) {
+  if (activeHandOver(tx, sessionId)) throw VisError.of('forbidden', 'handover.author_required', about, 'Deletion needs the author, who is away. Leave it and list it at the end')
 }
 
 export function createWorkDeletionService(db: SpaceDb, work: WorkService, now = Date.now) {
@@ -107,6 +112,7 @@ export function createWorkDeletionService(db: SpaceDb, work: WorkService, now = 
       const result = runIdempotent(db, { requestId: params.requestId, method: 'work.requestDelete', params: { ...params, sessionId: actor.sessionId } }, tx => {
         const parent = requester(tx, actor.sessionId)
         if (!parent || parent.id !== actor.workItemId) throw VisError.of('forbidden', 'work.delete_root_required', {}, 'Only a linked, unarchived root workspace session can request child deletion')
+        refuseWhileHandedOver(tx, actor.sessionId)
         const items = targets(tx, params.workItemIds, parent.id)
         const at = now(), approvalId = newId('transcriptItem', at)
         const payload: ApprovalPayload = { approvalId, kind: 'work_delete', summary: items.map(item => item.title).join(', '), detail: '', status: 'pending', workDelete: { items, ...totals(items), expiresAt: at + TTL_MS } }

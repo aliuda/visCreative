@@ -13,10 +13,14 @@ const geminiDocs = (kind: string): ModelDocLink[] => kind === 'video'
 const notices: Partial<Record<(typeof GEMINI_MODELS)[number]['id'], ModelNotice>> = {
   'gemini-omni-1.1-flash': {
     kind: 'deprecated',
+    retiresOn: '2026-12-03',
+    replacements: ['gemini-omni-1.2-flash'],
     text: { zh: 'Google 自 2026-12-03 起停用此模型，请求会自动转到 gemini-omni-1.2-flash，并按 1.2 计费。', en: 'Google shuts this model down on 2026-12-03; requests then route to gemini-omni-1.2-flash and bill at 1.2 rates.' },
   },
   'gemini-2.5-flash-image': {
     kind: 'deprecated',
+    retiresOn: '2027-03-15',
+    replacements: ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1'],
     text: {
       zh: 'Google 将于 2027-03-15 停用此模型，官方替代为 gemini-3.1-flash-lite-image（在 visCreative 中仅支持 1 张参考图）；需要 3 张参考图可改用 gemini-nano-banana-2.1。',
       en: 'Google retires this model on 2027-03-15. Its named replacement is gemini-3.1-flash-lite-image, which takes one reference image in visCreative; gemini-nano-banana-2.1 keeps three references.',

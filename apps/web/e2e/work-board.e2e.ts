@@ -169,7 +169,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     spaceId = spaces[0].spaceId
     projectName = spaces[0].name
     await admin.call('events.subscribe', { spaceId })
-    await admin.call('work.setSlotLimit', { limit: 6 })
+    await admin.call('work.setSlotLimit', { spaceId, limit: null })
     browser = await chromium.launch({ executablePath: CHROME, headless: true })
     page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
     page.setDefaultTimeout(5000)
@@ -208,7 +208,7 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
         await admin.call('work.recall', { requestId: rid(), spaceId: work.spaceId, workItemId: work.workItemId })
       }
     }
-    await admin.call('work.setSlotLimit', { limit: 6 })
+    await admin.call('work.setSlotLimit', { spaceId, limit: null })
     // Notices disappear automatically; click close buttons still present one by one instead of reusing stale locator results
     const close = page.locator('.app-notice').getByRole('button', { name: /^(关闭通知|Close notice)$/ }).first()
     for (let attempt = 0; attempt < 10 && await close.count(); attempt++) await close.click({ timeout: 1000 }).catch(() => {})
@@ -682,8 +682,8 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     await board().getByRole('list', { name: '已完成工作项', exact: true }).getByRole('listitem', { name: `${work.title}，已完成`, exact: true }).waitFor()
   })
 
-  it('with a global limit of 1, work queues and the next item starts automatically after recalling the slot holder', async () => {
-    await admin.call('work.setSlotLimit', { limit: 1 })
+  it('with a project limit of 1, work queues and the next item starts automatically after recalling the slot holder', async () => {
+    await admin.call('work.setSlotLimit', { spaceId, limit: 1 })
     const first = await createTodo('名额一 · 先开始')
     const second = await createTodo('名额二 · 等待空位')
     await move(first.title, '进行中')
@@ -694,8 +694,8 @@ describe.skipIf(!ready)('Work board and project canvas', () => {
     await chooseCodex()
     await expect.poll(() => item(second.workItemId)).toMatchObject({ status: 'todo', waitingSlotSince: expect.any(Number) })
     await card(second.title).getByText('等待空位 · 第 1 位', { exact: true }).waitFor()
-    await board().getByRole('button', { name: '运行中 1/1 · 全局', exact: true }).click()
-    const slots = page.getByRole('dialog', { name: '运行中 1/1 · 全局', exact: true })
+    await board().getByRole('button', { name: '本项目运行中 1/1', exact: true }).click()
+    const slots = page.getByRole('dialog', { name: '各项目运行名额', exact: true })
     await slots.getByRole('button', { name: `取消排队：${second.title}`, exact: true }).waitFor()
     await screenshot('slots.png')
     await slots.press('Escape')

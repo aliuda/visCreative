@@ -41,6 +41,8 @@ const pageErrors: string[] = []
 const nodes = async () => (await admin.call('canvas.get')).nodes as NodeView[]
 const node = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`)
 const menu = () => page.getByRole('menu', { name: '画布右键菜单', exact: true })
+const organize = () => page.locator('.vis-canvas-toolbar').getByRole('button', { name: '整理画布', exact: true })
+const overview = () => page.getByRole('dialog', { name: '整理画布', exact: true })
 const apply = (ops: CanvasOp[]) => admin.call('canvas.apply', { requestId: crypto.randomUUID(), ops })
 const layout = (items: NodeView[]) => items.map(({ nodeId, x, y, w, h }) => ({ nodeId, x, y, w, h })).sort((a, b) => a.nodeId.localeCompare(b.nodeId))
 
@@ -154,36 +156,26 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     removeTempDir(dir)
   })
 
-  it('organizes a mixed canvas by category, previews column changes and undoes in one step', async () => {
-    await mixedLayoutCanvas()
+  it('frames only categorized nodes from More layouts and undoes in one step', async () => {
+    const { images } = await mixedLayoutCanvas()
     const before = layout(await nodes())
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '整理画布', exact: true })
-    const preview = dialog.getByRole('img')
-    const automatic = await preview.getAttribute('viewBox')
-    await dialog.getByRole('combobox', { name: '列数', exact: true }).selectOption('1')
-    await expect.poll(() => preview.getAttribute('viewBox')).not.toBe(automatic)
+    await organize().click()
+    await overview().getByRole('button', { name: '更多排布…', exact: true }).click()
+    await overview().getByRole('menuitem', { name: /^按类别建框/ }).click()
+    await expect.poll(async () => (await nodes()).filter(node => node.kind === 'frame').map(frame => frame.frame!.title).sort()).toEqual(['Clips', 'Images', 'Writing'])
+    expect(layout(await nodes()).find(node => node.nodeId === images[2]!.nodeId)).toEqual(before.find(node => node.nodeId === images[2]!.nodeId))
     mkdirSync(join(tmpdir(), 'vis-0052a'), { recursive: true })
-    await page.screenshot({ path: join(tmpdir(), 'vis-0052a/category.png'), animations: 'disabled' })
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
-    await expect.poll(async () => (await nodes()).filter(node => node.kind === 'frame').length).toBe(4)
     await captureOrganizedCanvas('category')
     await page.locator('.vis-canvas-wrap').focus()
     await page.keyboard.press('ControlOrMeta+Z')
     await expect.poll(async () => layout(await nodes())).toEqual(before)
   })
 
-  it('organizes linked nodes by script shot order and lists untouched uploads', async () => {
-    const { images, video } = await mixedLayoutCanvas()
+  it('arranges the linked shots of a script card by shot order from its menu and leaves other uploads alone', async () => {
+    const { images, video, scriptId } = await mixedLayoutCanvas()
     const before = layout(await nodes())
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '整理画布', exact: true })
-    await dialog.getByRole('radio', { name: '按脚本', exact: true }).check()
-    expect(await dialog.getByRole('combobox', { name: '列数', exact: true }).isDisabled()).toBe(true)
-    await dialog.getByText('Uncategorized upload', { exact: true }).waitFor()
-    mkdirSync(join(tmpdir(), 'vis-0052a'), { recursive: true })
-    await page.screenshot({ path: join(tmpdir(), 'vis-0052a/script.png'), animations: 'disabled' })
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
+    await node(scriptId).locator('.vis-node-label').click({ button: 'right' })
+    await menu().getByRole('menuitem', { name: '排布关联分镜', exact: true }).click()
     await expect.poll(async () => (await nodes()).filter(node => node.kind === 'frame').length).toBe(1)
     const arranged = await nodes()
     const at = (id: string) => arranged.find(node => node.nodeId === id)!
@@ -191,66 +183,26 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     expect(at(images[0]!.nodeId).y).toBe(at(video.nodeId).y)
     expect(at(images[0]!.nodeId).x).toBeLessThan(at(video.nodeId).x)
     expect(at(images[2]!.nodeId)).toMatchObject(before.find(node => node.nodeId === images[2]!.nodeId)!)
+    mkdirSync(join(tmpdir(), 'vis-0052a'), { recursive: true })
     await captureOrganizedCanvas('script')
     await page.locator('.vis-canvas-wrap').focus()
     await page.keyboard.press('ControlOrMeta+Z')
     await expect.poll(async () => layout(await nodes())).toEqual(before)
   })
 
-  it('organizes three selected nodes in place without creating frames and undoes once', async () => {
+  it('tidies three selected nodes in place from the selection toolbar without creating frames and undoes once', async () => {
     const { images } = await mixedLayoutCanvas()
     const before = layout(await nodes())
     for (const image of images) await node(image.nodeId).locator('.vis-node-label').click({ modifiers: ['ControlOrMeta'] })
     await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(3)
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '整理画布', exact: true })
-    await dialog.getByRole('radio', { name: '原地整理', exact: true }).check()
-    await dialog.getByRole('combobox', { name: '列数', exact: true }).selectOption('1')
-    mkdirSync(join(tmpdir(), 'vis-0052a'), { recursive: true })
-    await page.screenshot({ path: join(tmpdir(), 'vis-0052a/in-place.png'), animations: 'disabled' })
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
-    await expect.poll(async () => new Set((await nodes()).filter(node => images.some(image => image.nodeId === node.nodeId)).map(node => node.x)).size).toBe(1)
+    await page.getByRole('button', { name: '原地整理所选节点', exact: true }).click()
+    await expect.poll(async () => layout(await nodes())).not.toEqual(before)
     expect((await nodes()).filter(node => node.kind === 'frame')).toEqual([])
+    mkdirSync(join(tmpdir(), 'vis-0052a'), { recursive: true })
     await captureOrganizedCanvas('in-place')
     await page.locator('.vis-canvas-wrap').focus()
     await page.keyboard.press('ControlOrMeta+Z')
     await expect.poll(async () => layout(await nodes())).toEqual(before)
-  })
-
-  it('previews optional empty-frame removal and undoes it with member placement in one batch', async () => {
-    const result = await apply([
-      { op: 'frame.create', tempId: 'old', title: '旧框', x: 0, y: 0, w: 800, h: 600 },
-      { op: 'frame.create', tempId: 'empty', title: '原本空框', x: 1200, y: 0, w: 800, h: 600 },
-      { op: 'node.create', tempId: 'member', kind: 'text', category: '文案', content: { text: '保留的完整内容' }, x: 80, y: 100 },
-    ])
-    const before = await nodes()
-    const member = before.find(item => item.nodeId === result.idMap.member)!
-    expect(member.frameId).toBe(result.idMap.old)
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '整理画布', exact: true })
-    const checkbox = dialog.getByRole('checkbox', { name: /移除整理后为空的框/ })
-    expect(await checkbox.isChecked()).toBe(true)
-    await dialog.getByText('旧框', { exact: true }).waitFor()
-    await dialog.getByText('原本空框', { exact: true }).waitFor()
-    mkdirSync('/tmp/vis-round2', { recursive: true })
-    await page.screenshot({ path: '/tmp/vis-round2/tidy-preview.png', animations: 'disabled' })
-    await checkbox.uncheck()
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
-    await expect.poll(async () => (await nodes()).length).toBe(4)
-    expect((await nodes()).some(item => item.nodeId === result.idMap.old)).toBe(true)
-    await page.keyboard.press('ControlOrMeta+Z')
-    await expect.poll(async () => layout(await nodes())).toEqual(layout(before))
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    expect(await checkbox.isChecked()).toBe(true)
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
-    await expect.poll(async () => (await nodes()).map(item => item.nodeId).filter(id => id === result.idMap.old || id === result.idMap.empty)).toEqual([])
-    expect((await nodes()).find(item => item.nodeId === member.nodeId)?.slots).toEqual(member.slots)
-    await page.keyboard.press('ControlOrMeta+Z')
-    await expect.poll(async () => layout(await nodes())).toEqual(layout(before))
-    expect((await nodes()).find(item => item.nodeId === member.nodeId)?.frameId).toBe(result.idMap.old)
-    await page.keyboard.press('ControlOrMeta+Shift+Z')
-    await expect.poll(async () => (await nodes()).length).toBe(2)
-    expect((await nodes()).find(item => item.nodeId === member.nodeId)?.slots).toEqual(member.slots)
   })
 
   it('moves a text card dragged by its word-count bar', async () => {
@@ -627,27 +579,21 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     expect(moved.x + moved.w).toBeGreaterThan(frame.x + frame.w)
   })
 
-  it('previews organization of uncategorized outputs and undoes it in one step; undo remains available after auto-expansion', async () => {
+  it('organizes uncategorized outputs from the overview without frames and undoes it in one step; undo remains available after auto-expansion', async () => {
     const { idMap } = await apply([
       { op: 'node.create', tempId: 'a', kind: 'text', x: 500, y: 30, w: 220, h: 160, content: { text: '文案一' } },
       { op: 'node.create', tempId: 'b', kind: 'text', x: 20, y: 280, w: 260, h: 180, content: { text: '文案二' } },
     ])
     await node(idMap.b).waitFor()
     const before = layout(await nodes())
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '整理画布', exact: true })
-    await dialog.getByRole('img', { name: '整理后的框与节点' }).waitFor()
+    await organize().click()
+    await overview().getByRole('listitem', { name: '未关联，2 个节点', exact: true }).waitFor()
     expect(layout(await nodes())).toEqual(before)
-    await dialog.getByRole('button', { name: '确认整理', exact: true }).click()
-    await expect.poll(async () => (await nodes()).filter(item => item.kind === 'frame').length).toBe(1)
-    const frame = (await nodes()).find(item => item.kind === 'frame')!
-    expect(frame.frame!.title).toBe('未分类')
-    for (const member of (await nodes()).filter(item => item.kind !== 'frame')) expect(member.frameId).toBe(frame.nodeId)
+    await overview().getByRole('button', { name: '确认整理', exact: true }).click()
+    await overview().waitFor({ state: 'hidden' })
+    await expect.poll(async () => layout(await nodes())).not.toEqual(before)
+    expect((await nodes()).filter(item => item.kind === 'frame')).toEqual([])
     await fitCanvas()
-    await page.waitForFunction(() => {
-      const canvas = document.querySelector('.vis-canvas')!.getBoundingClientRect()
-      return [...document.querySelectorAll('.react-flow__node')].every(node => { const bounds = node.getBoundingClientRect(); return bounds.left > canvas.left + 10 && bounds.right < canvas.right - 10 && bounds.top > canvas.top + 10 && bounds.bottom < canvas.bottom - 10 })
-    })
     await page.screenshot({ path: join(tmpdir(), 'vis-s16-organization-uncategorized.png'), animations: 'disabled' })
     await page.locator('.vis-canvas-wrap').focus()
     await page.keyboard.press('ControlOrMeta+Z')
@@ -667,7 +613,7 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     await expect.poll(async () => (await nodes()).find(item => item.nodeId === created.idMap.small)!.w).toBeGreaterThan(320)
   })
 
-  it('organizes custom categories into frames, preserving content and reference edges, with batch undo and redo', async () => {
+  it('frames custom categories from More layouts, preserving content and reference edges, with batch undo and redo', async () => {
     const { idMap } = await apply([
       { op: 'node.create', tempId: 'person', kind: 'text', x: 520, y: 20, w: 220, h: 160, category: '人物', content: { text: '主角：蓝色外套' } },
       { op: 'node.create', tempId: 'person2', kind: 'text', x: 40, y: 410, w: 280, h: 180, category: '人物', content: { text: '配角：橙色围巾' } },
@@ -685,11 +631,10 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     const before = await nodes()
     await page.locator('.react-flow__pane').click({ position: { x: 20, y: 80 } })
     await expect.poll(() => page.locator('.react-flow__node.selected').count()).toBe(0)
-    await page.getByRole('button', { name: '整理', exact: true }).click()
-    const organize = page.getByRole('dialog', { name: '整理画布', exact: true })
-    await organize.waitFor()
+    await organize().click()
+    await overview().getByRole('button', { name: '更多排布…', exact: true }).click()
     expect(layout(await nodes())).toEqual(layout(before))
-    await organize.getByRole('button', { name: '确认整理', exact: true }).click()
+    await overview().getByRole('menuitem', { name: /^按类别建框/ }).click()
     await expect.poll(async () => (await nodes()).filter(item => item.kind === 'frame').length).toBe(3)
     const arranged = await nodes()
     const frames = arranged.filter(item => item.kind === 'frame')

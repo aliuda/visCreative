@@ -88,6 +88,8 @@ export class ProviderError extends Error {
   }
 }
 
+export type SubmitOptions = { idempotencyKey: string; signal?: AbortSignal; sending?: () => void }
+
 export interface ProviderAdapter {
   readonly id: string
   readonly type?: string
@@ -119,8 +121,10 @@ export interface ProviderAdapter {
   readonly paramsSchema: z.ZodType<Record<string, unknown>>
   /** Optional model-specific parameter constraints; otherwise use paramsSchemas by media type, then fall back to paramsSchema */
   paramsSchemaFor?(kind: MediaKind, model: string): z.ZodType<Record<string, unknown>>
-  /** One key per Attempt; identical keys must return the same external job. */
-  submit(req: ProviderRequest, opts: { idempotencyKey: string; signal?: AbortSignal }): Promise<{ externalTaskId: string }>
+  /** submit calls opts.sending right before every request that can be charged, a repeated one included. */
+  readonly marksSending?: boolean
+  /** One key per Attempt; identical keys must return the same external job. sending throws when nothing may be sent any more. */
+  submit(req: ProviderRequest, opts: SubmitOptions): Promise<{ externalTaskId: string }>
   getTask(externalTaskId: string, opts?: { signal?: AbortSignal }): Promise<ProviderTaskState>
   /** Optional capability: recover jobs by key after lost submission responses. */
   findTaskByIdempotencyKey?(idempotencyKey: string): Promise<{ externalTaskId: string } | null>

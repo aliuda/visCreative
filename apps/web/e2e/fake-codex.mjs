@@ -68,6 +68,32 @@ async function workScenario(turnId, text, script) {
     if (job.status !== 'succeeded') throw new Error(`Provenance generation failed: ${job.status}`)
     return replyNow(turnId, 'The provenance image is ready.')
   }
+  if (script.scenario === 'hand-over') {
+    // RFC 0062: asks for a command outside the project, works on the canvas, buys pictures until the author's limit and asks
+    // for a deletion; then it ends, or stays with hold
+    const refused = []
+    const attempt = async (tool, args) => { try { return await workTool(tool, args) } catch (error) { refused.push(error.message) } }
+    const id = `hand-over-${turnId}`
+    const decision = await new Promise(resolve => {
+      approvals.set(id, resolve)
+      send({ id, method: 'item/commandExecution/requestApproval', params: { threadId: thread, turnId, itemId: 'cmd', command: 'rm -rf /outside/old', cwd: '/', reason: 'Clean up' } })
+    })
+    if (script.ops) await attempt('canvas_apply', { ops: script.ops })
+    const jobs = []
+    for (const prompt of script.pictures ?? []) jobs.push(await attempt('gen_submit', { kind: 'image', prompt }))
+    for (const prompt of script.clips ?? []) jobs.push(await attempt('gen_submit', { kind: 'video', prompt }))
+    if (script.deleteNodeId) await attempt('text_request_delete', { nodeId: script.deleteNodeId, expectedRevision: 1 })
+    for (const proposal of [script.propose ?? []].flat()) await attempt('text_propose', proposal)
+    if (script.child) await attempt('work_dispatch', { title: script.child, brief: `\u5de5\u4f5c\u4ee3\u7406\u68c0\u67e5\uff1a${JSON.stringify({ scenario: 'hold' })}`, agentKind: 'codex' })
+    if (script.hold) return
+    for (const job of jobs) while (job && ['queued', 'running', 'finalizing'].includes((await workTool('gen_get', { jobId: job.jobId, waitMs: 5000 })).status));
+    if (script.setting) {
+      const { items } = await workTool('asset_list', { limit: 200 })
+      const [first, second] = items.filter(item => item.kind === 'image')
+      await attempt('entity_propose', { proposals: [{ kind: 'character', name: script.setting, reason: 'The same coat', members: [first, second].map(item => ({ assetId: item.assetId, role: 'image' })), refs: [first.latest.assetVersionId] }] })
+    }
+    return replyNow(turnId, script.reply ?? `Done (${decision}, ${refused.length} refused)`)
+  }
   if (script.scenario === 'unreported') return replyNow(turnId, 'Should I use option A or option B?')
   if (script.scenario === 'reply-unreported') {
     await workTool('work_reply', { workItemId: script.workItemId, body: `工作代理检查：${JSON.stringify({ scenario: 'hold' })}` })
@@ -121,7 +147,7 @@ async function workScenario(turnId, text, script) {
   }
   if (script.scenario === 'canvas') {
     await workTool('canvas_apply', { ops: script.ops })
-    replyNow(turnId, '已修改画布')
+    replyNow(turnId, script.reply ?? '已修改画布')
     return
   }
   if (script.scenario === 'done') {
@@ -642,6 +668,31 @@ async function runTurn(turnId, text) {
     }
     return replyNow(turnId, 'Results ready. ![Remote reference](https://session-results.invalid/tracker.png) ![](https://session-results.invalid/no-alt.png) ![Local file](file:///private/reference.png)')
   }
+  // RFC 0052: the overview's Suggest settings task. A direct setting write must be refused in this turn; the Agent then
+  // proposes one setting per listed media node into the task's run, for the author to accept.
+  const suggestion = text.match(/^Library task: suggest settings for canvas media\nrunId: (\S+)/m)
+  if (suggestion) {
+    const runId = suggestion[1]
+    const nodeIds = (text.match(/^Canvas media nodes not yet in any setting: (.+)$/m)?.[1] ?? '').split(', ').filter(Boolean)
+    const { nodes } = await workTool('canvas_get')
+    const { items } = await workTool('asset_list', { limit: 200 })
+    const media = nodeIds.map(nodeId => {
+      const version = nodes.find(node => node.nodeId === nodeId)?.slots.find(slot => slot.slotKey === 'main')?.content?.assetVersionId
+      const asset = items.find(item => item.latest.assetVersionId === version)
+      if (!asset) throw new Error(`The suggestion fixture cannot find the media of ${nodeId}`)
+      return { nodeId, asset, title: nodes.find(node => node.nodeId === nodeId).title || nodeId }
+    })
+    let refused = false
+    try { await workTool('entity_create', { requestId: `suggestion-direct-${turnId}`, kind: 'character', name: `${media[0].title} direct`, refs: [{ assetVersionId: media[0].asset.latest.assetVersionId }] }) }
+    catch (error) { if (!error.message.includes('library.suggestion_propose_only')) throw error; refused = true }
+    if (!refused) throw new Error('A Suggest settings turn wrote a setting directly')
+    await workTool('entity_propose', { requestId: `suggestion-${turnId}`, runId, proposals: media.map(({ asset, title }) => ({
+      kind: 'character', name: `${title} figure`, reason: 'The same figure appears in this media.',
+      members: [{ assetId: asset.assetId, role: asset.kind === 'audio' ? 'voice' : asset.kind === 'video' ? 'video' : 'image' }],
+      ...(asset.kind === 'image' ? { refs: [asset.latest.assetVersionId] } : {}),
+    })) })
+    return replyNow(turnId, 'Completed settings suggestion')
+  }
   // RFC 0027 B2: deterministic merge proposals, pinned to the caller's merge run.
   const libraryMerge = text.match(/library-settings-(merge|gallery)\s+(\S+)/)
   if (libraryMerge) {
@@ -672,6 +723,9 @@ async function runTurn(turnId, text) {
   }
   const work = text.match(/^工作代理检查：(.*)$/m)
   if (work) return workScenario(turnId, text, JSON.parse(work[1]))
+  // A script beside the session instead of in the message, where the page itself is what is looked at
+  const beside = join(process.cwd(), '.vis-e2e-script.json')
+  if (existsSync(beside)) return workScenario(turnId, text, JSON.parse(readFileSync(beside, 'utf8')))
   const script = text.match(/\b(script-breakdown|script-prompts|script-batch)\b(?:\s+(node_[A-Za-z0-9]+))?/)
   if (script) return scriptScenario(turnId, script[1], script[2], text.includes('script-hold'))
   if (text.includes('transparent-overlay')) {
@@ -891,6 +945,23 @@ process.stdin.on('data', chunk => {
         const turnId = `t${process.pid}-${++turnSeq}`
         send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })
         runTurn(turnId, msg.params.input?.[0]?.text ?? '').catch(error => replyNow(turnId, `工作代理失败：${error.message}`))
+        break
+      }
+      case 'thread/compact/start': {
+        // Same order as Codex 0.180.0: the response comes first, the turn afterwards. A marker file in the workspace picks the outcome.
+        const turnId = `c${process.pid}-${++turnSeq}`
+        const outcome = existsSync(join(process.cwd(), '.vis-e2e-compact')) ? readFileSync(join(process.cwd(), '.vis-e2e-compact'), 'utf8').trim() : 'ok'
+        appendFileSync(join(process.cwd(), '.vis-e2e-agent.jsonl'), `${JSON.stringify({ method: msg.method, threadId: msg.params.threadId, outcome })}\n`)
+        send({ id: msg.id, result: {} })
+        notify('turn/started', { threadId: thread, turn: { id: turnId, status: 'inProgress' } })
+        notify('item/started', { threadId: thread, turnId, item: { type: 'contextCompaction', id: 'compact' } })
+        if (outcome === 'hang') break
+        const timer = setTimeout(() => {
+          timers.delete(timer)
+          if (outcome === 'ok') notify('item/completed', { threadId: thread, turnId, item: { type: 'contextCompaction', id: 'compact' } })
+          notify('turn/completed', { threadId: thread, turn: outcome === 'ok' ? { id: turnId, status: 'completed' } : { id: turnId, status: 'failed', error: { message: 'The model service is unavailable' } } })
+        }, 400)
+        timers.add(timer)
         break
       }
       case 'turn/interrupt':

@@ -17,6 +17,12 @@ export function slashSkillQuery(text: string, cursor: number): { query: string; 
   return match ? { query: match[1]!, start: cursor - match[1]!.length - 1, end: cursor } : null
 }
 
+/** /compact is a command only as the whole message; with anything after it, it is a mistake to point out, not text to send. */
+export function compactCommand(text: string): 'run' | 'arguments' | null {
+  const match = /^\/compact(?:\s+(\S[\s\S]*))?$/.exec(text.trim())
+  return match ? match[1] ? 'arguments' : 'run' : null
+}
+
 /** Summaries preserve text and newlines; operators in code fragments are not treated as emphasis markers. */
 export function plainTextSummary(text: string): string {
   return text.split(/(`{3,}[^\n]*\n[\s\S]*?`{3,}|~{3,}[^\n]*\n[\s\S]*?~{3,}|`[^`\n]+`)/g).map((part, index) => {

@@ -152,10 +152,17 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 
 ## Finished fixture turns can still occupy execution slots
 
-- **Symptom:** the sixth or seventh fake-Agent scenario queues forever even though every earlier turn has finished.
-- **Cause:** root work items remain in progress and retain global execution slots across fixture projects; a null active turn does not deactivate the work item.
-- **Instead:** recall each isolated fixture's in-progress work items during teardown before creating more projects. Keep turn completion and work-item deactivation as separate assertions and actions.
+- **Symptom:** fake-Agent scenarios queue after reaching a project's configured limit even when earlier turns have finished.
+- **Cause:** root work items remain in progress after their active turn ends. Before project-only limits, this also blocked unrelated fixture projects.
+- **Instead:** recall isolated fixtures during teardown. Keep turn completion and work-item deactivation as separate assertions and actions.
 - **Found in:** [RFC 0052 step d2](../rfc/0052-canvas-layout.md#step-d2-implementation-2026-11-25), `apps/web/e2e/canvas-organize-proposals.e2e.ts`.
+
+## Clearing a project run limit can fail with a NOT NULL error
+
+- **Symptom:** removing a project limit leaves queued items waiting.
+- **Cause:** the protocol uses null for unlimited, but the settings value column rejects SQL NULL.
+- **Instead:** delete only the project setting, then drain eligible waits.
+- **Found in:** [RFC 0009](../rfc/0009-work-items-and-board.md) and [the project queue test](../../services/studiod/src/work-slots.test.ts).
 
 ## Reviewable tool results must survive transcript truncation
 
@@ -277,3 +284,42 @@ The bridge copied a file to a snapshot before upload admission rejected a dotted
 - **Cause:** the check compared the title, one slot revision and `createdAt > requestedAt`. Fields without a slot revision were missed, and equal milliseconds count as unchanged. The test slept two milliseconds, which hid it. Adding the node's `layoutRevision` still missed its frame and the deletion or return of an input, which change the node without raising it.
 - **Instead:** store in the card a digest of the node as `readNodes` returns it, and require the same on approval; a list of fields goes stale. Treat a card without that record as expired. Test with an injected clock that stands still: services keep their own `Date.now` reference, so mocking it later freezes nothing.
 - **Found in:** [RFC 0061](../rfc/0061-author-media.md), `services/studiod/src/reviews.ts` and `text-deletion.test.ts`.
+
+## A Seatbelt rule that hides a file does not stop `open`
+
+- **Symptom:** a profile that allows everything except a private file refused every direct way to it: read, write, link, clone, renamed parents, other spellings. A command in the same sandbox still got the content.
+- **Cause:** `(allow default)` lets a process ask LaunchServices to start an app. macOS starts it outside the caller's sandbox. A small app bundle in the workspace, started with `open`, read the file. `launchctl submit` from inside was refused, but a file in `~/Library/LaunchAgents` could be written and would run at the next login.
+- **Instead:** treat a hidden file as protected from mistakes and direct attempts, never from an Agent that sets out to get it, and say so wherever a limit depends on it. Probe with a fake file and an `LSBackgroundOnly` app, which takes no focus, and run a control outside the sandbox: a refusal without a control may only mean the probe was wrong.
+- **Found in:** [RFC 0062](../rfc/0062-hand-over.md).
+
+## Claude looks its Keychain item up under another name when `CLAUDE_CONFIG_DIR` is set
+
+- **Symptom:** none seen yet; found by reading the bundled Claude of SDK 0.3.310, not tried with a real sign-in.
+- **Cause:** it adds a hash to the name of its Keychain item whenever the variable is set, even to the default folder. A terminal sign-in without the variable is then not found.
+- **Instead:** pass the variable on only when the author set it. A handed-over turn does that; ordinary launches still always set it.
+- **Found in:** `packages/workbench/claude/src/adapter.ts`, [RFC 0062](../rfc/0062-hand-over.md).
+
+## A queue pause cannot keep a session from starting
+
+- **Symptom:** after a hand-over had ended, its sessions started turns again: when the turn before it failed to start, when a slot freed up, or after a restart.
+- **Cause:** the end paused the queue, but a pause means "until the next reason to go on", and ten places clear it: the failure handler that sends a report once more, Send now, activation by a freed slot, recovery. Each fix closed one of them.
+- **Instead:** store "may not start" as a state of its own, write it in the transaction that ends the reason to run, check it at the one place that inserts a turn, and lift it only in the author's own methods. A mark such as `source: 'task'` does not tell who acted, because buttons of the page and the organizer both use it. Test every end against everything that starts by itself, and assert on every inserted turn.
+- **Found in:** [RFC 0062](../rfc/0062-hand-over.md), `services/studiod/src/hand-over-hold.test.ts`.
+
+## A turn that is taken over keeps the rules it was launched with
+
+- **Symptom:** an ACP Agent asked with only lasting choices during a hand-over that had begun while its turn ran, and got a permanent refusal.
+- **Cause:** the adapter had noted at launch that the turn was an ordinary one.
+- **Instead:** read the hand-over at every use, and keep the stricter rule for a turn launched in one, because the answer to a question can still go out after the end.
+- **Found in:** `packages/workbench/core/src/acp/runtime.ts` and `packages/workbench/codex/src/adapter.ts`.
+
+## A turn can end while its tool is still running
+
+A tool kept writing after Stop because its Agent exited on interrupt before the adapter could signal the group. The old pid may already belong to another process. On macOS mark the group for cleanup before interrupting and keep a detached group leader alive at Agent exit. An unconditional kill on exit also stopped an intentional background server when Claude exited before its SDK iterator ended. Compare both exit orders in [ordinary turns](../../services/studiod/src/ordinary-process.test.ts). Suspend the group before killing it. A shell waiting for a child can otherwise start its next command as the child dies. In tests check both a connection owned only by the tool and a delayed write, since the session going idle proves nothing about either. On macOS the process the app sees is that shell. When the Agent is ended by a signal, the app therefore sees exit 128 plus its number, except for TERM. The Agent also gets `PWD`, `SHLVL` and `_`. See [process cleanup](../../packages/workbench/core/src/kill-tree.ts) and the [End and Stop regression](../../services/studiod/src/hand-over-process.test.ts).
+
+## A task that says "only propose" is not a permission
+
+- **Symptom:** in a Suggest settings turn, whose task text said to submit proposals only, the Agent's `entity.create` succeeded and put unclassified media into a setting the author never accepted.
+- **Cause:** the restriction lived in the prompt. The gateway saw an ordinary active turn of the Library session, where direct setting writes are allowed.
+- **Instead:** bind the turn to its task on the server. The UI sends the task message with a request ID derived from the run (`settingsSuggestionRequestId`); the gateway finds the turn's message (through Retry), matches its receipt to the run and refuses every other setting write in that turn. Later turns of the session stay ordinary. Memory organizer runs bind the same way.
+- **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md#organize-overview-suggest-settings-and-frame-release-in-the-ui-2026-12-27), `packages/library/core/src/runs.ts` (`settingsSuggestionRun`) and `services/studiod/src/gateway.ts`.

@@ -109,6 +109,13 @@ function shotPicks(nodes: readonly NodeView[]): Map<string, NodeView> {
 export const currentShotNode = (nodes: readonly NodeView[], scriptNodeId: string, shotId: string, role: ShotLink['role']): NodeView | undefined =>
   shotPicks(nodes).get(shotKey({ scriptNodeId, shotId, role }))
 
+/** The node a shot uses, if the author set its picture or clip there. */
+export function authorSetShot(tx: SpaceTx, shot: ShotLink): string | undefined {
+  const linked = tx.select({ id: s.nodes.id, shot: s.nodes.shot }).from(s.nodes).where(and(isNull(s.nodes.deletedAt), isNotNull(s.nodes.shot))).all().filter(node => shotKey(node.shot!) === shotKey(shot))
+  const pick = shotPicks(readNodes(tx, linked.map(node => node.id))).get(shotKey(shot))
+  return pick && authorShotNodes(tx, [pick]).has(pick.nodeId) ? pick.nodeId : undefined
+}
+
 /** The frame storyboards offer each shot and role: the first panel with a picture holds the place, and offers it if marked as a frame. */
 export function frameOffers(nodes: readonly NodeView[]): Map<string, { node: NodeView; panel: PrevizPanel }> {
   const first = new Map<string, { node: NodeView; panel: PrevizPanel }>()
@@ -121,6 +128,12 @@ export function frameOffers(nodes: readonly NodeView[]): Map<string, { node: Nod
     }
   }
   return new Map([...first].filter(([, { panel }]) => panel.use === 'frame'))
+}
+
+/** Which of these shot nodes hold a picture or clip the author set, or will hold one they are making right now. */
+export function authorShotNodes(tx: SpaceTx, nodes: readonly NodeView[]): Set<string> {
+  const authors = authorMedia(tx, nodes.filter(picture).map(node => node.nodeId))
+  return new Set(nodes.filter(node => authors.has(node.nodeId) || authorWorkPending(tx, main(node)?.slotId ?? '')).map(node => node.nodeId))
 }
 
 /**
@@ -144,8 +157,8 @@ export function watchShots(tx: SpaceTx, ops: readonly CanvasOp[]): () => void {
       return node.shot!.role !== 'previz' && (after.picks.get(key)?.nodeId !== node.nodeId || !sameOffer)
     }).map(([, node]) => node)
     // The picture as it was before the batch: one an Agent only now puts into an empty node was not the author's
-    const authors = authorMedia(tx, moved.filter(picture).map(node => node.nodeId))
-    const lost = moved.find(node => authors.has(node.nodeId) || authorWorkPending(tx, main(node)?.slotId ?? ''))
+    const authors = authorShotNodes(tx, moved)
+    const lost = moved.find(node => authors.has(node.nodeId))
     if (lost) refuse('canvas.shot_protected', { nodeId: lost.nodeId, shotId: lost.shot!.shotId }, 'The author set the picture for this shot, so you cannot change which node is linked to it or which picture the storyboards offer it.', 'To offer another picture, add it to that node as a new version, or leave the new node or panel unlinked and tell the author.')
   }
 }

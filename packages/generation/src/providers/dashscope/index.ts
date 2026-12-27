@@ -8,7 +8,7 @@ import { boundedBody } from '../download'
 import { containsKey, isObject as object, outputUrl, redact, providerEndpoint, providerPaths } from '../http'
 import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
-import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type SubmitOptions, type ProviderTaskState } from '../types'
 import { providerTransportError } from '../transport'
 import { DASHSCOPE_MODELS, dashscopeModel, dashscopeParamsSchema, QWEN_IMAGE_INPUT, type DashScopeInputRules } from './models'
 import { pngHasAlpha, sniffDashScopeMime } from './media'
@@ -185,7 +185,7 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
       body: { model: req.model, input: { prompt: req.prompt, ...(negative_prompt !== undefined ? { negative_prompt } : {}), ...(images.length ? { media: images } : {}) }, parameters },
     }
   }
-  async function submit(request: ProviderRequest, key: string, signal?: AbortSignal) {
+  async function submit(request: ProviderRequest, { idempotencyKey: key, signal, sending }: SubmitOptions) {
     signal?.throwIfAborted()
     const saved = await stored(key)
     if (saved) return existing(saved)
@@ -206,6 +206,7 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
       throw new ProviderError('rejected', 'Cannot save DashScope submission intent; request not submitted')
     }
     let externalTaskId: string
+    sending?.()
     try {
       const result = await api(path, secret, { body, signal })
       const id = object(result) && object(result.output) ? result.output.task_id : undefined
@@ -248,7 +249,7 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
     }
   }
   return {
-    id: opts.id, type: 'dashscope', pollIntervalMs: 15_000,
+    id: opts.id, type: 'dashscope', marksSending: true, pollIntervalMs: 15_000,
     kinds: [...(opts.imageModels.length ? ['image' as const] : []), ...(opts.videoModels.length ? ['video' as const] : [])],
     models: [...opts.imageModels, ...opts.videoModels].map(model => model.id),
     defaultModels: { ...(opts.imageModels[0] ? { image: opts.imageModels[0].id } : {}), ...(opts.videoModels[0] ? { video: opts.videoModels[0].id } : {}) },
@@ -260,11 +261,11 @@ export function createDashScopeProvider(opts: Options): ProviderAdapter {
     },
     referenceImageLimitFor: (kind, id) => DASHSCOPE_MODELS.find(model => model.kind === kind && model.id === id)?.references ?? 0,
     validateInputs, prepareRequest,
-    submit(request, { idempotencyKey, signal }) {
-      const path = directory(idempotencyKey)
+    submit(request, options) {
+      const path = directory(options.idempotencyKey)
       const pending = inflight.get(path)
       if (pending) return pending
-      const promise = submit(request, idempotencyKey, signal).finally(() => inflight.delete(path))
+      const promise = submit(request, options).finally(() => inflight.delete(path))
       inflight.set(path, promise)
       return promise
     },

@@ -12,6 +12,9 @@ export type Options = {
   out: string
   timeoutMs: number
   dryRun: boolean
+  /** Pins for reproducible runs; absent leaves the Agent on its own default. */
+  model?: string
+  effort?: string
 }
 
 export function canonical(path: string): string {
@@ -40,7 +43,7 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
       dryRun = true
       continue
     }
-    if (!['--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
+    if (!['--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms', '--model', '--effort'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
     const value = args[++i]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
     if (flags.has(flag)) throw new Error(`Duplicate option: ${flag}`)
@@ -51,6 +54,9 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   if (agents.includes('claude')) throw new Error('Claude evaluation is deferred by RFC 0026; choose codex, deepseek, minimax-code or codebuddy')
   if (agents.some(agent => !['codex', 'deepseek', 'minimax-code', 'codebuddy'].includes(agent))) throw new Error('Agents must be codex, deepseek, minimax-code or codebuddy')
   if (dryRun && (agents.length !== 1 || agents[0] !== 'codex')) throw new Error('--dry-run requires --agents codex')
+  const model = flags.get('--model'), effort = flags.get('--effort')
+  // Model ids belong to one Agent, and effort ids depend on the model.
+  if ((model !== undefined || effort !== undefined) && agents.length !== 1) throw new Error('--model and --effort require exactly one Agent in --agents')
   const scenarios = [...new Set((flags.get('--scenarios') ?? ids.join(',')).split(','))]
   if (scenarios.some(id => !ids.includes(id))) throw new Error(`Unknown scenario; choose ${ids.join(',')}`)
   const timeoutMs = Number(flags.get('--timeout-ms') ?? 20 * 60_000)
@@ -71,7 +77,7 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   const projectsDir = canonical(`${dataDir}-projects`)
   if ([dataDir, out, ...protectedDirs].some(path => contains(path, projectsDir) || contains(projectsDir, path))) throw new Error('The projects directory must be outside the data, output and real application directories')
   if (existsSync(projectsDir) && (!statSync(projectsDir).isDirectory() || readdirSync(projectsDir).length)) throw new Error(`${projectsDir} must not exist or must be empty`)
-  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun }
+  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
 }
 
 export function prepareDirectories(options: Options) {
@@ -82,10 +88,14 @@ export function prepareDirectories(options: Options) {
   }
 }
 
+// Free, keyless and built into studiod. Baku appears by itself once its app is installed on the machine.
+const localProviders = ['mock', 'render', 'baku']
+
 export function assertFreeProviders(catalog: MethodResult<'providers.list'>) {
-  if (!catalog.providers.some(provider => provider.id === 'mock' && provider.type === 'mock') ||
-    catalog.providers.some(provider => provider.hasKey || !((provider.id === 'mock' && provider.type === 'mock') || (provider.id === 'render' && provider.type === 'render')))) {
-    throw new Error('Unsafe provider catalog: only built-in Mock and local render are allowed; refusing to start agent sessions')
+  const local = (provider: (typeof catalog.providers)[number]) => localProviders.includes(provider.id) && provider.type === provider.id
+    && !provider.hasKey && !provider.needsKey && provider.baseUrl === undefined
+  if (!catalog.providers.some(provider => provider.id === 'mock') || !catalog.providers.every(local)) {
+    throw new Error('Unsafe provider catalog: only the built-in Mock, local render and local Baku are allowed, without keys; refusing to start agent sessions')
   }
   for (const selected of Object.values(catalog.defaults)) {
     if (selected && !['mock', 'render'].includes(selected.provider)) throw new Error('Unsafe default generation provider')

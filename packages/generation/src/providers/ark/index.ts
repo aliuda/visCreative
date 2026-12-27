@@ -5,7 +5,7 @@ import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import type { MediaKind, ReferenceInputs } from '@vis/protocol'
 import { z } from 'zod'
 import { MAX_PRESIGN_SECONDS, ProviderError } from '../types'
-import type { HostedInputs, ProviderAdapter, ProviderInput, ProviderInputMetadata, ProviderRequest } from '../types'
+import type { HostedInputs, ProviderAdapter, ProviderInput, ProviderInputMetadata, ProviderRequest, SubmitOptions } from '../types'
 import { providerTransportError } from '../transport'
 import { replaceRecord } from './persistence'
 import { boundedBody } from '../download'
@@ -315,7 +315,7 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
     return metadata
   }
 
-  async function submit(req: ProviderRequest, key: string, signal?: AbortSignal): Promise<{ externalTaskId: string }> {
+  async function submit(req: ProviderRequest, { idempotencyKey: key, signal, sending }: SubmitOptions): Promise<{ externalTaskId: string }> {
     checkAbort(signal)
     const existing = await readRecord(key)
     if (existing) return submitted(existing)
@@ -411,11 +411,13 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
     let result: Record<string, unknown>
     try {
       try {
+        sending?.()
         result = await api(endpoint(req.kind === 'image' ? 'image' : 'task'), 'POST', secret, body, signal, secrets)
       } catch (error) {
         if (!(error instanceof RateLimitedCreate)) throw error
         // Only a definite rejection permits another POST; reuse the already uploaded clips and intent.
         checkAbort(signal)
+        sending?.()
         result = await api(endpoint(req.kind === 'image' ? 'image' : 'task'), 'POST', secret, body, signal, secrets)
       }
     } catch (error) {
@@ -448,7 +450,7 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
 
   return {
     id: opts.id,
-    type: 'volcengine-ark',
+    type: 'volcengine-ark', marksSending: true,
     kinds: [...(opts.imageModels.length ? ['image' as const] : []), ...(opts.videoModels.length ? ['video' as const] : []), ...(opts.audioModels?.length ? ['audio' as const] : [])],
     models: [...opts.imageModels, ...opts.videoModels, ...(opts.audioModels ?? [])].map(model => model.id),
     frameModesFor: kind => kind === 'video' ? ['first', 'first_last'] : [],
@@ -466,10 +468,11 @@ export function createArkProvider(opts: ArkProviderOptions): ProviderAdapter {
     paramsSchemaFor: arkParamsSchema,
     prepareRequest,
     validateInputs,
-    submit(req, { idempotencyKey, signal }) {
+    submit(req, options) {
+      const { idempotencyKey } = options
       const pending = inflight.get(idempotencyKey)
       if (pending) return pending
-      const promise = submit(req, idempotencyKey, signal).finally(() => inflight.delete(idempotencyKey))
+      const promise = submit(req, options).finally(() => inflight.delete(idempotencyKey))
       inflight.set(idempotencyKey, promise)
       return promise
     },

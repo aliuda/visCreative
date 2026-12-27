@@ -139,7 +139,7 @@ export function useNodeVersions({ view, history, actions, selected, nodes, selec
   useEffect(() => {
     if (!selected || versions.length < 2) return
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]') || e.metaKey || e.ctrlKey || e.altKey) return
+      if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"], .vis-preview-details') || e.metaKey || e.ctrlKey || e.altKey) return
       if (inPreview && e.key === 'Escape') return
       if (e.key === 'Escape') { setChosen(null); setHovered(null); return }
       if (e.key === 'Enter' && chosen) {

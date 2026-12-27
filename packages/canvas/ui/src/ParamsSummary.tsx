@@ -8,6 +8,9 @@ import { PANEL_PLACED } from './prompt-panel-bounds'
 
 type Settings = ReturnType<typeof useGenerationChoice>
 
+/** The footer's popups open over footer notices, so they close when focus moves there. */
+export const inModelRemovedNotice = (target: EventTarget | null) => target instanceof Element && target.closest('.vis-model-removed, .vis-model-retiring') !== null
+
 export function ModelParameters({ settings }: { settings: Settings }) {
   const { locale } = useLocale()
   const m = useMessages(controlMessages)
@@ -56,11 +59,13 @@ export function ParamsSummary({ settings }: { settings: Settings }) {
       const rect = popup.current.getBoundingClientRect()
       popup.current.style.left = `${Math.max(8 - rect.left, Math.min(0, window.innerWidth - rect.right - 8))}px`
     }
+    const yieldToNotice = (event: FocusEvent) => { if (inModelRemovedNotice(event.target)) setOpen(false) }
     document.addEventListener('pointerdown', close)
+    document.addEventListener('focusin', yieldToNotice)
     window.addEventListener('resize', position)
     window.addEventListener(PANEL_PLACED, position)
     position()
-    return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('resize', position); window.removeEventListener(PANEL_PLACED, position) }
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('focusin', yieldToNotice); window.removeEventListener('resize', position); window.removeEventListener(PANEL_PLACED, position) }
   }, [open, settings.model])
   if (!settings.configured) return null
   const summary = settings.model && settings.choice ? parameterSummary(settings.model.paramsSchema, settings.choice.params, {

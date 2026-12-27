@@ -34,6 +34,7 @@ export type History = {
   steps: UndoStep[]; nodes: Record<string, boolean>; slots: Record<string, number>; memberships?: Record<string, MembershipState>; fields?: Record<string, Record<string, unknown>>
   createdSlots?: Record<string, string[]>; createdRefs?: Record<string, string[]>; refRevisions?: Record<string, number>
   layoutFrames?: Record<string, string | null>
+  pipelineObstacles?: Record<string, MembershipState>
 }
 
 /** SQLite equality never matches null; the local single-author stack is the null user. Agent lanes (`mcp:`) never match either. */
@@ -106,7 +107,16 @@ export function previousInputs(tx: SpaceTx, nodeId: string): string[] {
   return tx.select().from(s.nodeInputs).where(eq(s.nodeInputs.nodeId, nodeId)).orderBy(s.nodeInputs.ordinal).all().map(r => r.inputNodeId)
 }
 
-function historyOf(tx: SpaceTx, steps: UndoStep[], guardFields: boolean): History {
+/** A loose card may have started over a note. Preserve that Undo, but never cover protected work added later. */
+function pipelineObstacles(tx: SpaceTx, steps: UndoStep[]) {
+  const targets = steps.filter(step => step.kind === 'layout').map(step => step.layout)
+  const protectedNodes = tx.select({ id: s.nodes.id, frameId: s.nodes.frameId, x: s.nodes.x, y: s.nodes.y, w: s.nodes.w, h: s.nodes.h })
+    .from(s.nodes).where(and(isNull(s.nodes.deletedAt), or(eq(s.nodes.kind, 'frame'), eq(s.nodes.purpose, 'working'), sql`${s.nodes.frameId} is not null`))).all()
+  return Object.fromEntries(protectedNodes.filter(n => targets.some(t => n.x < t.x + t.w && t.x < n.x + n.w
+    && n.y < t.y + t.h && t.y < n.y + n.h)).map(({ id, ...rect }) => [id, rect]))
+}
+
+function historyOf(tx: SpaceTx, steps: UndoStep[], guardFields: boolean, pipeline = false): History {
   const fields: NonNullable<History['fields']> = {}
   const nodeIds = new Set<string>()
   const membershipIds = new Set<string>()
@@ -132,7 +142,7 @@ function historyOf(tx: SpaceTx, steps: UndoStep[], guardFields: boolean): Histor
   const slots = slotIds.size || presenceIds.size ? Object.fromEntries(tx.select({ id: s.slots.id, revision: s.slots.currentRevision }).from(s.slots)
     .where(or(slotIds.size ? inArray(s.slots.id, [...slotIds]) : undefined, presenceIds.size ? inArray(s.slots.nodeId, [...presenceIds]) : undefined))
     .all().map(slot => [slot.id, slot.revision])) : {}
-  if (guardFields) {
+  if (guardFields || pipeline) {
     for (const step of steps) {
       const node = rows.get(step.nodeId)!
       for (const field of guardedFields(step, node)) (fields[step.nodeId] ??= {})[field] = fieldValue(tx, node, field)
@@ -149,7 +159,8 @@ function historyOf(tx: SpaceTx, steps: UndoStep[], guardFields: boolean): Histor
   }
   for (const list of Object.values(createdRefs)) list.sort()
   const layoutFrames = Object.fromEntries(steps.filter(step => step.kind === 'layout').map(step => [step.nodeId, rows.get(step.nodeId)!.frameId]))
-  return { steps, nodes, slots, memberships, ...(guardFields ? { fields } : {}), createdSlots, createdRefs, refRevisions, layoutFrames }
+  return { steps, nodes, slots, memberships, ...(guardFields || pipeline ? { fields } : {}), createdSlots, createdRefs, refRevisions, layoutFrames,
+    ...(pipeline ? { pipelineObstacles: pipelineObstacles(tx, steps) } : {}) }
 }
 
 function readHistoryNodes(tx: SpaceTx, nodeIds: string[]) {
@@ -164,10 +175,10 @@ function readHistoryNodes(tx: SpaceTx, nodeIds: string[]) {
 }
 
 /** The entry belongs to the operation's user; a new write clears only that user's redo entries. */
-export function recordUndo(tx: SpaceTx, operationId: string, steps: UndoStep[], now: number): void {
+export function recordUndo(tx: SpaceTx, operationId: string, steps: UndoStep[], now: number, pipeline = false): void {
   const userId = tx.select({ userId: s.operations.actorUserId }).from(s.operations).where(eq(s.operations.id, operationId)).get()?.userId ?? null
   tx.delete(s.undoEntries).where(and(eq(s.undoEntries.state, 'undone'), sameUser(userId))).run()
-  tx.insert(s.undoEntries).values({ id: operationId, operationId, state: 'done', actorUserId: userId, inverse: historyOf(tx, steps.reverse(), userId !== null), createdAt: now }).run()
+  tx.insert(s.undoEntries).values({ id: operationId, operationId, state: 'done', actorUserId: userId, inverse: historyOf(tx, steps.reverse(), userId !== null, pipeline), createdAt: now }).run()
 }
 
 /**
@@ -232,6 +243,13 @@ export function checkHistoryEntry(tx: SpaceTx, history: History): void {
     const node = rows.get(nodeId) ?? conflict()
     for (const [field, value] of Object.entries(expected)) {
       if (JSON.stringify(fieldValue(tx, node, field)) !== JSON.stringify(value)) conflict()
+    }
+  }
+
+  if (history.pipelineObstacles) {
+    for (const node of rows.values()) if (node.purpose === 'working' || node.frameId || node.kind === 'frame') conflict()
+    for (const [id, geometry] of Object.entries(pipelineObstacles(tx, history.steps))) {
+      if (JSON.stringify(history.pipelineObstacles[id]) !== JSON.stringify(geometry)) conflict()
     }
   }
 
@@ -406,7 +424,8 @@ export function changeHistory(tx: SpaceTx, role: SpaceRole, direction: 'undo' | 
     .where(and(eq(s.events.type, 'timeline.agentEditReverted'), eq(s.events.operationId, entry.operationId))).get()
   if (revert) appendEvent(tx, { type: 'canvas.historyApplied', entityType: 'operation', entityId: entry.operationId, payload: { direction }, operationId }, now)
   migrateRevisionConditions(tx, restored, entry.id)
-  tx.update(s.undoEntries).set({ state: direction === 'undo' ? 'undone' : 'done', inverse: historyOf(tx, opposite.reverse(), userId !== null) }).where(eq(s.undoEntries.id, entry.id)).run()
+  tx.update(s.undoEntries).set({ state: direction === 'undo' ? 'undone' : 'done',
+    inverse: historyOf(tx, opposite.reverse(), userId !== null, !!history.pipelineObstacles) }).where(eq(s.undoEntries.id, entry.id)).run()
   return { operationId, description }
 }
 

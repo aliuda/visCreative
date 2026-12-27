@@ -4,7 +4,7 @@ import { buildHomeItems, canvasCover, homeMatch, isHomeShortcut, neighborRow, re
 
 const project = (spaceId: string, name: string, extra: Partial<HomeProject> = {}): HomeProject => ({ spaceId, name, rootPath: `/projects/${spaceId}`, kind: 'project', createdAt: 100, ...extra })
 const workItem = (spaceId: string, extra: Partial<WorkItemView> = {}) => ({ workItemId: `${spaceId}-item`, spaceId, status: 'todo', reviewBy: 'user', archivedAt: null, createdAt: 200, statusChangedAt: 200, sessions: [], ...extra }) as unknown as WorkItemView
-const slots = (used: Record<string, number>): WorkSlotsView => ({ used: 0, limit: 6, queue: [], bySpace: Object.entries(used).map(([spaceId, used]) => ({ spaceId, used, limit: null })) })
+const slots = (used: Record<string, number>): WorkSlotsView => ({ used: 0, queue: [], bySpace: Object.entries(used).map(([spaceId, used]) => ({ spaceId, used, limit: null })) })
 const job = (spaceId: string, extra: Partial<JobView> = {}): JobView => ({ jobId: `${spaceId}-job`, spaceId, status: 'succeeded', createdAt: 300, outputs: [], targets: [], ...extra })
 const build = (input: Partial<Parameters<typeof buildHomeItems>[0]>) => buildHomeItems({ projects: [], projectId: null, workItems: [], slots: null, jobs: [], visits: {}, now: 1000, ...input })
 

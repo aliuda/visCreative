@@ -103,6 +103,7 @@ Audit on 2026-11-25:
 | Timeline (`TimelineArea`) | Draft kept, load theirs, show diff | Adds overwrite |
 | Previz (`PrevizEditor`) | Draft kept, load theirs, show diff | Adds overwrite |
 | Scene (`SceneEditor`) | Draft kept, load theirs | Adds overwrite and a collapsible list of objects and views only in either version or different in both |
+| Asset name, category and tags (RFC 0027, 2026-12-27) | One blind retry overwrote the other version | Draft kept, current values shown, overwrite or discard; independent tag changes merge |
 | Setting editor, script asset cards, previz panel notes | Draft kept with an error and retry | Unchanged |
 
 Overwrite in previz and scene also advances the document counter past the other version's `rev`.

@@ -1,22 +1,33 @@
-import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import { VisError } from '@vis/domain'
 import { appendEvent, type SpaceTx } from './events'
-import { workMessages } from './schema/space'
+import { activeHandOver, preparedHandOver } from './hand-over'
+import { sessions, workMessages } from './schema/space'
 
 export type WorkMessageRow = typeof workMessages.$inferSelect
 export type WorkMessageBatch = { deliveryId: string; messages: WorkMessageRow[] }
+
+/**
+ * Mail that would start a turn of this session now. RFC 0062: while it is handed over, mail about work outside the
+ * hand-over waits until that ends, so an older child can neither become the task nor keep it going.
+ */
+export function deliverableWork(tx: SpaceTx, sessionId: string) {
+  const handOver = activeHandOver(tx, sessionId)
+  return and(
+    eq(workMessages.targetSessionId, sessionId),
+    ne(workMessages.to, 'user'),
+    isNull(workMessages.deliveryId),
+    isNull(workMessages.ackedAt),
+    preparedHandOver(tx, sessionId) ? sql`0` : handOver ? inArray(workMessages.workItemId, tx.select({ id: sql<string>`${sessions.workItemId}` }).from(sessions).where(and(eq(sessions.handOverId, handOver.id), isNotNull(sessions.workItemId)))) : undefined,
+  )
+}
 
 /** Use the same write transaction as session queue insertion; deliveryId must be the newly created batch ID. */
 export function claimWorkMessages(tx: SpaceTx, sessionId: string, deliveryId: string): WorkMessageRow[] {
   if (tx.select({ id: workMessages.id }).from(workMessages).where(eq(workMessages.deliveryId, deliveryId)).get()) {
     throw VisError.of('invalid_params', 'work.delivery_batch_exists', { deliveryId }, `Delivery batch already exists: ${deliveryId}`)
   }
-  return tx.update(workMessages).set({ deliveryId }).where(and(
-    eq(workMessages.targetSessionId, sessionId),
-    ne(workMessages.to, 'user'),
-    isNull(workMessages.deliveryId),
-    isNull(workMessages.ackedAt),
-  )).returning().all().sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+  return tx.update(workMessages).set({ deliveryId }).where(deliverableWork(tx, sessionId)).returning().all().sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 }
 
 /** Mark the entire batch when the turn actually starts; duplicate notifications preserve the first delivery time. */

@@ -27,9 +27,9 @@
 .right-dock-icon[aria-disabled=true]:hover { border-color: transparent; }
 .right-dock :is(.right-dock-icon, [role=tab]):focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
 
-/* Panes overlap in one cell; a hidden one keeps its size, so its lists keep their scroll positions */
-.right-dock-panes { display: grid; flex: 1; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; overflow: hidden; }
-.right-dock-pane { display: flex; grid-area: 1 / 1; min-width: 0; min-height: 0; }
+/* Panes overlap in one cell; clip without creating a scroll container so focus/scrollIntoView never shifts a pane */
+.right-dock-panes { display: grid; flex: 1; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; overflow: clip; }
+.right-dock-pane { display: flex; grid-area: 1 / 1; min-width: 0; min-height: 0; overflow: clip; }
 .right-dock-pane.is-hidden { visibility: hidden; }
 .right-dock.is-split .right-dock-panes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .right-dock.is-split .right-dock-pane:last-child { grid-column: 2; border-left: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); }

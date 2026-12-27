@@ -171,6 +171,21 @@ describe.skipIf(!ready)('Canvas selection layout tools', () => {
     await undo(before)
   })
 
+  it('explains why Tidy would change membership instead of reporting the selection as already tidy', async () => {
+    await apply([
+      { op: 'frame.create', tempId: 'f', title: 'F', x: 0, y: 0, w: 368, h: 720 },
+      { op: 'node.create', tempId: 'a', kind: 'image', title: titles[0]!, x: 24, y: 56, w: 320, h: 320 },
+      { op: 'node.create', tempId: 'b', kind: 'image', title: titles[1]!, x: 24, y: 376, w: 320, h: 320 },
+      { op: 'node.create', tempId: 'outside', kind: 'text', x: 450, y: 56, w: 200, h: 120 },
+    ])
+    await page.getByText(titles[1]!, { exact: true }).waitFor()
+    await fitCanvas()
+    await selectCards(2)
+    const tidy = toolbar().getByRole('button', { name: '原地整理所选节点', exact: true })
+    expect(await tidy.isDisabled()).toBe(true)
+    expect(await tidy.getAttribute('title')).toContain('跳过了 2 个节点')
+  })
+
   it('tidies the selection into a grid without a dialog and undoes once', async () => {
     const before = await createCards()
     await selectCards()

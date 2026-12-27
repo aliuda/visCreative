@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -126,6 +126,16 @@ it.runIf(posix)('runs codesign off the event loop, once for concurrent checks, a
   expect(await verify(target)).toBe(false)
   expect(await verify(target)).toBe(false)
   expect(runs()).toHaveLength(2)
+  // So is one rewritten in place with the same size and its old modification time.
+  const same = file('agy-same', '0')
+  const time = new Date('2026-01-01T00:00:00Z')
+  utimesSync(same, time, time)
+  const before = identity(same)
+  expect(await verify(same)).toBe(true)
+  writeFileSync(same, '3')
+  utimesSync(same, time, time)
+  expect(identity(same)).toEqual(before)
+  expect(await verify(same)).toBe(false)
   expect(await verify(join(dir, 'missing'))).toBe(false)
 })
 

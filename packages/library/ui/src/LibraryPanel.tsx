@@ -1,6 +1,7 @@
 import { CloseIcon, describeError, useLocale, useMessages } from '@vis/ui-kit'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MediaTab } from './media/MediaTab'
+import { scopeKey, useScopeHandover } from './media/use-asset-session'
 import { libraryMediaFiles } from './media/state'
 import { libraryShellMessages } from './messages'
 import { SettingsTab } from './settings/SettingsTab'
@@ -34,6 +35,9 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
   const tabs: readonly LibraryTab[] = settings ? ['media', 'settings', 'memory'] : ['media']
   const shown: LibraryTab = settings ? tab : 'media'
   const canImport = !!host.importFiles
+  // Selection, open asset and bulk edit belong to one person in one project
+  const scope = host.draftScope ?? 'library'
+  useScopeHandover(scope)
   const searchLabel = shown === 'media' ? m.search : shown === 'settings' ? m.searchSettings : mm.search
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -111,7 +115,7 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
       </div>
       {canImport ? <input ref={upload} hidden type="file" aria-label={m.import} multiple accept="image/*,video/*,audio/*" onChange={event => { void importFiles([...(event.currentTarget.files ?? [])]); event.currentTarget.value = '' }} /> : null}
       <div className="library-panel-body" id="library-tab-content" role="tabpanel" aria-labelledby={`library-tab-${shown}`}>
-        {shown === 'media' ? <MediaTab host={host} query={query} {...(renderGroupIntoSetting ? { renderGroupIntoSetting } : {})} />
+        {shown === 'media' ? <MediaTab key={scopeKey(scope)} host={host} query={query} {...(renderGroupIntoSetting ? { renderGroupIntoSetting } : {})} />
           : shown === 'settings' ? <SettingsTab host={host} {...{ query }} />
           : <MemoryTab host={host} query={query} creating={creatingMemory} onCreatingChange={setCreatingMemory} focus={memoryFocus} onShowSetting={showSetting}
             dialog={memoryDialog} onDialogChange={setMemoryDialog} />}

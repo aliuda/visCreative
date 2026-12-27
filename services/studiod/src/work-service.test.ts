@@ -50,6 +50,23 @@ function addSession(workItemId: string, sessionId = `session-${workItemId}`, cre
   return { sessionId, workItemId }
 }
 
+it('a /compact after a failed turn neither hides that failure nor counts as the Agent resuming', () => {
+  const item = activate(create('Compacted item').workItemId), sessionId = item.sessions[0]!.sessionId
+  const turn = (id: string, queueOrder: number, status: 'failed' | 'completed', command: 'compact' | null) => {
+    db.insert(s.messages).values({ id: `message-${id}`, sessionId, text: command ? '/compact' : 'Go on', command, deliveryState: 'delivered', queueOrder, createdAt: ++clock }).run()
+    db.insert(s.turns).values({ id, sessionId, messageId: `message-${id}`, status, startedAt: ++clock, endedAt: ++clock }).run()
+  }
+  const state = () => { const { activity, failure } = work.get({ workItemId: item.workItemId }).item; return { activity, failure } }
+  turn('broken', 100, 'failed', null)
+  db.transaction(t => work.notifySessionFailure(t, { sessionId, turnId: 'broken', reason: 'turn_failed' }, 'broken'))
+  const failed = state()
+  expect(failed).toMatchObject({ failure: { reason: 'turn_failed', turnId: 'broken' } })
+  turn('compaction', 101, 'completed', 'compact')
+  expect(state()).toEqual(failed)
+  turn('resumed', 102, 'completed', null)
+  expect(state()).not.toEqual(failed)
+})
+
 it('expires a cleanup card at ten minutes without a read or an approval, including after reopening the service', async () => {
   vi.useFakeTimers()
   const root = create('Cleanup timer')

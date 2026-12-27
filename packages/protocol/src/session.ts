@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id, RequestId, Revision } from './common'
+import { HandOverSummary } from './hand-over'
 
 export const DeliveryState = z.enum(['draft', 'submitted', 'delivered', 'unknown', 'rejected', 'withdrawn'])
 export type DeliveryState = z.infer<typeof DeliveryState>
@@ -69,6 +70,10 @@ export type ApprovalPayload = z.infer<typeof ApprovalPayload>
 export const ApprovalMode = z.enum(['ask', 'auto'])
 export type ApprovalMode = z.infer<typeof ApprovalMode>
 
+// A slash command the author ran instead of a message; it occupies the session as a turn of its own.
+export const SessionCommand = z.enum(['compact'])
+export type SessionCommand = z.infer<typeof SessionCommand>
+
 export const SessionSummary = z.object({
   sessionId: Id,
   agentKind: AgentKind,
@@ -81,6 +86,8 @@ export const SessionSummary = z.object({
   activeTurnId: Id.nullable(),
   // When the active turn began, so elapsed time survives reopening the session; old events and idempotent results lack it.
   activeTurnStartedAt: z.int().nullable().optional(),
+  // Set while the active turn runs a command rather than a message; old events and idempotent results lack it.
+  activeCommand: SessionCommand.nullable().optional(),
   // 0035: in-memory silence notice; old events and idempotent results predate the watchdog.
   silentSince: z.int().nullable().default(null),
   pendingApprovals: z.int().nonnegative(),
@@ -92,6 +99,8 @@ export const SessionSummary = z.object({
   approvalMode: ApprovalMode.optional(),
   // 0015: queued (draft) message count, allowing "N waiting to send" after refresh; legacy events lack this field and default to 0.
   queuedMessageCount: z.int().nonnegative().optional(),
+  // 0062: the hand-over this session takes part in, or the last one it led; absent when there was none.
+  handOver: HandOverSummary.optional(),
   createdAt: z.int(),
 })
 export type SessionSummary = z.infer<typeof SessionSummary>
@@ -101,6 +110,7 @@ export const UserMessagePayload = z.object({
   messageId: Id, text: z.string(), refs: z.array(MessageRef), skills: z.array(z.string()).optional(), deliveryState: DeliveryState.optional(),
   // Work deliveries have viewable references but are never user-reorderable drafts.
   workDeliveryId: Id.optional(),
+  command: SessionCommand.optional(),
 })
 export type UserMessagePayload = z.infer<typeof UserMessagePayload>
 
@@ -196,12 +206,18 @@ export const session = {
       // RFC 0057: 'task' marks text the product composed (library, script and writing actions). Only text the author
       // typed can certify a memory quote, so anything else must say so.
       source: z.literal('task').optional(),
-    }),
+      // Blank text says nothing, unless something is attached
+    }).refine(message => message.text.trim() !== '' || message.refs.length > 0, { message: 'The message is empty', path: ['text'] }),
     result: z.object({
       messageId: Id,
       deliveryState: z.enum(['draft', 'submitted']),
       queuePosition: z.int().nonnegative().optional(),
     }),
+  },
+  compact: {
+    params: z.strictObject({ requestId: RequestId, sessionId: Id }),
+    // Accepted, not finished: turn.stateChanged and transcript notices for this turn report the outcome.
+    result: z.object({ turnId: Id }),
   },
   stop: {
     params: z.object({ requestId: RequestId, sessionId: Id, turnId: Id }),

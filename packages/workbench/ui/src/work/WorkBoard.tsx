@@ -41,6 +41,8 @@ export function WorkBoard(p: WorkBoardProps) {
   const drag = useRef<Drag | null>(null)
   const suppressClick = useRef(false)
   const board = useRef<HTMLElement>(null)
+  const project = p.slots.bySpace.find(space => space.spaceId === p.spaceId)
+  const usage = project ? format.number(project.used) + (project.limit === null ? '' : `/${format.number(project.limit)}`) : '…'
   // A project deleted while selected must not leave an invisible filter behind
   const selected = projects.filter(id => p.projects.some(project => project.spaceId === id))
   const visible = p.items.filter(item => scope === 'space' ? item.spaceId === p.spaceId : !selected.length || selected.includes(item.spaceId))
@@ -83,7 +85,7 @@ export function WorkBoard(p: WorkBoardProps) {
     <header className="vis-work-board-heading">
       <h1>{t.board}</h1>
       <div role="tablist" aria-label={t.boardScope}>{(['all', 'space'] as const).map(value => <button key={value} role="tab" aria-selected={scope === value} onClick={() => setScope(value)}>{value === 'space' ? t.currentProject : t.allProjects}</button>)}</div>
-      <button className={`vis-work-board-slots${p.slots.used >= p.slots.limit ? ' is-full' : ''}`} onClick={p.onSlots}><RunningIcon active={p.slots.used > 0} />{t.globalRunning(format.number(p.slots.used), format.number(p.slots.limit))}</button>
+      <button className={`vis-work-board-slots${project?.limit != null && project.used >= project.limit ? ' is-full' : ''}`} onClick={p.onSlots}><RunningIcon active={!!project?.used} />{t.projectRunning(usage)}</button>
     </header>
     {scope === 'all' ? <ProjectFilter projects={p.projects} counts={boardProjectCounts(p.items)} selected={selected} onChange={setProjects} /> : null}
     {groups.pinned.length || dragging?.active ? <div className={`vis-work-pins${!groups.pinned.length ? ' is-drop-target' : ''}${target === 'pinned' ? ' is-over' : ''}`} data-work-drop="pinned" aria-label={t.pinned}><span>{groups.pinned.length ? t.pinned : t.pinHint}</span>{groups.pinned.map(item => <div key={`${item.spaceId}:${item.workItemId}`} className="vis-work-pin"><button onClick={() => p.onSelect?.(item)}>{getWorkActivity(item) !== 'idle' ? <span className={`vis-work-activity is-${getWorkActivity(item)}`} /> : null}{item.title} <small>{statuses[item.status]}</small></button><IconButton label={t.unpinTitle(item.title)} onClick={() => p.onAction(item, 'pin')}><CloseIcon /></IconButton></div>)}</div> : null}

@@ -3,10 +3,14 @@ import type { LibraryAsset } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { LibraryHost } from '../types'
 import { mediaMessages } from './messages'
-import { parseTags } from './MediaDetail'
-import { updateAsset } from './state'
+import { parseTags } from './tags'
+import { labelsPermit, LabelsWithdrawn, replaceAssetLabels } from './state'
 
-export function BulkEdit({ host, assets, onClose }: { host: LibraryHost; assets: LibraryAsset[]; onClose(): void }) {
+export function BulkEdit({ host, assets, onClose, onWithdrawn }: {
+  host: LibraryHost; assets: LibraryAsset[]; onClose(): void
+  /** Edit rights ended during a run: the dialog goes, the selection stays */
+  onWithdrawn(): void
+}) {
   const m = useMessages(mediaMessages)
   const { locale } = useLocale()
   const format = useFormat()
@@ -18,6 +22,14 @@ export function BulkEdit({ host, assets, onClose }: { host: LibraryHost; assets:
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState('')
   const [failures, setFailures] = useState<string[]>([])
+  const hostRef = useRef(host)
+  hostRef.current = host
+  // Losing edit rights closes this dialog, and a run already under way stops with it
+  const stopped = useRef(false)
+  useEffect(() => {
+    stopped.current = false
+    return () => { stopped.current = true }
+  }, [])
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     const element = modal.current
@@ -25,15 +37,25 @@ export function BulkEdit({ host, assets, onClose }: { host: LibraryHost; assets:
     return () => { element?.close(); previous?.focus() }
   }, [])
   const save = async () => {
-    if (host.labels === false) return
+    // One permission for the whole run: losing it ends the run, also when it is back before the next item
+    const permit = labelsPermit(host)
+    if (permit === null) return
     setBusy(true)
     const failures: string[] = []
     let saved = 0
     for (const asset of assets.slice(0, 50)) {
+      if (stopped.current) return
       try {
-        await updateAsset(host, asset, { ...(useCategory ? { category: category.trim() || null } : {}), ...(useTags ? { tags: parseTags(tags) } : {}) })
+        await replaceAssetLabels(() => hostRef.current, permit, asset, { ...(useCategory ? { category: category.trim() || null } : {}), ...(useTags ? { tags: parseTags(tags) } : {}) }, () => stopped.current)
         saved++
-      } catch (error) { failures.push(`${asset.displayName ?? m[asset.kind]}: ${describeError(error, locale)}`) }
+      } catch (error) {
+        if (error instanceof LabelsWithdrawn) {
+          // Usually the dialog is gone by now. Rights lost and restored in one turn leave it up, and only this run knows.
+          if (!stopped.current) { stopped.current = true; onWithdrawn() }
+          return
+        }
+        failures.push(`${asset.displayName ?? m[asset.kind]}: ${describeError(error, locale)}`)
+      }
     }
     setResult(m.bulkResult(format.number(saved), format.number(failures.length)))
     setFailures(failures)

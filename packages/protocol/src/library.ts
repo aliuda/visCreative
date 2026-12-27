@@ -18,6 +18,12 @@ export const LibraryRunView = z.object({
 })
 export type LibraryRunView = z.infer<typeof LibraryRunView>
 
+/**
+ * The request id the canvas overview's Suggest settings sends its merge run's task message with. The turn that message
+ * starts only proposes: studiod refuses the Agent's direct setting writes in it, so every setting waits for the author.
+ */
+export const settingsSuggestionRequestId = (runId: string) => `settings-suggestion-${runId}`
+
 export const LibraryStateView = z.object({
   sessionId: Id.nullable(),
   // Counts for the organize confirmation; images and video that have no node context need looking at

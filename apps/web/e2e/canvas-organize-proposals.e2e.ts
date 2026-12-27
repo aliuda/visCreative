@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CanvasOp, NodeView, OrganizeColumns, OrganizeMode, OrganizeProposal } from '@vis/protocol'
 import { organizePlanDigest, planOrganize } from '../../../packages/canvas/layout/src/index'
-import { chromium, type Browser, type Page } from 'playwright-core'
+import { chromium, type Browser, type Page, type WebSocketRoute } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '../../../packages/generation/src/index'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
@@ -44,6 +44,14 @@ async function propose(reason: string, mode: OrganizeMode = 'category', columns:
   await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId: targetSession })).items.some(item =>
     item.kind === 'assistant_text' && item.payload.text === `Completed organize proposal: ${reason}`), { timeout: 15_000 }).toBe(true)
   await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === targetSession)?.activeTurnId).toBeNull()
+  return (await proposals()).find(proposal => proposal.reason === reason)!
+}
+async function proposeGroups(reason: string, groups: { title: string; nodeIds: string[] }[]) {
+  await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId,
+    text: `canvas-organize-proposal ${JSON.stringify({ reason, mode: 'groups', columns: 2, groups })}`, refs: [] })
+  await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId })).items.some(item =>
+    item.kind === 'assistant_text' && item.payload.text === `Completed organize proposal: ${reason}`), { timeout: 15_000 }).toBe(true)
+  await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId).toBeNull()
   return (await proposals()).find(proposal => proposal.reason === reason)!
 }
 async function fitCanvas() {
@@ -270,5 +278,138 @@ describe('Author review of organize proposals', () => {
     await dialog().getByRole('button', { name: 'Dismiss', exact: true }).click()
     await expect.poll(async () => (await proposals()).find(value => value.proposalId === proposal.proposalId)?.status).toBe('dismissed')
     expect(layout(await nodes())).toEqual(before)
+  })
+
+  it('proposes structured semantic groups, shows readable preview breakdown, lets the author edit groups inline and undo in one step', async () => {
+    const reason = 'Group opening beats separately from references.'
+    await apply([{ op: 'node.create', tempId: 'outside', kind: 'text', title: 'Unrelated', x: 2200, y: 100 }])
+    const before = layout(await nodes())
+    await admin.call('session.sendMessage', {
+      requestId: crypto.randomUUID(),
+      sessionId,
+      text: `canvas-organize-proposal ${JSON.stringify({
+        reason,
+        mode: 'groups',
+        columns: 2,
+        groups: [
+          { title: 'Opening Beats', nodeIds: [ids[2], ids[0]] },
+          { title: 'Lookdev', nodeIds: [ids[1]] },
+        ],
+      })}`,
+      refs: [],
+    })
+    await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId })).items.some(item =>
+      item.kind === 'assistant_text' && item.payload.text === `Completed organize proposal: ${reason}`), { timeout: 15_000 }).toBe(true)
+    await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId).toBeNull()
+    const proposal = (await proposals()).find(item => item.reason === reason)!
+    expect(proposal.mode).toBe('groups')
+
+    await bar().getByText(`Layout partner suggests organizing ${proposal.changed} nodes by groups: ${reason}`, { exact: true }).waitFor()
+    await bar().getByRole('button', { name: 'Preview', exact: true }).click()
+    await dialog().getByText(reason, { exact: true }).waitFor()
+    expect(await dialog().getByRole('radio', { name: 'By groups', exact: true }).isChecked()).toBe(true)
+    expect(await dialog().getByRole('combobox', { name: /^Choose an outside-scope node/ }).count()).toBe(0)
+    expect(await dialog().getByRole('combobox', { name: 'Columns', exact: true }).isDisabled()).toBe(true)
+    const breakdown = dialog().getByRole('list', { name: 'Organization group breakdown', exact: true })
+    await breakdown.getByText('Opening Beats', { exact: true }).waitFor()
+    await breakdown.getByText('Lookdev', { exact: true }).waitFor()
+    await breakdown.getByText(/Return/).waitFor()
+    await screenshot('groups-preview-and-editor.png')
+
+    const firstTitle = dialog().getByRole('textbox', { name: 'Group 1 title', exact: true })
+    await firstTitle.fill('Opening Sequence')
+    await dialog().getByText(reason, { exact: true }).waitFor()
+    expect((await proposals()).find(item => item.proposalId === proposal.proposalId)?.status).toBe('pending')
+
+    await dialog().getByRole('button', { name: 'Organize', exact: true }).click()
+    await dialog().waitFor({ state: 'hidden' })
+    await expect.poll(async () => (await proposals()).find(item => item.proposalId === proposal.proposalId)?.status).toBe('applied')
+    expect(requests.filter(request => ['canvas.organize', 'canvas.organize.resolve'].includes(request.method))).toMatchObject([
+      { method: 'canvas.organize.resolve', params: { proposalId: proposal.proposalId, action: 'apply',
+        groups: [{ title: 'Opening Sequence', nodeIds: [ids[2], ids[0]] }, { title: 'Lookdev', nodeIds: [ids[1]] }] } },
+    ])
+    const after = await nodes()
+    const frames = after.filter(node => node.kind === 'frame').sort((a, b) => a.x - b.x)
+    expect(frames.map(frame => frame.frame?.title)).toEqual(['Opening Sequence', 'Lookdev'])
+    expect(after.find(node => node.nodeId === ids[2])!.x).toBeLessThan(after.find(node => node.nodeId === ids[0])!.x)
+
+    await page.keyboard.press(undoKey)
+    await expect.poll(async () => layout(await nodes())).toEqual(before)
+  })
+
+  it('keeps Dismiss after an edit that leaves nothing to organize', async () => {
+    const reason = 'Group the three stills.'
+    const proposal = await proposeGroups(reason, [{ title: 'Stills', nodeIds: [ids[0]!, ids[1]!] }, { title: 'Return', nodeIds: [ids[2]!] }])
+    await apply(ids.map(nodeId => ({ op: 'node.delete', nodeId })))
+    await bar().getByRole('button', { name: 'Preview', exact: true }).click()
+    await dialog().getByText('There is nothing left to organize.', { exact: true }).waitFor()
+    await dialog().getByRole('textbox', { name: 'Group 1 title', exact: true }).fill('Renamed stills')
+    await dialog().getByRole('button', { name: 'Dismiss', exact: true }).waitFor()
+    expect(await dialog().getByRole('button', { name: 'Organize', exact: true }).count()).toBe(0)
+    await dialog().getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await expect.poll(async () => (await proposals()).find(value => value.proposalId === proposal.proposalId)?.status).toBe('dismissed')
+    await dialog().waitFor({ state: 'hidden' })
+  })
+
+  it('unlocks mode and columns once the groups suggestion under review closes elsewhere', async () => {
+    const reason = 'Opening beats apart from the rest.'
+    const proposal = await proposeGroups(reason, [{ title: 'Opening', nodeIds: [ids[0]!] }, { title: 'Later', nodeIds: [ids[1]!, ids[2]!] }])
+    await bar().getByRole('button', { name: 'Preview', exact: true }).click()
+    await dialog().getByText(reason, { exact: true }).waitFor()
+    const columns = dialog().getByRole('combobox', { name: 'Columns', exact: true })
+    expect(await columns.isDisabled()).toBe(true)
+    expect(await dialog().getByRole('radio', { name: 'By category', exact: true }).isDisabled()).toBe(true)
+    await admin.call('canvas.organize.resolve', { requestId: crypto.randomUUID(), proposalId: proposal.proposalId, action: 'dismiss' })
+    await dialog().getByText('This organize suggestion is closed. Close the preview to continue.', { exact: true }).waitFor()
+    await expect.poll(() => columns.isDisabled()).toBe(false)
+    expect(await dialog().getByRole('radio', { name: 'By category', exact: true }).isDisabled()).toBe(false)
+    await dialog().getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dialog().waitFor({ state: 'hidden' })
+  })
+
+  it('keeps a groups suggestion under review locked through a reconnect until the suggestions are read again', async () => {
+    // Own the page's socket so the test can drop it and hold the first suggestions read after the reconnect.
+    let socket: WebSocketRoute | undefined
+    let holding = false
+    const held: (() => void)[] = []
+    await page.routeWebSocket(/\/ws(?:\?|$)/, route => {
+      socket = route
+      const server = route.connectToServer()
+      route.onMessage(message => {
+        if (holding && String(message).includes('"canvas.organize.proposals"')) held.push(() => server.send(message))
+        else server.send(message)
+      })
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('.react-flow__node').first().waitFor()
+    const reason = 'Keep the opening apart through a reconnect.'
+    const proposal = await proposeGroups(reason, [{ title: 'Opening', nodeIds: [ids[0]!] }, { title: 'Later', nodeIds: [ids[1]!, ids[2]!] }])
+    await bar().getByRole('button', { name: 'Preview', exact: true }).click()
+    await dialog().getByText(reason, { exact: true }).waitFor()
+    const columns = dialog().getByRole('combobox', { name: 'Columns', exact: true })
+    const organize = dialog().getByRole('button', { name: 'Organize', exact: true })
+    expect(await columns.isDisabled()).toBe(true)
+    expect(await organize.isEnabled()).toBe(true)
+
+    holding = true
+    const dropped = socket!
+    await dropped.close({ code: 1011, reason: 'gone' })
+    await expect.poll(() => held.length, { timeout: 15_000 }).toBeGreaterThan(0)
+    // Unknown is not closed: scope, mode and columns stay locked, and nothing can be applied or dismissed yet.
+    await dialog().getByText('Checking whether this organize suggestion is still open…', { exact: true }).waitFor()
+    expect(await columns.isDisabled()).toBe(true)
+    expect(await dialog().getByRole('radio', { name: 'By category', exact: true }).isDisabled()).toBe(true)
+    expect(await organize.isDisabled()).toBe(true)
+    expect(await dialog().getByText('This organize suggestion is closed. Close the preview to continue.', { exact: true }).count()).toBe(0)
+
+    holding = false
+    for (const send of held.splice(0)) send()
+    await expect.poll(() => dialog().getByText('Checking whether this organize suggestion is still open…', { exact: true }).count()).toBe(0)
+    // Still pending on the server, so still locked, and Organize works again.
+    expect(await columns.isDisabled()).toBe(true)
+    await expect.poll(() => organize.isEnabled()).toBe(true)
+    expect((await proposals()).find(value => value.proposalId === proposal.proposalId)?.status).toBe('pending')
+    await dialog().getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dialog().waitFor({ state: 'hidden' })
   })
 })

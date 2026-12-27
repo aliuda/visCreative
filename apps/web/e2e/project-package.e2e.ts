@@ -217,6 +217,12 @@ describe.skipIf(!ready)('RFC 0054 project packages', () => {
     const choosingDirectory = project.getByRole('button', { name: '正在选择目录…', exact: true })
     const location = project.getByRole('textbox', { name: '项目位置', exact: true })
     await project.getByRole('button', { name: 'Codex', exact: true }).waitFor()
+    // The folder shown is the one that would be created, whatever the name contains
+    await project.getByRole('textbox', { name: '项目名称', exact: true }).fill('Dusk: part 1?')
+    expect(await location.inputValue()).toBe(`${projectsDir}/Dusk- part 1-`)
+    // Pasted tabs around a name are not part of it
+    await project.getByRole('textbox', { name: '项目名称', exact: true }).fill('\tDusk\t')
+    expect(await location.inputValue()).toBe(`${projectsDir}/Dusk`)
     const original = join(projectsDir, 'typed-location')
     await location.fill(original)
     const locationBox = (await location.boundingBox())!

@@ -40,8 +40,10 @@ const TAB_ICONS = { library: LibraryIcon, sessions: SessionsIcon }
  * scroll positions and composer drafts survive tab switches and collapsing. The host owns the layout; a drag stays in
  * here until the pointer lifts, so resizing never re-renders the canvas app.
  */
-export function RightDock({ layout, onLayoutChange, reserved = 0, contentMin, library, sessions, rail }: {
+export function RightDock({ layout, owner, onLayoutChange, reserved = 0, contentMin, library, sessions, rail }: {
   layout: DockLayout
+  /** The project the layout belongs to; a drag never outlives it */
+  owner: string | undefined
   onLayoutChange(patch: Partial<DockLayout>): void
   /** Width other side panels take from the canvas */
   reserved?: number
@@ -56,7 +58,7 @@ export function RightDock({ layout, onLayoutChange, reserved = 0, contentMin, li
   const m = useMessages(messages)
   const viewport = useViewportWidth()
   const [dragWidth, setDragWidth] = useState<number | null>(null)
-  const drag = useRef<{ x: number; pane: number; width: number | null } | null>(null)
+  const drag = useRef<{ x: number; pane: number; width: number | null; owner: string | undefined } | null>(null)
   const dock = useRef<HTMLDivElement>(null)
   const hasLibrary = library !== undefined
   const { open } = layout
@@ -69,6 +71,15 @@ export function RightDock({ layout, onLayoutChange, reserved = 0, contentMin, li
   const libraryShown = hasLibrary && shows('library')
   const labels = { library: m.dockLibrary, sessions: m.dockSessions }
   const setWidth = (value: number) => onLayoutChange({ width: Math.max(DOCK_MIN_WIDTH, Math.min(maxPane, value)) })
+
+  // Another project can open under a held pointer, and closing the dock takes the handle away without an event. Either ends the
+  // drag before anything is drawn. A drag from before any project was known goes to the first one, like every early change.
+  useLayoutEffect(() => {
+    const from = drag.current?.owner
+    if (!drag.current || (open && (from === undefined || from === owner))) return
+    drag.current = null
+    setDragWidth(null)
+  }, [owner, open])
 
   // Collapsing hides the pressed button and opening from the rail hides the rail, so focus moves to the counterpart
   const pendingFocus = useRef<'toggle' | 'tab' | 'search' | null>(null)
@@ -130,7 +141,7 @@ export function RightDock({ layout, onLayoutChange, reserved = 0, contentMin, li
             if (event.button !== 0) return
             event.preventDefault()
             event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { x: event.clientX, pane, width: null }
+            drag.current = { x: event.clientX, pane, width: null, owner }
           }}
           onPointerMove={event => {
             const current = drag.current

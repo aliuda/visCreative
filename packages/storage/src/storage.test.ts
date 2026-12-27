@@ -98,6 +98,69 @@ describe('openSpaceDb', () => {
     } finally { db.$client.close() }
   })
 
+  it('keeps who sent a message, and the shot of a request that may still be bought twice, when hand-overs arrive', () => {
+    const file = join(dir, 'before-hand-overs.db')
+    const old = openSpaceDbAtMigration(file, 48).$client
+    old.prepare("INSERT INTO sessions (id, agent_kind, title, created_at) VALUES ('ses', 'codex', 't', ?)").run(now)
+    for (const [id, typed] of [['typed', 1], ['button', 0]]) old.prepare("INSERT INTO messages (id, session_id, text, delivery_state, created_at, author_input) VALUES (?, 'ses', 'x', 'rejected', ?, ?)").run(id, now, typed)
+    const shot = { scriptNodeId: 'script', shotId: 'shot_1', role: 'first' }
+    for (const [id, link] of [['linked', JSON.stringify(shot)], ['free', null]]) {
+      old.prepare("INSERT INTO nodes (id, kind, x, y, w, h, z, shot, created_at) VALUES (?, 'image', 0, 0, 1, 1, 0, ?, ?)").run(id, link, now)
+      old.prepare("INSERT INTO slots (id, node_id, slot_key, content_type) VALUES (?, ?, 'main', 'image')").run(`${id}-main`, id)
+    }
+    for (const [id, node, status, target] of [['lost', 'linked', 'unknown', 'slot'], ['made', 'linked', 'running', 'new_node'], ['unplaced', null, 'unknown', 'new_node'], ['queued', 'free', 'queued', 'slot'], ['done', 'linked', 'succeeded', 'slot']]) {
+      old.prepare("INSERT INTO generation_jobs (id, session_id, kind, provider, model, params, status, created_at, updated_at) VALUES (?, 'ses', 'image', 'p', 'm', '{}', ?, ?, ?)").run(id, status, now, now)
+      old.prepare("INSERT INTO delivery_bindings (id, job_id, output_index, target_kind, node_id, slot_id, expected_content_revision, status) VALUES (?, ?, 0, ?, ?, ?, 0, 'pending')").run(id, id, target, node, node && `${node}-main`)
+    }
+    old.close()
+    const db = openSpaceDb(file)
+    try {
+      expect(db.select().from(s.messages).all().map(message => [message.id, message.authorSent])).toEqual([['typed', true], ['button', false]])
+      expect(Object.fromEntries(db.select().from(s.deliveryBindings).all().map(binding => [binding.id, binding.shot]))).toEqual({ lost: shot, made: shot, unplaced: null, queued: null, done: null })
+      expect(db.$client.pragma('foreign_key_check')).toEqual([])
+    } finally { db.$client.close() }
+  })
+
+  it('reconciles a pre-merge /compact database (divergent 0049) cleanly with hand-overs and preserves command rows', () => {
+    const file = join(dir, 'pre-merge-compact.db')
+    const old = openSpaceDbAtMigration(file, 48).$client
+    old.exec('ALTER TABLE `messages` ADD `command` text;')
+    old.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('divergent-0049-compact', 1798204052154)
+    old.prepare("INSERT INTO sessions (id, agent_kind, title, created_at) VALUES ('ses', 'codex', 't', ?)").run(now)
+    old.prepare("INSERT INTO messages (id, session_id, text, delivery_state, created_at, author_input, command) VALUES ('m1', 'ses', '/compact', 'delivered', ?, 0, 'compact')").run(now)
+    old.prepare("INSERT INTO messages (id, session_id, text, delivery_state, created_at, author_input) VALUES ('m2', 'ses', 'hi', 'delivered', ?, 1)").run(now)
+    old.close()
+
+    const db = openSpaceDb(file)
+    const fresh = openSpaceDb(':memory:')
+    const schemaOf = (client: Database.Database) => client.prepare(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> '__drizzle_migrations' ORDER BY type, name",
+    ).all()
+    const journalOf = (client: Database.Database) => client.prepare('SELECT hash, created_at FROM __drizzle_migrations ORDER BY rowid').all()
+    try {
+      expect(db.select().from(s.messages).all().map(m => ({ id: m.id, command: m.command, authorSent: m.authorSent }))).toEqual([
+        { id: 'm1', command: 'compact', authorSent: false },
+        { id: 'm2', command: null, authorSent: true },
+      ])
+      expect(db.select().from(s.handOvers).all()).toEqual([])
+      expect(inspectProject(db).storageMigration).toBe(latestSpaceMigration())
+      expect(db.$client.pragma('foreign_key_check')).toEqual([])
+      // Canonical sqlite_master and migration journal must match a freshly migrated DB byte-for-byte (project package verification).
+      expect(schemaOf(db.$client)).toEqual(schemaOf(fresh.$client))
+      expect(journalOf(db.$client)).toEqual(journalOf(fresh.$client))
+    } finally {
+      db.$client.close()
+      fresh.$client.close()
+    }
+
+    // Reopening must remain idempotent.
+    const reopened = openSpaceDb(file)
+    try {
+      expect(inspectProject(reopened).storageMigration).toBe(latestSpaceMigration())
+      expect(reopened.$client.pragma('foreign_key_check')).toEqual([])
+    } finally { reopened.$client.close() }
+  })
+
   it('upgrades a timeline-editor-era database with nullable video frame rates', () => {
     const migrations = join(dir, 'timeline-era-migrations')
     mkdirSync(join(migrations, 'meta'), { recursive: true })

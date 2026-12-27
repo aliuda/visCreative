@@ -12,7 +12,17 @@ export function createMediaPreviewService(deps: { db: SpaceDb; assets: AssetStor
   let closed = false
   const limiter = createMediaLimiter(scheduler, owner, () => closed, interrupted)
   const cache = createPreviewCache({ dir: deps.dir, ...deps.paths, limit: limiter.limit })
-  return {
+  const service = {
+    /**
+     * Makes the picture the canvas asks for first, as soon as a result is there. They are made one at a time, so after a
+     * long absence the author would wait for all of them. Nobody waits here; a failure shows when the picture is asked for.
+     */
+    async prepare(assetVersionId: string): Promise<void> {
+      try {
+        const kind = closed ? undefined : deps.assets.getVersion(deps.db, assetVersionId)?.kind
+        if (kind === 'video' || kind === 'image') await service.get({ assetVersionId, kind: kind === 'video' ? 'poster' : 'thumbnail' })
+      } catch { /* Made on request instead */ }
+    },
     async get(p: MethodParams<'media.preview'>): Promise<MethodResult<'media.preview'>> {
       if (closed) throw VisError.of('unavailable', 'media.interrupted', {}, 'Media previews are stopping')
       const version = deps.assets.getVersion(deps.db, p.assetVersionId)
@@ -47,6 +57,7 @@ export function createMediaPreviewService(deps: { db: SpaceDb; assets: AssetStor
       await drained
     },
   }
+  return service
 }
 
 export type MediaPreviewService = ReturnType<typeof createMediaPreviewService>

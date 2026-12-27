@@ -87,6 +87,11 @@ async function createTemporaryWork(title: string) {
 const tree = () => page.getByRole('region', { name: '工作区', exact: true })
 const card = (title: string) => tree().getByRole('listitem', { name: new RegExp(`^${title}，`) })
 const composer = () => page.getByRole('textbox', { name: '给 Agent 发消息', exact: true })
+/** The permission button opens a menu since RFC 0062. */
+async function choosePermission(name: string) {
+  await page.getByRole('button', { name: /^权限：/ }).click()
+  await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).click()
+}
 async function back() {
   const button = page.getByRole('button', { name: '返回列表', exact: true })
   if (await button.isVisible()) await button.click()
@@ -109,7 +114,6 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     const { spaces } = await admin.call('space.list')
     spaceId = spaces[0].spaceId
     await admin.call('events.subscribe', { spaceId })
-    await admin.call('work.setSlotLimit', { limit: 6 })
     browser = await chromium.launch({ executablePath: CHROME, headless: true })
     page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
     page.setDefaultTimeout(5000)
@@ -272,20 +276,20 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
   it('RFC 0015: the first permission switch explains its scope; cancellation keeps ask mode', async () => {
     await createTemporaryWork('权限确认')
     await card('权限确认').click()
-    await page.getByRole('button', { name: '权限：每次询问', exact: true }).click()
+    await choosePermission('自动放行')
     const dialog = page.getByRole('dialog', { name: '开启自动放行', exact: true })
     await dialog.waitFor()
     expect(await dialog.locator('li').count()).toBe(3)
     await dialog.getByRole('button', { name: '取消', exact: true }).click()
     expect(await dialog.count()).toBe(0)
-    expect(await page.getByRole('button', { name: '权限：每次询问', exact: true }).isVisible()).toBe(true)
+    expect(await page.getByRole('button', { name: '权限：先询问', exact: true }).isVisible()).toBe(true)
   })
 
   it('RFC 0015: sends attachments and switches automatic approval', async () => {
     const item = await createTemporaryWork('附件与权限集成')
     const sessionId = item.sessions[0]!.sessionId
     await card('附件与权限集成').click()
-    await page.getByRole('button', { name: '权限：每次询问', exact: true }).click()
+    await choosePermission('自动放行')
     await page.getByRole('button', { name: '确认开启', exact: true }).click()
     await expect.poll(async () => (await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)?.approvalMode).toBe('auto')
     await page.getByLabel('选择消息附件', { exact: true }).setInputFiles({ name: '素材.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4i8AAAAASUVORK5CYII=', 'base64') })
@@ -305,8 +309,9 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     expect(existsSync(attachment.path)).toBe(true)
     const transcript = await admin.call('session.getTranscript', { sessionId })
     expect(transcript.items.find(entry => entry.kind === 'user')?.payload).toMatchObject({ text: '查看素材附件', refs: [{ assetVersionId: attachment.assetVersionId }] })
-    await page.getByRole('button', { name: '权限：自动放行', exact: true }).click()
-    await page.getByRole('button', { name: '权限：每次询问', exact: true }).click()
+    await choosePermission('先询问')
+    await page.getByRole('button', { name: '权限：先询问', exact: true }).waitFor()
+    await choosePermission('自动放行')
     await page.getByRole('button', { name: '权限：自动放行', exact: true }).waitFor()
     expect(await page.getByRole('dialog', { name: '开启自动放行', exact: true }).count()).toBe(0)
     await expect.poll(async () => (await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)?.activeTurnId, { timeout: 10_000 }).toBeNull()
@@ -327,7 +332,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     const item = await createTemporaryWork('自动审批集成')
     const sessionId = item.sessions[0]!.sessionId
     await card(item.title).click()
-    await page.getByRole('button', { name: '权限：每次询问', exact: true }).click()
+    await choosePermission('自动放行')
     await page.getByRole('button', { name: '确认开启', exact: true }).click()
     await expect.poll(async () => (await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)?.approvalMode).toBe('auto')
     // The dialog restores focus when it closes; wait before typing into the new session's composer.
@@ -826,7 +831,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     const db = new Database(join(dir, 'spaces', spaceId, 'space.db'), { fileMustExist: true })
     try {
       db.prepare('UPDATE sessions SET queue_paused = 1 WHERE id = ?').run(sessionId)
-      // The full suite may exhaust execution slots; the previous case only checks record isolation, so withdraw its leftover user drafts first.
+      // The previous case only checks record isolation, so withdraw its leftover user drafts first.
       await admin.call('session.clearQueue', { requestId: rid(), sessionId })
       expect((await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)).toMatchObject({ queuePaused: true, queuedMessageCount: 0 })
       const queued = await admin.call('session.sendMessage', { requestId: rid(), sessionId, text: '归档前排队消息', refs: [] })
@@ -864,7 +869,6 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
   })
 
   it('reopens ended work and sends its retained draft without interrupting the running turn', async () => {
-    await admin.call('work.setSlotLimit', { limit: 32 })
     const item = await createTemporaryWork('恢复未发送消息')
     const sessionId = item.sessions[0]!.sessionId
     await page.reload(); await card(item.title).click()
@@ -884,7 +888,6 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
       finally { db.close() }
     }, { timeout: 15_000 }).toBe('delivered')
     await page.getByText('收到：请保留并发送这条消息', { exact: true }).waitFor()
-    await admin.call('work.setSlotLimit', { limit: 6 })
   })
 
   it('shows all long user and Agent messages without a fold or clipped text', async () => {
@@ -942,6 +945,137 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
       expect(await delayedPage.getByRole('region', { name: '工作区', exact: true }).isVisible()).toBe(true)
       expect(await delayedPage.getByRole('button', { name: '返回列表', exact: true }).count()).toBe(0)
     } finally { await delayedPage.close() }
+  })
+
+  it('keeps the back button unclipped, the @ mention picker in-flow, and the composer flush across viewports, hints, and dock toggles', async () => {
+    try {
+    const item = await createTemporaryWork('会话布局边界')
+    const sessionId = item.sessions[0]!.sessionId
+    await admin.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'layout-note', kind: 'text', x: 40, y: 40, w: 280, h: 160, content: { text: '镜头说明：雨夜港口' } }] })
+    const db = new Database(join(dir, 'spaces', spaceId, 'space.db'), { fileMustExist: true })
+    try {
+      const insert = db.prepare('INSERT INTO transcript_entries (session_id, item_id, created_seq, revision, kind, payload, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)')
+      const now = Date.now()
+      for (let i = 1; i <= 14; i++) {
+        insert.run(sessionId, `layout-msg-${i}`, -20 + i, i % 2 ? 'user' : 'assistant_text', JSON.stringify({ text: `Message ${i}\nLine two for scroll height.` }), now + i, now + i)
+      }
+    } finally { db.close() }
+
+    const measure = () => page.evaluate(() => {
+      const panes = document.querySelector<HTMLElement>('.right-dock-panes')!
+      const content = document.querySelector<HTMLElement>('.vis-session-content')!
+      const backBtn = document.querySelector<HTMLElement>('button[aria-label="返回列表"]')!
+      const composerEl = document.querySelector<HTMLElement>('fieldset.vis-composer')!
+      const cardEl = document.querySelector<HTMLElement>('.vis-composer-card')!
+      const pickerEl = document.querySelector<HTMLElement>('.vis-mention-picker')
+      const hintEl = document.querySelector<HTMLElement>('.vis-composer > .vis-composer-hint')
+      const panesRect = panes.getBoundingClientRect()
+      const backRect = backBtn.getBoundingClientRect()
+      const composerRect = composerEl.getBoundingClientRect()
+      const cardRect = cardEl.getBoundingClientRect()
+      const hit = document.elementFromPoint(backRect.left + backRect.width / 2, backRect.top + backRect.height / 2)
+      const pickerRect = pickerEl?.getBoundingClientRect()
+      const hintStyle = hintEl ? getComputedStyle(hintEl) : null
+      return {
+        panesScrollTop: panes.scrollTop,
+        contentScrollTop: content.scrollTop,
+        docScrollTop: document.documentElement.scrollTop,
+        backInsidePanes: backRect.top >= panesRect.top && backRect.bottom <= panesRect.bottom,
+        backHit: Boolean(hit && backBtn.contains(hit)),
+        composerBottomGap: Math.round((window.innerHeight - composerRect.bottom) * 10) / 10,
+        cardBottomGap: Math.round((window.innerHeight - cardRect.bottom) * 10) / 10,
+        picker: pickerEl && pickerRect ? {
+          position: getComputedStyle(pickerEl).position,
+          inCard: cardEl.contains(pickerEl),
+          insideCardY: pickerRect.top >= cardRect.top && pickerRect.bottom <= cardRect.bottom,
+        } : null,
+        hint: hintStyle ? {
+          flexGrow: hintStyle.flexGrow,
+          marginTop: hintStyle.marginTop,
+          marginBottom: hintStyle.marginBottom,
+        } : null,
+      }
+    })
+
+    const expectHealthyBounds = async (options: { withPicker?: boolean; idleCardGap?: boolean } = {}) => {
+      await expect.poll(measure).toMatchObject({
+        panesScrollTop: 0,
+        contentScrollTop: 0,
+        docScrollTop: 0,
+        backInsidePanes: true,
+        backHit: true,
+      })
+      const current = await measure()
+      expect(Math.abs(current.composerBottomGap)).toBeLessThanOrEqual(1)
+      if (options.idleCardGap) expect(Math.abs(current.cardBottomGap - 16)).toBeLessThanOrEqual(1)
+      if (options.withPicker) {
+        expect(current.picker).toEqual({ position: 'static', inCard: true, insideCardY: true })
+      }
+      return current
+    }
+
+      await page.reload()
+      await card(item.title).click()
+      await composer().waitFor()
+      const backButton = page.getByRole('button', { name: '返回列表', exact: true })
+      expect(await backButton.getAttribute('title')).toBe('返回列表')
+
+      // Check baseline and @ mention picker across standard (1600x1000 DPR 2), short (1280x600), and overlay (960x720) viewports
+      for (const size of [{ width: 1600, height: 1000 }, { width: 1280, height: 600 }, { width: 960, height: 720 }]) {
+        await page.setViewportSize(size)
+        await expectHealthyBounds({ idleCardGap: true })
+        await composer().fill('@')
+        await page.getByRole('listbox', { name: '画布节点', exact: true }).waitFor()
+        // At short heights fieldset.vis-composer hits max-height: 75% and scrolls internally, so only assert exact 16px card gap when unclipped
+        await expectHealthyBounds({ withPicker: true, idleCardGap: size.height >= 800 })
+        await page.keyboard.press('Escape')
+        await expect.poll(() => page.getByRole('listbox', { name: '画布节点', exact: true }).count()).toBe(0)
+        await composer().fill('')
+        await expectHealthyBounds({ idleCardGap: true })
+      }
+
+      await page.setViewportSize({ width: 1600, height: 1000 })
+      // Library <-> Sessions tab switch and dock collapse -> expand preserve the open session without shifting bounds
+      await page.getByRole('tab', { name: '资产库', exact: true }).click()
+      await page.getByRole('tab', { name: '会话', exact: true }).click()
+      await expectHealthyBounds({ idleCardGap: true })
+      await page.getByRole('button', { name: '收起 Dock', exact: true }).click()
+      await page.getByRole('button', { name: '展开 Dock', exact: true }).click()
+      await expectHealthyBounds({ idleCardGap: true })
+
+      // Conditional sendAfterTurn hint has no flex-grow or UA margins; keyboard Back returns to list without stopping the running turn
+      await composer().fill('工作代理检查：{"scenario":"hold"}')
+      await page.getByRole('button', { name: '发送', exact: true }).click()
+      await page.getByRole('button', { name: '停止', exact: true }).waitFor()
+      await composer().fill('排队提示检查')
+      await page.getByText('本回合结束后发出', { exact: true }).waitFor()
+      const withTurnHint = await expectHealthyBounds()
+      expect(withTurnHint.hint).toEqual({ flexGrow: '0', marginTop: '0px', marginBottom: '0px' })
+
+      await backButton.focus()
+      await page.keyboard.press('Enter')
+      await tree().waitFor()
+      expect((await work(item.workItemId)).sessions[0]?.activeTurnId).toBeTruthy()
+
+      await card(item.title).click()
+      await composer().fill('')
+      await page.getByRole('button', { name: '停止', exact: true }).click()
+      await expect.poll(async () => (await work(item.workItemId)).sessions[0]?.activeTurnId, { timeout: 10_000 }).toBeNull()
+      await admin.call('session.resumeQueue', { requestId: rid(), sessionId })
+
+      // Archived <p class="vis-composer-hint"> renders without UA vertical margins or flex-grow
+      const archiveDb = new Database(join(dir, 'spaces', spaceId, 'space.db'), { fileMustExist: true })
+      try {
+        archiveDb.prepare('UPDATE sessions SET archived_at = ? WHERE id = ?').run(Date.now(), sessionId)
+      } finally { archiveDb.close() }
+        await page.reload()
+      await card(item.title).click()
+      await page.getByText('此会话已归档，只能查看历史记录', { exact: true }).waitFor()
+      const withArchivedHint = await expectHealthyBounds({ idleCardGap: true })
+      expect(withArchivedHint.hint).toEqual({ flexGrow: '0', marginTop: '0px', marginBottom: '0px' })
+    } finally {
+      await page.setViewportSize({ width: 1600, height: 1000 })
+    }
   })
 
 })

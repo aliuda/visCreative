@@ -1,5 +1,12 @@
 # UI lessons
 
+## Unscoped picker CSS inside `overflow: hidden` scrolls the dock header out of view
+
+- **Symptom:** typing `@` in the Session composer clips the session header and Back button off the top of the right dock (`scrollTop > 0`) and lifts the composer away from the bottom.
+- **Cause:** `apps/web/src/client/app.css` styled `.vis-mention-picker` globally with `position: absolute; top: 100%` for `CommentsPanel`, hijacking `SessionPanel`'s in-flow `.vis-mention-picker` and placing it below `aside.vis-session-panel`. `scrollIntoView({ block: 'nearest' })` then scrolled `.right-dock-panes` (`overflow: hidden` is a programmatic scroll container with no user scrollbar).
+- **Instead:** scope comment-panel rules under `.vis-comments-composer`, use `overflow: clip` on non-scrolling structural wrappers (`.right-dock-panes`, `.right-dock-pane`, `.vis-session-content`), and assert `scrollTop === 0`, header hit-testing, and in-flow picker bounds in `session-panel.e2e.ts`.
+- **Found in:** `apps/web/src/client/app.css`, `apps/web/src/client/right-dock.css`, `packages/workbench/ui/src/session.css`, `apps/web/e2e/session-panel.e2e.ts`.
+
 ## Wait for posted text inside its comment thread
 
 A Playwright text wait failed in strict mode just after sending a comment. The push event can render the posted body before the send response closes the composer. Both elements can briefly match the exact text. See the [collaboration UI browser test](../../apps/web/e2e/collaboration-ui.e2e.ts) and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47286561595).
@@ -882,3 +889,45 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the title beside it is only transparent until hover, so it still shared the shrinking. `scrollWidth` and `clientWidth` are rounded to whole pixels, and the text was cut by a fraction of one.
 - **Instead:** let the item that must stay readable keep its width (`flex: none; max-width: 100%`) and the others shrink. In a test, compare the exact widths of a `Range` over the text and its box, and look at a screenshot.
 - **Found in:** [RFC 0061](../rfc/0061-author-media.md), `packages/canvas/ui/src/versions.css` and `apps/web/e2e/author-media.e2e.ts`.
+
+## A dialog takes the text rules of the element it is written in
+
+- **Symptom:** the text of a confirmation ran out of the dialog on one line and its buttons stood apart, although every test that clicked through it passed.
+- **Cause:** the `<dialog>` was a child of a status line with `white-space: nowrap` and rules for its own `button`. The top layer changes where a dialog is painted, not what it inherits or which selectors match.
+- **Instead:** render a dialog beside the component that opens it, not inside its styled row. In e2e, compare `scrollWidth` with `clientWidth` in new surfaces, and look at each screenshot at full size: a click works on cut-off text too.
+- **Found in:** [RFC 0062](../rfc/0062-hand-over.md), `packages/workbench/ui/src/HandOverStatus.tsx` and `apps/web/e2e/hand-over.e2e.ts`.
+
+## A notice inside a control takes the room of the controls beside it
+
+- **Symptom:** when a saved model was gone, the notice in the generation prompt cut the settings summary to "Count …"; in a narrow English prompt it ran under the send button and its own button was out of the box.
+- **Cause:** the notice was a `nowrap` line inside the model picker, one flex item of the footer row. A line of its own there still sets the picker's width, so the picker grew to fit the words and the summary shrank.
+- **Instead:** make a notice about a control a full-width line of the row's container, with text that can wrap. In a test, compare the places of the controls with the notice and after it is dismissed.
+- **Found in:** `packages/canvas/ui/src/ModelPicker.tsx`, `model-picker.css` and `apps/web/e2e/removed-model-notice.e2e.ts`, 2026-12-25.
+
+## A cache shared through a WeakMap still leaks its event subscription
+
+- **Symptom:** after the Library host changes, each unknown `asset.updated` event reads the whole media list once per earlier host; after one failed first read, reopening a dialog keeps Save disabled.
+- **Cause:** the connection's listener set holds the callback, which holds the cache and its host, so the `WeakMap` entry is never collected. A one-way `started` flag also blocks every later retry.
+- **Instead:** tie the subscription to the listener count: subscribe and read with the first listener, unsubscribe and invalidate reads in flight with the last, and read again when a consumer returns.
+- **Found in:** [settings/data.ts](../../packages/library/ui/src/settings/data.ts).
+
+## A list cleared for a reload is unknown, not empty
+
+- **Symptom:** after a reconnect, the review of a still-pending groups suggestion unlocked its columns and scope, and the author could apply a separate layout and dismiss the suggestion.
+- **Cause:** the suggestions hook cleared its list before rereading it, and the review treated "missing from the list" as "closed".
+- **Instead:** keep a `loaded` flag that only an answered read sets. While it is false, anything open on an item counts as still there but cannot be acted on; decide closed only from an authoritative read.
+- **Found in:** `apps/web/src/client/organize-proposals.ts` and `packages/canvas/ui/src/CanvasView.tsx` (`reviewUnknown`).
+
+## What the author does before the project is known must survive it
+
+- **Symptom:** on Windows the dock expanded right after a reload and then fell back to its 44px rail; the next resize test failed with it.
+- **Cause:** the page draws the dock from the remembered project before `space.list` answers. A change in that time had no project to be saved under, and the same project arriving read the old layout from storage over it.
+- **Instead:** keep early changes apart as a patch, apply and save them when the expected project opens, and drop them when another one opens. Test the order with a project that arrives on command, not with the speed of the machine.
+- **Found in:** `apps/web/src/client/dock-layout.ts`, `dock-layout-render.test.ts`, 2026-12-27.
+
+## A drag must end with the thing it changes
+
+- **Symptom:** switching projects while holding the dock's edge gave the new project the dragged width. When its dock was closed, the width appeared the next time it opened.
+- **Cause:** the dock stays mounted across projects, so the drag went on and saved to whatever was open at release. Removing the handle fires no `lostpointercapture` on it, so nothing cleared the drag either.
+- **Instead:** record at pointer down what the drag belongs to, and end it in a layout effect when that changes or the handle goes away.
+- **Found in:** `apps/web/src/client/RightDock.tsx`, `dock-layout-render.test.ts`, 2026-12-27.

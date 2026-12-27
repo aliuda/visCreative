@@ -570,6 +570,7 @@ describe('A single turn', () => {
     expect(overlay).toContain('includeDefaultRoots: false')
     expect(overlay).toContain(`customSkillDirs: [${JSON.stringify(join(dir, 'skills'))}]`)
     expect(overlay).toContain(JSON.stringify(sandbox.CORE_INSTRUCTIONS).slice(1, -1))
+    expect(overlay).toContain(JSON.stringify(sandbox.AUTHOR_RULES).slice(1, -1))
   })
 
   it('Persist thinking and plan revisions; duplicate and late revisions do not change entry order or content', async () => {

@@ -8,7 +8,7 @@ import { boundedBody } from '../download'
 import { containsKey, isObject as object, outputUrl as validatedOutputUrl, redact, providerEndpoint, providerPaths } from '../http'
 import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
-import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type SubmitOptions, type ProviderTaskState } from '../types'
 import { providerTransportError } from '../transport'
 import { KLING_MODELS, klingModel, klingParamsSchema } from './models'
 import { sniffKlingMime } from './media'
@@ -217,7 +217,7 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
       body: { contents: [{ type: 'prompt', text: req.prompt }, ...images.map((url, index) => ({ type: frames ? index === 0 ? 'first_frame' : 'last_frame' : 'refer_image', url, ...(!frames ? { id: `image_${index + 1}` } : {}) }))], ...common },
     }
   }
-  async function submit(req: ProviderRequest, key: string, signal?: AbortSignal): Promise<TaskId> {
+  async function submit(req: ProviderRequest, { idempotencyKey: key, signal, sending }: SubmitOptions): Promise<TaskId> {
     signal?.throwIfAborted()
     const saved = await stored(key)
     if (saved) return saved
@@ -243,6 +243,7 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
       throw new ProviderError('rejected', 'Cannot save Kling submission intent; request not submitted')
     }
     let task: TaskId
+    sending?.()
     try {
       const response = await api(path, secret, body, signal)
       if (!response || !object(response.data)) throw new ProviderError('timeout', 'Kling submission response cannot be confirmed')
@@ -291,7 +292,7 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
     return { state: 'running' }
   }
   return {
-    id: opts.id, type: 'kling',
+    id: opts.id, type: 'kling', marksSending: true,
     kinds: [...(opts.videoModels.length ? ['video' as const] : []), ...(opts.imageModels.length ? ['image' as const] : [])],
     models: [...opts.videoModels, ...opts.imageModels].map(model => model.id),
     defaultModels: { ...(opts.videoModels[0] ? { video: opts.videoModels[0].id } : {}), ...(opts.imageModels[0] ? { image: opts.imageModels[0].id } : {}) },
@@ -301,11 +302,11 @@ export function createKlingProvider(opts: Options): ProviderAdapter {
     referenceImageLimitFor: (kind, model) => KLING_MODELS.find(entry => entry.kind === kind && entry.id === model)?.references ?? 0,
     prepareRequest, validateInputs, getTask,
     findTaskByIdempotencyKey: lookup,
-    submit(req, { idempotencyKey, signal }) {
-      const path = directory(idempotencyKey)
+    submit(req, options) {
+      const path = directory(options.idempotencyKey)
       const existing = inflight.get(path)
       if (existing) return existing
-      const promise = submit(req, idempotencyKey, signal).finally(() => inflight.delete(path))
+      const promise = submit(req, options).finally(() => inflight.delete(path))
       inflight.set(path, promise)
       return promise
     },

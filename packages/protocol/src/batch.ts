@@ -80,6 +80,8 @@ export const BatchView = z.object({
   pausedReason: z.literal('quota').optional(),
   estimate: BatchEstimate,
   shots: z.array(z.object({ shotId: Id, steps: z.array(BatchStep) })),
+  /** RFC 0062, hand-overs only: shots left out because the author set their picture or clip, which is in nodeId */
+  leftAlone: z.array(z.object({ shotId: Id, shotNumber: z.int().positive(), nodeId: Id })).optional(),
 })
 export type BatchView = z.infer<typeof BatchView>
 

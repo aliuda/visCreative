@@ -29,7 +29,7 @@
 
 | 元素 | 规格 |
 |---|---|
-| 运行名额 | `运行中 5/6`，悬停解释「同时运行的 Agent 上限 6，满了会排队」；满额转橙色，点击打开名额弹层（见 §7） |
+| 运行名额 | `运行中 5`，当前项目设限时显示 `运行中 5/6`；满额转橙色，点击打开名额弹层（见 §7） |
 | 铃铛 | 角标显示全部项目的 `unread`；`unread` 为 0 但 `unresolved` > 0 时显示橙色小圆点。`aria-label="收件箱，N 条未读，M 条等待回复"` |
 | 项目切换器 | 其他项目有 `unresolved` > 0 时，在切换器按钮和下拉项上显示橙点 |
 
@@ -61,9 +61,9 @@
 
 ### 4.1 结构
 
-- 标题区：「工作看板」，下方是项目名。右侧是范围切换「当前项目 | 全部项目」，再往右是 `运行中 5/6 · 全局`。
+- 标题区：「工作看板」，下方是项目名。右侧是范围切换「当前项目 | 全部项目」，再往右是 当前项目的名额按钮，未设限时只显示已用数量。
 
-  **Amendment (maintainer decision, 2026-11-13):** The heading has three regions: the board title on the left, All projects | Current project centered in the board, and the global running-slots button on the right. All projects is selected on every board opening; scope is not persisted. Equal outer grid columns keep the switch centered independently of the title and button widths; narrow boards move the switch to a centered second row. The project-filter row remains available only in All projects.
+  **Amendment (maintainer decision, 2026-11-13):** The heading has three regions: the board title on the left, All projects | Current project centered in the board, and the current project’s running-slots button on the right. All projects is selected on every board opening; scope is not persisted. Equal outer grid columns keep the switch centered independently of the title and button widths; narrow boards move the switch to a centered second row. The project-filter row remains available only in All projects.
 - **全部项目**时，范围切换下方出现项目筛选（见下方修订），可多选。卡片使用紧凑模式：带项目名标签，不显示缩略图和父级行。
 
   **Amendment (2026-12-23):** One chip per project wrapped to six rows with 19 projects and squeezed the columns. The filter is now a single button that names the selection (the first two projects, then `+N`) with a Clear button beside it. It opens a popover with a search box and a checkbox per project. Each project shows the number of tasks the columns hold for it, so done items older than seven days are not counted. Projects with tasks come first. The row stays one line high for any number of projects.
@@ -210,17 +210,14 @@
 ## 7. 名额弹层
 
 ```
-运行中 5/6 · 全局                    [调整上限]
+各项目运行名额                    [调整上限]
 艾莲换装短片  4    城市夜景 MV  1/2   ← 项目上限不为空时显示 used/limit
 等待空位
- 1. 城市夜景 MV › 片尾 · 城市字幕   3 分钟前   [取消排队]
+ - 城市夜景 MV › 片尾 · 城市字幕   3 分钟前   [取消排队]
 ```
 
 「调整上限」打开生成服务设置的「护栏」分组，在现有每日上限下面新增：
-- 同时运行上限：步进器，1–32。
-- 各项目上限：每个项目一行，「不限」或数字。
-
-这两项调用 `work.setSlotLimit`。
+- 各项目上限：每个项目一行，1–32，留空不限。调用 `work.setSlotLimit` 时必须传项目 ID。排队位置只统计同项目的等待项。
 
 ## 8. 收件箱
 

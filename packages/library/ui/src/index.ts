@@ -12,6 +12,8 @@ export { LIBRARY_ASSET_MIME } from './media/host'
 export { libraryShellMessages } from './messages'
 export type { LibrarySession, LibraryTask } from './host'
 export { readLibraryPreference, writeLibraryPreference } from './media/state'
+export { PreviewAssetMetadata, type PreviewAssetMetadataHost, type PreviewAssetMetadataProps } from './media/PreviewAssetMetadata'
+export { clearTagDraftScope, clearTagDraftScopes, revokeLabelEdits } from './media/asset-session'
 
 // RFC 0027 settings integration: the host injects these into the panel and script editor.
 export { SettingsTab } from './settings/SettingsTab'

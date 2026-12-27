@@ -58,22 +58,34 @@ describe('protocol', () => {
       knownModels: [{ id: 'plain', kind: 'image', label: 'Plain' }],
     }
     const notice = { kind: 'deprecated', text: { zh: '将于 2027-02-10 停用', en: 'Retires on 2027-02-10' } }
+    const guided = { ...notice, retiresOn: '2027-02-10', replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'] }
     expect(ProviderTypeDescriptor.parse(descriptor).knownModels[0]).not.toHaveProperty('notice')
     expect(ProviderTypeDescriptor.parse({ ...descriptor, knownModels: [{ id: 'old', kind: 'image', label: 'Old', notice }] }).knownModels[0]?.notice).toEqual(notice)
+    expect(ModelNotice.parse(guided)).toEqual(guided)
     expect(ModelNotice.parse({ kind: 'region', text: { zh: '仅国际地区', en: 'International only' } }).kind).toBe('region')
-    for (const invalid of [{ ...notice, kind: 'hidden' }, { kind: 'deprecated', text: { en: 'English only' } }, { kind: 'deprecated', text: { zh: ' ', en: 'Blank Chinese' } }, { ...notice, replacement: 'new' }]) {
+    for (const invalid of [
+      { ...notice, kind: 'hidden' },
+      { kind: 'deprecated', text: { en: 'English only' } },
+      { kind: 'deprecated', text: { zh: ' ', en: 'Blank Chinese' } },
+      { ...notice, replacement: 'new' },
+      { ...notice, retiresOn: '2027/02/10' },
+      { ...notice, replacements: [] },
+      { ...notice, replacements: ['a', 'b', 'c', 'd', 'e'] },
+      { kind: 'region', text: { zh: '仅国际地区', en: 'International only' }, retiresOn: '2027-02-10' },
+      { kind: 'region', text: { zh: '仅国际地区', en: 'International only' }, replacements: ['next'] },
+    ]) {
       expect(ModelNotice.safeParse(invalid).success, JSON.stringify(invalid)).toBe(false)
     }
     // Notices describe the catalog and never enter providers.json: a saved model stays { id, label }.
     const config = { providers: [{ id: 'openai', type: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', imageModels: [{ id: 'gpt-image-2', label: 'gpt-image-2' }], videoModels: [] }], defaults: { image: { provider: 'openai', model: 'gpt-image-2' } } }
     expect(ProviderConfigSchema.parse(config).defaults).toEqual(config.defaults)
     expect(ProviderConfigSchema.safeParse({ ...config, providers: [{ ...config.providers[0], imageModels: [{ id: 'gpt-image-2', label: 'gpt-image-2', notice }] }] }).success).toBe(false)
-    // Callers ask for notices explicitly; the earlier empty params stay valid.
-    for (const params of [{}, { includeNotices: true }, { includeNotices: false }]) {
+    // Callers ask for notices and structured guidance explicitly; the earlier empty and notice-only params stay valid.
+    for (const params of [{}, { includeNotices: true }, { includeNotices: false }, { includeNotices: true, includeNoticeGuidance: true }, { includeNotices: true, includeNoticeGuidance: false }]) {
       expect(providers.list.params.safeParse(params).success).toBe(true)
       expect(providers.update.params.safeParse({ ...params, config }).success).toBe(true)
     }
-    for (const params of [{ includeNotices: 'yes' }, { includeNotices: null }, { notices: true }]) {
+    for (const params of [{ includeNotices: 'yes' }, { includeNotices: null }, { notices: true }, { includeNoticeGuidance: 'yes' }]) {
       expect(providers.list.params.safeParse(params).success, JSON.stringify(params)).toBe(false)
       expect(providers.update.params.safeParse({ ...params, config }).success, JSON.stringify(params)).toBe(false)
     }
@@ -429,7 +441,7 @@ describe('protocol', () => {
     const organize = METHODS['canvas.organize']
     expect(organize.callers).toEqual(['ui'])
     const base = { requestId: 'organize', mode: 'category', removeEmptyFrames: true, titles: { uncategorized: 'Uncategorized', untitledScript: 'Script' }, planDigest: 'digest' }
-    expect(organize.params.parse(base).columns).toBe('auto')
+    expect(organize.params.parse(base)).toMatchObject({ columns: 'auto' })
     expect(organize.params.safeParse({ ...base, mode: 'script', columns: ORGANIZE_LIMITS.columns }).success).toBe(true)
     expect(organize.params.safeParse({ ...base, mode: 'inPlace', nodeIds: ['a', 'b'] }).success).toBe(true)
     expect(organize.params.safeParse({ ...base, mode: 'masonry' }).success).toBe(false)
@@ -440,6 +452,18 @@ describe('protocol', () => {
     expect(organize.params.safeParse({ ...base, planDigest: '' }).success).toBe(false)
     expect(organize.params.safeParse({ ...base, titles: { uncategorized: '  ', untitledScript: 'Script' } }).success).toBe(false)
     expect(organize.result.safeParse({ operationId: 'op', idMap: {}, changed: 0, eventSeq: 1 }).success).toBe(false)
+  })
+
+  it('parses pipeline before normalizing legacy columns and rejects partial reviews', () => {
+    const params = METHODS['canvas.organize'].params
+    const input = { mode: 'pipeline', requestId: 'apply', removeEmptyFrames: false, planDigest: 'ops', reviewToken: 'snapshot' }
+    expect(params.parse(input)).toEqual(input)
+    for (const extra of [{ columns: 'auto' }, { columns: 1 }, { nodeIds: ['a'] }, { groups: [] },
+      { removeEmptyFrames: true }, { removeEmptyFrames: undefined }, { reviewToken: undefined }, { planDigest: undefined }]) {
+      expect(params.safeParse({ ...input, ...extra }).success).toBe(false)
+    }
+    expect(METHODS['canvas.organize.propose'].params.safeParse({ ...input, reason: 'Suggest' }).success).toBe(false)
+    expect(METHODS['canvas.frame.release'].params.safeParse({ requestId: 'r', frameId: 'f', nodeIds: ['x'] }).success).toBe(false)
   })
 
   it('organize proposals: Agents suggest parameters, only the UI applies with its own preview digest (RFC 0052 step d)', () => {
@@ -461,6 +485,28 @@ describe('protocol', () => {
     expect(resolve.params.safeParse({ requestId: 'r', proposalId: 'p1', action: 'accept' }).success).toBe(false)
     expect(OrganizeProposalStatus.options).toEqual(['pending', 'applied', 'dismissed', 'stale', 'superseded', 'expired'])
     expect(EventType.safeParse('canvas.organizeProposalChanged').success).toBe(true)
+    for (const fact of [
+      'mode: groups', 'set category with node.setMeta first', 'creates no frames or headings',
+      'ignores nodeIds order', 'excludes nodes added later', 'reason is display-only prose',
+    ]) expect(propose.description).toContain(fact)
+    const grouped = { requestId: 'g1', mode: 'groups', groups: [{ title: 'Characters', nodeIds: ['n1'] }, { title: 'Shots', nodeIds: ['n2'] }], reason: 'Group characters and shots.' }
+    expect(propose.params.safeParse(grouped).success).toBe(true)
+    expect(resolve.params.parse({ ...apply, groups: grouped.groups })).toMatchObject({ groups: grouped.groups })
+    expect(resolve.params.safeParse({ ...apply, action: 'dismiss', groups: grouped.groups }).success).toBe(false)
+    const full = Array.from({ length: 50 }, (_, i) => ({ title: ' A ', nodeIds: Array.from({ length: 20 }, (_, j) => `${i}-${j}`) }))
+    expect(resolve.params.parse({ ...apply, groups: full })).toMatchObject({ groups: full.map(group => ({ ...group, title: 'A' })) })
+    for (const groups of [[], [...full, { title: 'B', nodeIds: ['other'] }],
+      [{ title: 'B', nodeIds: ['x', 'x'] }], [grouped.groups[0], grouped.groups[0]],
+      full.map((group, i) => i ? group : { ...group, nodeIds: [...group.nodeIds, 'extra'] })]) {
+      expect(resolve.params.safeParse({ ...apply, groups }).success).toBe(false)
+    }
+    expect(propose.params.safeParse({ ...grouped, groups: undefined }).success).toBe(false)
+    expect(propose.params.safeParse({ ...grouped, nodeIds: ['n1'] }).success).toBe(false)
+    expect(propose.params.safeParse({ ...grouped, groups: [{ title: 'A', nodeIds: ['n1'] }, { title: 'B', nodeIds: ['n1'] }] }).success).toBe(false)
+    expect(propose.params.safeParse({ requestId: 'g2', mode: 'inPlace', nodeIds: ['n1', 'n2'], groups: [{ title: 'A', nodeIds: ['n1'] }], reason: 'Invalid.' }).success).toBe(false)
+    const organize = METHODS['canvas.organize']
+    expect(organize.params.safeParse({ requestId: 'o1', mode: 'groups', groups: [{ title: 'Act 1', nodeIds: ['n1'] }], removeEmptyFrames: true, titles: { uncategorized: 'Uncategorized', untitledScript: 'Script' }, planDigest: 'd' }).success).toBe(true)
+    expect(organize.params.safeParse({ requestId: 'o2', mode: 'groups', removeEmptyFrames: true, titles: { uncategorized: 'Uncategorized', untitledScript: 'Script' }, planDigest: 'd' }).success).toBe(false)
   })
 
   it('all five core interfaces are registered with callers matching 0003', () => {
@@ -720,10 +766,12 @@ describe('protocol', () => {
     for (const status of ['todo', 'in_progress', 'in_review', 'done']) expect(move.safeParse({ requestId: 'r', workItemId: 'w', status }).success).toBe(true)
     expect(move.safeParse({ requestId: 'r', workItemId: 'w', status: 'archived' }).success).toBe(false)
     const limit = METHODS['work.setSlotLimit'].params
-    expect(limit.safeParse({ limit: 6 }).success).toBe(true)
+    expect(limit.safeParse({ limit: 6 }).success).toBe(false)
+    expect(limit.safeParse({ spaceId: 's', limit: 32 }).success).toBe(true)
+    expect(limit.safeParse({ spaceId: 's', limit: 33 }).success).toBe(false)
     expect(limit.safeParse({ limit: null }).success).toBe(false)
     expect(limit.safeParse({ spaceId: 's', limit: null }).success).toBe(true)
-    expect(limit.safeParse({ limit: 0 }).success).toBe(false)
+    expect(limit.safeParse({ spaceId: 's', limit: 0 }).success).toBe(false)
     // Worker reports accept neither spaceId nor workItemId and affect only their own work item.
     const report = METHODS['work.report'].params
     expect(report.safeParse({ requestId: 'r', kind: 'question', body: '要哪种外套？' }).success).toBe(true)

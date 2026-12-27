@@ -35,9 +35,10 @@ import { type AgentEvent, type AgentRuntimePort, createSessionService, type Requ
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
 import { createWorkDeletionService } from './work-deletion'
+import { createHandOverService, type HandOverService } from './hand-over'
 import { createWorkSlots, type WorkSlots } from './work-slots'
 import { createScriptBatchService, type ScriptBatchService } from './script-batches'
-import { bindRunTurn, createLibraryService, createMemoryService, dueAutoOrganize, memoryRunMessageRequestId, refreshMemoryHealth, startAutoOrganizeRun, sweepMemory, type LibraryService, type MemoryService } from '@vis/library-core'
+import { bindRunTurn, createLibraryService, createMemoryService, dueAutoOrganize, forgetMemoryDelivery, isOrganizerMessage, memoryRunMessageRequestId, refreshMemoryHealth, startAutoOrganizeRun, sweepMemory, type LibraryService, type MemoryService } from '@vis/library-core'
 import { memoryAwareDelivery, packMemoryForTurn } from './memory-context'
 import { createHistorySearch, type HistorySearch } from './history-search'
 import { agentLabel, assertAgent, listAgents } from './agents'
@@ -85,8 +86,14 @@ function routeByAgentKind(db: SpaceDb, runtimes: Partial<Record<AgentKind, Retur
         throw error
       }
     },
+    handOverReadiness: async sessionId => await pick(sessionId).handOverReadiness?.(sessionId) ?? { ready: false, blocked: 'agent_unsupported' },
     ensureReady: async sessionId => pick(sessionId).ensureReady(sessionId),
     dispatchTurn: async input => pick(input.sessionId).dispatchTurn(input),
+    async compactSession(input) {
+      const runtime = pick(input.sessionId)
+      if (!runtime.compactSession) throw VisError.of('unavailable', 'session.compact_unsupported', {}, 'This Agent cannot compact its context on request')
+      return runtime.compactSession(input)
+    },
     interruptTurn: async input => pick(input.sessionId).interruptTurn(input),
     terminateTurn: async input => pick(input.sessionId).terminateTurn(input),
     async dispose() { await Promise.all(Object.values(runtimes).map(r => r?.dispose?.())) },
@@ -107,6 +114,8 @@ export type SpaceHostOptions = {
   onSubmitError?: GenerationServiceDeps['onSubmitError']
   now?: () => number
   watchdog?: import('@vis/workbench-core').TurnWatchdogOptions
+  keepAwake?: () => import('./keep-awake').KeepAwake
+  handOverWatchMs?: number
   agentOptionsCache?: AgentOptionsCache
   suspended?: boolean
   preserveRootPath?: boolean
@@ -157,6 +166,7 @@ export type SpaceHost = {
   generation: GenerationService
   scriptBatches: ScriptBatchService
   sessions: SessionService
+  handOver: HandOverService
   work: WorkService
   workDeletion: ReturnType<typeof createWorkDeletionService>
   skills: SkillService
@@ -234,7 +244,8 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     onEntityRevised: (tx, ids) => { refreshMemoryHealth(tx, now(), { entityIds: ids }) } })
   const entities = createEntityService({ db, now, latestSeriesRevisions: seriesEntities.latestRevisions, onEntitiesChanged: entitiesChanged })
   let sessions: SessionService | undefined
-  const mediaTasks = createMediaTaskService({ db, assets, role, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
+  const onDelivered = (assetVersionId: string) => { void mediaPreviews.prepare(assetVersionId) }
+  const mediaTasks = createMediaTaskService({ db, assets, role, onDelivered, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
   const mediaPreviews = createMediaPreviewService({ db, assets, dir: join(dir, 'cache', 'previews'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const scrubProxies = createScrubProxyService({ db, assets, dir: join(dir, 'cache', 'scrub'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const flights = createOwnedFlights()
@@ -242,7 +253,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const inspectCache = createInspectCache({ dir: join(dir, 'cache', 'inspect') })
   const inspect = createTimelineInspect({ db, assets, flights, cache: inspectCache, ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
   const generation = createGenerationService({
-    db, assets, delivery: memoryAwareDelivery(canvas, now), providers: opts.providers, defaults: opts.defaults, now,
+    db, assets, onDelivered, delivery: memoryAwareDelivery(canvas, now), providers: opts.providers, defaults: opts.defaults, now,
     ...(opts.quotaForSpace ? { quota: opts.quotaForSpace(spaceId) } : {}),
     ...(opts.limits ? { limits: opts.limits } : {}),
     ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}),
@@ -251,8 +262,9 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     ...(opts.pollIntervalMs ? { pollIntervalMs: opts.pollIntervalMs } : {}),
   })
   const scriptBatches = createScriptBatchService({ db, canvas, generation, mediaTasks, providers: opts.providers, defaults: opts.defaults, now })
-  const cancelSessionWork = async (sessionId: string) => {
+  const cancelSessionWork = async (sessionId: string, turnOnly = false) => {
     flights.cancelSession(sessionId)
+    if (turnOnly) return
     mediaTasks.cancelSession(sessionId)
     await scriptBatches.cancelSession(sessionId)
   }
@@ -276,8 +288,15 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
     agentLabel: kind => agentLabel(opts.runtimes, kind),
     assertAgent: kind => assertAgent(opts.runtimes, kind),
+    canCompact: kind => opts.runtimes[kind]?.descriptor?.capabilities.compact ?? false,
     onStop: cancelSessionWork,
+    onRefused: (sessionId, subject, reason) => handOver.refused(sessionId, subject.slice(0, 200), VisError.of('forbidden', reason, {}, 'The Agent offered no permission that ends with the hand-over')),
+    onContextCompacted: (t, sessionId) => forgetMemoryDelivery(t, sessionId),
     onWorkFailure: (t, failure, key) => work.notifySessionFailure(t, failure, key),
+    firstBrief: (t, sessionId) => work.firstBrief(t, sessionId),
+    onTurnFailed: (t, turn) => handOver.turnFailed(t, turn),
+    noteJobs: (t, handOverId) => handOver.noteJobs(t, handOverId),
+    organizes: isOrganizerMessage,
     acquireWorkSlot: id => opts.workSlots?.reserve(spaceId, id) ?? true,
     releaseWorkSlot: id => opts.workSlots?.release(spaceId, id),
     memory: (t, input, at) => {
@@ -288,10 +307,12 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   })
   const work = createWorkService({ db, spaceId, rootPath, sessions, generation, runtime, now,
     assertAgent: kind => assertAgent(opts.runtimes, kind),
-    cancelSessionMedia: cancelSessionWork,
+    cancelSessionMedia: sessionId => cancelSessionWork(sessionId),
+    onLeft: (t, workItemId) => handOver.left(t, workItemId),
     slots: opts.workSlots ?? { reserve: () => true, release: () => {} },
   })
   const workDeletion = createWorkDeletionService(db, work, now)
+  const handOver = createHandOverService({ db, kind: opts.kind, sessions, generation, scriptBatches, mediaTasks, runtime, stopWaiting: work.stopWaiting, slotsMayFree: () => opts.workSlots?.mayFree?.(spaceId) ?? false, now, ...(opts.keepAwake ? { keepAwake: opts.keepAwake } : {}), ...(opts.handOverWatchMs ? { watchMs: opts.handOverWatchMs } : {}) })
   const history = createHistorySearch({ dir, space: db })
   const shotLabels = createShotLabelService(db, now)
   const sourceRelink = createSourceRelinkService({ db, assets, flights, now, ...(opts.media?.paths ? { tools: opts.media.paths } : {}) })
@@ -310,11 +331,12 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   }
 
   /**
-   * The milestone trigger: when due, the project idle and a global slot free, start one run and send its task message
+   * The milestone trigger: when due, the project idle and below its own limit, start one run and send its task message
    * through the ordinary queue and slot path. A failed send reverts the run, so no empty run stays active.
    */
   function autoOrganize(canStart: () => boolean): string | null {
-    if (opts.suspended) return null
+    // The organizer would run inside the author's task, with its reach
+    if (opts.suspended || handOver.active()) return null
     const run = db.transaction(tx => {
       const busy = tx.select({ id: spaceSchema.turns.id }).from(spaceSchema.turns).where(inArray(spaceSchema.turns.status, ['running', 'waiting_user'])).get()
       if (busy || !dueAutoOrganize(tx, now()) || !canStart()) return null
@@ -322,7 +344,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     }, { behavior: 'immediate' })
     if (!run) return null
     try {
-      sessions!.sendMessage({ requestId: memoryRunMessageRequestId(run.runId), sessionId: run.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
+      sessions!.sendMessage({ requestId: memoryRunMessageRequestId(run.runId), sessionId: run.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' }, 'app')
     } catch {
       memory.runRevert({ requestId: `memory-revert-${run.runId}`, runId: run.runId })
       return null
@@ -330,17 +352,19 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     return run.runId
   }
 
-  // Finish turns left by the previous process, then recover unfinished generation jobs.
-  if (!opts.suspended) sessions.recover()
+  // Finish turns left by the previous process, then recover unfinished generation jobs. Hand-overs end first, so no recovered
+  // message starts a turn with their reach.
+  if (!opts.suspended) { handOver.recover(); sessions.recover() }
   const pendingRecovery = db.select().from(spaceSchema.idempotencyKeys).all().some(key =>
     (key.method === 'work.recall' || key.method === 'work.delete') && !(key.result as { finished: boolean }).finished)
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
 
   return {
 
-    spaceId, kind: opts.kind, rootPath, inspectDir: join(dir, 'cache', 'inspect'), workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspectCache, inspect, shotLabels, sourceRelink, timelineComments, mediaSearch, scriptBatches, sessions, work, workDeletion, skills, library, memory, history, autoOrganize,
+    spaceId, kind: opts.kind, rootPath, inspectDir: join(dir, 'cache', 'inspect'), workDir, db, assets, canvas, organizeProposals, sceneProposals, timelineSnapshots, textProposals, textDeletion, entities, seriesEntities, generation, mediaTasks, mediaPreviews, scrubProxies, flights, inspectCache, inspect, shotLabels, sourceRelink, timelineComments, mediaSearch, scriptBatches, sessions, handOver, work, workDeletion, skills, library, memory, history, autoOrganize,
 
     async close() {
+      handOver.close()
       for (const timer of organizerTimers) clearTimeout(timer)
       organizerTimers.clear()
       history.close()
@@ -423,6 +447,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const workSlots = createWorkSlots(appDb, {
     queue: () => registry.list().flatMap(space => registry.get(space.spaceId)!.work.queued().map(item => ({ spaceId: space.spaceId, ...item }))),
     activate: (spaceId, workItemId) => { registry.get(spaceId)!.work.activateQueued(workItemId) },
+    goesOn: (spaceId, workItemId) => registry.get(spaceId)?.work.goesOn(workItemId) ?? false,
   }, now)
   function open(spaceId: string, suspended = false) {
     const open = hosts.get(spaceId)
@@ -436,6 +461,21 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()
     if (row.lastOpenedAt === null) appDb.update(a.spaces).set({ lastOpenedAt: now() }).where(eq(a.spaces.id, spaceId)).run()
     return host
+  }
+  /**
+   * The folder of a new project whose author chose none. It follows the shared folder rule, so different names can lead to the
+   * same folder ("Day 1: dawn" and "Day 1- dawn"), and then the later project takes the next suffix instead of moving in with
+   * the other. Projects in the trash count, since they can come back. The name the author typed stays as it is.
+   */
+  function defaultRoot(tx: Pick<typeof appDb, 'select'>, name: string): string {
+    // Folders that differ only in case or Unicode form are one folder on most Windows and macOS disks
+    const key = (path: string) => resolve(path).normalize('NFC').toLowerCase()
+    const taken = new Set(tx.select({ rootPath: a.spaces.rootPath }).from(a.spaces).all().filter(row => row.rootPath).map(row => key(row.rootPath)))
+    const base = safeDirectoryName(name)
+    for (let n = 1; ; n++) {
+      const candidate = resolve(projectsDir, n === 1 ? base : `${base} (${n})`)
+      if (!taken.has(key(candidate))) return candidate
+    }
   }
   const purgeHooks = new Set<(spaceId: string) => Promise<void>>()
   const lifecycle = createSpaceLifecycle({ db: appDb, dataDir: deps.dataDir, projectsDir, now, open,
@@ -469,7 +509,6 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
       const name = p.name.trim()
       if (!name) throw VisError.of('invalid_params', 'space.name_required', {}, 'Project name cannot be empty')
       if (p.rootPath && !isAbsolute(p.rootPath)) throw VisError.of('invalid_params', 'space.absolute_path_required', {}, 'Project directory must be an absolute path')
-      const rootPath = p.rootPath ? resolve(p.rootPath) : resolve(projectsDir, name.replace(/[\\/\0]/g, '-').replace(/^\.+$/, '-'))
       return appDb.transaction(tx => {
         // Project requests fingerprint as they did before kinds existed, so a retry across the upgrade still replays
         const { kind: _kind, ...unkinded } = p
@@ -480,6 +519,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
           if (existing.fingerprint !== fp) throw VisError.of('idempotency_conflict', 'request.id_conflict', { requestId: requestId! }, `requestId ${requestId} has already been used for a different request`)
           return existing.result as SpaceSummary
         }
+        const rootPath = p.rootPath ? resolve(p.rootPath) : defaultRoot(tx, name)
         for (const folder of ['assets', 'skills', 'workspaces']) mkdirSync(join(rootPath, folder), { recursive: true })
         accessSync(rootPath, constants.R_OK | constants.W_OK | constants.X_OK)
         const at = now()

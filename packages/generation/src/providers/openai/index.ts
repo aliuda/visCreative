@@ -49,7 +49,7 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
   // Each submission captures its own validated key; concurrent calls cannot overwrite one another's credentials.
   const staging = (secret: string) => stageSyncOutput({
     dataDir: opts.dataDir, providerId: opts.id, maxBytes, mimeTypes,
-    async call(request, { idempotencyKey, signal }) {
+    async call(request, { idempotencyKey, signal, sending }) {
       const req = prepareRequest(request)
       validateInputs(req.kind, req.model, req.inputs.flatMap(input => input.type === 'asset' ? [input] : []), req.params, req.operation)
       if (req.frames) throw new ProviderError('rejected', 'Image generation does not support video frame inputs', 'generation.provider_input_unsupported')
@@ -81,6 +81,7 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
       }
       let response: Response
       let result: unknown
+      sending?.()
       try {
         response = await fetcher(`${baseUrl}${endpoint(images.length ? 'edit' : 'generate')}`, {
           method: 'POST',
@@ -149,7 +150,7 @@ export function createOpenAIProvider(opts: OpenAIProviderOptions): ProviderAdapt
     },
   })
   return {
-    id: opts.id, type: 'openai', kinds: ['image'], models: opts.imageModels.map(model => model.id),
+    id: opts.id, type: 'openai', marksSending: true, kinds: ['image'], models: opts.imageModels.map(model => model.id),
     defaultModels: opts.imageModels[0] ? { image: opts.imageModels[0].id } : {},
     paramsSchema: openaiParamsSchema('gpt-image-2'),
     paramsSchemaFor: (_kind, model) => openaiParamsSchema(model),

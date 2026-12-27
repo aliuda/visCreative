@@ -90,7 +90,7 @@ result: {
 | `session.retryMessage` | 对 `unknown` / `rejected` 消息重试：生成新消息 ID，原消息标为 `withdrawn` |
 | `session.getTranscript` | 分页读取会话记录 |
 
-`SessionSummary` 包含 `workItemId: string | null`，每次从数据库读取，不再包含 `role`。线上新建会话必须绑定工作项；nullable 只保留存储兼容，理由见 [0002](0002-sqlite-storage.md#会话与运行)。旧 `session.create` 的参数保留；名额不足时工作项为 `todo` 并设置 `waitingSlotSince`，不会因创建会话而绕过全局名额。
+`SessionSummary` 包含 `workItemId: string | null`，每次从数据库读取，不再包含 `role`。线上新建会话必须绑定工作项；nullable 只保留存储兼容，理由见 [0002](0002-sqlite-storage.md#会话与运行)。旧 `session.create` 的参数保留；名额不足时工作项为 `todo` 并设置 `waitingSlotSince`，不会因创建会话而绕过项目名额。
 
 核心内部接口 `SessionService.notifyWorkActivated(sessionId: string): void` 用于激活后唤醒待投递工作消息与既有用户草稿；它会重新检查工作项状态。`createSessionService` 可接收 `acquireWorkSlot?: (workItemId: string) => boolean` 和 `releaseWorkSlot?: (workItemId: string) => void`：空间写入失败补偿释放名额，幂等重放不重复申请名额。
 

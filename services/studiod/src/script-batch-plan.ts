@@ -27,6 +27,8 @@ export type BatchPlan = {
   view: MethodResult<'script.batch.plan'>
   steps: PlannedStep[]
   revisions: Record<string, number>
+  /** Paid jobs by kind; older saved plans lack it */
+  billed?: { image: number; video: number }
 }
 export const stepKey = (shotId: string, role: ShotRole) => `${shotId}:${role}`
 
@@ -75,7 +77,7 @@ export function planScriptBatch(doc: ScriptDoc, nodes: NodeView[], params: Batch
   let shotsMissingAssetImages = 0
   let shotsMissingFirstFrame = 0
   let shotsWithoutPrompt = 0
-  let billedJobs = 0
+  const billed = { image: 0, video: 0 }
   let usedLast = false
   let styleRefsDropped = 0
   let castRefsDropped = 0
@@ -144,7 +146,7 @@ export function planScriptBatch(doc: ScriptDoc, nodes: NodeView[], params: Batch
       sources.set(key, { step: key })
       const view: BatchStep = { role, source, status: step.dependencies.length ? 'waiting' : 'queued', ...(step.dependencies.length ? { blockedBy: 'waiting_previous' as const } : {}) }
       row.steps.push(view)
-      if (source === 'generate' && model.paid) billedJobs++
+      if (source === 'generate' && model.paid) billed[role === 'video' ? 'video' : 'image']++
       return { step: key }
     }
     if (params.media === 'frames') {
@@ -193,7 +195,7 @@ export function planScriptBatch(doc: ScriptDoc, nodes: NodeView[], params: Batch
       scriptNodeId: params.scriptNodeId,
       media: params.media,
       estimate: {
-        shots: rows.length, jobs: steps.filter(step => step.source === 'generate').length, billedJobs,
+        shots: rows.length, jobs: steps.filter(step => step.source === 'generate').length, billedJobs: billed.image + billed.video,
         provider: primary.provider, model: primary.model, quotaRemaining,
         ...(params.media === 'video' ? { frameMode: usedLast ? 'first_last' : primary.frameModes.includes('first') ? 'first' : null } : {}),
         staleShots, shotsMissingAssetImages, shotsMissingFirstFrame, shotsWithoutPrompt,
@@ -205,6 +207,6 @@ export function planScriptBatch(doc: ScriptDoc, nodes: NodeView[], params: Batch
       },
       shots: rows,
     },
-    steps, revisions,
+    steps, revisions, billed,
   }
 }

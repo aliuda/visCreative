@@ -10,7 +10,7 @@
 import type { AssetStore } from '@vis/assets'
 import { type CanvasDeliveryPort, newId } from '@vis/domain'
 import { isMediaKind, type GenerationLimits, type JobStatus } from '@vis/protocol'
-import { and, appendEvent, desc, eq, inArray, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { activeHandOver, and, appendEvent, desc, eq, inArray, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { ProviderError, type ProviderAdapter, type ProviderInput, type ProviderOutputRef } from './providers/types'
 import { providerTransportError, transportReasons } from './providers/transport'
 import { localRunningCount, type GenerationQuota } from './quota'
@@ -32,6 +32,8 @@ export type RunnerDeps = {
   limits: () => GenerationLimits
   quota?: GenerationQuota
   onJobChanged: (jobId: string) => void
+  /** An output was stored and delivered. Must return at once and never throw. */
+  onDelivered?: ((assetVersionId: string) => void) | undefined
   onSubmitError?: (providerType: string | undefined, error: ProviderError) => void
 }
 
@@ -98,7 +100,7 @@ export class JobRunner {
     const job = this.deps.db.select().from(s.generationJobs).where(eq(s.generationJobs.id, jobId)).get()
     if (!job) return { next: 'done' }
     const active = job.status === 'queued' || job.status === 'running' || job.status === 'finalizing'
-    if (!active) return { next: 'done' }
+    if (!active || this.cancelUnsent(job)) return { next: 'done' }
     let adapter: ProviderAdapter | undefined
     try {
       adapter = this.adapterFor(job)
@@ -134,6 +136,46 @@ export class JobRunner {
       default:
         return { next: 'done' }
     }
+  }
+
+  /**
+   * RFC 0062: cancels a job no request has gone out for. After a restart an attempt without a task ID may have reached the
+   * service, so that one is left to lookup. The caller commits, then calls released.
+   */
+  dropUnsent(tx: SpaceTx, job: Job): boolean {
+    if ((job.status !== 'queued' && job.status !== 'running') || !this.unsent(job.id, tx)) return false
+    const attempt = this.latestAttempt(job.id, tx)
+    this.requestCancel(tx, job.id)
+    // The attempt never was one. Without it the output provably was not sent, and is given back.
+    if (attempt) tx.delete(s.generationAttempts).where(eq(s.generationAttempts.id, attempt.id)).run()
+    return true
+  }
+
+  /** No request has gone out for this job. An attempt from before a restart proves nothing. */
+  unsent(jobId: string, tx: SpaceTx = this.deps.db): boolean {
+    const attempt = this.latestAttempt(jobId, tx)
+    return !attempt || this.freshAttempts.has(attempt.id)
+  }
+
+  released(jobId: string): void {
+    this.deps.quota?.release(jobId)
+    this.deps.onJobChanged(jobId)
+  }
+
+  /** Asked before every request: is the hand-over still on, does the session still belong to it, and is a batch step still wanted? */
+  private cancelUnsent(job: Job): boolean {
+    const { db, delivery } = this.deps
+    if (job.handOverId === null || (activeHandOver(db, job.sessionId!)?.id === job.handOverId && !(job.batchStep && delivery.batchStepWanted?.(db, { jobId: job.id }) === false))) return false
+    const dropped = this.deps.db.transaction(tx => this.dropUnsent(tx, job), { behavior: 'immediate' })
+    if (dropped) this.released(job.id)
+    return dropped
+  }
+
+  /** Called right before each request that can be charged. A second call means the one before it had no effect. */
+  private sending(job: Job, attempt: Attempt): void {
+    this.freshAttempts.add(attempt.id)
+    if (this.cancelled(job.id) || this.cancelUnsent(job)) throw new ProviderError('rejected', 'The hand-over ended before the request went out')
+    this.freshAttempts.delete(attempt.id)
   }
 
   /** Commit local terminal state before any provider await; all late callbacks defer to this record. */
@@ -242,13 +284,13 @@ export class JobRunner {
       } catch (error) {
         return this.retryOr(job, error, 'unknown')
       }
-    } else if (!this.freshAttempts.has(attempt.id)) {
-      // No lookup and not an Attempt newly created in this process: cannot prove the provider did not receive it, so cannot resend
+    }
+    if (this.cancelled(job.id)) return { next: 'done' }
+    // A missing lookup result after a lost reply or restart cannot authorize a second hand-over charge.
+    if ((!adapter.findTaskByIdempotencyKey || (job.handOverId !== null && job.quotaDate !== null)) && !this.freshAttempts.has(attempt.id)) {
       return this.settle(job, 'unknown', { code: 'submit_unconfirmed', message: 'Cannot confirm submission result; not resubmitted to avoid duplicate generation' }, attempt)
     }
 
-    if (this.cancelled(job.id)) return { next: 'done' }
-    this.freshAttempts.delete(attempt.id)
     try {
       const original = this.buildRequest(job)
       const request = adapter.prepareRequest?.(original) ?? original
@@ -257,10 +299,17 @@ export class JobRunner {
           .where(eq(s.generationJobs.id, job.id)).run()
       }
       const signal = this.signal(job.id)
-      const { externalTaskId } = await adapter.submit(request, { idempotencyKey: key, ...(signal ? { signal } : {}) })
+      // Lookup can span End. Do not yield between the last check and handing the request to the adapter.
+      if (job.handOverId !== null && (this.cancelled(job.id) || this.cancelUnsent(job))) return { next: 'done' }
+      // An adapter that prepares first says itself when the request goes out; End may come in between
+      const marks = job.handOverId !== null && adapter.marksSending
+      if (!marks) this.freshAttempts.delete(attempt.id)
+      const { externalTaskId } = await adapter.submit(request, { idempotencyKey: key, ...(signal ? { signal } : {}), ...(marks ? { sending: () => this.sending(job, attempt) } : {}) })
+      this.freshAttempts.delete(attempt.id)
       return this.recordExternalTask(job, attempt, externalTaskId, adapter)
     } catch (error) {
       if (this.cancelled(job.id)) return { next: 'done' }
+      this.freshAttempts.delete(attempt.id)
       const failure = !(error instanceof ProviderError) && (adapter.type === 'openai' || adapter.type === 'gemini')
         ? providerTransportError('timeout', 'Cannot confirm submission result; not resubmitted to avoid duplicate generation', error) : error
       if (failure instanceof ProviderError) {
@@ -269,6 +318,7 @@ export class JobRunner {
         if (failure.kind === 'transient') {
           // Confirmed to have had no effect: can resubmit with the same key
           this.freshAttempts.add(attempt.id)
+          if (this.cancelUnsent(job)) return { next: 'done' }
           return this.retryOr(job, failure, 'failed')
         }
       }
@@ -426,6 +476,7 @@ export class JobRunner {
       }
       if (this.cancelled(job.id)) return { next: 'done' }
       const staged = await assets.stageBytes(file.data)
+      let stored: string | undefined
       db.transaction(
         tx => {
           if (this.cancelled(job.id, tx)) return
@@ -446,12 +497,14 @@ export class JobRunner {
             ...(file.fps !== undefined ? { fps: file.fps } : {}),
           })
           tx.insert(s.generationOutputs).values({ jobId: job.id, outputIndex: output.outputIndex, assetVersionId: version.assetVersionId, createdAt: t }).run()
+          stored = version.assetVersionId
           const bindingId = this.bindingFor(tx, job.id, output.outputIndex)
           delivery.deliverOutput(tx, { bindingId, assetVersionId: version.assetVersionId })
         },
         { behavior: 'immediate' },
       )
       this.deps.onJobChanged(job.id)
+      if (stored) this.deps.onDelivered?.(stored)
     }
     return this.settle(job, 'succeeded', undefined, attempt)
   }

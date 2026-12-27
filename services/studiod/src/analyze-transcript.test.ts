@@ -30,7 +30,7 @@ beforeEach(() => {
   db.insert(s.assetVersions).values({ id: assetVersionId, assetId: 'audio', version: 1, blobHash: 'hash', mime: 'audio/wav', createdAt: 1 }).run()
   ctx = {
     db, flights: createOwnedFlights(), transcriber: createTranscriber({ openai, local }),
-    previews: { get: vi.fn(), clear: vi.fn(), close: vi.fn() },
+    previews: { prepare: vi.fn(), get: vi.fn(), clear: vi.fn(), close: vi.fn() },
   }
 })
 afterEach(async () => {

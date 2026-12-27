@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import type { CanvasActions } from './CanvasView'
 import { Icon } from './Icon'
 import { messages } from './messages'
-import { ModelPicker, type useGenerationChoice } from './ModelPicker'
+import { ModelPicker, ModelRemovedNotice, ModelRetirementNotice, type useGenerationChoice } from './ModelPicker'
 import { ParamsSummary } from './ParamsSummary'
 import { PromptRefInput, type PromptRefInputHandle } from './PromptRefInput'
 import { ReferenceStrip } from './ReferenceStrip'
@@ -115,6 +115,8 @@ function DraftPromptPanel({ view, nodes, text, saving, generation, actions, asse
       {source ? <GenerationProvenance key={`${source.jobId}:${view.slots.find(slot => slot.slotKey === 'main')?.revision}`} source={source} view={view} nodes={nodes} text={text} generation={generation} actions={actions}
         emptyDraft={emptyProvenance} expectedRevision={expectedPromptRevision ?? view.slots.find(slot => slot.slotKey === 'prompt')?.revision ?? 0} assetUrl={assetUrl} posterUrl={posterUrl} onRestored={onRestored ?? onReset} onBusy={setRestoring} /> : null}
       <div className="vis-prompt-footer">
+        <ModelRemovedNotice settings={generation} />
+        <ModelRetirementNotice settings={generation} />
         <div className="vis-prompt-settings"><ModelPicker kind={kind} settings={generation} placement={panel ? 'beside' : 'above'} /><ParamsSummary settings={generation} /></div>
         {!panel?.hideAction ? <button className={panel ? 'is-primary' : 'vis-send-button'} aria-label={panel?.action ?? m.generate} title={panel?.hint ?? (broken ? p.brokenReferenceHint : generation.blocked ? m.configureKey : m.generate)}
           disabled={Boolean(panel?.hint) || (!panel?.allowEmpty && !text.trim()) || broken || referenceState.blocked || composing || sending || uploading || restoring || legacy || generation.blocked || generation.saving}

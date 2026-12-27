@@ -80,6 +80,54 @@ it('skips inbox, slot drain/view and card rebuilding on unchanged ticks, but sti
   expect(drain).toHaveBeenCalledTimes(1)
 })
 
+it('reads work cards again after a request that wrote something, and not after one that only asked', async () => {
+  const c = await client()
+  const { item } = await c.call('work.create', { requestId: rid(), title: 'Poster' })
+  await vi.advanceTimersByTimeAsync(300)
+  c.messages.length = 0
+  const cards = vi.spyOn(host.work, 'list')
+  for (let n = 0; n < 40; n++) await c.call('runtime.activity', {})
+  expect(cards).not.toHaveBeenCalled()
+
+  await c.call('work.update', { requestId: rid(), workItemId: item.workItemId, title: 'Large poster', expectedRevision: item.revision })
+  expect(cards).toHaveBeenCalled()
+  const titles = () => c.messages.filter(message => message.params?.type === 'work.itemChanged').map(message => message.params.payload.title)
+  expect(titles()).toEqual(['Large poster'])
+
+  // What draining the slots writes during a flush reaches the cards in that flush, not one poll later
+  await vi.advanceTimersByTimeAsync(300)
+  cards.mockClear()
+  c.messages.length = 0
+  vi.spyOn(spaces.workSlots, 'drain').mockImplementationOnce(() => { host.db.update(s.workItems).set({ title: 'Drained' }).where(eq(s.workItems.id, item.workItemId)).run() })
+  await c.call('runtime.activity', {})
+  expect(cards).toHaveBeenCalledTimes(1)
+  expect(titles()).toEqual(['Drained'])
+})
+
+it('delivers an activity change that was held back, also when nothing but questions arrives meanwhile', async () => {
+  const c = await client()
+  const { item } = await c.call('work.create', { requestId: rid(), title: 'Poster', chat: { agentKind: 'codex' } })
+  await vi.advanceTimersByTimeAsync(3000)
+  c.messages.length = 0
+  let entry = 0
+  const act = () => {
+    const at = Date.now()
+    host.db.insert(s.transcriptEntries).values({ sessionId: item.sessions[0].sessionId, itemId: `entry-${++entry}`, createdSeq: 1_000_000 + entry, revision: 1, kind: 'notice', payload: {}, createdAt: at, updatedAt: at }).run()
+    return at
+  }
+  const seen = () => c.messages.filter(message => message.params?.type === 'work.itemChanged').map(message => message.params.payload.sessions[0].lastActivityAt)
+  const first = act()
+  await vi.advanceTimersByTimeAsync(200)
+  expect(seen()).toEqual([first])
+  const second = act()
+  await vi.advanceTimersByTimeAsync(300)
+  // Asking must neither deliver it early nor forget when it is due
+  for (let n = 0; n < 5; n++) await c.call('runtime.activity', {})
+  expect(seen()).toEqual([first])
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(seen()).toEqual([first, second])
+})
+
 it.each(['drain', 'inbox', 'cards'] as const)('contains and logs a failed %s flush and retries on the next tick without another write', async stage => {
   const c = await client()
   await vi.advanceTimersByTimeAsync(200)
@@ -89,13 +137,13 @@ it.each(['drain', 'inbox', 'cards'] as const)('contains and logs a failed %s flu
   const target = stage === 'drain' ? vi.spyOn(spaces.workSlots, 'drain')
     : stage === 'inbox' ? vi.spyOn(host.work, 'inbox') : cards!
   target.mockImplementationOnce(() => { throw failure })
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
   await expect(vi.advanceTimersByTimeAsync(100)).resolves.toBe(vi)
   expect(log).toHaveBeenCalledWith('[gateway] Event flush failed', failure)
   await vi.advanceTimersByTimeAsync(100)
   // One call per flush: the slot queue must not read full work item views.
   expect(target).toHaveBeenCalledTimes(2)
-  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 3 }) }))
+  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 3 })]) }) }))
 })
 
 it('contains RPC completion flush failures and retries without another change', async () => {
@@ -116,7 +164,7 @@ it('backs off repeated failures to one second, logs distinct failures once and r
   const failure = new Error('Persistent flush failure')
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   const drain = vi.spyOn(spaces.workSlots, 'drain').mockImplementation(() => { throw new Error(failure.message) })
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
   await vi.advanceTimersByTimeAsync(100)
   expect(drain).toHaveBeenCalledTimes(1)
   for (const [index, delay] of [100, 200, 400, 800, 1000, 1000].entries()) {
@@ -133,7 +181,7 @@ it('backs off repeated failures to one second, logs distinct failures once and r
   expect(log).toHaveBeenLastCalledWith('[gateway] Event flush failed', other)
   drain.mockRestore()
   await vi.advanceTimersByTimeAsync(1000)
-  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 3 }) }))
+  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 3 })]) }) }))
   const retry = vi.spyOn(spaces.workSlots, 'drain').mockImplementationOnce(() => { throw failure })
   await c.call('runtime.activity', {})
   expect(log).toHaveBeenCalledTimes(3)
@@ -147,13 +195,13 @@ it.each(['frozen', 'backwards'] as const)('retries failures with a %s injected w
   clock = Date.now()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const drain = vi.spyOn(spaces.workSlots, 'drain').mockImplementationOnce(() => { throw new Error('Retry with an injected clock') })
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
   await vi.advanceTimersByTimeAsync(100)
   expect(drain).toHaveBeenCalledTimes(1)
   if (movement === 'backwards') clock -= 60_000
   await vi.advanceTimersByTimeAsync(100)
   expect(drain).toHaveBeenCalledTimes(2)
-  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 3 }) }))
+  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 3 })]) }) }))
 })
 
 it('defers forced RPC flushes during backoff and runs the owed flush after recovery', async () => {
@@ -185,7 +233,7 @@ it.each(['timer', 'RPC'] as const)('contains throwing error bookkeeping and logg
   const drain = vi.spyOn(spaces.workSlots, 'drain').mockImplementationOnce(() => { throw failure })
   if (source === 'RPC') await c.call('runtime.activity', {})
   else {
-    db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+    db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
     await expect(vi.advanceTimersByTimeAsync(100)).resolves.toBe(vi)
   }
   expect(drain).toHaveBeenCalledTimes(1)
@@ -200,7 +248,7 @@ it('contains an unavailable project and backs off the entire flush until recover
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const get = vi.spyOn(spaces, 'get').mockReturnValue(undefined)
   const drain = vi.spyOn(spaces.workSlots, 'drain')
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
   await expect(vi.advanceTimersByTimeAsync(200)).resolves.toBe(vi)
   expect(drain).toHaveBeenCalledTimes(2)
   await vi.advanceTimersByTimeAsync(100)
@@ -208,7 +256,7 @@ it('contains an unavailable project and backs off the entire flush until recover
   get.mockRestore()
   await vi.advanceTimersByTimeAsync(100)
   expect(drain).toHaveBeenCalledTimes(3)
-  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 3 }) }))
+  expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 3 })]) }) }))
 })
 
 it('deduplicates only the last flush error and forgets older error keys', async () => {
@@ -217,7 +265,7 @@ it('deduplicates only the last flush error and forgets older error keys', async 
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   let message = 'First failure'
   vi.spyOn(spaces.workSlots, 'drain').mockImplementation(() => { throw new Error(message) })
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
   await vi.advanceTimersByTimeAsync(1000)
   expect(log).toHaveBeenCalledTimes(1)
   message = 'Second failure'
@@ -250,9 +298,9 @@ it.each(['same', 'other'] as const)('observes app writes from the %s connection 
   const other = writer === 'other' ? openAppDb(join(dir, 'app.db')) : undefined
   try {
     const target = other ?? db
-    target.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 3 }).run()
+    target.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 3 }).run()
     await vi.advanceTimersByTimeAsync(100)
-    expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 3 }) }))
+    expect(c.messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 3 })]) }) }))
   } finally { other?.$client.close() }
 })
 
@@ -283,9 +331,9 @@ it('rechecks accepted and closed connections and flushes readiness without requi
   } }))
   await vi.advanceTimersByTimeAsync(0)
   expect(inbox).toHaveBeenCalledTimes(1)
-  db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 2 }).run()
+  db.insert(appSchema.settings).values({ key: `work.slotLimit.${host.spaceId}`, value: 2 }).run()
   await vi.advanceTimersByTimeAsync(100)
-  expect(messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ limit: 2 }) }))
+  expect(messages).toContainEqual(expect.objectContaining({ method: 'events.workSlotsChanged', params: expect.objectContaining({ bySpace: expect.arrayContaining([expect.objectContaining({ spaceId: host.spaceId, limit: 2 })]) }) }))
   inbox.mockClear()
   connection.closed()
   await vi.advanceTimersByTimeAsync(100)
@@ -297,7 +345,8 @@ it('observes inbox and slot queue writes without project events, and project top
   const item = host.work.create({ requestId: rid(), title: 'Waiting' }).item
   await vi.advanceTimersByTimeAsync(200)
   c.messages.length = 0
-  spaces.workSlots.setLimit({ limit: 0 })
+  spaces.workSlots.setLimit({ spaceId: host.spaceId, limit: 1 })
+  spaces.workSlots.reserve(host.spaceId, 'holder')
   host.db.update(s.workItems).set({ waitingSlotSince: Date.now() }).where(eq(s.workItems.id, item.workItemId)).run()
   host.db.insert(s.workMessages).values({ id: 'message_poll', workItemId: item.workItemId, kind: 'question', from: { kind: 'system' }, to: 'user', body: 'Question', refs: {}, createdAt: Date.now() }).run()
   await vi.advanceTimersByTimeAsync(100)

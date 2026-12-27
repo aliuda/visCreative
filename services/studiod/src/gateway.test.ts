@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -679,6 +679,67 @@ describe('Agent organize proposals and layout protection', () => {
     } finally { f.a.close(); f.c.close() }
   })
 
+  it.each(['apply', 'dismiss'])('serializes an edited proposal against a competing %s and replays only the winner', async action => {
+    const f = await setup()
+    try {
+      const groups = [{ title: 'Original', nodeIds: [f.nodeId] }]
+      const proposal = await f.a.call('canvas.organize.propose', { requestId: rid(), mode: 'groups', groups, reason: 'Arrange results.' })
+      const edit = (title: string) => {
+        const options = { groups: [{ title, nodeIds: [f.nodeId] }], removeEmptyFrames: true,
+          titles: { uncategorized: 'Uncategorized', untitledScript: 'Script' } }
+        return { requestId: rid(), proposalId: proposal.proposalId, action: 'apply', ...options,
+          planDigest: organizePlanDigest(planOrganize({ ...options, mode: 'groups', nodes: f.host.canvas.get({}).nodes })) }
+      }
+      const first = edit('First')
+      const second = action === 'dismiss' ? { requestId: rid(), proposalId: proposal.proposalId, action } : edit('Second')
+      const results = await Promise.allSettled([first, second].map(params => f.c.call('canvas.organize.resolve', params)))
+      expect(results.filter(result => result.status === 'rejected')).toMatchObject([{ reason: { code: 'already_resolved' } }])
+      const winner = results.findIndex(result => result.status === 'fulfilled')
+      const params = winner === 0 ? first : second
+      const seq = currentSeq(f.host.db)
+      const replay = await f.c.call('canvas.organize.resolve', params)
+      expect(results[winner]).toEqual({ status: 'fulfilled', value: replay })
+      expect(replay).toMatchObject({ proposal: { groups, status: params.action === 'apply' ? 'applied' : 'dismissed' }, edited: params.action === 'apply' })
+      expect(currentSeq(f.host.db)).toBe(seq)
+    } finally { f.a.close(); f.c.close() }
+  })
+
+  it('binds pipeline writes to UI reviews and refuses unsupported proposals before supersession', async () => {
+    const f = await setup()
+    try {
+      await f.c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', kind: 'text', tempId: 'doc', x: 0, y: 0 }] })
+      const proposal = await f.a.call('canvas.organize.propose', { requestId: rid(), mode: 'category', reason: 'Arrange results.' })
+      const seq = currentSeq(f.host.db)
+      const requestId = rid()
+      await expect(f.a.call('canvas.organize.propose', { requestId, mode: 'pipeline', reason: 'Arrange results.' })).rejects.toMatchObject({
+        code: 'invalid_params', rpc: { data: { reason: 'canvas.organize_mode_unsupported' } },
+      })
+      expect(f.host.db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, requestId)).get()).toBeUndefined()
+      expect(await f.c.call('canvas.organize.proposals', {})).toEqual({ proposals: [proposal] })
+      const release = { requestId: rid(), frameId: f.frameId }
+      await expect(f.a.call('canvas.frame.release', release)).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(f.a.call('canvas.organize.preview', {})).rejects.toMatchObject({ code: 'forbidden' })
+      const preview = await f.c.call('canvas.organize.preview', {})
+      expect(preview).toMatchObject({ eventSeq: seq, snapshotVersion: 1, facts: { version: 1 }, pinnedFrames: [{ nodeId: f.frameId }] })
+      const params = { requestId: rid(), mode: 'pipeline', removeEmptyFrames: false,
+        planDigest: preview.planDigest, reviewToken: preview.reviewToken }
+      for (const extra of [{ columns: 'auto' }, { removeEmptyFrames: true }, { nodeIds: [f.nodeId] }, { groups: [] }]) {
+        await expect(f.c.call('canvas.organize', { ...params, ...extra })).rejects.toMatchObject({ code: 'invalid_params' })
+      }
+      for (const extra of [{ reviewToken: 'tampered' }, { planDigest: 'stale' }]) {
+        await expect(f.c.call('canvas.organize', { ...params, ...extra })).rejects.toMatchObject({
+          code: 'revision_conflict', rpc: { data: { reason: 'canvas.organize_plan_changed' } },
+        })
+      }
+      expect(currentSeq(f.host.db)).toBe(seq)
+      const applied = await f.c.call('canvas.organize', params)
+      expect(applied.changed).toBeGreaterThan(0)
+      expect((await f.c.call('canvas.organize.preview', {})).plan.ops).toEqual([])
+      expect(await f.c.call('canvas.frame.release', release)).toMatchObject({ operationId: release.requestId })
+      expect(await f.c.call('canvas.organize', params)).toEqual(applied)
+    } finally { f.a.close(); f.c.close() }
+  })
+
   it('lists proposals to both callers, requires an active linked session, and accepts only the author preview', async () => {
     const f = await setup()
     try {
@@ -1320,6 +1381,46 @@ it('enforces settings caller rules and active-session writes while allowing prop
     expect(accepted.entity.members).toHaveLength(1)
     dispatched[0]!.end()
     expect((await a.raw('entity.create', { requestId: rid(), kind: 'scene', name: 'Park' })).error?.data?.code).toBe('forbidden')
+  } finally { a.close(); c.close() }
+})
+
+it('keeps a Suggest settings turn to proposals in its own run, which the author accepts, while later turns may write settings', async () => {
+  const c = await ui()
+  await c.call('events.subscribe', { spaceId })
+  const host = studiod.spaces.get(spaceId)!
+  const media = host.assets.registerVersion(host.db, { staged: await host.assets.stageBytes(Buffer.from('suggestion-image')), kind: 'image', mime: 'image/png', origin: 'import' })
+  const existing = await c.call('entity.create', { requestId: rid(), kind: 'scene', name: 'Harbor' })
+  const session = await c.call('session.create', { requestId: rid() })
+  await c.call('library.setSession', { sessionId: session.sessionId })
+  const run = await c.call('library.runStart', { requestId: rid(), kind: 'merge' })
+  const other = await c.call('library.runStart', { requestId: rid(), kind: 'merge' })
+  await c.call('session.sendMessage', { requestId: settingsSuggestionRequestId(run.runId), sessionId: session.sessionId, text: 'Suggest settings', refs: [], source: 'task' })
+  await until(() => dispatched.length === 1)
+  const a = await agent(dispatched[0]!.token)
+  try {
+    const proposeOnly = { code: 'forbidden', rpc: { data: { reason: 'library.suggestion_propose_only', params: { runId: run.runId } } } }
+    await expect(a.call('entity.create', { requestId: rid(), kind: 'character', name: 'Hero', refs: [{ assetVersionId: media.assetVersionId }] })).rejects.toMatchObject(proposeOnly)
+    await expect(a.call('entity.update', { entityId: existing.id, expectedRevision: existing.revision, description: 'Rainy docks' })).rejects.toMatchObject(proposeOnly)
+    await expect(a.call('asset.label', { requestId: rid(), runId: run.runId, items: [{ assetId: media.assetId, category: 'Portrait' }] })).rejects.toMatchObject(proposeOnly)
+    const proposal = { kind: 'character' as const, name: 'Hero', members: [{ assetId: media.assetId, role: 'image' as const }], reason: 'Same face' }
+    for (const runId of [undefined, other.runId]) {
+      await expect(a.call('entity.propose', { requestId: rid(), ...(runId ? { runId } : {}), proposals: [proposal] })).rejects.toMatchObject({
+        code: 'invalid_params', rpc: { data: { reason: 'library.suggestion_run_required', params: { runId: run.runId } } },
+      })
+    }
+    // Nothing reached the settings, and the existing one is unchanged
+    expect((await c.call('entity.list', {})).items.map((item: { id: string; revision: number }) => [item.id, item.revision])).toEqual([[existing.id, existing.revision]])
+    const proposed = await a.call('entity.propose', { requestId: rid(), runId: run.runId, proposals: [proposal] })
+    const accepted = await c.call('entity.proposalResolve', { requestId: rid(), proposalId: proposed.proposalIds[0], accept: true })
+    expect(accepted.entity).toMatchObject({ name: 'Hero', members: [{ assetId: media.assetId, role: 'image' }] })
+    // The binding is the task message: the session's next turn is an ordinary one
+    dispatched[0]!.end()
+    await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Add a harbor setting', refs: [] })
+    await until(() => dispatched.length === 2)
+    const next = await agent(dispatched[1]!.token)
+    try {
+      expect(await next.call('entity.create', { requestId: rid(), kind: 'scene', name: 'Docks' })).toMatchObject({ name: 'Docks' })
+    } finally { next.close() }
   } finally { a.close(); c.close() }
 })
 
@@ -2869,7 +2970,7 @@ describe('Work item gateway', () => {
     const c = await ui()
     const otherSpace = studiod.spaces.create('第二项目').spaceId
     expect(await c.call('work.inbox')).toMatchObject({ groups: [], counts: { unread: 0, unresolved: 0 } })
-    expect(await c.call('work.slots')).toMatchObject({ used: 0, limit: 6 })
+    expect(await c.call('work.slots')).toMatchObject({ used: 0, queue: [] })
     const first = (await c.call('work.create', { requestId: rid(), spaceId, title: '当前卡片' })).item
     const second = (await c.call('work.create', { requestId: rid(), spaceId: otherSpace, title: '后台卡片' })).item
     const all = (await c.call('work.list', { scope: 'all', status: 'todo' })).items
@@ -2986,9 +3087,9 @@ describe('Work item gateway', () => {
     await worker.call('work.get')
     await observer.call('work.inbox')
     expect(unselected.notifications.filter(n => n.method === 'events.workInboxChanged')).toHaveLength(count)
-    await unselected.call('work.setSlotLimit', { limit: 5 })
+    await unselected.call('work.setSlotLimit', { spaceId: otherSpace, limit: 5 })
     for (const connection of [c, observer, unselected]) {
-      await until(() => connection.notifications.some(n => n.method === 'events.workSlotsChanged' && (n.params as { limit?: number }).limit === 5))
+      await until(() => connection.notifications.some(n => n.method === 'events.workSlotsChanged' && (n.params as { bySpace: { spaceId: string; limit: number | null }[] }).bySpace.some(row => row.spaceId === otherSpace && row.limit === 5)))
     }
   })
 
@@ -3053,20 +3154,19 @@ describe('Work item gateway', () => {
     await expect(c.call('work.update', { requestId: rid(), workItemId: idle.workItemId, expectedRevision: active.revision, pinned: true })).rejects.toMatchObject({ code: 'revision_conflict' })
   })
 
-  it('recall releases slots and automatically activates the next item in the cross-project queue', async () => {
+  it('recall releases slots and automatically activates only the waiting project while another project runs freely', async () => {
     const c = await ui()
     const otherSpace = studiod.spaces.create('队列项目').spaceId
-    await c.call('work.setSlotLimit', { limit: 1 })
+    await c.call('work.setSlotLimit', { spaceId, limit: 1 })
     const active = (await c.call('work.create', { requestId: rid(), spaceId, title: '进行中', chat: { agentKind: 'codex' } })).item
     const first = await c.call('work.create', { requestId: rid(), spaceId: otherSpace, title: '先排队', chat: { agentKind: 'codex' } })
     const second = await c.call('work.create', { requestId: rid(), spaceId, title: '后排队', chat: { agentKind: 'codex' } })
-    expect(first.queued).toBe(true)
+    expect(first.queued).toBe(false)
     expect(second.queued).toBe(true)
-    studiod.spaces.get(otherSpace)!.db.update(s.workItems).set({ waitingSlotSince: 1 }).where(eq(s.workItems.id, first.item.workItemId)).run()
-    studiod.spaces.get(spaceId)!.db.update(s.workItems).set({ waitingSlotSince: 2 }).where(eq(s.workItems.id, second.item.workItemId)).run()
+    expect(await c.call('work.slots')).toMatchObject({ used: 2, queue: [{ spaceId, workItemId: second.item.workItemId }] })
     await c.call('work.recall', { requestId: rid(), spaceId, workItemId: active.workItemId })
     expect((await c.call('work.get', { spaceId: otherSpace, workItemId: first.item.workItemId })).item.status).toBe('in_progress')
-    expect(await c.call('work.slots')).toMatchObject({ used: 1, queue: [{ spaceId, workItemId: second.item.workItemId }] })
+    expect(await c.call('work.slots')).toMatchObject({ used: 2, queue: [] })
     await c.call('work.recall', { requestId: rid(), spaceId: otherSpace, workItemId: first.item.workItemId })
     expect((await c.call('work.get', { spaceId, workItemId: second.item.workItemId })).item.status).toBe('in_progress')
     expect(await c.call('work.slots')).toMatchObject({ used: 1, queue: [] })
@@ -3140,7 +3240,7 @@ describe('Single instance', () => {
   it('does not restore execution reservations for removed-adapter cards moved to in_progress', async () => {
     const c = await ui()
     await c.call('events.subscribe', { spaceId })
-    await c.call('work.setSlotLimit', { limit: 1 })
+    await c.call('work.setSlotLimit', { spaceId, limit: 1 })
     const { item } = await c.call('work.create', { requestId: rid(), title: 'Removed after creation', chat: { agentKind: 'codex' } })
     await c.call('work.move', { requestId: rid(), workItemId: item.workItemId, status: 'todo' })
     studiod.spaces.get(spaceId)!.db.update(s.sessions).set({ agentKind: 'removed' }).where(eq(s.sessions.workItemId, item.workItemId)).run()
@@ -3172,17 +3272,56 @@ describe('Single instance', () => {
     expect(studiod.spaces.opened().map(h => h.spaceId)).toEqual([spaceId])
   })
 
+  it('admits concurrent requests beyond six while enforcing a separate project cap', async () => {
+    const clients = await Promise.all([ui(), ui()])
+    const other = studiod.spaces.create('Independent').spaceId
+    await clients[0]!.call('work.setSlotLimit', { spaceId, limit: 2 })
+    const results = await Promise.all(Array.from({ length: 16 }, (_, index) =>
+      clients[index % 2]!.call('work.create', { requestId: rid(), spaceId: index < 8 ? spaceId : other, title: `Item ${index}`, chat: { agentKind: 'codex' } })))
+    expect(results.slice(0, 8).filter(result => result.queued)).toHaveLength(6)
+    expect(results.slice(8).every(result => !result.queued)).toBe(true)
+    expect(studiod.spaces.workSlots.view().used).toBe(10)
+    const cleared = await clients[1]!.call('work.setSlotLimit', { spaceId, limit: null })
+    expect(cleared).toMatchObject({ used: 16, queue: [] })
+  })
+
+  it('recovers old global waits once and leaves capped projects and ordinary todos alone', async () => {
+    const c = await ui()
+    const other = studiod.spaces.create('Limited').spaceId
+    for (const id of [spaceId, other]) {
+      await c.call('work.setSlotLimit', { spaceId: id, limit: 1 })
+      for (const title of ['Active', 'Waiting']) {
+        const result = await c.call('work.create', { requestId: rid(), spaceId: id, title, chat: { agentKind: 'codex' } })
+        expect(result.queued).toBe(title === 'Waiting')
+      }
+    }
+    const todo = (await c.call('work.create', { requestId: rid(), spaceId, title: 'Manual' })).item
+    const waiting = studiod.spaces.workSlots.view().queue.find(row => row.spaceId === spaceId)!
+    await studiod.stop('user_quit')
+    // Reproduce the old on-disk state without running a legacy daemon.
+    const db = openAppDb(join(dir, 'app.db'))
+    try {
+      db.delete(appSchema.settings).where(eq(appSchema.settings.key, `work.slotLimit.${spaceId}`)).run()
+      db.insert(appSchema.settings).values({ key: 'work.slotLimit', value: 1 }).run()
+    } finally { db.$client.close() }
+    studiod = await startStudiod(options())
+    studiod.spaces.workSlots.drain()
+    expect(studiod.spaces.workSlots.view()).toMatchObject({ used: 3, queue: [{ spaceId: other }] })
+    const work = studiod.spaces.get(spaceId)!.work
+    expect(work.get({ workItemId: waiting.workItemId }).item).toMatchObject({ status: 'in_progress', waitingSlotSince: null, sessions: [expect.anything()] })
+    expect(work.get({ workItemId: todo.workItemId }).item.status).toBe('todo')
+  })
+
   it('scans all projects at startup to rebuild work slots, replacing the old ledger and preserving actual work items above the limit', async () => {
     const c = await ui()
     const otherSpace = studiod.spaces.create('重建项目').spaceId
-    await c.call('work.setSlotLimit', { limit: 8 })
     const items: { workItemId: string; spaceId: string }[] = []
     for (let index = 0; index < 7; index++) {
       const targetSpace = index < 4 ? spaceId : otherSpace
       const { item } = await c.call('work.create', { requestId: rid(), spaceId: targetSpace, title: `工作 ${index}`, chat: { agentKind: 'codex' } })
       items.push({ workItemId: item.workItemId, spaceId: targetSpace })
     }
-    await c.call('work.setSlotLimit', { limit: 6 })
+    await c.call('work.setSlotLimit', { spaceId, limit: 3 })
     await studiod.stop('user_quit')
     const db = openAppDb(join(dir, 'app.db'))
     db.delete(appSchema.workSlots).run()
@@ -3190,7 +3329,7 @@ describe('Single instance', () => {
     db.$client.close()
     studiod = await startStudiod(options())
     expect(studiod.spaces.opened().map(host => host.spaceId).sort()).toEqual([spaceId, otherSpace].sort())
-    expect(studiod.spaces.workSlots.view()).toMatchObject({ used: 7, limit: 6, bySpace: expect.arrayContaining([{ spaceId, used: 4, limit: null }, { spaceId: otherSpace, used: 3, limit: null }]) })
+    expect(studiod.spaces.workSlots.view()).toMatchObject({ used: 7, bySpace: expect.arrayContaining([{ spaceId, used: 4, limit: 3 }, { spaceId: otherSpace, used: 3, limit: null }]) })
     const restored = openAppDb(join(dir, 'app.db'))
     try { expect(restored.select().from(appSchema.workSlots).all().map(row => ({ workItemId: row.workItemId, spaceId: row.spaceId }))).toEqual(expect.arrayContaining(items)) }
     finally { restored.$client.close() }

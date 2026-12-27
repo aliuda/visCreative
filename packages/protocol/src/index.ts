@@ -2,6 +2,7 @@
 export * from './common'
 export * from './rpc'
 export * from './session'
+export * from './hand-over'
 export * from './agents'
 export * from './work'
 export * from './operations'

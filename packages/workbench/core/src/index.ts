@@ -7,11 +7,13 @@ export { type ChildLike, createRpcPeer, RpcRequestError, type ServerRequestHandl
 export { buildSandboxPolicy, prepareSandbox, reserveAgentRoots, reserveWritableRoots } from './sandbox'
 export { agentPath } from './agent-path'
 export { nodeChildEnv, resolveExecutable, type ResolvedExecutable } from './resolve-executable'
-export { killTree, spawnAgentProcess } from './kill-tree'
-export { agentInstructions, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt, type AgentEnvironment, type Guide } from './instructions'
+export { killTree, spawnAgentProcess, stopGroupOnExit } from './kill-tree'
+export { agentInstructions, AUTHOR_RULES, fullReachText, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt, type AgentEnvironment, type Guide } from './instructions'
+export { handOverNote } from './instructions/hand-over'
 export { freshConversation, HABITS_OMITTED, MEMORY_AWAITING, MEMORY_HEADER, renderMemoryPrefix, renderMemorySlice, type MemoryHabitLine, type MemoryPrefixEntry, type MemorySliceEntry } from './instructions/memory'
 
 export { appendNotice, upsertItem } from './transcript'
+export { goesOn, handOverSummary, queued, releaseHold, returnMail } from './hand-over'
 export { truncateReasoning } from './reasoning'
 
 export type { AgentDescriptor } from './agent-descriptor'

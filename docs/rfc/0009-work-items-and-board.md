@@ -48,7 +48,7 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 | 谁派发 | 根工作项里的任意会话都能派发直接子项；报告发给父项主会话，用户随时接管 |
 | 打回 | 工作项退回 In progress，审阅意见作为消息发给子项主会话继续改，产物留在版本历史 |
 | 审阅人 | 默认用户；工作项可设为由父工作区审阅 |
-| 多个项目 | 一个项目一块画布不变。运行名额全局；收件箱始终跨项目；看板默认当前项目，可切「全部项目」 |
+| 多个项目 | 一个项目一块画布不变。运行名额按项目独立设置；收件箱始终跨项目；看板默认当前项目，可切「全部项目」 |
 
 **Amendment (maintainer decision, 2026-11-13):** The board now defaults to All projects, with All projects before Current project in the scope switch. Scope is not persisted.
 
@@ -163,9 +163,9 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 ### 运行名额
 
 - 状态为 `in_progress` 的工作项占一个名额，不论它的 Agent 在忙、空闲还是在等回复。`todo`、`in_review`、`done` 不占。
-- **名额是全局的**：studiod 启动时会打开全部项目，后台项目里的 Agent 照常运行，只按项目计算的话，开几个项目就会成倍地起 Agent。所以名额记在 app.db 的 `work_slots`（工作项、项目、占用时间），和生成护栏的 `generation_quota` 一样，在全局写事务里占用和释放。启动时扫描全部项目里 `in_progress` 的工作项，重建占用情况；读取失败就中止启动，不能漏算。
-- 默认全局上限 6 个，可以在生成服务设置页的「护栏」里调。另可设单个项目的上限，默认不限。
-- 名额满时，激活请求不报错：工作项留在 `todo`，写入 `waiting_slot_since`，卡片显示“等待空位”。有名额空出来时，**跨项目**按 `waiting_slot_since` 先后自动激活。队首所在项目已达到该项目的上限时，跳过它，激活下一个符合条件的工作项，不让一个项目堵住整个队列。
+- 各项目独立决定是否限制进行中的工作项，默认不限。设置页的「护栏」可为项目设置 1–32 的上限，留空删除该项目设置。不设全局上限。降低上限不打断已有工作。
+- `app.db` 的 `work_slots` 仍按工作项记录占用，事务内只检查所属项目。启动时从未归档且适配器可用的进行中工作项重建。旧的 `work.slotLimit` 设置不再读取。恢复后，原先因全局满额而等待的任务在所属项目有空位时可自动开始，多个项目可能同时启动。普通待办不自动启动。
+- 项目满额时保留 `todo` 和 `waiting_slot_since`。补位按项目内等待时间、工作项 ID 排序，其他项目不影响本项目排名。`work.slots` 的 `used` 仅统计总数，移除顶层 `limit`，保留 `bySpace` 和各项目等待项。
 - 名额满时**打回或重开**也走同一个队列：工作项退回 `todo` 并开始排队，`review_feedback` 先存为待投递，激活时和工作项一起交给子项主会话。界面提示“名额已满，已排队”。
 - 对排队中的工作项回收（取消排队）或编辑，会清掉排队标记。
 
@@ -234,7 +234,7 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 | `work.update({ workItemId, title?, brief?, pinned?, reviewBy?, expectedRevision })` | ui | 编辑卡片 |
 | `work.markRead({ workItemId })` | ui | 把该工作项发给用户的消息标记已读 |
 | `work.changes({ workItemId })` | ui | 审阅抽屉：本轮激活以来本项会话的节点变更，按 `lastSeq` 降序 |
-| `work.slots()` / `work.setSlotLimit({ spaceId?, limit })` | ui | 读取全局名额与排队；设置全局或单个项目上限 |
+| `work.slots()` / `work.setSlotLimit({ spaceId, limit })` | ui | 读取各项目名额与排队；设置或清除指定项目上限 |
 | `work.deletePlan({ spaceId?, workItemId })` | ui | 删除确认框用的计数：进行中的回合、未结束的生成任务、子工作项（总数与进行中数）、未解决消息、是否有未审阅的完成报告、是否在排队、工作目录 |
 | `work.delete({ requestId, spaceId?, workItemId })` | ui | 仅用户：停止并删除工作项及其子工作项，见“删除”。返回被删项 `workItemIds` 与已取消的生成任务 `cancelledJobs`（含 `providerCancelled`） |
 
@@ -287,7 +287,7 @@ Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. Wh
 ## 成本与安全
 
 - Agent 的生成照样经过 [0007](0007-generation-providers.md) 的全局护栏。Agent 不能 override。
-- 运行名额有全局上限（默认 6 个，见“运行名额”）。超出的激活请求留在 `todo`，并标记“等待空位”。
+- 运行名额按项目可选设限（见“运行名额”）。超出的激活请求留在 `todo`，并标记“等待空位”。
 - 回收不等于没花钱。回收时，已提交的生成任务按取消语义如实标注，`providerCancelled` 为 false 的要提示用户。
 - 每个会话沿用 N2/D 的外层沙箱，工作目录是工作项的 `work_dir`。子工作项默认在父目录下的 `workspaces/<子标题>/` 新建，不共享父目录的写权限。
 - 消息体可能包含 Agent 输出的 Markdown，界面照旧用 react-markdown，不允许原始 HTML。
@@ -306,7 +306,7 @@ Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. Wh
 
 ## 实施记录与后续验证
 
-0009 已实现数据、协议、全局名额、消息批次与工作区树、看板、审阅、收件箱。0010 的后端与协议修订及界面任务拆分见 [0010 实施拆分](0010-workspaces-without-canvas-binding.md#实施拆分进行中)；界面集成、完整 e2e 和截图需在相应任务完成后验证。真实 Agent 或真实生成端到端仍需维护者明确批准、隔离数据目录与收紧额度。
+0009 已实现数据、协议、项目名额、消息批次与工作区树、看板、审阅、收件箱。0010 的后端与协议修订及界面任务拆分见 [0010 实施拆分](0010-workspaces-without-canvas-binding.md#实施拆分进行中)；界面集成、完整 e2e 和截图需在相应任务完成后验证。真实 Agent 或真实生成端到端仍需维护者明确批准、隔离数据目录与收紧额度。
 
 ## 草图
 

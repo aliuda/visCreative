@@ -116,14 +116,14 @@ function deletedRow(spaceId: string, rootPath: string) {
 
 describe('Project deletion', () => {
   it('stops work items and ordinary sessions, cancels all generation and releases slots; restoration preserves canvas history without automatically continuing', async () => {
-    studiod.spaces.workSlots.setLimit({ limit: 1 })
     const first = create()
+    studiod.spaces.workSlots.setLimit({ spaceId: first.spaceId, limit: 1 })
     const other = create('等名额的项目')
     const work = first.host.work.create({ requestId: rid(), title: '执行中的工作', brief: '保留说明', chat: { agentKind: 'codex' } }).item
     const queuedHere = first.host.work.create({ requestId: rid(), title: '本项目排队' }).item
     expect(first.host.work.activate({ requestId: rid(), workItemId: queuedHere.workItemId, agentKind: 'codex' }).queued).toBe(true)
     const waiting = other.host.work.create({ requestId: rid(), title: '另一个项目排队' }).item
-    expect(other.host.work.activate({ requestId: rid(), workItemId: waiting.workItemId, agentKind: 'codex' }).queued).toBe(true)
+    expect(other.host.work.activate({ requestId: rid(), workItemId: waiting.workItemId, agentKind: 'codex' }).queued).toBe(false)
     const standalone = { sessionId: 'standalone-session', workDir: join(first.rootPath, 'standalone') }
     mkdirSync(standalone.workDir)
     first.host.db.insert(s.sessions).values({ id: standalone.sessionId, title: '普通会话', agentKind: 'codex', workDir: standalone.workDir, createdAt: Date.now() }).run()

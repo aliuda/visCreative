@@ -59,7 +59,7 @@ describe('Project and session directories', () => {
     expect(spaces.create(params)).toEqual(created)
     expect(() => spaces.create({ ...params, name: '其他' })).toThrow(expect.objectContaining({ code: 'idempotency_conflict' }))
     expect(() => spaces.create({ requestId: requestId(), name: '相对路径', rootPath: './relative' })).toThrow(expect.objectContaining({ code: 'invalid_params' }))
-    expect(spaces.create({ requestId: requestId(), name: '../外部' }).rootPath).toBe(join(dir, 'projects', '..-外部'))
+    expect(spaces.create({ requestId: requestId(), name: '../外部' }).rootPath).toBe(join(dir, 'projects', '-外部'))
     await spaces.closeAll()
     spaces = registry()
     expect(spaces.create(params)).toEqual(created)

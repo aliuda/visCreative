@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LibraryAsset, MediaKind } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { LibraryHost } from '../types'
+import { beginRead } from './asset-session'
 import { listParams, mergePage, refreshesMedia, type AssetPage, type MediaFilters } from './state'
 import { mediaMessages } from './messages'
 import { VirtualMedia } from './VirtualMedia'
@@ -9,7 +10,8 @@ import { VirtualMedia } from './VirtualMedia'
 export function MediaSection({ kind, host, filters, selected, entities, onSelect, onOpen, onFacets, onItems }: {
   kind: MediaKind; host: LibraryHost; filters: MediaFilters; selected: ReadonlySet<string>; entities: ReadonlyMap<string, string>
   onSelect(asset: LibraryAsset): void; onOpen(asset: LibraryAsset): void; onFacets(kind: MediaKind, facets: AssetPage['facets']): void
-  onItems(items: LibraryAsset[]): void
+  /** read orders these records against direct reads of the open asset (see beginRead) */
+  onItems(items: LibraryAsset[], read: number): void
 }) {
   const m = useMessages(mediaMessages)
   const format = useFormat()
@@ -26,6 +28,7 @@ export function MediaSection({ kind, host, filters, selected, entities, onSelect
   const paramsKey = JSON.stringify(params)
   const load = useCallback(async (append = false, cursor?: string) => {
     const epoch = ++generation.current
+    const read = beginRead()
     pending.current = true
     setLoading(true)
     setError(null)
@@ -40,7 +43,7 @@ export function MediaSection({ kind, host, filters, selected, entities, onSelect
       if (epoch !== generation.current) return
       if (append) { pages.current++; setPage(previous => mergePage(previous, result)) }
       else { setPage(result); onFacets(kind, result.facets) }
-      onItems(result.items)
+      onItems(result.items, read)
     } catch (error) { if (epoch === generation.current) setError(error) }
     finally { if (epoch === generation.current) { pending.current = false; setLoading(false) } }
   }, [host, kind, paramsKey, onFacets, onItems])

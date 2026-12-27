@@ -1,4 +1,4 @@
-import { EMPTY_SCENE, ScriptDocInput, type JobView, type NodeView, type SceneDoc } from '@vis/protocol'
+import { EMPTY_SCENE, ScriptDocInput, settingsSuggestionRequestId, type JobView, type NodeView, type SceneDoc } from '@vis/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { canvasActions, pushNotice, textDownloadName, type Notice } from './actions'
 import { actionMessages } from './messages'
@@ -21,6 +21,7 @@ describe('Canvas reference input actions', () => {
   it('resolves only explicit author actions with the complete preview and preserves inline conflicts', async () => {
     const { actions, call, notify } = setup([], 'en')
     const params = { proposalId: 'proposal', action: 'apply' as const, removeEmptyFrames: false,
+      groups: [{ title: 'Edited', nodeIds: ['one'] }],
       titles: { uncategorized: 'Uncategorized', untitledScript: 'Untitled script' }, description: 'Organize canvas', planDigest: 'preview-digest' }
     call.mockResolvedValueOnce({ proposal: { status: 'applied' }, operationId: 'operation' } as any)
     await actions.onResolveOrganize!(params)
@@ -34,6 +35,20 @@ describe('Canvas reference input actions', () => {
     await actions.onResolveOrganize!(params)
     expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'info', text: 'There was nothing left to organize.' })
   })
+  it('reuses a lost edited resolve receipt only for an identical retry', async () => {
+    const { actions, call } = setup([])
+    const params = { proposalId: 'p', action: 'apply' as const, groups: [{ title: 'Cast', nodeIds: ['a', 'b'] }],
+      removeEmptyFrames: true, titles: { uncategorized: 'Other', untitledScript: 'Script' }, planDigest: 'preview' }
+    const lost = new RpcError('unavailable', 'Connection lost')
+    call.mockRejectedValueOnce(lost).mockRejectedValueOnce(lost)
+    await expect(actions.onResolveOrganize!(params)).rejects.toBe(lost)
+    await expect(actions.onResolveOrganize!({ ...params })).rejects.toBe(lost)
+    expect(call.mock.calls[1]).toEqual(call.mock.calls[0])
+    await actions.onResolveOrganize!({ ...params, groups: [{ title: 'Cast', nodeIds: ['b', 'a'] }] })
+    const requestIds = call.mock.calls.map(([, body]) => (body as { requestId: string }).requestId)
+    expect(requestIds[2]).not.toBe(requestIds[0])
+  })
+
   it('sends the preview digest through canvas.organize and preserves inline failures', async () => {
     const { actions, call, notify } = setup([])
     const params = { mode: 'script' as const, columns: 'auto' as const, removeEmptyFrames: true,
@@ -306,6 +321,24 @@ describe('Batch canvas edits and code rendering', () => {
 
 
 describe('Copying nodes', () => {
+  it('copies classification and working text formats, reusing media without another take or Library write', async () => {
+    const { actions, call } = setup([])
+    const base = { x: 0, y: 0, w: 320, h: 200, z: 0, layoutRevision: 0, slots: [] }
+    await actions.onClone([
+      { ...base, nodeId: 'image', kind: 'image', category: 'Cast', shot: { scriptNodeId: 's', shotId: 'one', role: 'first' },
+        slots: [{ slotId: 'slot', slotKey: 'main', revision: 1, contentType: 'image', content: { type: 'asset', assetVersionId: 'version', mime: 'image/png' } }] },
+      { ...base, nodeId: 'code', kind: 'text', purpose: 'working', format: 'code' },
+      { ...base, nodeId: 'plain', kind: 'text', format: 'plain' },
+    ], { x: 400, y: 0 })
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(call.mock.calls[0]).toMatchObject(['canvas.apply', { ops: [
+      { op: 'node.create', category: 'Cast', content: { assetVersionId: 'version' } },
+      { op: 'node.create', purpose: 'working', format: 'code' },
+      { op: 'node.create', format: 'plain' },
+    ] }])
+    expect((call.mock.calls[0]![1] as { ops: unknown[] }).ops[0]).not.toHaveProperty('shot')
+  })
+
   it('copies script documents with fresh row ids, remapped references, and server-assigned prompt state', async () => {
     const source: NodeView = {
       nodeId: 'script', kind: 'script', x: 0, y: 0, w: 480, h: 320, z: 1, layoutRevision: 1, title: 'Storyboard',
@@ -819,5 +852,111 @@ describe('Text card download names', () => {
     process.env.TZ = 'Asia/Shanghai'
     // 00:30 in Shanghai is still the previous day in UTC
     expect(textDownloadName({}, new Date(Date.UTC(2026, 11, 18, 16, 30)), en)).toBe('Text-2026-12-19.md')
+  })
+})
+
+describe('Whole-canvas stage layout actions', () => {
+  function live() {
+    const listeners = new Set<() => void>()
+    const events = new Set<(event: { seq: number; type: string }) => void>()
+    let view = { space: { spaceId: 'project' }, ready: true, status: 'open', state: { seq: 4 } }
+    const call = vi.fn(async (method: string, _params?: unknown): Promise<unknown> => {
+      if (method === 'canvas.organize') return { operationId: 'op', idMap: {}, changed: 3, eventSeq: 7 }
+      if (method === 'library.state') return { sessionId: 'curator', unlabeled: { total: 0, needsViewing: 0 }, pendingProposals: 0 }
+      if (method === 'library.runStart') return { runId: 'run', kind: 'merge', sessionId: 'curator', startedAt: 1, changeCount: 0 }
+      return {}
+    })
+    const conn = {
+      rpc: { call }, getView: () => view,
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+      onEvent: (listener: (event: { seq: number; type: string }) => void) => { events.add(listener); return () => events.delete(listener) },
+    } as unknown as SpaceConnection
+    const update = (next: Partial<typeof view>) => { view = { ...view, ...next }; for (const listener of [...listeners]) listener() }
+    const emit = (event: { seq: number; type: string }) => { for (const listener of [...events]) listener(event) }
+    return { actions: canvasActions(conn, vi.fn(), 'en'), call, update, emit, listeners }
+  }
+
+  it('applies a reviewed stage layout with both review values and reports when its events are in the store', async () => {
+    const { actions, call, update, listeners } = live()
+    const { changed, applied } = await actions.onPipelineOrganize!({ planDigest: 'digest', reviewToken: 'token', description: 'Organize canvas' })
+    expect(call).toHaveBeenCalledExactlyOnceWith('canvas.organize', { requestId: expect.any(String), mode: 'pipeline', removeEmptyFrames: false, planDigest: 'digest', reviewToken: 'token', description: 'Organize canvas' })
+    expect(changed).toBe(3)
+    let done = false
+    void applied.then(() => { done = true })
+    update({ state: { seq: 6 } })
+    await Promise.resolve()
+    expect(done).toBe(false)
+    update({ state: { seq: 7 } })
+    await applied
+    expect(listeners.size).toBe(0)
+  })
+
+  it('stops waiting for the write\'s events once the notice is gone', async () => {
+    const { actions, listeners } = live()
+    const closed = new AbortController()
+    const { applied } = await actions.onPipelineOrganize!({ planDigest: 'digest', reviewToken: 'token', description: 'Organize canvas' }, closed.signal)
+    expect(listeners.size).toBe(1)
+    closed.abort(new Error('closed'))
+    await expect(applied).rejects.toThrow('closed')
+    expect(listeners.size).toBe(0)
+  })
+
+  it('reports a skipped sequence number as a gap even when the events around it do not touch the layout', () => {
+    const { actions, emit } = live()
+    const seen: (number | null)[] = []
+    const stop = actions.watchPipeline!(seq => seen.push(seq))
+    emit({ seq: 5, type: 'job.stateChanged' })
+    // seq 6 never arrives; 7 is unrelated to the layout but shows that something was missed
+    emit({ seq: 7, type: 'job.stateChanged' })
+    emit({ seq: 8, type: 'node.updated' })
+    stop()
+    expect(seen).toEqual([null, 8])
+  })
+
+  it('reports layout-relevant events by sequence and a reconnect as a gap', () => {
+    const { actions, emit, update } = live()
+    const seen: (number | null)[] = []
+    const stop = actions.watchPipeline!(seq => seen.push(seq))
+    emit({ seq: 5, type: 'job.stateChanged' })
+    emit({ seq: 6, type: 'node.updated' })
+    emit({ seq: 7, type: 'entity.updated' })
+    emit({ seq: 8, type: 'asset.versionAdded' })
+    update({ status: 'connecting' })
+    stop()
+    emit({ seq: 9, type: 'node.created' })
+    expect(seen).toEqual([6, 7, 8, null])
+  })
+
+  it('releases exactly one frame', async () => {
+    const { actions, call } = live()
+    await actions.onReleaseFrame!('frame')
+    expect(call).toHaveBeenCalledExactlyOnceWith('canvas.frame.release', { requestId: expect.any(String), frameId: 'frame' })
+  })
+
+  it('asks the Library session for reviewable setting proposals about exactly the unclassified media', async () => {
+    const { actions, call } = live()
+    expect(await actions.onSuggestSettings!(['image-a', 'audio-b'])).toEqual({ status: 'sent', sessionId: 'curator' })
+    expect(call.mock.calls.map(([method]) => method)).toEqual(['library.state', 'library.runStart', 'session.sendMessage'])
+    const message = call.mock.calls[2]![1] as { sessionId: string; text: string; source: string }
+    // The request id is what studiod binds the turn to its run by, refusing direct setting writes in it
+    expect(message).toMatchObject({ requestId: settingsSuggestionRequestId('run'), sessionId: 'curator', source: 'task' })
+    expect(message.text).toContain('runId: run')
+    expect(message.text).toContain('image-a, audio-b')
+    expect(message.text).toContain('entity.propose')
+    call.mockImplementationOnce(async () => ({ sessionId: null }))
+    expect(await actions.onSuggestSettings!(['image-a'])).toEqual({ status: 'no-session' })
+  })
+
+  it('withdraws the run when the task message cannot be sent', async () => {
+    const { actions, call } = live()
+    const lost = new RpcError('unavailable', 'Connection lost')
+    call.mockImplementation(async (method: string) => {
+      if (method === 'library.state') return { sessionId: 'curator' }
+      if (method === 'library.runStart') return { runId: 'run', sessionId: 'curator' }
+      if (method === 'session.sendMessage') throw lost
+      return {}
+    })
+    await expect(actions.onSuggestSettings!(['image-a'])).rejects.toBe(lost)
+    expect(call).toHaveBeenLastCalledWith('library.runRevert', { requestId: expect.any(String), runId: 'run' })
   })
 })

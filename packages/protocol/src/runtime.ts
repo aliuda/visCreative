@@ -83,6 +83,29 @@ export const guide = {
 /** Longest project name in UTF-16 code units; an imported copy's " (n)" suffix stays within it so its package re-imports (RFC 0054). */
 export const PROJECT_NAME_MAX = 200
 
+/**
+ * One path segment derived from an untrusted project name, safe on every platform: no separators, no drive or stream
+ * colons, no control characters, no dot-only or reserved Windows device names. Used for package and project folders, and by
+ * the New project dialog, which shows the folder before it exists.
+ */
+export function safeDirectoryName(name: string): string {
+  let safe = ''
+  let bytes = 0
+  // By whole characters, so the cut never leaves half of one. File systems allow 255 bytes for a name on macOS and Linux, and
+  // one Chinese character takes three; the rest is room for a " (2)" and the endings of packages and backups.
+  for (const char of name.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').replace(/^[.\s]+/, '')) {
+    const code = char.codePointAt(0)!
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    if (safe.length + char.length > 120 || bytes > 200) break
+    safe += char
+  }
+  // Both checks look at what the cut left, which can end in a dot or be a reserved name only now
+  safe = safe.replace(/[.\s]+$/, '')
+  // Windows also reserves the superscript digits, the console names, and any of these before spaces and an extension
+  if (/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\xB9\xB2\xB3]|LPT[1-9\xB9\xB2\xB3])(?:\s*\.|$)/i.test(safe)) safe = `_${safe}`
+  return safe || 'project'
+}
+
 export const SpaceSummary = z.object({ spaceId: Id, name: z.string(), rootPath: z.string(), createdAt: z.int(), kind: SpaceKind, series: SpaceSeries.optional(), skippedSkills: z.array(z.string()).optional() })
 export type SpaceSummary = z.infer<typeof SpaceSummary>
 

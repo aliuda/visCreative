@@ -1,3 +1,7 @@
+import { LocaleProvider } from '@vis/ui-kit'
+import { WorkBoard } from '@vis/workbench-ui'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { SpaceEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { applyWorkEvent, emptyWork, fromWorkSnapshot, removeWorkItems, setWorkInboxCounts, setWorkSlots, upsertWorkItem, transitionWorkItem, updateWorkItem } from './work'
@@ -12,7 +16,22 @@ const item = (workItemId: string, revision = 1, patch: Partial<WorkItemView> = {
 })
 const event = (seq: number, type: SpaceEvent['type'], payload: unknown): SpaceEvent => ({ seq, type, entityType: 'work', entityId: 'entity', payload })
 const counts: WorkInboxCounts = { unread: 5, unresolved: 2, bySpace: [{ spaceId: 'other-space', unread: 5, unresolved: 2 }] }
-const slots: WorkSlotsView = { used: 2, limit: 4, bySpace: [{ spaceId: 'other-space', used: 2, limit: null }], queue: [] }
+const slots: WorkSlotsView = { used: 2, bySpace: [{ spaceId: 'other-space', used: 2, limit: null }], queue: [] }
+
+it('shows only current project usage on the board even with all projects visible', () => {
+  const render = (limit: number | null) => renderToStaticMarkup(createElement(LocaleProvider, {
+    locale: 'en', setLocale() {}, children: createElement(WorkBoard, {
+      items: [], spaceId: 'space', spaceName: 'First', projects: [{ spaceId: 'space', name: 'First' }, { spaceId: 'other-space', name: 'Second' }],
+      slots: { used: 9, bySpace: [...slots.bySpace, { spaceId: 'space', used: 7, limit }], queue: [] },
+      onAction() {}, onSelect() {}, onTransition() {}, onCreate() {}, onSlots() {},
+    }),
+  }))
+  const unlimited = render(null)
+  expect(unlimited).toContain('This project · Running 7<')
+  expect(unlimited).not.toContain('vis-work-board-slots is-full')
+  expect(render(7)).toContain('This project · Running 7/7<')
+  expect(render(7)).toContain('vis-work-board-slots is-full')
+})
 
 describe('Work-item state merging', () => {
   it('snapshots replace current-project cards and refresh markers while preserving global counts', () => {

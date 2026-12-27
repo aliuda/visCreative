@@ -109,6 +109,16 @@ function cursorPosition(cursor: string): [number, string] {
 
 export function listLibraryAssets(tx: SpaceTx, params: MethodParams<'asset.list'>, ctx: LibraryReadContext): MethodResult<'asset.list'> {
   const p = assetLibrary.list.params.parse(params)
+  if (p.assetId !== undefined) {
+    // Direct lookup bypasses archived and unused-derived hiding while keeping media-only and versioned invariants.
+    const row = tx.select({ id: s.assets.id }).from(s.assets)
+      .where(and(
+        eq(s.assets.id, p.assetId),
+        p.kind === undefined ? sql`kind in ('image', 'video', 'audio')` : eq(s.assets.kind, p.kind),
+        sql`exists (select 1 from asset_versions av where av.asset_id = ${s.assets.id})`,
+      )).get()
+    return { items: row ? readLibraryAssets(tx, ctx, [row.id]) : [] }
+  }
   const query = p.query?.trim().toLowerCase() || undefined
   const cursor = p.cursor === undefined ? undefined : cursorPosition(p.cursor)
   const cheap = sql.join([

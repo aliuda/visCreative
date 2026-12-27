@@ -1,6 +1,6 @@
 // Contract between SessionService and AgentRuntime. SessionService stores intent and decides when to deliver;
 // AgentRuntime manages runtime instances and native protocols, reporting runtime events to SessionService.
-import type { AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, SkillView, TitleSource, TranscriptItem, TransientEvent } from '@vis/protocol'
+import type { AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, HandOverBlock, HandOverLimits, SkillView, TitleSource, TranscriptItem, TransientEvent } from '@vis/protocol'
 
 export type ApprovalRequest = {
   sessionId: string
@@ -13,6 +13,8 @@ export type ApprovalRequest = {
   paths?: string[]
   /** The request includes additional permissions that cannot be assessed from cwd or target paths alone. */
   autoApprovalBlocked?: boolean
+  /** The Agent offers no choice that ends with this request, so only the author can allow it (RFC 0062). */
+  lastingOnly?: boolean
   /** A network request from the Agent's own read-only web search or fetch tool, not a command or permission grant (RFC 0048). */
   webRead?: boolean
   mcpTool?: { serverName: 'vis'; toolName: string }
@@ -45,7 +47,17 @@ export type DispatchInput = {
    * prompt omits those blocks. An adapter that opens a new native conversation clears it through freshConversation.
    */
   contextUnchanged?: boolean
+  /** RFC 0062: this turn belongs to an active hand-over. Absent on every ordinary turn, which must launch exactly as before. */
+  handOver?: TurnHandOver
 }
+
+export type TurnHandOver = { role: 'lead' | 'child'; limits: HandOverLimits }
+
+/** Whether this session's Agent can be started with full reach here, and why not. */
+export type HandOverReadiness = { ready: true } | { ready: false; blocked: HandOverBlock }
+
+/** Compact the existing native conversation; there is no message and no input snapshot. */
+export type CompactInput = Pick<DispatchInput, 'sessionId' | 'turnId' | 'projectContext' | 'workContext' | 'agentConfig'> & { resumeId: string }
 
 /**
  * Delivery failure classification (0001 "A Timeout Does Not Mean It Was Not Received"):
@@ -61,10 +73,21 @@ export class DispatchError extends Error {
 
 export interface AgentRuntimePort {
   agentOptions?(agentKind: AgentKind, options: { model?: string }): Promise<AgentModelOption[]>
+  /**
+   * RFC 0062: whether this session's Agent can take part in a hand-over. Never starts the Agent or reads a sign-in; missing
+   * means it cannot. A turn dispatched with handOver that cannot get full reach must be refused with
+   * DispatchError('rejected'), never run with less.
+   */
+  handOverReadiness?(sessionId: string): Promise<HandOverReadiness>
   /** Ensure the session has a ready runtime instance; throw on failure (the message has not yet reached the Agent) */
   ensureReady(sessionId: string): Promise<void>
   /** Hand the turn to the Agent. Resolution means acceptance; failure throws DispatchError */
   dispatchTurn(input: DispatchInput): Promise<void>
+  /**
+   * Start compacting the native conversation as the given turn. Resolution means acceptance; turn_ended reports the result,
+   * and 'completed' requires a context_compacted event first. Never falls back to a new conversation. Absent: unsupported.
+   */
+  compactSession?(input: CompactInput): Promise<void>
   /** Request turn interruption. Resolution only means the request was sent; turn_ended determines actual completion */
   interruptTurn(input: { sessionId: string; turnId: string }): Promise<void>
   /** Fence and hard-kill this turn's process tree, including a turn still starting. Never wait for Agent cooperation. */
@@ -79,8 +102,10 @@ export type AgentEvent =
   | { type: 'leaf'; sessionId: string; leafUuid: string }
   | { type: 'item'; sessionId: string; turnId: string | null; itemId: string; revision: number; kind: Exclude<TranscriptItemKind, 'user' | 'approval'>; payload: unknown }
   | { type: 'turn_waiting'; sessionId: string; turnId: string; waiting: boolean }
-  | { type: 'turn_ended'; sessionId: string; turnId: string; status: 'completed' | 'failed' | 'interrupted' }
+  | { type: 'turn_ended'; sessionId: string; turnId: string; status: 'completed' | 'failed' | 'interrupted'; /** Why it failed, when the Agent said so */ detail?: string }
   | { type: 'context_compacted'; sessionId: string }
+  /** RFC 0062: the app said yes during a hand-over, but the Agent offered no answer that stays within it. For the report. */
+  | { type: 'refused'; sessionId: string; turnId: string; reason: string; subject: string }
 
 /**
  * Streaming text fragments (0003 events.transient): bypass SessionService and persistence, pushing directly to the UI.

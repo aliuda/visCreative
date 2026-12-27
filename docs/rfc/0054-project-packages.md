@@ -27,7 +27,7 @@ blobs/<first two hex digits>/<sha256>
 
 `blobs/` uses the same hash-addressed layout as a project's own blob store, so import copies files without renaming them. Nothing else belongs in a package: no other files, no SQLite side files (`-wal`, `-shm`, `-journal`), and no links.
 
-The package folder is named after the project through one rule shared with imported project folders: separators, `:`, `*`, `?`, `"`, `<`, `>`, `|` and control characters become `-`; leading and trailing dots and spaces are removed; reserved Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension) get a `_` prefix; the result is at most 120 characters, and an empty result becomes `project`. The resolved path must stay inside the chosen folder.
+The package folder is named after the project through one rule shared with imported project folders: separators, `:`, `*`, `?`, `"`, `<`, `>`, `|` and control characters become `-`; leading and trailing dots and spaces are removed; reserved Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension) get a `_` prefix; the result is at most 120 characters and 200 bytes in UTF-8, cut between characters before the last two rules apply, and an empty result becomes `project`. The rule is `safeDirectoryName` in `packages/protocol`. Since 2026-12-27 new projects use it too ([RFC 0008](0008-projects-and-workspaces.md)). The resolved path must stay inside the chosen folder.
 
 ### manifest.json
 

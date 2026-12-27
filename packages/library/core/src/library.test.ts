@@ -151,6 +151,24 @@ describe('media library reads', () => {
     expect(list({ query: ' hidden ' }).items.map(item => item.assetId)).toEqual(['hidden'])
   })
 
+  it('looks up one media asset directly by assetId, including archived and unused derived assets, while excluding non-media', () => {
+    asset('archived', { archivedAt: 5 })
+    asset('derived', { origin: 'derived' })
+    asset('font', { kind: 'font' })
+    asset('model', { kind: 'model' })
+    db.insert(s.assets).values({ id: 'versionless', kind: 'image', origin: 'import', createdAt: 1 }).run()
+    expect(list({ assetId: 'archived' }).items).toMatchObject([{ assetId: 'archived', archived: true }])
+    expect(list({ assetId: 'derived' }).items).toMatchObject([{ assetId: 'derived', origin: 'derived', usage: { count: 0 } }])
+    expect(list({ assetId: 'derived', kind: 'image' }).items.map(item => item.assetId)).toEqual(['derived'])
+    expect(list({ assetId: 'derived', kind: 'video' }).items).toEqual([])
+    expect(list({ assetId: 'font' }).items).toEqual([])
+    expect(list({ assetId: 'model' }).items).toEqual([])
+    expect(list({ assetId: 'versionless' }).items).toEqual([])
+    expect(list({ assetId: 'missing' }).items).toEqual([])
+    expect(list({ assetId: 'derived' }, 'agent').items[0]).toHaveProperty('context')
+    expect(list({ assetId: 'derived' }, 'ui').items[0]).not.toHaveProperty('context')
+  })
+
   it('pages stably across equal timestamps and insertions and emits first-page facets under non-category/tag filters', () => {
     for (const id of ['a', 'b', 'c', 'd']) asset(id, { category: id < 'c' ? 'First' : 'Second' })
     label({ requestId: 'tags', items: [{ assetId: 'a', tags: ['Night'] }, { assetId: 'b', tags: ['night'] }, { assetId: 'c', tags: ['Day'] }] })
@@ -282,6 +300,19 @@ describe('library metadata writes', () => {
     expect(list({ archived: true }).items[0]!.archived).toBe(true)
     update({ assetId: 'a', expectedRevision: 3, archived: false, displayName: null })
     expect(find('a').displayName).toBeUndefined()
+  })
+
+  it('protects only the fields a person sent, and adds no node event or canvas undo entry', () => {
+    asset('a', { displayName: 'Original' })
+    node('n', 'a', { category: 'Role', title: 'Card' })
+    const seq = currentSeq(db)
+    update({ assetId: 'a', expectedRevision: 1, displayName: 'Mine' })
+    expect(label({ requestId: 'agent', items: [{ assetId: 'a', displayName: 'Agent', category: 'Agent', tags: ['agent'] }] }).skippedFields).toEqual([{ assetId: 'a', fields: ['displayName'] }])
+    expect(find('a')).toBeUndefined()
+    expect(list({ assetId: 'a' }).items[0]).toMatchObject({ displayName: 'Mine', category: 'Agent', tags: ['agent'], userFields: ['displayName'] })
+    expect(new Set(readEventsAfter(db, seq).map(event => event.type))).toEqual(new Set(['asset.updated']))
+    expect(db.select().from(s.undoEntries).all()).toEqual([])
+    expect(db.select().from(s.nodes).get()).toMatchObject({ category: 'Role', title: 'Card' })
   })
 
   it('applies submitted label fields before confirming all fields in one revision', () => {
@@ -448,6 +479,18 @@ describe('settings in the media library', () => {
   const settings = () => createEntityService({ db, now: () => 100 })
   const propose = (runId: string | undefined, assetId: string, requestId = `propose-${assetId}`, sessionId = 'session') =>
     settings().propose(sessionId, { requestId, ...(runId ? { runId } : {}), proposals: [{ kind: 'character', name: `Hero ${assetId}`, members: [{ assetId, role: 'image' }], reason: 'Same subject' }] }).proposalIds[0]!
+
+  it('counts a copied media version as a second use of the same setting member', () => {
+    asset('portrait')
+    node('original', 'portrait')
+    const hero = settings().create({ requestId: 'hero', kind: 'character', name: 'Hero', members: [{ assetId: 'portrait', role: 'image' }] })
+    const membership = db.select().from(s.entityAssets).all()
+    node('copy', 'portrait')
+    const { items } = list({ usage: 'used', entityId: hero.id })
+    expect(items).toMatchObject([{ assetId: 'portrait', entityIds: [hero.id], usage: { count: 2 } }])
+    expect(items[0]!.usage.nodeIds.sort()).toEqual(['copy', 'original'])
+    expect(db.select().from(s.entityAssets).all()).toEqual(membership)
+  })
 
   it('shows member and ref settings as chips and filters by the same relation', () => {
     asset('member')

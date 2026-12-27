@@ -41,7 +41,7 @@ export type DelegatedExport = { operationId: string; nodeId: string; grantId: st
  * Any revision conflict throws revision_conflict so the transaction rolls back the entire batch.
  */
 // internal is for server callers only and never reachable from RPC: exportOf stamps the nodes created in this batch (0024 timeline.export)
-export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true; delegatedExport?: DelegatedExport }): ApplyResult {
+export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, now: number, internal?: { exportOf?: ExportOf; organize?: true; pipeline?: boolean; delegatedExport?: DelegatedExport }): ApplyResult {
   const { actor } = role
   const operationId = params.requestId
   // RFC 0059: refuse what a work does not hold before anything is written
@@ -373,7 +373,7 @@ export function applyOps(tx: SpaceTx, role: RoleContext, params: ApplyParams, no
     recordLaneUndo(tx, operationId, inverse, agentLane(delegated.grantId), now)
     return { operationId, idMap, placements, slotRevisions, eventSeq: currentSeq(tx) }
   }
-  if (actor.kind === 'user' && inverse.length > 0) recordUndo(tx, operationId, inverse, now)
+  if (actor.kind === 'user' && inverse.length > 0) recordUndo(tx, operationId, inverse, now, internal?.pipeline)
   // Delegate writes go only to their grant's lane, which no person's Undo selects (C019 §7.1, I4)
   if (actor.kind === 'agent' && 'delegate' in actor && inverse.length > 0) recordLaneUndo(tx, operationId, inverse, agentLane(actor.delegate.grantId), now)
   return { operationId, idMap, placements, slotRevisions, eventSeq: currentSeq(tx) }

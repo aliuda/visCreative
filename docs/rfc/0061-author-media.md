@@ -57,7 +57,7 @@ An Agent may always leave the storyboards offering the picture the shot already 
 
 - `script.replace` gives every shot a new ID, so an Agent that rewrites a whole script loses its shot links, and later batches may generate those frames again.
 - A panel alone does not set a shot. Until a batch or the author links a node, an Agent can put another panel first, and a batch uses it.
-- Batches choose panels as before, whoever set them up. An Agent's panel that was already first when the author set the shot or chose another version for it still supplies the next batch, and so does one that becomes first because the author changed or deleted another.
+- Batches choose panels as before, whoever set them up. Only a batch in a hand-over keeps the picture the author set instead of a panel's ([RFC 0062](0062-hand-over.md)). An Agent's panel that was already first when the author set the shot or chose another version for it still supplies the next batch, and so does one that becomes first because the author changed or deleted another.
 - If the author puts a new picture first and no batch has used it yet, an Agent can put the shot's current picture in front of it again. The shot then stays as it is.
 - An estimate can be out of date by the time a batch is approved or started, and the batch then runs with the current number of jobs. This is not specific to shots and is left to a separate change.
 - There is no way to accept an Agent's version without choosing one again, so the label stays until then.

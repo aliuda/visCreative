@@ -10,7 +10,7 @@ import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
 import { stageSyncOutput } from '../sync'
 import { providerHttpError, providerTransportError, testModelEndpoint } from '../transport'
-import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { ProviderError, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type SubmitOptions, type ProviderTaskState } from '../types'
 import { decodeBase64, IMAGE_MIMES, probeOutput, sniffMime } from './media'
 import { GEMINI_BASE_URL, GEMINI_ENDPOINTS, GEMINI_MAX_IMAGE_BYTES, GEMINI_MAX_INPUT_BYTES, GEMINI_MAX_VIDEO_BYTES, geminiModel, geminiParamsSchema, OMNI_FRAMES_MAX_SECONDS } from './models'
 
@@ -157,9 +157,10 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
   }
   const images = (secret: string) => stageSyncOutput({
     dataDir: opts.dataDir, providerId: `${opts.id}:gemini-image`, maxBytes: maxImageBytes, mimeTypes: IMAGE_MIMES,
-    async call(original, { signal }) {
+    async call(original, { signal, sending }) {
       const { req, body } = await bodyFor(original, signal)
       let result: Record<string, unknown>
+      sending?.()
       try { result = await api(endpoint('image', { model: req.model }), secret, { body, signal, creating: true, maxBytes: Math.ceil(maxImageBytes * 4 / 3) + 65_536 }) }
       catch (error) { if (error instanceof OutputSizeLimitError) return []; throw error }
       const feedback = object(result.promptFeedback) ? result.promptFeedback : undefined
@@ -255,7 +256,7 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
     if (Buffer.from(data).includes(secret) || Buffer.from(data).includes(encodeURIComponent(secret))) throw new ProviderError('rejected', 'Gemini file contains invalid output')
     return probeOutput(data, 'video/mp4', root, opts.media)
   }
-  async function submitVideo(original: ProviderRequest, key: string, secret: string, signal?: AbortSignal) {
+  async function submitVideo(original: ProviderRequest, secret: string, { idempotencyKey: key, signal, sending }: SubmitOptions) {
     const dir = directory(key)
     const stored = join(dir, 'task.json')
     try {
@@ -277,7 +278,10 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
       throw new ProviderError('rejected', 'Cannot save Gemini submission intent')
     }
     let result: Record<string, unknown>
-    try { result = await api(endpoint('video'), secret, { body, signal, creating: true, interaction: true }) }
+    try {
+      sending?.()
+      result = await api(endpoint('video'), secret, { body, signal, creating: true, interaction: true })
+    }
     catch (error) {
       if (error instanceof ProviderError && ['rejected', 'transient'].includes(error.kind)) await rm(join(dir, 'intent'), { force: true })
       if (error instanceof OutputSizeLimitError) throw unknownResult()
@@ -294,7 +298,7 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
   }
   const dummy: ProviderRequest = { kind: 'video', model: 'gemini-omni-1.1-flash', operation: 'generate', prompt: '', params: {}, inputs: [] }
   return {
-    id: opts.id, type: 'gemini',
+    id: opts.id, type: 'gemini', marksSending: true,
     kinds: [...(opts.imageModels.length ? ['image' as const] : []), ...(opts.videoModels.length ? ['video' as const] : [])],
     models: [...opts.imageModels, ...opts.videoModels].map(model => model.id),
     defaultModels: { ...(opts.imageModels[0] ? { image: opts.imageModels[0].id } : {}), ...(opts.videoModels[0] ? { video: opts.videoModels[0].id } : {}) },
@@ -316,7 +320,7 @@ export function createGeminiProvider(opts: Options): ProviderAdapter {
       const path = directory(options.idempotencyKey)
       const existing = inflight.get(path)
       if (existing) return existing
-      const pending = submitVideo(req, options.idempotencyKey, secret, options.signal).finally(() => inflight.delete(path))
+      const pending = submitVideo(req, secret, options).finally(() => inflight.delete(path))
       inflight.set(path, pending)
       return pending
     },

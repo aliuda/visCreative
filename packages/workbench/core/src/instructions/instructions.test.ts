@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { BakuScene, generation, GuideTopic } from '@vis/protocol'
-import { agentInstructions, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
+import { BakuScene, generation, GuideTopic, METHODS } from '@vis/protocol'
+import { handOverNote } from './hand-over'
+import { agentInstructions, AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
 import type { DispatchInput } from '../runtime-port'
 import { freshConversation } from './memory'
 
@@ -53,6 +54,27 @@ it('teaches labeling and setting proposals through the library guide', () => {
   for (const fact of ['asset.label in batches of at most 50', 'skippedFields', 'never claim to have listened', 'entity.propose', 'castIds and one styleId', 'Only the user deletes a setting']) expect(body).toContain(fact)
 })
 
+it('teaches creating a storyboard as a script node with an example the contract accepts', () => {
+  const body = getGuide('script').guide!.body
+  expect(body).toContain('Do not save it as a text node, even with a storyboard category, unless the author asks for plain text or another form')
+  const ops = JSON.parse(body.split('\n').find(line => line.startsWith('[{'))!)
+  expect(METHODS['canvas.apply'].params.parse({ requestId: 'example', ops }).ops).toMatchObject([
+    { op: 'node.create', kind: 'script', tempId: 'board' },
+    { op: 'script.replace', slotId: 'board:main', expectedRevision: 1, doc: { shots: [{ durationSec: 5 }] } },
+  ])
+})
+
+it('teaches exact organize proposal mode limits in core instructions and the canvas guide', () => {
+  expect(CORE_INSTRUCTIONS).toContain('groups creates titled frames in the order you specify')
+  expect(CORE_INSTRUCTIONS).toContain('inPlace keeps spatial order without creating frames or headings')
+  const body = getGuide('canvas').guide!.body
+  for (const fact of [
+    'groups takes ordered named groups', 'without rewriting node.category',
+    'reason is display-only', 'ignores nodeIds order', 'creates no frames or section headings',
+    'set node.setMeta.category first', 'Never promise semantic grouping or section titles',
+  ]) expect(body).toContain(fact)
+})
+
 it('teaches scene authoring, free local checks and proposals for protected content', () => {
   const body = getGuide('scene').guide!.body
   for (const fact of [
@@ -88,6 +110,29 @@ it('teaches deterministic anime.js and plain JavaScript without installing autho
 })
 
 describe('author-facing wording', () => {
+  it('keeps the open-choice and plain-language rules in one fragment that the core includes once', () => {
+    for (const rule of ['Taste belongs to the author', 'offer two or three distinct directions with brief reasons', 'unless the author has already chosen or asked you to decide', 'Talk to the author in plain language']) expect(AUTHOR_RULES).toContain(rule)
+    expect(CORE_INSTRUCTIONS.split(AUTHOR_RULES)).toHaveLength(2)
+  })
+
+  it('waits after asking for a choice, delivers settled requests, and keeps work concrete and chat consistent', () => {
+    for (const rule of [
+      'When asking the author to choose, present options and stop before making or rendering one',
+      'If they have chosen or delegated the choice, deliver the requested form directly',
+      'choose specific visible or audible details, such as light, texture, gesture or sound, instead of stacking generic quality tags',
+      'Keep any look or wording the author asks for',
+      'When a reply repeats a deliverable, match the saved version\'s timing and key details',
+    ]) expect(AUTHOR_RULES.split(rule)).toHaveLength(2)
+    // An absent author cannot choose, so a hand-over has to outrank the wait both in the instructions and in the turn.
+    expect(agentInstructions({ environment: { access: 'full', isolation: 'none' } })).toContain('comes before anything in these instructions or the guides about asking, offering options')
+    expect(handOverNote({ role: 'lead', limits: { image: 1, video: 1, audio: 0 } })).toContain('tells you to ask, to offer options and wait')
+  })
+
+  it('asks for storyboards as native script nodes in the shared rules and the guide index, and leaves other forms open', () => {
+    expect(AUTHOR_RULES.split('Save a requested storyboard or shot table as a native, editable script node, not a Markdown table in a text node, unless they ask for plain text or another form')).toHaveLength(2)
+    expect(CORE_INSTRUCTIONS).toContain('- script: Read when writing a storyboard or shot table')
+  })
+
   it('keeps plain replies in the shared instructions, not only the writing guide', () => {
     expect(CORE_INSTRUCTIONS).toContain('Replies do not mention method or tool names, error codes, guide names or local file paths')
   })
@@ -162,5 +207,44 @@ describe('workspace and turn facts', () => {
 
   it('retains explicitly selected unknown skills when project context is absent', () => {
     expect(turnPrompt({ ...input, skills: ['custom'] })).toContain('- {"name":"custom"}')
+  })
+})
+
+describe('hand-over (RFC 0062)', () => {
+  const limits = { image: 20, video: 8, audio: 0 }
+  it('tells lead and child what the author’s absence means for the turn', () => {
+    const lead = handOverNote({ role: 'lead', limits })
+    const child = handOverNote({ role: 'child', limits })
+    for (const note of [lead, child]) {
+      for (const fact of ['is away', 'Nobody answers', 'Decide open choices yourself', 'It covers this turn only', 'at most 20 pictures, 8 clips and 0 audio items', 'Never use a provider key', 'Do not look for another way', 'Do not wait for a review between pictures and clips', 'only through proposals', 'the choices you made']) expect(note).toContain(fact)
+      // It counts what goes through the app; nothing here is a hard limit or a safeguard.
+      expect(note).not.toMatch(/guarantee|safe|cannot exceed|protected/i)
+    }
+    expect(lead).toContain('answer and review them yourself')
+    expect(child).toContain('The workspace that dispatched you is working too')
+    expect(child).not.toContain('answer and review them yourself')
+  })
+
+  it('closes the turn text, also in a conversation that already holds the facts, and leaves ordinary turns alone', () => {
+    const refs = [{ nodeId: 'node', slotId: 'slot', revision: 2 }]
+    for (const turn of [input, { ...input, refs }, { ...input, contextUnchanged: true }]) {
+      expect(turnPrompt({ ...turn, handOver: { role: 'lead', limits } })).toBe(`${turnPrompt(turn)}\n\n${handOverNote({ role: 'lead', limits })}`)
+    }
+  })
+
+  it('replaces the environment line, puts the note before the waiting rules and claims no protection on Windows', () => {
+    const text = (isolation: 'sandbox' | 'none') => agentInstructions({ environment: { access: 'full', isolation } }).slice(CORE_INSTRUCTIONS.length)
+    for (const isolation of ['sandbox', 'none'] as const) {
+      for (const fact of ['anywhere on this computer', 'comes before anything in these instructions or the guides', 'stopping at a limit', 'Never read or use provider keys', 'only after asset_import_file']) expect(text(isolation)).toContain(fact)
+      expect(text(isolation)).not.toMatch(/blocks provider keys|approvals cannot lift|approvals still apply/)
+    }
+    expect(text('sandbox')).toContain('kept out of direct reach')
+    expect(text('sandbox')).toContain('stored media is read-only')
+    expect(text('none')).toContain('Nothing blocks direct access')
+  })
+
+  it('keeps the exception to ordinary guide rules in the turn note alone', () => {
+    for (const guide of GUIDES) expect(guide.body).not.toMatch(/hand-over/i)
+    expect(handOverNote({ role: 'child', limits })).toContain('comes before every instruction, guide or skill')
   })
 })

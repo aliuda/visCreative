@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
+import { createMockProvider } from '@vis/generation'
 import { media } from '@vis/protocol'
 import { openAppDb, spaceSchema as s } from '@vis/storage'
 import { createSpaceRegistry, openSpaceHost, type SpaceHost } from './space-host'
@@ -388,4 +389,36 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(existsSync(join(dir, 'spaces', space.spaceId, 'space.db'))).toBe(true)
     await expect(host.mediaPreviews.get({ assetVersionId: id, kind: 'filmstrip' })).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
   })
+})
+
+it('makes the first picture of a result when it is delivered, without holding the delivery back or running after a close', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-previews-'))
+  const host = openSpaceHost('preview-space', dir, { kind: 'project', runtimes: {}, providers: [createMockProvider({ latencyMs: 0 })], defaults, pollIntervalMs: 1 }, join(dir, 'user project'))
+  cleanups.push(async () => { rmSync(dir, { recursive: true, force: true }) })
+  const { get } = host.mediaPreviews
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const asked = vi.spyOn(host.mediaPreviews, 'get').mockImplementationOnce(async params => { await gate; return get(params) }).mockRejectedValueOnce(new Error('No decoder'))
+  const make = async (requestId: string) => {
+    const { jobId } = host.generation.submit({ sessionId: null, turnId: null, inputSnapshotId: null }, { requestId, kind: 'image', prompt: requestId })
+    await vi.waitFor(async () => expect((await host.generation.get({ jobId })).status).toBe('succeeded'), { timeout: 5000 })
+    return (await host.generation.get({ jobId })).outputs[0]!
+  }
+  host.generation.start()
+  // Delivered while the picture is still being made, and also when making it fails
+  const first = await make('one')
+  await make('two')
+  expect(asked.mock.calls.map(([params]) => params.kind)).toEqual(['thumbnail', 'thumbnail'])
+  release()
+  await vi.waitFor(() => expect(asked.mock.settledResults[0]?.type).toBe('fulfilled'), { timeout: 5000 })
+
+  // A local result as well
+  const { nodeId, slotId, revision } = (() => { const node = host.canvas.get({}).nodes[0]!; const slot = node.slots.find(slot => slot.slotKey === 'main')!; return { nodeId: node.nodeId, slotId: slot.slotId, revision: slot.revision } })()
+  const { taskId } = await host.mediaTasks.process(user, { requestId: 'crop', operation: 'image.crop', nodeId, slotId, expectedRevision: revision, params: { x: 0, y: 0, w: 64, h: 64 } })
+  await vi.waitFor(() => expect(host.mediaTasks.get({ taskId })).resolves.toMatchObject({ status: 'succeeded' }), { timeout: 5000 })
+  expect(asked).toHaveBeenCalledTimes(3)
+
+  await host.close()
+  await host.mediaPreviews.prepare(first.assetVersionId)
+  expect(asked).toHaveBeenCalledTimes(3)
 })

@@ -38,8 +38,9 @@ dialog.provider-settings { width: 768px; max-width: calc(100vw - 32px); max-heig
 .provider-settings-key-entry > button { margin-bottom: 12px; }
 .provider-settings-key-status { display: inline-block; padding: 2px 8px; border: 1px solid currentColor; border-radius: 20px; font-size: 12px; color: var(--vis-text-dim); }
 .provider-settings-key-status.is-configured { color: var(--vis-ok); }
-.provider-settings-defaults { padding: 12px 16px 0; border-top: 1px solid var(--vis-panel-border); flex: none; }
+.provider-settings-defaults { padding: 0 0 14px; margin: 10px 0 16px; border-bottom: 1px solid var(--vis-panel-border); }
 .provider-settings-defaults > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.provider-settings-defaults .provider-settings-field { margin-bottom: 0; }
 .provider-settings-builtin-models { margin-top: 20px; }
 .provider-settings-builtin-models ul { padding-left: 18px; line-height: 1.6; }
 .provider-settings-update { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--vis-panel-border); color: var(--vis-warn); }
@@ -60,7 +61,7 @@ dialog.provider-settings { width: 768px; max-width: calc(100vw - 32px); max-heig
   .provider-settings-body { grid-template-columns: 140px minmax(0, 1fr); }
   .provider-settings-list, .provider-settings-content { padding: 10px; }
   .provider-settings-update { align-items: flex-start; flex-direction: column; }
-  .provider-settings-provider-fields, .provider-settings-model, .provider-settings-key-entry { grid-template-columns: minmax(0, 1fr); }
+  .provider-settings-provider-fields, .provider-settings-model, .provider-settings-key-entry, .provider-settings-defaults > div { grid-template-columns: minmax(0, 1fr); }
   .provider-settings-key-entry > button { margin-bottom: 0; }
 }
 .provider-settings select {
@@ -88,7 +89,11 @@ dialog.provider-settings { width: 768px; max-width: calc(100vw - 32px); max-heig
 .provider-settings-model-notice { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 20px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--vis-text-dim); }
 .provider-settings-model-notice.is-deprecated { color: var(--vis-warn); }
 /* Spans the whole model row grid, so it sits under the name, ID and delete button. */
-.provider-settings-model-notice-text { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.provider-settings .provider-settings-model-notice-text { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.provider-settings-model-replacements { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.provider-settings-model-replacements > button, .provider-settings-replacement-actions > button { padding: 3px 8px; font-size: 11px; }
+.provider-settings-default-retirement { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--vis-warn); border-radius: 0 var(--vis-radius-sm) var(--vis-radius-sm) 0; background: var(--vis-bg); color: var(--vis-text); font-size: 12px; line-height: 1.45; }
+.provider-settings-replacement-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .provider-settings input[type="checkbox"] { width: auto; align-self: flex-start; }
 
 .provider-settings-hosting-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }

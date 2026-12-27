@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { agyAvailability, agyDescriptor } from '@vis/agent-agy'
 import { openSpaceDb } from '@vis/storage'
-import { createSessionService, type AgentEvent } from '@vis/workbench-core'
+import { createSessionService, prepareSandbox, type AgentEvent } from '@vis/workbench-core'
 import { listAgents, registerAgents } from './agents'
 import { agyRuntime } from './agy'
 
@@ -96,3 +96,19 @@ it.runIf(process.platform === 'darwin')('runs model discovery under Seatbelt in 
     rmSync(root, { recursive: true, force: true })
   }
 }, 60_000)
+
+it.runIf(process.platform === 'darwin')('names the installed agy to every launch with full reach, found again each time', () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'vis-agy-trusted-')))
+  try {
+    const dataDir = join(root, 'data')
+    const cwd = join(dataDir, 'spaces', 'own', 'sessions', 'work')
+    const path = join(root, 'bin', 'agy')
+    for (const dir of [cwd, join(root, 'bin')]) mkdirSync(dir, { recursive: true })
+    const env = { HOME: join(root, 'home'), PATH: join(root, 'bin') }
+    agyRuntime({ dataDir, socketPath: join(root, 'vis.sock'), visMcp: { command: '/example/vis', args: ['mcp'] }, env })
+    const policy = () => prepareSandbox({ cwd, dataDir, env, available: () => true, agent: { envPassthrough: [], runtimeDirectory: '.codex' }, reach: 'full', dryRun: true }).policy!
+    expect(policy()).not.toContain(path)
+    writeFileSync(path, '', { mode: 0o755 })
+    expect(policy()).toContain(`(deny file-write* (literal ${JSON.stringify(path)}))`)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

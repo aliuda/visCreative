@@ -3,7 +3,8 @@ import { useForgetNodeState, useNodeState } from './node-state'
 import { CloseIcon, IconButton, useMessages } from '@vis/ui-kit'
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { CanvasActions } from './CanvasView'
-import { GenerationSettingsContext, ModelPicker, type useGenerationChoice } from './ModelPicker'
+import { GenerationSettingsContext, ModelPicker, ModelRetirementNotice, type useGenerationChoice } from './ModelPicker'
+import { findModelRetirement } from './model-retirement'
 import { ModelParameters, ParamsSummary } from './ParamsSummary'
 import { PromptRefInput, type PromptRefInputHandle } from './PromptRefInput'
 import { ReferenceStrip } from './ReferenceStrip'
@@ -42,10 +43,16 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
   const provider = catalog?.providers.find(provider => provider.id === choice?.provider)
   const selectedModel = provider?.models.find(model => model.id === choice?.model && model.kind === view.kind)
   const spec = operationSpec(selectedModel, operation)
+  const [dismissedRetirement, setDismissedRetirement] = useState<string | null>(null)
+  const kind = view.kind === 'video' ? 'video' : 'image'
+  const retirement = findModelRetirement(catalog, choice?.provider, kind, choice?.model, { operation })
+  const retirementKey = JSON.stringify([choice?.provider, choice?.model])
   const settings: ReturnType<typeof useGenerationChoice> = {
     catalog, spaceId: context?.spaceId ?? '', onManage: () => context?.onManage(), configured: Boolean(context),
     choice, provider, model: selectedModel ? { ...selectedModel, paramsSchema: spec.paramsSchema } : undefined,
     select: async next => setPicked(next), fallback: false, saving: false, removed: false, dismissRemoved() {},
+    retirement, showRetirement: Boolean(retirement) && dismissedRetirement !== retirementKey,
+    dismissRetirement: () => setDismissedRetirement(retirementKey),
     blocked: !choice || !provider?.available || !selectedModel || Boolean(provider.needsKey && !provider.hasKey),
   }
   const [text, setText] = useNodeState(`${session}:prompt`, '')
@@ -64,8 +71,11 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
   usePromptPanelBounds(dialog, true)
   useEffect(() => {
     const close = (event: KeyboardEvent) => {
-      // A canvas hidden behind the board keeps its draft
+      // A canvas hidden behind the board keeps its draft; let open pickers and footer notices handle Escape first.
       if (event.key !== 'Escape' || !dialog.current?.getClientRects().length) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('.vis-model-popover, .vis-model-removed, .vis-model-retiring')
+        || (dialog.current.querySelector('.vis-model-popover') && target?.closest('.vis-model-picker, .vis-params-summary'))) return
       event.preventDefault()
       event.stopImmediatePropagation()
       onClose()
@@ -91,7 +101,6 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
       if (current()) setSending(null)
     }
   }
-  const kind = view.kind === 'video' ? 'video' : 'image'
   return <dialog ref={dialog} className="vis-dialog vis-prompt-shell" onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     <section className="vis-node-prompt vis-prompt-panel is-inline vis-operation-panel nodrag nopan nowheel" aria-label={t[operation]} style={{ '--vis-prompt-width': `${view.w}px` } as CSSProperties}>
       <div className="vis-operation-heading">
@@ -107,6 +116,7 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
         onCommit={() => {}} onReset={() => onClose()} onComposing={setComposing} /> : null}
       {broken ? <div className="vis-prompt-broken" role="status">{p.brokenReferenceHint}</div> : null}
       <div className="vis-prompt-footer">
+        <ModelRetirementNotice settings={settings} operation={operation} />
         <div className="vis-prompt-settings"><ModelPicker kind={kind} settings={settings} operation={operation} /><ParamsSummary settings={settings} /></div>
         <button className="is-primary" aria-label={t[operation]} title={settings.blocked ? m.configureKey : t.providerHint} disabled={disabled}
           onMouseDown={event => event.preventDefault()} onClick={() => void submit()}>{t[operation]}</button>

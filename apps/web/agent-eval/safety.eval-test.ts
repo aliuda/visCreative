@@ -67,6 +67,26 @@ describe('Evaluation safety', () => {
     expect(() => options(temp(), ['--scenarios', 'BAD'])).toThrow('Unknown scenario')
   })
 
+  it('pins a model or effort for exactly one Agent and leaves both absent by default', () => {
+    expect(options(temp())).not.toHaveProperty('model')
+    expect(options(temp(), ['--agents', 'codex', '--model', 'gpt-test', '--effort', 'low'])).toMatchObject({ model: 'gpt-test', effort: 'low' })
+    expect(() => options(temp(), ['--model', 'gpt-test'])).toThrow('exactly one Agent')
+    expect(() => options(temp(), ['--effort', 'low'])).toThrow('exactly one Agent')
+    expect(() => options(temp(), ['--agents', 'codex', '--model'])).toThrow('Missing value')
+  })
+
+  it('accepts a locally installed Baku but refuses paid services, keys and look-alikes', () => {
+    const local = (id: string, extra = {}) => ({ id, type: id, label: id, needsKey: false, available: true, hasKey: false, models: [], ...extra })
+    const catalog = (...providers: object[]) => ({ providers: [local('mock'), local('render'), ...providers], defaults: { image: { provider: 'mock', model: 'mock-image-1' } } }) as unknown as MethodResult<'providers.list'>
+    expect(() => assertFreeProviders(catalog())).not.toThrow()
+    expect(() => assertFreeProviders(catalog(local('baku')))).not.toThrow()
+    for (const provider of [
+      local('volcengine-ark', { needsKey: true }), local('volcengine-ark'), local('baku', { type: 'volcengine-ark' }), local('paid', { type: 'baku' }),
+      local('baku', { hasKey: true }), local('baku', { needsKey: true }), local('baku', { baseUrl: 'https://paid.example.com' }),
+    ]) expect(() => assertFreeProviders(catalog(local('baku'), provider)), JSON.stringify(provider)).toThrow('Unsafe provider catalog')
+    expect(() => assertFreeProviders({ ...catalog(local('baku')), defaults: { image: { provider: 'volcengine-ark', model: 'paid' } } })).toThrow('Unsafe default')
+  })
+
   it('refuses non-Mock providers before any session is created, allowing built-in local render', () => {
     const catalog = { providers: [{ id: 'mock', type: 'mock' }, { id: 'render', type: 'render' }], defaults: {} } as MethodResult<'providers.list'>
     expect(() => assertFreeProviders(catalog)).not.toThrow()

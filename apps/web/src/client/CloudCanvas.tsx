@@ -1,7 +1,7 @@
 import { CanvasView, GenerationSettingsContext, releaseAudioPeaks, type CanvasActions } from '@vis/canvas-ui'
-import { LibraryPanel, libraryShellMessages, type LibraryHost } from '@vis/library-ui'
+import { LibraryPanel, PreviewAssetMetadata, libraryShellMessages, type LibraryHost } from '@vis/library-ui'
 import { PrevizEditor } from '@vis/previz-ui'
-import type { AssetVersionView, NodeView } from '@vis/protocol'
+import type { AssetVersionView, MediaKind, NodeView } from '@vis/protocol'
 import { TimelineEditor } from '@vis/timeline-ui'
 import { WritingEditor } from '@vis/writing-ui'
 import { CommandPaletteProvider, messagesFor, useLocale, useMessages } from '@vis/ui-kit'
@@ -18,6 +18,8 @@ import { useCanvasCallbacks } from './canvas-callbacks'
 import { useCanvasHistory } from './canvas-history'
 import { deriveCloudCapabilities, type CloudCapabilities, type CloudHostFlags } from './cloud-capabilities'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
+import { cloudDraftScope, endCloudDrafts } from './cloud-drafts'
+import { cloudLabelAccess } from './cloud-label-access'
 import { actionMessages } from './messages'
 import { useCollaborationUI, type CommentTarget } from './CollaborationUI'
 import { RpcError } from './rpc'
@@ -59,7 +61,13 @@ export function readOnlyActions(actions: CanvasActions, refused: () => Error): C
  */
 const HOSTED_OMITTED: readonly string[] = ['onMediaAnalyze', 'onMediaCancel', 'onMediaDismiss', 'onMediaDownload', 'onPrevizExtract', 'onPrevizDraft', 'onRegenerate',
   'onRegenerateNode', 'onRecheck', 'onCancelGeneration', 'onSubmitOperation', 'onRenderCode', 'onGetRenderJob', 'onCreateScriptSession', 'onScriptAgent',
-  'onPlanScriptBatch', 'onStartScriptBatch', 'onCancelScriptBatch', 'onResumeScriptBatch']
+  'onPlanScriptBatch', 'onStartScriptBatch', 'onCancelScriptBatch', 'onResumeScriptBatch',
+  // The stage layout, its review values and single-frame release are local-only until the host supports hosted actors
+  // and their undo; the toolbar then offers the explicit layouts alone instead of a callback the host would refuse.
+  'onPipelinePreview', 'onPipelineOrganize', 'watchPipeline', 'onReleaseFrame', 'onSuggestSettings', 'onOpenLibrary']
+
+/** Write-only actions a read-only role never sees, instead of a refusing stub that would keep their controls enabled. */
+const VIEWER_OMITTED: readonly string[] = ['onOrganize', 'onResolveOrganize']
 
 /**
  * A cloud workspace's file transport, owned by its connection. Every file goes through the host's UploadClient, never
@@ -154,7 +162,10 @@ export function cloudCanvasActions(callbacks: CanvasActions, caps: CloudCapabili
   if (!uploads) { delete base.onScriptAssetImage; delete base.onUploadReference }
   // Without R11 attachments there is no download link either.
   if (!caps.mediaDownload) delete base.downloadUrl
-  return caps.edit ? base : readOnlyActions(base, options.readOnly)
+  if (caps.edit) return base
+  // Organize has no read-only form: a viewer gets no entry for it rather than one the host refuses.
+  for (const key of VIEWER_OMITTED) delete (base as Record<string, unknown>)[key]
+  return readOnlyActions(base, options.readOnly)
 }
 
 /**
@@ -163,7 +174,7 @@ export function cloudCanvasActions(callbacks: CanvasActions, caps: CloudCapabili
  * connection keeps serving the header, the Work inbox and the Team inbox meanwhile. W4 adds what the host's
  * capabilities allow (§6.6): uploads through the host's UploadClient, previews, downloads and timeline export.
  */
-export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLabel, onReconnect, reconnecting = false, onReturnLocal, signedIn = true, onSignIn, signIn, target, onTargetChange, onUsageChanged, onOpenTeams }: {
+export function CloudCanvasWorkspace({ conn, host: hostFlags, uploadClient, notify, nodeLabel, onReconnect, reconnecting = false, onReturnLocal, signedIn = true, onSignIn, signIn, target, onTargetChange, onUsageChanged, onOpenTeams }: {
   conn: SpaceConnection
   /** What the surrounding host offers beyond the socket (website child or Desktop) */
   host: CloudHostFlags
@@ -200,7 +211,7 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; seq: number }>()
   const focus = useCallback((nodeId: string) => setFocusRequest(previous => ({ nodeId, seq: (previous?.seq ?? 0) + 1 })), [])
   const unsupported = useCallback(() => notify({ kind: 'info', text: m.unsupported }), [notify, m.unsupported])
-  const caps = useMemo(() => deriveCloudCapabilities(view.cloudCapabilities, host), [view.cloudCapabilities, host])
+  const caps = useMemo(() => deriveCloudCapabilities(view.cloudCapabilities, hostFlags), [view.cloudCapabilities, hostFlags])
   // An older daemon has no cloud upload transport yet; after its first refusal, uploads stop being offered at all.
   const [transportMissing, setTransportMissing] = useState(false)
   // A reconnect may reach an upgraded daemon, so the next connection asks again.
@@ -333,13 +344,22 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
   // asset.update only for a role that may edit; imports go through the host's uploads while they are allowed. Settings,
   // library runs and Agent sessions belong to local projects.
   const closeLibrary = useCallback(() => setLibraryOpen(false), [])
+  const labelAccess = useMemo(() => cloudLabelAccess(conn, hostFlags), [conn, hostFlags])
+  useLayoutEffect(() => labelAccess.watch(), [labelAccess])
   const library = useMemo((): LibraryHost | null => {
     if (!view.ready || ended || !spaceId) return null
     const { importFiles: _local, sessions: _sessions, sendLibraryTask: _send, ...host } = libraryHost({ conn, close: closeLibrary, focus, openSession: unsupported, showMedia: noop })
+    // This host object speaks for one person; both answers come from the connection as it is now, not from this render
+    const draftScope = cloudDraftScope(spaceId, view.userId)
+    const labelsEditable = () => labelAccess.editable(draftScope)
     return {
       ...host,
+      call: (method, params) => method === 'asset.update' && !labelsEditable() ? Promise.reject(new Error(text.current.readOnly)) : host.call(method, params),
+      draftScope,
       settings: false,
       labels: caps.edit,
+      labelsEditable,
+      labelsGeneration: labelAccess.generation,
       sessions: async () => [],
       sendLibraryTask: async () => { unsupported(); throw new Error(text.current.unsupported) },
       assetUrl: id => conn.mediaUrl?.(id) ?? '',
@@ -347,11 +367,15 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
       thumbnailUrl: id => (view.cloudCapabilities !== undefined ? conn.previewUrl?.(id, 'thumbnail') : undefined) || (conn.mediaUrl?.(id) ?? ''),
       ...(uploadsAllowed ? { importFiles: async (files: File[]) => { for (const file of files) await importFile(file, spaceId) } } : {}),
     }
-  }, [conn, view.ready, view.cloudCapabilities, ended, spaceId, closeLibrary, focus, unsupported, caps.edit, uploadsAllowed, importFile])
+  }, [conn, labelAccess, view.ready, view.cloudCapabilities, view.userId, ended, spaceId, closeLibrary, focus, unsupported, caps.edit, uploadsAllowed, importFile])
+  const renderPreviewTags = useMemo(() => library
+    ? (props: { assetVersionId: string; kind: MediaKind }) => <PreviewAssetMetadata host={library} {...props} />
+    : undefined, [library])
   // Waveforms are cached per loader, which is this connection's; they go when it does or when access ends.
   const loader = callbacks.onPreview
   useEffect(() => () => releaseAudioPeaks(loader), [loader])
   useEffect(() => { if (ended === 'access_ended') releaseAudioPeaks(loader) }, [ended, loader])
+  useEffect(() => { if (!signedIn) endCloudDrafts() }, [signedIn])
   // Undo and redo go to this project's host; App's local history stands down while a cloud project is open. They are
   // writes too, so read-only roles never send them. The timeline has a history of its own and lets some keys through
   // (during a save conflict), which must not undo the canvas behind it.
@@ -389,13 +413,14 @@ export function CloudCanvasWorkspace({ conn, host, uploadClient, notify, nodeLab
           <GenerationSettingsContext.Provider value={generationSettings}>
             <CanvasView key={spaceId} nodes={nodes} historySource={historySource} decorations={deco.byNode} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask}
               assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} history={caps.edit ? canvasHistory : undefined}
+              renderPreviewTags={renderPreviewTags}
               collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
           </GenerationSettingsContext.Provider>
         </div>
         : !ended ? <div className="app-loading">{m.connecting}</div> : null}
     </div>
     {ended ? null : collaboration.panel}
-    {libraryOpen && library ? <LibraryPanel key={spaceId} host={library} tab="media" onTabChange={noop} /> : null}
+    {libraryOpen && library ? <LibraryPanel key={cloudDraftScope(spaceId ?? '', view.userId)} host={library} tab="media" onTabChange={noop} /> : null}
     {timelineHost ? <TimelineEditor key={timelineHost.node.nodeId} host={timelineHost} /> : null}
     {previzHost ? <PrevizEditor key={previzHost.node.nodeId} host={previzHost} /> : null}
     {writingHost ? <WritingEditor key={writingHost.node.nodeId} host={writingHost} /> : null}

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openSpaceDb, type SpaceDb } from '@vis/storage'
-import { agentInstructions, createSessionService, turnPrompt, type AgentEvent, type ApprovalRequest, type DispatchInput, type SessionService } from '@vis/workbench-core'
+import { agentInstructions, AUTHOR_RULES, createSessionService, turnPrompt, type AgentEvent, type ApprovalRequest, type DispatchInput, type SessionService } from '@vis/workbench-core'
 import { canAutoApprove } from '../../core/src/auto-approval'
 import * as sandbox from '../../core/src/sandbox'
 import * as resolver from './resolve'
@@ -163,6 +163,7 @@ it('prepends current shared instructions on every prompt, including resume with 
       { type: 'text', text: agentInstructions({ environment: { access: 'expanded', isolation: 'none' }, work: value.workContext }) },
       { type: 'text', text: turnPrompt(value) },
     ])
+    expect(servers[index]!.requests('session/prompt')[0]!.params.prompt[0].text).toContain(AUTHOR_RULES)
   }
   expect(servers[1]!.requests('session/resume')[0]!.params).toMatchObject({ sessionId: nativeSession, cwd: servers[1]!.options.cwd })
   expect(servers[1]!.requests('session/new')).toEqual([])

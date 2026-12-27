@@ -13,7 +13,8 @@ import { workDocHost } from './writing-editor'
 type ChapterUpdate = Omit<MethodParams<'writing.chapterUpdate'>, 'requestId' | 'nodeId' | 'expectedRevision'>
 
 /** Shot -> Work: the chapter to open and the passage to show in it. */
-export type PassageTarget = { workId: string; chapterId: string; quote: string }
+/** suggestion: it is shown for the open suggestion on it, and not at all once that is decided */
+export type PassageTarget = { workId: string; chapterId: string; quote: string; suggestion?: boolean }
 
 const openKey = (workId: string) => `vis.work.open.${workId}`
 
@@ -82,19 +83,28 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
     if (current && !cached) void conn.loadBody(current).catch(setError)
   }, [conn, current, cached])
 
-  const open = useCallback(async (nodeId: string) => {
+  // Saving takes a moment. The last choice wins, also when it is the chapter that is open already.
+  const choice = useRef(0)
+  const openSuggestions = useRef(proposals)
+  openSuggestions.current = proposals
+  const open = useCallback(async (nodeId: string, suggestion = false) => {
+    const chosen = ++choice.current
     if (nodeId === current) return
+    const exists = () => conn.getView().state.docs?.has(nodeId) ?? false
+    // A chapter that was just made is not listed yet
+    const existed = exists()
     setError(null)
     try { if (flush.current && !await flush.current()) return }
     catch (cause) { setError(cause); return }
+    if (chosen !== choice.current || existed && !exists() || suggestion && !openSuggestions.current.some(item => item.nodeId === nodeId)) return
     setOpenId(nodeId)
     setSource(previous => previous?.chapterId === nodeId ? previous : null)
-  }, [current])
+  }, [conn, current])
   const [source, setSource] = useState<PassageTarget | null>(null)
   useEffect(() => {
     if (!passage || passage.workId !== workId) return
     setSource(passage)
-    void open(passage.chapterId)
+    void open(passage.chapterId, passage.suggestion)
     passageShown()
   }, [passage, workId, open, passageShown])
   const sourceQuote = source && source.chapterId === node?.nodeId ? source.quote : undefined

@@ -4,15 +4,18 @@ import { runIdempotent, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { type Actor, applyOps } from './apply'
 import { agentOperations, changeHistory, revertOperation } from './undo'
 import { applyDelegateEdit, type Delegate, type DelegateEditInput } from './delegate'
-import { deliverOutput, releasePlaceholders, reservePlaceholder } from './delivery'
+import { batchStepWanted, deliverOutput, releasePlaceholders, reservePlaceholder } from './delivery'
 import { readNodes, readSlotHistory, readSnapshotNodes } from './views'
 import { planOrganize } from '@vis/canvas-layout'
-import { applyOrganize } from './organize'
+import { applyOrganize, previewPipeline, reviewedPipeline } from './organize'
+import { assertFrameRelease } from './frames'
 import type { SpaceRole } from './roles'
 
 export type HistoryCaller = { userId?: string | undefined }
 
 export interface CanvasService extends Required<CanvasDeliveryPort<SpaceTx>> {
+  organizePreview(): MethodResult<'canvas.organize.preview'>
+  releaseFrame(params: MethodParams<'canvas.frame.release'>): MethodResult<'canvas.frame.release'>
   organize(params: MethodParams<'canvas.organize'>): MethodResult<'canvas.organize'>
   /** caller.userId comes from the host's authenticated user (collaboration contract); local single-author projects omit it. */
   undo(params: MethodParams<'canvas.undo'>, caller?: HistoryCaller): MethodResult<'canvas.undo'>
@@ -40,9 +43,23 @@ export function createCanvasService(deps: { db: SpaceDb; role: SpaceRole; now?: 
   const { db, role } = deps
   const now = deps.now ?? Date.now
   return {
+    organizePreview() {
+      return db.transaction(tx => previewPipeline(tx))
+    },
+    releaseFrame(params) {
+      return runIdempotent(db, { requestId: params.requestId, method: 'canvas.frame.release', params }, tx => {
+        assertFrameRelease(tx, params.frameId)
+        const { operationId, eventSeq } = applyOps(tx, { ...role, actor: { kind: 'user' } }, {
+          requestId: params.requestId, ops: [{ op: 'node.delete', nodeId: params.frameId }],
+        }, now(), { organize: true })
+        deps.onChanged?.(tx)
+        return { operationId, eventSeq }
+      }, now)
+    },
     organize(params) {
       return runIdempotent(db, { requestId: params.requestId, method: 'canvas.organize', params }, tx => {
-        const plan = planOrganize({ ...params, nodes: readNodes(tx) })
+        const nodes = readNodes(tx)
+        const plan = params.mode === 'pipeline' ? reviewedPipeline(tx, nodes, params) : planOrganize({ ...params, nodes })
         const result = applyOrganize(tx, role, params, plan, now())
         deps.onChanged?.(tx)
         return result
@@ -96,5 +113,6 @@ export function createCanvasService(deps: { db: SpaceDb; role: SpaceRole; now?: 
     releasePlaceholders(tx, input) {
       releasePlaceholders(tx, role, input, now())
     },
+    batchStepWanted: (tx, input) => batchStepWanted(tx, input.jobId),
   }
 }

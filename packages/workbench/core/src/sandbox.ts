@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
+import { isWithin, pathsOverlap, segmentsWithin } from './containment'
 
 const ENVIRONMENT = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP'] as const
 
@@ -122,7 +123,7 @@ function readOnlyRuntimeRules(runtimeHome: string, files: readonly string[]) {
 const KEYCHAIN_TOOL = '/usr/bin/security'
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec'
-const inside = (path: string, root: string) => path === root || path.startsWith(root + sep)
+const inside = (path: string, root: string) => isWithin(root, path)
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/
 
 // APFS compares names after full Unicode case folding (probed on macOS 27): CONFIG, con\uFB01g and hoo\u212As.json, with a
@@ -165,7 +166,7 @@ type Pattern = { directory: string; regex: string }
  * Keychain client under any of them could be replaced by a sandboxed process, so it never qualifies. Kept for the life of
  * the process: a process started under an earlier grant may still be running.
  */
-const grants = { roots: new Set<string>(), patterns: new Map<string, Pattern>() }
+const grants: { roots: Set<string>; patterns: Map<string, Pattern>; trusted: Set<() => readonly string[]>; keptFromFull?: Set<string> } = { roots: new Set(), patterns: new Map(), trusted: new Set() }
 
 function grant(dataDir: string | undefined, paths: readonly string[], patterns: readonly Pattern[] = []) {
   const data = dataDir ? canonical(dataDir) : undefined
@@ -180,8 +181,13 @@ function grant(dataDir: string | undefined, paths: readonly string[], patterns: 
 /** studiod: directories sandboxes may be given later, such as project directories and existing workspaces. */
 export function reserveWritableRoots(paths: readonly string[]) { grant(undefined, paths) }
 
-/** studiod: an Agent's effective runtime home and files under this environment, as its sandbox would grant them. */
-export function reserveAgentRoots(options: { agent: SandboxAgent; env?: Record<string, string | undefined>; dataDir?: string }) {
+/**
+ * studiod: an Agent's effective runtime home and files under this environment, as its sandbox would grant them. trusted names
+ * the executables that ordinary sessions let into the Keychain, looked up again at each launch with full reach, which may not
+ * write them (RFC 0062).
+ */
+export function reserveAgentRoots(options: { agent: SandboxAgent; env?: Record<string, string | undefined>; dataDir?: string; trusted?: () => readonly string[] }) {
+  if (options.trusted) grants.trusted.add(options.trusted)
   const source = options.env ?? process.env
   const { home, runtimeHome } = homes(options.agent, source, options.dataDir)
   const runtime = agentRuntimePaths(home, options.agent)
@@ -189,7 +195,7 @@ export function reserveAgentRoots(options: { agent: SandboxAgent; env?: Record<s
 }
 
 /** Tests only: forget every grant. */
-export function resetSandboxGrants() { grants.roots.clear(); grants.patterns.clear() }
+export function resetSandboxGrants() { grants.roots.clear(); grants.patterns.clear(); grants.trusted.clear(); delete grants.keptFromFull }
 
 function homes(agent: SandboxAgent, source: Record<string, string | undefined>, dataDir: string | undefined, platform = process.platform) {
   const home = canonical(source.HOME ?? (platform === 'win32' ? source.USERPROFILE : undefined) ?? homedir())
@@ -217,6 +223,8 @@ function clientCheck(cwd: string, dataDir: string, home: string, runtimeHome: st
     try {
       if (realpath(path) !== path || !lstatSync(path).isFile()) return false
     } catch { return false }
+    // A launch with full reach could write every file except those it was explicitly kept from.
+    if (grants.keptFromFull && !grants.keptFromFull.has(path)) return false
     if (roots.some(root => inside(path, root))) return false
     // Strings miss a root spelled through another case or Unicode alias, or reached through a hard-linked directory.
     const chain = ancestors(path)
@@ -281,20 +289,33 @@ function keychainAccess(cwd: string, dataDir: string, home: string, runtimeHome:
 // the directories above them, nothing reads or writes the hidden names anywhere, and only the outer sandbox-exec may start a
 // client (sandbox-exec cannot run nested inside a sandbox).
 function keychainRules(home: string, runtimeHome: string, access: KeychainAccess): string[] {
-  const { clients, locked, parents, hidden } = access
+  const { clients } = access
   if (!clients.length) return []
   const tool = JSON.stringify(KEYCHAIN_TOOL)
-  const byClient = `(require-any ${clients.map(path => `(process-path ${JSON.stringify(path)})`).join(' ')})`
-  const clientFiles = clients.map(path => `(literal ${JSON.stringify(path)})`).join(' ')
   return [
     `(deny process-exec* (literal ${tool}))`,
-    `(allow process-exec* (require-all (literal ${tool}) ${byClient}))`,
-    `(deny process-exec* ${clientFiles})`,
-    `(allow process-exec* (require-all (require-any ${clientFiles}) (process-path ${JSON.stringify(SANDBOX_EXEC)})))`,
+    `(allow process-exec* (require-all (literal ${tool}) ${byClients(clients)}))`,
+    ...clientStartRules(clients),
     `(allow mach-lookup (require-all (process-path ${tool}) (global-name "com.apple.SecurityServer")))`,
     // Writes persist refreshed sign-in tokens; the user Keychain only, never /Library/Keychains.
     `(allow file-read* file-write* (require-all (process-path ${tool}) (subpath ${JSON.stringify(canonical(join(home, 'Library/Keychains')))})))`,
-    `(deny file-write* (require-all (subpath ${JSON.stringify(canonical(runtimeHome))}) (require-not ${byClient})))`,
+    ...clientConfigurationRules(runtimeHome, access),
+  ]
+}
+
+const byClients = (clients: readonly string[]) => `(require-any ${clients.map(path => `(process-path ${JSON.stringify(path)})`).join(' ')})`
+
+function clientStartRules(clients: readonly string[]): string[] {
+  const files = clients.map(path => `(literal ${JSON.stringify(path)})`).join(' ')
+  return [
+    `(deny process-exec* ${files})`,
+    `(allow process-exec* (require-all (require-any ${files}) (process-path ${JSON.stringify(SANDBOX_EXEC)})))`,
+  ]
+}
+
+function clientConfigurationRules(runtimeHome: string, { clients, locked, parents, hidden }: KeychainAccess): string[] {
+  return [
+    `(deny file-write* (require-all (subpath ${JSON.stringify(canonical(runtimeHome))}) (require-not ${byClients(clients)})))`,
     ...(locked.length ? [`(deny file-write* ${locked.map(regex => `(regex #${JSON.stringify(regex)})`).join(' ')})`] : []),
     ...(parents.length ? [`(deny file-write-unlink ${parents.map(path => `(literal ${JSON.stringify(path)})`).join(' ')})`] : []),
     ...(hidden.length ? [`(deny file-read* file-write* ${hidden.map(regex => `(regex #${JSON.stringify(regex)})`).join(' ')})`] : []),
@@ -339,12 +360,47 @@ export function buildSandboxPolicy(cwd: string, dataDir: string, home: string, r
   ].join('\n')
 }
 
+// Journals and copies stay private. A migrated project below spaces/<id>/project owns its own same-named files.
+const APP_FILES = '/((providers|hosting|proxy)[.]json|app[.]db|spaces/[^/]+/(space|history-index|media-index)[.]db|series/[^/]+/library[.]db)[^/]*$'
+
+/**
+ * RFC 0062: the author's own reach, the login Keychain and other sign-ins included, except direct access to the app's own files
+ * and the locks an ordinary Keychain launch of agy relies on. This stops mistakes and direct access, not a determined program:
+ * macOS starts what `open`, launchd or an already running program launches outside this policy.
+ */
+function fullReachPolicy(paths: { cwd: string; dataDir: string; home: string; runtimeHome: string; projectDir?: string | undefined }, agent: SandboxAgent, access: KeychainAccess, trusted: readonly string[]): string {
+  const { cwd, dataDir, home, runtimeHome, projectDir } = paths
+  const list = (kind: 'literal' | 'subpath', entries: Iterable<string>) => [...new Set(entries)].map(path => `(${kind} ${JSON.stringify(path)})`).join(' ')
+  const data = list('subpath', [dataDir])
+  const own = [cwd, runtimeHome, ...(projectDir ? [projectDir] : [])].filter(path => inside(path, dataDir))
+  const tokens = [join(dataDir, 'run'), join(home, '.vis-dev', 'run')].map(canonical)
+  // The name an executable is found under as well as the file it leads to, since replacing a link replaces the program.
+  const programs = trusted.flatMap(path => [join(canonical(dirname(path)), basename(path)), canonical(path)])
+  // Renaming a directory above a protected path would move it out from under its rule.
+  const above = [dataDir, ...tokens, ...programs].flatMap(path => ancestors(dirname(path)).map(entry => entry.path))
+  return [
+    '(version 1)',
+    '(allow default)',
+    `(deny file-write* ${data})`,
+    ...(own.length ? [`(allow file-write* ${list('subpath', own)})`] : []),
+    `(deny file-read* file-write* ${list('subpath', [...tokens, join(dataDir, 'backups')])} (regex #${JSON.stringify(runtimePattern({ directory: dataDir, regex: APP_FILES }))}))`,
+    ...(programs.length ? [`(deny file-write* ${list('literal', programs)})`] : []),
+    // Ordinary sandboxes follow links, so a link in place of a directory they are given would hand them another one.
+    `(deny file-write-unlink ${list('literal', [...above, cwd, runtimeHome, ...own, ...grants.roots])})`,
+    ...(access.clients.length ? [...clientStartRules(access.clients), ...clientConfigurationRules(runtimeHome, access)] : []),
+    ...readOnlyRuntimeRules(runtimeHome, agent.readOnlyRuntimeFiles ?? []),
+  ].join('\n')
+}
+
 export type PreparedSandbox = {
   env: Record<string, string | undefined>
   policy: string | undefined
   notice: string | undefined
   isolation: 'sandbox' | 'none'
+  /** The narrow exception for keychainClients is in force. A launch with full reach has the Keychain either way. */
   keychain: boolean
+  /** Only on a launch that got full reach (RFC 0062); a caller that asked for it refuses to start without this. */
+  reach?: 'full'
   /** With keychain: the verified canonical executables; a Keychain launch starts one of them and never looks it up again. */
   keychainClients?: readonly string[]
 }
@@ -356,8 +412,20 @@ export function prepareSandbox(options: {
   env?: Record<string, string | undefined>
   platform?: NodeJS.Platform
   available?: (path: string) => boolean
+  /**
+   * RFC 0062: full opens everything, the login Keychain included, except direct access to the app's token, settings and
+   * databases and writes to its data directory. On macOS a caller must check that a policy came back and refuse the launch
+   * without one. Session, the default, must stay exactly as it is, also after a full launch in the same process.
+   */
+  reach?: 'session' | 'full'
+  /** With full reach: the session's project, which stays writable when it lies in the data directory. */
+  projectDir?: string | undefined
+  /** Answer whether this launch would work, without creating directories or recording what it could write. */
+  dryRun?: boolean
 }): PreparedSandbox {
-  const agent = options.agent ?? DEFAULT_SANDBOX_AGENT
+  const full = options.reach === 'full'
+  // Other Agents' homes and sign-ins are within the author's own reach.
+  const agent = full ? { ...(options.agent ?? DEFAULT_SANDBOX_AGENT), forbiddenPaths: [] } : options.agent ?? DEFAULT_SANDBOX_AGENT
   const platform = options.platform ?? process.platform
   const source = options.env ?? process.env
   const env: Record<string, string | undefined> = Object.fromEntries([...ENVIRONMENT, ...agent.envPassthrough].flatMap(key => {
@@ -389,38 +457,45 @@ export function prepareSandbox(options: {
     dataRuntime = true
   }
   if (platform === 'win32') {
-    if (dataRuntime) { mkdirSync(runtimeHome, { recursive: true, mode: 0o700 }); chmodSync(runtimeHome, 0o700) }
-    return { env, policy: undefined, notice: undefined, isolation: 'none' as const, keychain: false }
+    if (dataRuntime && !options.dryRun) { mkdirSync(runtimeHome, { recursive: true, mode: 0o700 }); chmodSync(runtimeHome, 0o700) }
+    return { env, policy: undefined, notice: undefined, isolation: 'none' as const, keychain: false, ...(full ? { reach: 'full' as const } : {}) }
   }
   if (!options.dataDir) return fallback('未配置密钥隔离目录，保持只读模式')
   if ((options.platform ?? process.platform) !== 'darwin' || !available('/usr/bin/sandbox-exec')) return fallback('系统不支持密钥隔离沙箱，保持只读模式')
-  if (!available('/etc/ssl/cert.pem')) return fallback('缺少 /etc/ssl/cert.pem 根证书，保持只读模式')
+  if (!full && !available('/etc/ssl/cert.pem')) return fallback('缺少 /etc/ssl/cert.pem 根证书，保持只读模式')
   const cwd = canonical(options.cwd)
   const dataDir = canonical(options.dataDir)
   const protectedAgent = agentPrivatePaths(home, agent)
   const runtime = agentRuntimePaths(home, agent)
   const restricted = [join(dataDir, 'run'), join(home, '.vis-dev/run'), join(home, '.ssh'), ...protectedAgent.paths, join(home, 'Library/Keychains'), '/Library/Keychains']
   const overlapsBackup = (path: string) => protectedAgent.patterns.some(pattern => path.startsWith(pattern.directory + sep) && new RegExp(pattern.regex.slice(0, -1) + '(?:/|$)').test(path.split(sep).join('/')))
-  const overlaps = (left: string, right: string) => left === right || left.startsWith(`${right}${sep}`) || right.startsWith(`${left}${sep}`)
-  const withinData = relative(dataDir, cwd)
-  const parts = withinData.split(sep)
-  const isWithinData = withinData === '' || (!withinData.startsWith(`..${sep}`) && withinData !== '..' && !isAbsolute(withinData))
+  const parts = segmentsWithin(dataDir, cwd)
   // Preserve workspaces of old sessions and migrated projects, and admit private discovery probes (spaces/<id>/probes/<kind>/<probe>);
 // application databases and runtime directories cannot be writable workspaces.
-  const isLegacyWorkspace = parts[0] === 'spaces' && Boolean(parts[1]) && ((parts[2] === 'sessions' && Boolean(parts[3])) || (parts[2] === 'project' && parts[3] === 'workspaces' && Boolean(parts[4])) || (parts[2] === 'probes' && Boolean(parts[3]) && Boolean(parts[4])))
-  if ((isWithinData && !isLegacyWorkspace) || [cwd, runtimeHome, ...runtime.paths].some(path => overlapsBackup(canonical(path))) || restricted.some(path => [cwd, runtimeHome, ...runtime.paths].some(runtimePath => overlaps(canonical(runtimePath), canonical(path)))) || dataDir === cwd || dataDir.startsWith(`${cwd}/`) || (!dataRuntime && overlaps(dataDir, runtimeHome)) || runtime.paths.some(path => overlaps(dataDir, canonical(path)))) {
+  const isLegacyWorkspace = parts?.[0] === 'spaces' && Boolean(parts[1]) && ((parts[2] === 'sessions' && Boolean(parts[3])) || (parts[2] === 'project' && parts[3] === 'workspaces' && Boolean(parts[4])) || (parts[2] === 'probes' && Boolean(parts[3]) && Boolean(parts[4])))
+  if ((parts && !isLegacyWorkspace) || [cwd, runtimeHome, ...runtime.paths].some(path => overlapsBackup(canonical(path))) || restricted.some(path => [cwd, runtimeHome, ...runtime.paths].some(runtimePath => pathsOverlap(canonical(runtimePath), canonical(path)))) || inside(dataDir, cwd) || (!dataRuntime && pathsOverlap(dataDir, runtimeHome)) || runtime.paths.some(path => pathsOverlap(dataDir, canonical(path)))) {
     return fallback('工作目录或 Agent 配置目录与密钥目录重叠，保持只读模式')
   }
-  mkdirSync(join(cwd, '.vis-tmp'), { recursive: true, mode: 0o700 })
-  mkdirSync(runtimeHome, { recursive: true, mode: 0o700 })
-  if (dataRuntime) chmodSync(runtimeHome, 0o700)
+  const projectDir = full && options.projectDir ? canonical(options.projectDir) : undefined
+  const project = projectDir ? segmentsWithin(dataDir, projectDir) : undefined
+  if (project && !(project[0] === 'spaces' && project[1] && project[2] === 'project')) return fallback('The project folder overlaps the application data')
+  if (!options.dryRun) {
+    mkdirSync(join(cwd, '.vis-tmp'), { recursive: true, mode: 0o700 })
+    mkdirSync(runtimeHome, { recursive: true, mode: 0o700 })
+    if (dataRuntime) chmodSync(runtimeHome, 0o700)
+  }
   env.TMPDIR = canonical(join(cwd, '.vis-tmp'))
   // zsh writes here-documents under TMPPREFIX (default /tmp/zsh), not TMPDIR, and /tmp is not writable here.
   env.TMPPREFIX = join(env.TMPDIR, 'zsh')
   // After blocking securityd, use public PEM root certificates; never disable TLS verification.
-  env.SSL_CERT_FILE = '/etc/ssl/cert.pem'
+  if (!full) env.SSL_CERT_FILE = '/etc/ssl/cert.pem'
   // Admit clients against earlier grants only: this sandbox's own roots are checked directly.
   const access = keychainAccess(cwd, dataDir, home, runtimeHome, agent)
-  grant(dataDir, [cwd, runtimeHome, ...runtime.paths], runtime.patterns)
-  return { env, policy: buildSandboxPolicy(cwd, dataDir, home, runtimeHome, agent, access), notice: undefined, isolation: 'sandbox' as const, keychain: access.clients.length > 0, ...(access.clients.length ? { keychainClients: access.clients } : {}) }
+  const trusted = full ? [...[...grants.trusted].flatMap(find => find()), ...access.clients] : []
+  if (!options.dryRun) {
+    grant(dataDir, [cwd, runtimeHome, ...runtime.paths, ...(projectDir ? [projectDir] : [])], runtime.patterns)
+    if (full) grants.keptFromFull = new Set(trusted.map(canonical).filter(path => grants.keptFromFull?.has(path) ?? true))
+  }
+  const policy = full ? fullReachPolicy({ cwd, dataDir, home, runtimeHome, projectDir }, agent, access, trusted) : buildSandboxPolicy(cwd, dataDir, home, runtimeHome, agent, access)
+  return { env, policy, notice: undefined, isolation: 'sandbox' as const, keychain: access.clients.length > 0, ...(full ? { reach: 'full' as const } : {}), ...(access.clients.length ? { keychainClients: access.clients } : {}) }
 }

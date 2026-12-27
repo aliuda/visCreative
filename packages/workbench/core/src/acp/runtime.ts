@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, wri
 import { dirname, join } from 'node:path'
 import { toUSVString } from 'node:util'
 import type { AgentKind, AgentModelOption } from '@vis/protocol'
-import type { SpaceDb } from '@vis/storage'
-import { type AgentEvent, type AgentRuntimePort, type DispatchInput, DispatchError, type RequestApproval } from '../runtime-port'
+import { activeHandOver, type SpaceDb } from '@vis/storage'
+import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type DispatchInput, DispatchError, type RequestApproval } from '../runtime-port'
 import { exitInstance, markInstanceReady, startTurnInstance } from '../agent-instances'
 import { type ChildLike, createRpcPeer, RpcRequestError, type SpawnFn } from '../stdio-rpc'
 import { keychainClientAdmissible, prepareSandbox } from '../sandbox'
@@ -14,7 +14,7 @@ import { freshConversation } from '../instructions/memory'
 import type { AcpAgentProfile, AcpKeychainClient, AcpPreparedTurn } from './profile'
 import { createTranslator } from './translate'
 import { configChoices, configOption, modelOption } from './config'
-import { killTree, spawnAgentProcess } from '../kill-tree'
+import { killTree, spawnAgentProcess, stopGroupOnExit } from '../kill-tree'
 import { nodeChildEnv } from '../resolve-executable'
 
 export const MCP_SERVER = 'vis'
@@ -43,6 +43,8 @@ export type AcpRuntimeOptions = {
   admissionMs?: number
   /** Maximum silence after admission, excluding time awaiting user approvals */
   inactivityTimeoutMs?: number
+  /** The same during a hand-over while a tool is running; two hours unless set */
+  handOverToolTimeoutMs?: number
   /** Grace period for the Agent to exit during interruption or cleanup; stop the process immediately on timeout */
   interruptGraceMs?: number
   env?: Record<string, string | undefined>
@@ -63,6 +65,7 @@ type Run = {
   translate: ReturnType<typeof createTranslator> | null
   toolCalls: Map<string, Record<string, unknown>>
   permissionsExpanded: boolean
+  readonly handedOver: boolean
   accepted: boolean
   interrupted: boolean
   ended: boolean
@@ -136,28 +139,37 @@ export function createAcpRuntime(
   function authFailure(error: RpcRequestError, prepared: AcpPreparedTurn): string {
     const { sandbox, keychainBlocked } = prepared
     const mode = profile.authMode?.(sandbox.env)
-    const keychain = sandbox.keychain ? 'open' : keychainBlocked ? `closed:${keychainBlocked}` : 'closed'
+    const keychain = sandbox.keychain || (sandbox.reach === 'full' && sandbox.policy) ? 'open' : keychainBlocked ? `closed:${keychainBlocked}` : 'closed'
     console.warn(`[${profile.kind}] ${error.method ?? 'request'} returned ${error.code} Authentication required (${mode ? `auth=${mode}, ` : ''}isolation=${sandbox.isolation}, keychain=${keychain})`)
     const message = profile.authRequiredMessage!
     return typeof message === 'function' ? message(prepared) : message
   }
 
+  function launchContext(cwd: string) {
+    return {
+      base: opts.forbiddenPaths ? { ...profile.sandbox, forbiddenPaths: opts.forbiddenPaths } : profile.sandbox,
+      where: { cwd, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) },
+    }
+  }
+
   // Callers launch right after this settles, with no await in between, so the sandbox still matches what the profile checked.
-  async function prepare(sessionId: string, skillsPath?: string, work?: DispatchInput['workContext'], dir = opts.workDir(sessionId)) {
+  async function prepare(sessionId: string, skillsPath?: string, work?: DispatchInput['workContext'], dir = opts.workDir(sessionId), handOver?: { projectDir: string | undefined }) {
     mkdirSync(dir, { recursive: true })
-    const base = opts.forbiddenPaths ? { ...profile.sandbox, forbiddenPaths: opts.forbiddenPaths } : profile.sandbox
-    const where = { cwd: dir, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), ...(opts.env ? { env: opts.env } : {}) }
+    const { base, where } = launchContext(dir)
     const keychain = await profile.keychain?.({ env: opts.env ?? process.env, admissible: path => keychainClientAdmissible({ ...where, agent: base, path }) })
     const clients = keychain && 'clients' in keychain ? keychain.clients : []
     const requested = keychain && 'clients' in keychain && clients.length > 0
     const own = requested && keychain.dataRuntimeDirectory ? { runtimeDirectory: keychain.dataRuntimeDirectory, dataRuntimeDirectory: keychain.dataRuntimeDirectory } : {}
     const agent = requested ? { ...base, ...own, keychainClients: clients.map(client => client.path), keychainLockedPaths: keychain.lockedPaths, keychainHiddenNames: keychain.hiddenNames } : base
-    const sandboxFor = (selected: typeof base) => prepareSandbox({ ...where, agent: selected })
+    const sandboxFor = (selected: typeof base) => prepareSandbox({ ...where, agent: selected, ...(handOver ? { reach: 'full' as const, projectDir: handOver.projectDir } : {}) })
     let sandbox = sandboxFor(agent)
     // The Keychain runtime directory is for launches that got the Keychain; any other launch uses the profile's own.
     if (requested && !sandbox.keychain && agent.dataRuntimeDirectory !== base.dataRuntimeDirectory) sandbox = sandboxFor(base)
+    // RFC 0062: a handed-over turn never starts with less, since nobody is there to notice or to answer.
+    if (handOver && sandbox.reach !== 'full') throw new DispatchError('rejected', `${profile.label} cannot start with full reach here${sandbox.notice ? `: ${sandbox.notice}` : ''}`)
     sandbox.env.PATH = agentPath({ cliBinDir: opts.cliBinDir, fallbackDirs: opts.fallbackDirs, base: sandbox.env.PATH })
-    const blocked = keychain && 'blocked' in keychain ? keychain.blocked : requested && sandbox.policy && !sandbox.keychain ? 'sandbox' : undefined
+    // With full reach the Keychain is open whether or not agy qualified for its own exception.
+    const blocked = handOver ? undefined : keychain && 'blocked' in keychain ? keychain.blocked : requested && sandbox.policy && !sandbox.keychain ? 'sandbox' : undefined
     const keychainClient = sandbox.keychain ? clients.find(client => client.path === sandbox.keychainClients?.[0]) : undefined
     const prepared: AcpPreparedTurn = { sessionId, cwd: dir, sandbox, ...(keychainClient ? { keychainClient } : {}), ...(blocked ? { keychainBlocked: blocked } : {}), ...(skillsPath ? { skillsPath } : {}), ...(work ? { work } : {}) }
     const files = profile.sessionFiles?.(prepared) ?? []
@@ -205,19 +217,25 @@ export function createAcpRuntime(
   function activity(run: Run) {
     clearTimeout(run.inactivityTimer)
     if (!run.accepted || run.ended || run.interrupted || run.pendingApprovals > 0 || disposed) return
-    run.inactivityTimer = setTimeout(() => {
+    // A long render may be silent until it finishes. A pending tool has not started yet.
+    const allowed = () => run.handedOver && [...run.toolCalls.values()].some(tool => tool.status === 'in_progress')
+      ? opts.handOverToolTimeoutMs ?? 2 * 60 * 60_000 : opts.inactivityTimeoutMs ?? 600_000
+    // Asked again when the time is up: the author may have handed over since, while the tool said nothing
+    const wait = (ms: number, waited: number) => { run.inactivityTimer = setTimeout(() => {
+      if (allowed() > waited) return wait(allowed() - waited, allowed())
       report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, itemId: `${profile.itemPrefix}:${run.acpSessionId}:${run.turnId}:inactive`, revision: 1, kind: 'notice', payload: { code: 'agent_inactive', message: 'The Agent sent no activity for too long. This turn failed and its process was stopped.' } })
       void terminate(run, 'failed')
-    }, opts.inactivityTimeoutMs ?? 600_000).unref()
+    }, ms).unref() }
+    wait(allowed(), allowed())
   }
 
   function handleUpdate(run: Run, params: any) {
     if (params?.sessionId !== run.acpSessionId || !run.translate) return
-    activity(run)
     const update = params.update
     if (update?.toolCallId && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
       run.toolCalls.set(update.toolCallId, { ...run.toolCalls.get(update.toolCallId), ...update })
     }
+    activity(run)
     if (!run.accepted) {
       run.backlog.push(params.update)
       run.onFirstUpdate?.()
@@ -232,24 +250,33 @@ export function createAcpRuntime(
       const options: { optionId: string; kind: string }[] = Array.isArray(params?.options) ? params.options : []
       // Some Agents send only IDs in approvals; recover details from earlier tool updates.
       const tool = { ...run.toolCalls.get(params?.toolCall?.toolCallId), ...params?.toolCall }
+      const active = !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId
       // A command that contains a credential cannot be displayed faithfully for review.
       const containsSecret = secrets.length > 0 && JSON.stringify(sanitize(tool)) !== JSON.stringify(tool)
       let decision = 'deny'
       const { kind, cwd, paths, autoApprovalBlocked, visTool } = profile.classifyTool(tool, opts.workDir(run.sessionId))
       const mutating = ['execute', 'edit', 'delete', 'move'].includes(kind)
       const readOnlySafe = kind === 'read' || (profile.readOnlyEnforcedByAgent === true && !mutating)
-      if (!containsSecret && visTool === true && !mutating && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
+      // Check before asking the host, which records its answer in the transcript.
+      const once = options.some(o => o.kind === 'allow_once')
+      const refuse = () => report({ type: 'refused', sessionId: run.sessionId, turnId: run.turnId, reason: 'handover.always_only', subject: String(tool?.title || tool?.name || profile.label) })
+      if (run.handedOver && !once) {
+        if (active) refuse()
+      } else if (!containsSecret && visTool === true && !mutating && active) {
         decision = 'allow_once'
-      } else if (!containsSecret && ctx.requestApproval && (run.permissionsExpanded || readOnlySafe) && !disposed && !run.ended && !run.interrupted && params?.sessionId === run.acpSessionId) {
+      } else if ((!containsSecret || run.handedOver) && ctx.requestApproval && (run.permissionsExpanded || readOnlySafe) && active) {
         run.pendingApprovals++
         clearTimeout(run.inactivityTimer)
         try {
           const detail = JSON.stringify({ kind: tool?.kind, title: tool?.title, rawInput: tool?.rawInput, content: tool?.content, locations: tool?.locations, ...(tool?.rawInput === undefined && !tool?.content?.length && !tool?.locations?.length ? { toolCallId: tool?.toolCallId } : {}) }, null, 2)
-          decision = await ctx.requestApproval({ sessionId: run.sessionId, turnId: run.turnId, kind: kind === 'execute' ? 'command' : ['edit', 'delete', 'move'].includes(kind) ? 'file_write' : kind === 'fetch' ? 'network' : 'other', summary: tool?.title || profile.permissionSummary || `${profile.label} requests tool permission`, detail,
+          const request: ApprovalRequest = { sessionId: run.sessionId, turnId: run.turnId, kind: kind === 'execute' ? 'command' : ['edit', 'delete', 'move'].includes(kind) ? 'file_write' : kind === 'fetch' ? 'network' : 'other', summary: tool?.title || profile.permissionSummary || `${profile.label} requests tool permission`, detail,
             ...(cwd === undefined ? {} : { cwd }), ...(paths ? { paths } : {}),
             ...(autoApprovalBlocked ? { autoApprovalBlocked: true } : {}),
             ...(kind === 'fetch' ? { webRead: true } : {}),
-          })
+            ...(once ? {} : { lastingOnly: true }),
+          }
+          // During a hand-over the app answers, not a person reading the card, so a credential in it is masked, not refused.
+          decision = await ctx.requestApproval(containsSecret ? { ...request, ...sanitize({ summary: request.summary, detail, ...(paths ? { paths } : {}) }) } : request)
         } catch {
           // Stay denied if the connection or approval fails.
         } finally {
@@ -258,9 +285,11 @@ export function createAcpRuntime(
         }
       }
       if (disposed || run.ended || run.interrupted) decision = 'deny'
+      // The author handed over while this question was open, and the app cannot answer it once
+      else if (decision !== 'deny' && !once && run.handedOver) refuse()
       // The core reuses session grants; ACP allow_always may persist beyond the session.
       const selected = options.find(o => o.kind === (decision === 'deny' ? 'reject_once' : 'allow_once'))
-        ?? options.find(o => o.kind === 'reject_once' || o.kind === 'reject_always')
+        ?? options.find(o => o.kind === 'reject_once' || !run.handedOver && o.kind === 'reject_always')
       return { outcome: selected ? { outcome: 'selected', optionId: selected.optionId } : { outcome: 'cancelled' } }
     }
     throw new RpcRequestError(-32601, `Unsupported request: ${method}`)
@@ -324,6 +353,11 @@ export function createAcpRuntime(
     terminateTurn,
     async ensureReady(sessionId) {
       mkdirSync(opts.workDir(sessionId), { recursive: true })
+    },
+
+    async handOverReadiness(sessionId) {
+      const { base, where } = launchContext(opts.workDir(sessionId))
+      return prepareSandbox({ ...where, agent: base, reach: 'full', dryRun: true }).reach === 'full' ? { ready: true } : { ready: false, blocked: 'sandbox_unavailable' }
     },
 
     async agentOptions(agentKind) {
@@ -407,7 +441,8 @@ export function createAcpRuntime(
           await stop({ child, exited })
           await Promise.race([exited, grace()])
           if (!probeExited) {
-            child.kill('SIGKILL')
+            if (process.platform === 'darwin') await killTree(child, 'SIGKILL')
+            else child.kill('SIGKILL')
             await Promise.race([exited, grace()])
           }
           if (!probeExited) throw new Error(`${profile.label} model probe process failed to exit`)
@@ -426,7 +461,7 @@ export function createAcpRuntime(
       preparing.set(input.sessionId, pending)
       let prepared: Awaited<ReturnType<typeof prepare>>
       try {
-        prepared = await prepare(input.sessionId, input.projectContext?.skillsPath, input.workContext)
+        prepared = await prepare(input.sessionId, input.projectContext?.skillsPath, input.workContext, undefined, input.handOver && { projectDir: input.projectContext?.rootPath })
       } catch (error) {
         // Nothing has started yet, so the message was certainly not delivered.
         throw error instanceof DispatchError ? error : new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)
@@ -466,6 +501,8 @@ export function createAcpRuntime(
         translate: null,
         toolCalls: new Map(),
         permissionsExpanded: !sandbox.notice,
+        // Read at every use: the author may hand over while this turn runs. A turn launched in one keeps its rules to the end.
+        get handedOver() { return input.handOver !== undefined || (!disposed && activeHandOver(db, input.sessionId) !== undefined) },
         accepted: false,
         interrupted: false,
         ended: false,
@@ -581,7 +618,7 @@ export function createAcpRuntime(
         report({ type: 'resume_id', sessionId: input.sessionId, resumeId: run.acpSessionId })
         markInstanceReady(db, instanceId, child.pid)
         prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: [
-          ...(profile.instructions === 'prompt' ? [{ type: 'text', text: agentInstructions({ environment: { access: run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }, work: input.workContext }) }] : []),
+          ...(profile.instructions === 'prompt' ? [{ type: 'text', text: agentInstructions({ environment: { access: input.handOver ? 'full' : run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }, work: input.workContext }) }] : []),
           // ACP agents do not report compaction, so nothing shows when a conversation dropped the facts: send them every turn
           { type: 'text', text: turnPrompt({ ...(fresh ? freshConversation(input) : input), contextUnchanged: false }) },
         ] })
@@ -665,6 +702,7 @@ export function createAcpRuntime(
       stopPreparing(sessionId, turnId)
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId || run.ended) return
+      stopGroupOnExit(run.child)
       run.interrupted = true
       clearTimeout(run.inactivityTimer)
       run.peer.notify('session/cancel', { sessionId: run.acpSessionId })

@@ -100,7 +100,7 @@ describe('Work connection', () => {
       if (method === 'events.subscribe') return { reset: true, seq: params?.afterSeq ? 30 : 10, snapshot: { nodes: [], work: { docs: [doc('c1', { chapter: chapter(0) })] }, sessions: [], activeJobs: [], workItems: [] } }
       if (method === 'canvas.get') return { nodes: [textNode('c1', 'Body')] }
       if (method === 'work.inbox') return { groups: [], counts: { unread: 0, unresolved: 0, bySpace: [] } }
-      if (method === 'work.slots') return { used: 0, limit: 6, bySpace: [], queue: [] }
+      if (method === 'work.slots') return { used: 0, bySpace: [], queue: [] }
       if (method === 'agents.list') return { agents: [] }
       if (method === 'providers.list') return { providers: [], defaults: {}, limits: { maxConcurrent: 3, dailyImage: 50, dailyVideo: 10 } }
       throw new Error(`unexpected ${method}`)

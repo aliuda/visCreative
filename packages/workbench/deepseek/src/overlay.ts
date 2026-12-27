@@ -6,7 +6,7 @@ export const DEFAULT_MODEL = 'deepseek-flash'
 
 export const DISABLED_ENTRIES = ['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-web', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow']
 
-export function dshOverlay(model: string = DEFAULT_MODEL, skillsPath?: string, expanded = false, work?: DispatchInput['workContext'], isolation: 'sandbox' | 'none' = 'sandbox'): string {
+export function dshOverlay(model: string = DEFAULT_MODEL, skillsPath?: string, expanded = false, work?: DispatchInput['workContext'], isolation: 'sandbox' | 'none' = 'sandbox', handedOver = false): string {
   const mode = expanded ? 'danger-full-access' : 'read-only'
   const approval = expanded ? 'ask' : 'never'
   const preset = expanded ? isolation === 'sandbox' ? 'vis-isolated' : 'vis-unisolated' : 'vis-read-only'
@@ -33,13 +33,13 @@ export function dshOverlay(model: string = DEFAULT_MODEL, skillsPath?: string, e
     `      ${preset}:`,
     `        sandbox: ${mode}`,
     `        approval: ${approval}`,
-    `        name: ${expanded ? isolation === 'sandbox' ? 'vis 隔离工作区' : 'vis 工作区' : 'vis 只读'}`,
-    `        description: ${expanded ? isolation === 'sandbox' ? '工作区可写，外层隔离不可解除' : '工作区可写，没有隔离沙箱，保留工具审批' : '只能读文件，升级审批一律拒绝'}`,
+    `        name: ${handedOver ? 'vis 托管' : expanded ? isolation === 'sandbox' ? 'vis 隔离工作区' : 'vis 工作区' : 'vis 只读'}`,
+    `        description: ${handedOver ? '整台电脑可读写，由应用答复审批' : expanded ? isolation === 'sandbox' ? '工作区可写，外层隔离不可解除' : '工作区可写，没有隔离沙箱，保留工具审批' : '只能读文件，升级审批一律拒绝'}`,
     '- id: session-log-deepseek',
     '  config:',
     '    enabled: false',
   ]
-  lines.push('- id: system-prompt', '  config:', '    personaPrefix: You are a coding agent powered by the {{model}} model.', `    personaSuffix: ${JSON.stringify(agentInstructions(expanded, work, isolation))}`)
+  lines.push('- id: system-prompt', '  config:', '    personaPrefix: You are a coding agent powered by the {{model}} model.', `    personaSuffix: ${JSON.stringify(agentInstructions(expanded, work, isolation, handedOver))}`)
   if (skillsPath) lines.push('- id: skill-filesystem', '  config:', '    includeDefaultRoots: false', `    customSkillDirs: [${JSON.stringify(skillsPath)}]`)
   lines.push('- id: acp', '  config:', '    provider: deepseek-official', `    model: ${JSON.stringify(model)}`)
   return `${lines.join('\n')}\n`

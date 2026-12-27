@@ -56,26 +56,30 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
+    env: &test_env
       # Disable the optional installed-dsh handshake; all agent execution in CI uses test fakes.
       VIS_DSH_PATH: ''
     steps:
-      - name: Check out source
+      - &checkout
+        name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
 
-      - name: Set up pnpm from packageManager
+      - &pnpm
+        name: Set up pnpm from packageManager
         uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
 
-      - name: Set up Node 24 and cache the pnpm store
+      - &node
+        name: Set up Node 24 and cache the pnpm store
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      - name: Set up ffmpeg and ffprobe on Linux
+      - &linux_ffmpeg
+        name: Set up ffmpeg and ffprobe on Linux
         if: runner.os == 'Linux'
         # Timeline export needs ffmpeg 7+ for `-/filter_complex`; Ubuntu ships 6.1, and the
         # third-party setup action downloads from a host that has been failing.
@@ -114,7 +118,8 @@ jobs:
           brew install ffmpeg-full
           brew link --force ffmpeg-full
 
-      - name: Check runner tools and report caption coverage
+      - &tools
+        name: Check runner tools and report caption coverage
         env:
           CI_LOGS: ${{ runner.temp }}/vis-ci-logs
         run: |
@@ -144,13 +149,16 @@ jobs:
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${coverage}\n`)
           NODE
 
-      - name: Install dependencies with the frozen lockfile
+      - &install
+        name: Install dependencies with the frozen lockfile
         run: pnpm install --frozen-lockfile 2>&1 | tee "$CI_LOGS/install.log"
 
-      - name: Fetch and verify built-in fonts
+      - &fonts
+        name: Fetch and verify built-in fonts
         run: pnpm fonts:fetch 2>&1 | tee "$CI_LOGS/fonts.log"
 
-      - name: Make fetched fonts available to Linux browsers
+      - &linux_fonts
+        name: Make fetched fonts available to Linux browsers
         if: runner.os == 'Linux'
         run: |
           export FONTCONFIG_FILE="$RUNNER_TEMP/vis-ci-fonts.conf"
@@ -171,18 +179,16 @@ jobs:
       - name: Check boundaries, types and unit tests
         run: pnpm check 2>&1 | tee "$CI_LOGS/check.log"
 
-      - name: Build
+      - &build
+        name: Build
         run: pnpm build 2>&1 | tee "$CI_LOGS/build.log"
 
       - name: Check bundled render libraries and licenses
         run: pnpm --filter @vis/generation check:render-assets 2>&1 | tee "$CI_LOGS/render-assets.log"
 
-      - name: Run the full browser e2e suite once
-        if: runner.os == 'Linux'
-        run: pnpm --filter @vis/web test:e2e 2>&1 | tee "$CI_LOGS/e2e.log"
-
       # upload-artifact needs one root, and on Windows the runner temp and /tmp are on different paths.
-      - name: Collect failure logs and e2e screenshots
+      - &collect
+        name: Collect failure logs and screenshots
         if: failure()
         env:
           ARTIFACTS: ${{ runner.temp }}/vis-ci-artifacts
@@ -198,7 +204,7 @@ jobs:
             done
           done
 
-      - name: Upload failure logs and e2e screenshots
+      - name: Upload failure logs and screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -206,3 +212,70 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
           path: ${{ runner.temp }}/vis-ci-artifacts/
+
+  e2e-shards:
+    name: Browser e2e shard ${{ matrix.shard }}
+    needs: matrix
+    # Runs beside `verify`, on Linux only. The `*` steps reuse the `&` steps defined there.
+    if: contains(fromJSON(needs.matrix.outputs.os), 'ubuntu-24.04')
+    strategy:
+      fail-fast: false
+      matrix:
+        # Number from 1 without gaps; the list length is the shard count. Each shard needs a line in `outputs`.
+        shard: [1, 2, 3]
+    # Set only after a shard's tests pass. The combined job result can hide a shard that never got a runner.
+    outputs:
+      shard-1: ${{ steps.e2e.outputs.shard-1 }}
+      shard-2: ${{ steps.e2e.outputs.shard-2 }}
+      shard-3: ${{ steps.e2e.outputs.shard-3 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env: *test_env
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *linux_ffmpeg
+      - *tools
+      - *install
+      - *fonts
+      - *linux_fonts
+      - *build
+
+      - name: Run this shard's browser e2e files once
+        id: e2e
+        env:
+          # vitest.e2e.config.ts turns this into the exact file list.
+          VIS_E2E_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          pnpm --filter @vis/web test:e2e 2>&1 | tee "$CI_LOGS/e2e.log"
+          echo "shard-${VIS_E2E_SHARD%/*}=$VIS_E2E_SHARD" >> "$GITHUB_OUTPUT"
+
+      - *collect
+
+      - name: Upload failure logs and screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-failure-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/vis-ci-artifacts/
+
+  e2e:
+    name: Browser e2e
+    # One stable check name for all shards, whatever their number. Shards may be skipped only when Ubuntu was not selected.
+    needs: [matrix, e2e-shards]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+
+      - name: Require every selected shard to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/e2e-shards.mjs --verify

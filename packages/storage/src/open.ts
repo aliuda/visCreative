@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3'
+import { createHash } from 'node:crypto'
 import { type BetterSQLite3Database, drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +34,52 @@ function openClient(file: string): Database.Database {
   return client
 }
 
+/**
+ * Reconcile a space database that ran the pre-merge /compact branch's divergent 0049 migration
+ * (`0049_lovely_steve_rogers`, adding only `messages.command` at a timestamp newer than `0049_dapper_wrecking_crew`).
+ * Applies the missing 0049 hand-over migration and rewrites the journal rows to match 0049 + 0050 without touching data.
+ */
+function reconcilePreMergeCompactMigration(client: Database.Database): void {
+  const hasJournal = client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get()
+  if (!hasJournal) return
+  const hasHandOvers = client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hand_overs'").get()
+  if (hasHandOvers) return
+  const columns = client.prepare('PRAGMA table_info(messages)').all() as { name: string }[]
+  if (!columns.some(col => col.name === 'command')) return
+  // Match the exact divergent 0049_lovely_steve_rogers entry (timestamp 1798204052154, adding messages.command).
+  // Drizzle defines `id SERIAL PRIMARY KEY` in SQLite, leaving `id` NULL on every row, so key the deletion by rowid.
+  const divergent = client.prepare('SELECT rowid FROM __drizzle_migrations WHERE created_at = 1798204052154').get() as { rowid: number } | undefined
+  if (!divergent) return
+  const journal = readSpaceJournal()
+  const handOverEntry = journal.entries.find(entry => entry.idx === 49)
+  const compactEntry = journal.entries.find(entry => entry.idx === 50)
+  if (!handOverEntry || !compactEntry) return
+  const dir = migrationsDir('space')
+  const handOverSql = readFileSync(join(dir, `${handOverEntry.tag}.sql`), 'utf8')
+  const compactSql = readFileSync(join(dir, `${compactEntry.tag}.sql`), 'utf8')
+  const hashOf = (sqlText: string) => createHash('sha256').update(sqlText).digest('hex')
+  client.transaction(() => {
+    // Preserve any saved command values, drop the out-of-order column, then run 0049 and 0050 in canonical order so
+    // sqlite_master matches a freshly migrated database byte-for-byte for project package export/import verification.
+    const savedCommands = client.prepare('SELECT id, command FROM messages WHERE command IS NOT NULL').all() as { id: string; command: string }[]
+    client.exec('ALTER TABLE `messages` DROP COLUMN `command`;')
+    client.prepare('DELETE FROM __drizzle_migrations WHERE rowid = ?').run(divergent.rowid)
+    for (const statement of handOverSql.split('--> statement-breakpoint')) {
+      if (statement.trim()) client.exec(statement)
+    }
+    for (const statement of compactSql.split('--> statement-breakpoint')) {
+      if (statement.trim()) client.exec(statement)
+    }
+    if (savedCommands.length) {
+      const restore = client.prepare('UPDATE messages SET command = ? WHERE id = ?')
+      for (const row of savedCommands) restore.run(row.command, row.id)
+    }
+    const insert = client.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)')
+    insert.run(hashOf(handOverSql), handOverEntry.when)
+    insert.run(hashOf(compactSql), compactEntry.when)
+  })()
+}
+
 /** Open a space's space.db and run migrations. Only studiod should call this; `:memory:` is for tests. */
 export function openSpaceDb(file: string): SpaceDb {
   const db = drizzle(openClient(file), { schema: spaceSchema })
@@ -40,6 +87,7 @@ export function openSpaceDb(file: string): SpaceDb {
     // drizzle table-rebuild migrations run in transactions; SQLite only allows toggling foreign key checks outside transactions.
     db.$client.pragma('foreign_keys = OFF')
     try {
+      reconcilePreMergeCompactMigration(db.$client)
       migrate(db, { migrationsFolder: migrationsDir('space') })
     } finally {
       db.$client.pragma('foreign_keys = ON')
@@ -84,7 +132,7 @@ export function openSpaceDbReadOnly(file: string): SpaceDb {
   return drizzle(client, { schema: spaceSchema })
 }
 
-type MigrationJournal = { entries: { idx: number; tag: string }[] }
+type MigrationJournal = { entries: { idx: number; tag: string; when: number }[] }
 // The shipped journal never changes while the process runs; read it once.
 let spaceJournal: MigrationJournal | undefined
 const readSpaceJournal = () => spaceJournal ??= JSON.parse(readFileSync(join(migrationsDir('space'), 'meta', '_journal.json'), 'utf8')) as MigrationJournal

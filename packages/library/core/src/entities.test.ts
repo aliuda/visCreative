@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { entity, type EntityProposalInput } from '@vis/protocol'
+import { EMPTY_SCENE, EMPTY_SCRIPT, entity, OrganizeFacts, type EntityProposalInput, type NodeKind, type NodeView, type SlotContent } from '@vis/protocol'
 import { eq, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
-import { createEntityService, entityIdsForAssets, type EntityService } from './entities'
+import { createEntityService, entityIdsForAssets, readOrganizeFacts, type EntityService } from './entities'
 
 let db: SpaceDb
 let service: EntityService
@@ -20,6 +20,65 @@ function media(id: string, kind: 'image' | 'video' | 'audio' = 'image') {
   return `${id}-v1`
 }
 function create(name = 'Hero') { return service.create({ requestId: requestId(), kind: 'character', name }) }
+
+function card(nodeId: string, kind: NodeKind, content: SlotContent): NodeView {
+  return { nodeId, kind, x: 0, y: 0, w: 320, h: 320, z: 0, layoutRevision: 1,
+    slots: [{ slotKey: 'main', slotId: nodeId, contentType: kind, content, revision: 1 }] }
+}
+const picture = (id: string, assetVersionId: string) => card(id, 'image', { type: 'asset', mime: 'image/png', assetVersionId })
+
+it('resolves exact covers, changed sources, other versions, ordered refs, roles and a scene-only still together', () => {
+  const portrait = media('portrait')
+  db.insert(s.assetVersions).values({ id: 'v2', assetId: 'portrait', version: 2, blobHash: 'portrait', mime: 'image/png', createdAt: 2 }).run()
+  const turn = media('turn')
+  const voice = media('voice', 'audio')
+  const other = media('other', 'audio')
+  const still = media('still')
+  const first = service.create({ requestId: requestId(), kind: 'character', name: 'Lead', refs: [{ assetVersionId: portrait, sourceNodeId: 'z' }, { assetVersionId: turn }],
+    members: [{ assetId: 'other', role: 'other' }, { assetId: 'voice', role: 'voice' }] })
+  const second = service.create({ requestId: requestId(), kind: 'style', name: 'Ink', refs: [{ assetVersionId: portrait, sourceNodeId: 'changed' }] })
+  const scene = service.create({ requestId: requestId(), kind: 'scene', name: 'Dock', refs: [{ assetVersionId: still }] })
+
+  const nodes = [
+    picture('a', portrait), picture('z', portrait), picture('changed', media('unrelated')), picture('next', 'v2'), picture('turn', turn),
+    card('voice', 'audio', { type: 'asset', mime: 'audio/wav', assetVersionId: voice }),
+    card('other', 'audio', { type: 'asset', mime: 'audio/wav', assetVersionId: other }),
+    card('scene', 'scene', { type: 'scene', doc: { ...EMPTY_SCENE, views: [{ id: 'view', still, createdBy: 'user', userTouched: false,
+      name: 'Dock', aspectRatio: '16:9', camera: { position: [0, 0, 1], target: [0, 0, 0], roll: 0, focalLengthMm: 50 } }] } }),
+    card('b-script', 'script', { type: 'script', doc: { ...EMPTY_SCRIPT, castIds: [first.id, scene.id] } }),
+    { ...card('a-script', 'script', { type: 'script', doc: { ...EMPTY_SCRIPT, castIds: [scene.id, first.id] } }), x: 5000 },
+  ]
+  const facts = OrganizeFacts.parse(db.transaction(tx => readOrganizeFacts(tx, nodes)))
+  expect(facts).toEqual(readOrganizeFacts(db, nodes.reverse()))
+  expect(facts.entities).toMatchObject([
+    { entityId: scene.id, rank: 0, coverNodeIds: [], sceneViewStillMatches: [{ sceneNodeId: 'scene', viewId: 'view', assetVersionId: still }] },
+    { entityId: first.id, rank: 1, coverNodeIds: ['z', 'a'], refNodeIds: ['turn'], sameAssetNodeIds: ['next'],
+      members: [{ nodeId: 'voice', role: 'voice' }, { nodeId: 'other', role: 'other' }] },
+    { entityId: second.id, rank: 2, coverNodeIds: ['a', 'z'], sameAssetNodeIds: ['next'] },
+  ])
+})
+
+it('keeps pending sources separate and excludes deleted settings', () => {
+  const pending = create()
+  db.update(s.entities).set({ pendingSourceNodeId: 'blank' }).where(eq(s.entities.id, pending.id)).run()
+  const blank = card('blank', 'image', { type: 'empty' })
+  expect(readOrganizeFacts(db, [blank]).entities).toMatchObject([{ pendingSourceNodeId: 'blank', coverNodeIds: [] }])
+  expect(readOrganizeFacts(db, [picture('blank', media('replacement'))]).entities).toEqual([])
+  service.delete({ entityId: pending.id, expectedRevision: pending.revision })
+  expect(readOrganizeFacts(db, [blank]).entities).toEqual([])
+})
+
+it('bounds expanded associations independently from entity and moved card counts', () => {
+  const assetVersionId = media('fan')
+  db.transaction(tx => {
+    for (let i = 0; i < 1001; i++) tx.insert(s.entities).values({ id: 'id' + i, kind: 'prop', name: 'Item ' + i,
+      refs: [{ assetVersionId }], createdAt: 1, updatedAt: 1 }).run()
+  })
+  const cards = Array.from({ length: 20 }, (_, i) => picture('card' + i, assetVersionId))
+  expect(readOrganizeFacts(db, cards.slice(0, 1)).entities).toHaveLength(1001)
+  expect(() => readOrganizeFacts(db, cards)).toThrow(expect.objectContaining({ code: 'invalid_params',
+    details: expect.objectContaining({ reason: 'canvas.organize_facts_too_large' }) }))
+})
 function proposal(input: Partial<EntityProposalInput> = {}) {
   return service.propose('session', { requestId: requestId(), proposals: [{ kind: 'character', name: 'Hero', members: [{ assetId: 'one', role: 'image' }], reason: 'Same subject', ...input }] }).proposalIds[0]!
 }

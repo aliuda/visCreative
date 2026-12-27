@@ -19,7 +19,7 @@ const workItem = (workItemId: string, revision = 1, patch: Partial<WorkItemView>
   ...patch,
 })
 const counts: WorkInboxCounts = { unread: 3, unresolved: 1, bySpace: [{ spaceId: 'other', unread: 3, unresolved: 1 }] }
-const slots: WorkSlotsView = { used: 2, limit: 6, bySpace: [{ spaceId: 'other', used: 2, limit: null }], queue: [] }
+const slots: WorkSlotsView = { used: 2, bySpace: [{ spaceId: 'other', used: 2, limit: null }], queue: [] }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -77,7 +77,7 @@ it('keeps the registry loading after a failed read and retries it on reconnect w
 it('reads the provider catalog with known-model notices, which the daemon omits unless asked', async () => {
   const { conn, call } = await setup(async () => ({ versions: [], hasMore: false }))
   await vi.waitFor(() => expect(conn.getView().providers).not.toBeNull())
-  expect(call.mock.calls.filter(([method]) => method === 'providers.list')).toEqual([['providers.list', { includeNotices: true }]])
+  expect(call.mock.calls.filter(([method]) => method === 'providers.list')).toEqual([['providers.list', { includeNotices: true, includeNoticeGuidance: true }]])
 })
 
 it('works with a running daemon from before notices and asks again after a reconnect', async () => {
@@ -93,7 +93,7 @@ it('works with a running daemon from before notices and asks again after a recon
   const reads = () => call.mock.calls.filter(([method]) => method.startsWith('providers.')).map(([method, params]) => [method, params])
   await vi.waitFor(() => expect(conn.getView().providers).toEqual({ ...catalog, upgraded: false }))
   expect(conn.getView().error).toBeNull()
-  expect(reads()).toEqual([['providers.list', { includeNotices: true }], ['providers.list', {}]])
+  expect(reads()).toEqual([['providers.list', { includeNotices: true, includeNoticeGuidance: true }], ['providers.list', {}]])
   // Later refreshes and Settings saves on this socket go straight to the legacy calls.
   opts.onNotification('events.providersChanged', {})
   const config = { providers: [], defaults: {}, limits: { ...catalog.limits, dailyImage: 9 } }
@@ -105,7 +105,7 @@ it('works with a running daemon from before notices and asks again after a recon
   upgraded = true
   opts.onOpen()
   await vi.waitFor(() => expect(conn.getView().providers).toEqual({ ...catalog, upgraded: true }))
-  expect(reads().slice(4)).toEqual([['providers.list', { includeNotices: true }]])
+  expect(reads().slice(4)).toEqual([['providers.list', { includeNotices: true, includeNoticeGuidance: true }]])
 })
 
 it('receives transient media progress without requiring an agent session or advancing the durable cursor', async () => {

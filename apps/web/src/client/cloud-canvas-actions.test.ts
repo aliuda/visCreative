@@ -118,6 +118,17 @@ describe('cloudCanvasActions', () => {
     expect(actions.localMediaOperations).toBe(false)
     expect(typeof actions.onMediaProcess).toBe('function')
   })
+  it('offers no stage layout, frame release or setting suggestions on a hosted project, but keeps the explicit layouts', () => {
+    const local = { onPipelinePreview: vi.fn(), onPipelineOrganize: vi.fn(), watchPipeline: vi.fn(), onReleaseFrame: vi.fn(), onSuggestSettings: vi.fn(), onOpenLibrary: vi.fn() }
+    const actions = cloudCanvasActions({ ...callbacks(), ...local, onOrganize: vi.fn(async () => {}) } as CanvasActions, caps('owner'), options()) as Record<string, unknown>
+    for (const key of Object.keys(local)) expect(actions[key], key).toBeUndefined()
+    expect(typeof actions.onOrganize).toBe('function')
+  })
+  it.each(['reviewer', 'viewer'] as const)('gives a %s no organize entry instead of one the host refuses', role => {
+    const actions = cloudCanvasActions({ ...callbacks(), onOrganize: vi.fn(async () => {}), onResolveOrganize: vi.fn() } as unknown as CanvasActions, caps(role), options()) as Record<string, unknown>
+    expect(actions).not.toHaveProperty('onOrganize')
+    expect(actions).not.toHaveProperty('onResolveOrganize')
+  })
 })
 
 describe('hosted script, previz and download actions', () => {

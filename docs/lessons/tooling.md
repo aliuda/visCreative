@@ -140,7 +140,7 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 
 - **Symptom:** squashing a release drops the archive's agent co-author trailers, and the next release cannot determine which archive commits are new from `public/main`.
 - **Cause:** public snapshots intentionally share no ancestry with archive commits. Recovering attribution by scanning the entire archive repeats old credits and risks exposing personal co-authors.
-- **Instead:** keep the previous source in the archive's local `refs/vis/public-snapshot`, seed it explicitly for an existing publication, and advance it only after a successful push. Scan the exclusive-to-inclusive source range, copy only the shared agent email allowlist, and privacy-check the completed message before printing credits. A dry run or `--since` override never changes the record.
+- **Instead:** keep the previous source in the archive's local `refs/vis/public-snapshot`, seed it explicitly for an existing publication, and advance it only after a successful push. Scan the exclusive-to-inclusive source range, write one generic credit per allowlisted agent email instead of copying trailer text (a copied name publishes the model and version), and privacy-check the completed message before printing credits. A dry run or `--since` override never changes the record.
 - **Found in:** [RFC 0042 agent credit](../rfc/0042-open-source-practices.md#agent-credit-and-the-local-range-record-2026-11-13), `scripts/release-public.test.ts`.
 
 ## Media paths for the daemon do not reach Agent shell tools
@@ -577,3 +577,24 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the test removed the index while the search service still held it open. POSIX unlinks an open file; Windows does not.
 - **Instead:** close the owner before calling `removeMediaIndex`, as project deletion does. Keep a deletion under an open handle in a test that skips Windows. The media index tests make `rmSync` refuse open index files on every platform, so a missing close fails locally too.
 - **Found in:** `services/studiod/src/media-search.test.ts`, Windows CI, 2026-12-23.
+
+## A lazy image outside the viewport never finishes loading in a browser test
+
+- **Symptom:** polling `complete && naturalWidth > 0` on a transcript image times out, although the image is in the DOM and its URL works.
+- **Cause:** the image has `loading="lazy"`, and Chrome may not request it while it is far enough outside the visible area.
+- **Instead:** call `scrollIntoViewIfNeeded()` on the image before polling, and keep the assertion.
+- **Found in:** [viewed-images.e2e.ts](../../apps/web/e2e/viewed-images.e2e.ts).
+
+## A simulated platform still uses the paths of the host
+
+- **Symptom:** tests of the macOS sandbox passed on macOS and Linux and 30 of them failed on Windows, where every project folder in the application data was refused. Writing the missing refusal tests then showed that the top of the file system was accepted as a workspace, on every host.
+- **Cause:** `platform: 'darwin'` changes the policy, not `node:path`. `relative()` returned backslashes to a pattern written with `/`. The prefix checks compared with `root + sep`, which is `//` for `/`, so nothing counted as being below it.
+- **Instead:** decide containment with `segmentsWithin`, `isWithin` and `pathsOverlap` from `packages/workbench/core/src/containment.ts` and compare names, never text. Test both `posix` and `win32` rules on every host, and assert the reason of a refusal, not only that there was one.
+- **Found in:** `packages/workbench/core/src/sandbox.ts`, `containment.test.ts`, 2026-12-27.
+
+## A click that times out late in a long browser file can be a blocked daemon
+
+- **Symptom:** hand-over browser tests timed out on clicks after some fifty work items, in a different test each time. The failure screenshot showed the card that had been missing.
+- **Cause:** every finished request, also one that only read, rebuilt all work cards from the database. A page sends dozens as it opens, so the daemon's event loop stood still for up to six seconds.
+- **Instead:** measure event loop lag per test and take a CPU profile before extending a timeout. The gateway now rebuilds cards only after a write, on another day or when a held-back card is due.
+- **Found in:** `flush` in `services/studiod/src/gateway.ts`, `gateway-poll.test.ts`, 2026-12-27.

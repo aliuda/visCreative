@@ -1,6 +1,6 @@
 import type { MemoryKind, MemoryTelemetryDetail, RejectedOption } from '@vis/protocol'
 import { admittedToMemoryPrefix } from '@vis/protocol'
-import { spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
+import { and, eq, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 import { admittedRows, bump, entryCount, KIND_ORDER, memoryConfirmed, readAnchors, recordReferences, telemetry, type EntryRow } from './entries'
 import { idList, rows } from './rows'
 import { sweepMemory } from './sweep'
@@ -87,6 +87,11 @@ export function packTurnMemory(tx: SpaceTx, input: { sessionId: string; slotIds:
 export function recordSliceInclusions(tx: SpaceTx, entryIds: readonly string[], prefixTokens: number, at: number) {
   recordReferences(tx, entryIds, at, 'slice')
   bump(tx, 'prefix', 'project', 'tokens', at, { total: prefixTokens, lastValue: prefixTokens })
+}
+
+/** After a compaction the Agent may no longer hold the block, so the next turn carries it whole again. */
+export function forgetMemoryDelivery(tx: SpaceTx, sessionId: string) {
+  tx.delete(s.memoryTelemetry).where(and(eq(s.memoryTelemetry.subjectKind, 'session'), eq(s.memoryTelemetry.subjectId, sessionId), eq(s.memoryTelemetry.metric, 'delivered'))).run()
 }
 
 /** The block a session received, recorded only after the agent accepted the turn. */

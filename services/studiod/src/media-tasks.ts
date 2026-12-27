@@ -8,7 +8,7 @@ import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedi
 import { applyOps, assertAgentMediaWrite, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
 import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, TimelineExportQcReport, type TimelineExportRange } from '@vis/protocol'
-import { and, appendEvent, eq, inArray, isNotNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
+import { activeHandOver, and, appendEvent, eq, inArray, isNotNull, readHandOver, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { findInstanceTurn } from './auth'
 import { exportTimeline, measureExport } from './timeline-export'
 import { builtinFontPath } from './fonts'
@@ -102,7 +102,7 @@ export function hasActiveMediaTasks(tx: SpaceTx): boolean {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).limit(1).get() !== undefined
 }
 
-export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void }) {
+export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void; onDelivered?: (assetVersionId: string) => void }) {
   const { db, assets } = deps
   const media = deps.media ?? createFfmpegMedia()
   const now = deps.now ?? Date.now
@@ -195,12 +195,16 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
     const work = session?.workItemId ? tx.select().from(s.workItems).where(eq(s.workItems.id, session.workItemId)).get() : undefined
     if (!session || session.archivedAt !== null || (session.workItemId && (!work || work.archivedAt !== null || work.status !== 'in_progress'))) throw VisError.of('forbidden', 'media.session_inactive', {}, 'Media writes require an active session and an executable linked work item')
     const turn = tx.select().from(s.turns).where(and(eq(s.turns.sessionId, sessionId), inArray(s.turns.status, ['running', 'waiting_user']))).get()
+    // RFC 0062: work of a hand-over, such as the final export, outlives the turn that asked for it
+    if (activeHandOver(tx, sessionId) && !(turn && deps.isTurnStopping?.(turn.id))) return
     if (!turn?.instanceId || findInstanceTurn(tx, turn.instanceId)?.turnId !== turn.id || deps.isTurnStopping?.(turn.id)) throw VisError.of('forbidden', 'runtime.turn_inactive', {}, 'Media writes require an active turn')
     return { turnId: turn.id, instanceId: turn.instanceId }
   }
 
   function assertCurrent(tx: SpaceTx, task: Task) {
-    if (task.sessionId) {
+    if (task.handOverId) {
+      if (readHandOver(tx, task.handOverId)?.status !== 'active') throw cancelled()
+    } else if (task.sessionId) {
       const turn = turns.get(task.id)
       if (!turn || findInstanceTurn(tx, turn.instanceId)?.turnId !== turn.turnId || deps.isTurnStopping?.(turn.turnId)) throw cancelled()
       try { authorize(tx, task.sessionId) } catch { throw cancelled() }
@@ -360,6 +364,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         emit(tx, taskId)
       }, { behavior: 'immediate' })
       notify(taskId)
+      for (const id of readMediaTask(db, taskId).assetVersionIds ?? []) deps.onDelivered?.(id)
     } catch (error) {
       const failure = controller.signal.aborted ? controller.signal.reason : error
       fail(taskId, failure instanceof VisError
@@ -480,6 +485,15 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         emit(tx, taskId)
       }, { behavior: 'immediate' })
     },
+    /** RFC 0062, in the transaction that closes a hand-over, or in which one session leaves it. Call what it returns after the commit. */
+    closeHandOver(tx: SpaceTx, { handOverId, sessionId }: { handOverId: string; sessionId?: string | undefined }) {
+      const closed = tx.update(s.mediaTasks).set({ status: 'failed', error: { code: 'media.cancelled', message: 'Local media processing was cancelled because the hand-over ended' }, updatedAt: now() })
+        .where(and(eq(s.mediaTasks.handOverId, handOverId), sessionId === undefined ? undefined : eq(s.mediaTasks.sessionId, sessionId), inArray(s.mediaTasks.status, ['queued', 'running']))).returning({ id: s.mediaTasks.id }).all()
+      for (const { id } of closed) emit(tx, id)
+      return () => {
+        for (const { id } of closed) if (readMediaTask(db, id).status === 'failed') { controllers.get(id)?.abort(cancelled()); notify(id) }
+      }
+    },
     cancelSession(sessionId: string) {
       for (const task of db.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(and(eq(s.mediaTasks.sessionId, sessionId), inArray(s.mediaTasks.status, ['queued', 'running']))).all()) {
         controllers.get(task.id)?.abort(cancelled())
@@ -522,7 +536,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         tx.insert(s.mediaTasks).values({
           id: taskId, requestId: p.requestId, status: 'queued', operation: p.operation, nodeId: p.nodeId, slotId: p.slotId,
           expectedRevision: p.expectedRevision, sourceLayoutRevision: node.layoutRevision, sourceAssetVersionId,
-          sessionId, params, createdAt: now(), updatedAt: now(),
+          sessionId, handOverId: sessionId === null ? null : activeHandOver(tx, sessionId)?.id ?? null, params, createdAt: now(), updatedAt: now(),
         }).run()
         emit(tx, taskId)
         if (turn) turns.set(taskId, turn)

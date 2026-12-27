@@ -66,8 +66,8 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 .vis-reference-choice-caption small { color: var(--vis-text-dim); }
 .vis-reference-choice-preview { position: relative; display: grid; place-items: center; width: 32px; height: 26px; overflow: hidden; border-radius: 3px; flex: none; font-size: 9px; }
 .vis-prompt-settings { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
-.vis-prompt-settings .vis-model-picker { flex: 0 1 auto; }
-.vis-prompt-settings .vis-model-trigger { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.vis-prompt-settings .vis-model-picker { flex: 0 1 auto; min-width: 0; }
+.vis-prompt-settings .vis-model-trigger { max-width: 210px; }
 .vis-params-summary { position: relative; min-width: 0; flex: 1; }
 .vis-params-trigger { width: 100%; padding: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--vis-text-dim); font-size: 11px; background: transparent; border: 0; }
 .vis-params-popover .vis-model-params { border-top: 0; padding-top: 0; margin-top: 0; }

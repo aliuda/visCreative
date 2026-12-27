@@ -13,7 +13,8 @@ const user = { kind: 'user' } as const
 const titles = { uncategorized: 'Uncategorized', untitledScript: 'Untitled script' }
 beforeEach(() => { db = openSpaceDb(':memory:'); canvas = createCanvasService({ db, role: { spaceKind: 'project' }, now: () => 1 }) })
 afterEach(() => db.$client.close())
-const preview = (extra: Partial<MethodParams<'canvas.organize'>> = {}) => {
+type LegacyParams = Exclude<MethodParams<'canvas.organize'>, { mode: 'pipeline' }>
+const preview = (extra: Partial<LegacyParams> = {}) => {
   const params = { requestId: 'organize', mode: 'category' as const, columns: 'auto' as const, removeEmptyFrames: true, titles, description: 'Organize canvas', ...extra }
   return { ...params, planDigest: organizePlanDigest(planOrganize({ ...params, nodes: canvas.get({}).nodes })) }
 }
@@ -21,11 +22,37 @@ const layout = (nodes: NodeView[]) => nodes.map(({ nodeId, x, y, w, h, frameId }
 const author = { kind: 'user', userId: 'user_a' } as const
 const other = { kind: 'user', userId: 'user_b' } as const
 // RFC 0053 leaves public Organize on the null stack; exercise its internal batch path with a host-stamped actor.
-const organizeAsAuthor = (extra: Partial<MethodParams<'canvas.organize'>> = {}) => {
+const organizeAsAuthor = (extra: Partial<LegacyParams> = {}) => {
   const params = preview(extra)
   const plan = planOrganize({ ...params, nodes: canvas.get({}).nodes })
   return db.transaction(tx => applyOps(tx, { spaceKind: 'project', actor: author }, { requestId: params.requestId, description: params.description, ops: plan.ops }, 1, { organize: true }))
 }
+
+it('skips frame growth when a distant translated frame left a working note with a stale parent', () => {
+  const { idMap } = canvas.apply(user, { requestId: 'seed-tidy', ops: [
+    { op: 'frame.create', tempId: 'moved', title: 'Moved', x: 0, y: 0, w: 400, h: 300 },
+    { op: 'node.create', tempId: 'note', kind: 'text', purpose: 'working', x: 1100, y: 90, w: 120, h: 100 },
+    { op: 'frame.create', tempId: 'f', title: 'F', x: 2400, y: 0, w: 368, h: 720 },
+    { op: 'node.create', tempId: 'a', kind: 'image', x: 2424, y: 56, w: 320, h: 320 },
+    { op: 'node.create', tempId: 'b', kind: 'image', x: 2424, y: 376, w: 320, h: 320 },
+    { op: 'node.create', tempId: 'c', kind: 'image', x: 4200, y: 0 },
+    { op: 'node.create', tempId: 'd', kind: 'image', x: 4400, y: 0 },
+  ] })
+  canvas.apply(user, { requestId: 'translate', ops: [{ op: 'frame.move', nodeId: idMap.moved!, dx: 1000, dy: 0 }] })
+  const before = layout(canvas.get({}).nodes)
+  const params = preview({ mode: 'inPlace', nodeIds: [idMap.a!, idMap.b!, idMap.c!, idMap.d!] })
+  const plan = () => planOrganize({ ...params, nodes: canvas.get({}).nodes })
+  expect(plan().untouched).toEqual([idMap.a!, idMap.b!].sort())
+  expect(plan().ops).toMatchObject([{ op: 'node.layout', nodeId: idMap.d! }])
+  canvas.organize(params)
+  const after = layout(canvas.get({}).nodes)
+  expect(after.find(node => node.nodeId === idMap.note)?.frameId).toBeNull()
+  expect(plan().ops).toEqual([])
+  canvas.undo({ requestId: 'undo-tidy' })
+  expect(layout(canvas.get({}).nodes)).toEqual(before)
+  canvas.redo({ requestId: 'redo-tidy' })
+  expect(layout(canvas.get({}).nodes)).toEqual(after)
+})
 
 it('organizes through the shared view builder, replays after later edits and keeps one undo entry', () => {
   canvas.apply(user, { requestId: 'create', ops: [

@@ -67,9 +67,10 @@ export async function exampleService(scenario: Scenario = 'normal') {
         return await response.json() as { id: string | null; state: 'pending' | 'succeeded' | 'cancelled'; url: string; cancelled: boolean }
       }
       return {
-        id: config.id, type: 'example', kinds: ['image'], models: config.imageModels.map(model => model.id),
+        id: config.id, type: 'example', marksSending: true, kinds: ['image'], models: config.imageModels.map(model => model.id),
         defaultModels: config.imageModels[0] ? { image: config.imageModels[0].id } : {}, paramsSchema: z.object({}),
         async submit(_request, options) {
+          options.sending?.()
           const result = await api('/tasks', 'POST', options.idempotencyKey)
           if (!result.id) throw new ProviderError('timeout', 'Example response has no task id')
           return { externalTaskId: result.id }

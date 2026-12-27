@@ -60,6 +60,7 @@ The script node UI renames its 资产 step to 设定 for consistency (copy-only 
 ```ts
 asset.list: {
   params: {
+    assetId?: Id                    // look up one media asset directly (including archived or unused derived assets)
     kind?: MediaKind
     category?: string | null        // null = uncategorized, by effective category
     tag?: string
@@ -115,7 +116,18 @@ Maintainer decisions (2026-11-02): runs only when the user asks; done by one ses
 - **素材** tab: one section per media kind, each collapsible with a count. Audio is a list (name, duration, play on click); images and video are thumbnail grids (video shows its duration). Each section has category tabs: 全部 plus the effective categories present in that kind, uncategorized last. Tag chips and "unused", "unlabeled" and archived toggles filter all sections. Thumbnails reuse the existing previews and video posters.
 - Assets labeled by the Agent and not yet reviewed show a small marker. Editing sets `labeled_by: 'user'` and protects the edited fields; a later Agent change to another field restores the review marker. Pressing "looks right" confirms all three fields (`confirm: true`), preserving existing values for omitted fields and applying any supplied values before confirmation, so a later relabel leaves them alone.
 - Click opens a detail drawer: versions, usage list (click focuses and selects the node on the canvas), name, category, tags, archive. Multi-select applies category or tags to several assets (the UI issues one `asset.update` per asset, capped at 50).
-- Drag from the panel to the canvas creates a media node at the drop point with `content: { assetVersionId }` of the latest version. Dropping files on the panel imports them through the existing upload path without creating nodes.
+- The canvas media preview's Details holds the same name, category and tags form as the detail drawer (`AssetMetadataForm`, mounted by `PreviewAssetMetadata` through `CanvasView.renderPreviewTags`). Both edit the asset record: card titles and card categories are separate and never written from here. The preview says so when more than one live card uses the asset. The Tags field offers up to eight existing project tags, read from `asset.list` facets when the field is first used.
+- **One rule for every save.** An edit session per project, editor and asset keeps the draft together with the values it started from. Untouched fields follow newer records. An edited field is compared with its start before every request, so a change that arrived by event counts like one found by `revision_conflict`. Only edited fields are sent, which keeps the others open to `asset.label`.
+  - Tags merge by addition and removal, spelling included. A merge over the limit sends nothing and lists the result.
+  - What is typed while a save is out is an edit of the value being saved, also when it reads like the old value again. If that save's reply is lost, a newer record that already agrees with the field settles it.
+  - A name, category or tag changed differently on both sides sends nothing at all. The form shows the current values with **Overwrite with my changes** and **Discard mine, load latest** (RFC 0053 §6). Overwrite covers only the values on screen; a newer one asks again. Once shown, the question stays open until it is answered or both sides agree, even if the other value returns to where the draft started. Overwriting waits while the merged tags are over the limit.
+  - A save is retried once after `revision_conflict`, from the original intent. If a reply was lost, the record is read again: an edit already there is done, and one that may have been undone since is shown for review. Three versions cannot tell more than that.
+  - Saving a value an Agent wrote first still sends it, so the field becomes the author's.
+  - **Looks right** confirms the labels on screen at the click and asks again if they changed. Bulk edit replaces, as it says.
+  - A tag containing a comma (the contract allows it) is shown as one removable piece and never split.
+- Unsaved labels survive closing Details, the preview, the drawer and the Library, separately for the two editors, in memory only. An editor belongs to one person in one project: when either changes, it is replaced, never handed over. An unsaved draft in the preview keeps a backdrop click from closing it, also with Details collapsed. Cloud projects key them by signed-in person and project; losing access drops the project's, signing out drops all.
+- Edit rights are read again right before every update, retry, confirmation, archive and bulk item (`MediaHost.labelsEditable`). When they end, both editors show saved values only and a running bulk edit stops. A request also carries the `MediaHost.labelsGeneration` it was started under, which changes with every loss of rights on the connection, so rights restored a moment later do not revive it, with or without an open editor.
+- Drag from the panel to the canvas creates a media node at the drop point with `content: { assetVersionId }` of the latest version. Its title is the asset name, cut to whole characters within the 60 a card title allows. Dropping files on the panel imports them through the existing upload path without creating nodes.
 - Copy goes into `messages.ts` in both languages; selectors in e2e use aria labels.
 
 ### 2. Project-level settings (step b)

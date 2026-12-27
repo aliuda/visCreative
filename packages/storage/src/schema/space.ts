@@ -1,7 +1,7 @@
 // space.db schema; see docs/rfc/0002-sqlite-storage.md. Run `pnpm --filter @vis/storage db:generate` after schema changes.
 import { sql } from 'drizzle-orm'
 import type { ShotAnalysis, Transcript } from '@vis/protocol'
-import type { AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, GenerationReferences, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
+import type { HandOverEndReason, HandOverLimits, HandOverRefusal, AnchorFrozen, MemoryAutoOrganize, MemoryEntrySnapshot, MemoryLinkRow, MemoryProposalPayload, MemoryRunBudget, MemoryRunScope, MemoryQuote, MemoryQuoteSource, MemoryTelemetryDetail, RejectedOption, OrganizeColumns, OrganizeGroupSpec, OrganizeMode, SceneChange,TextProposalEdit, PrevizDoc, SceneDoc, AssetLabelField, BatchView, EntityKind, EntityMemberRole, EntityProposalInput, EntityRef, FrameView, GenerationOperation, GenerationReferences, MediaTaskOperation, MediaTaskView, NodeGeneration, ScriptDoc, ShotLink, ExportOf, TimelineDoc, WorkActor, WorkMessageFrom, WorkRefs } from '@vis/protocol'
 import {
   type AnySQLiteColumn,
   check,
@@ -58,9 +58,42 @@ export const sessions = sqliteTable('sessions', {
   serviceTier: text('service_tier'),
   // 0015: session approval mode
   approvalMode: text('approval_mode', { enum: ['ask', 'auto'] }).notNull().default('ask'),
+  // 0062: the hand-over the session belongs to. It is recorded once, when the hand-over begins or the session is dispatched
+  // inside it. It stays after the end, and keeps paid generation refused, until a turn starts with the author's own message.
+  handOverId: text('hand_over_id').references((): AnySQLiteColumn => handOvers.id),
+  // 0062: its hand-over ended, or the author took it out of one. No turn starts here, whatever waits, until the author
+  // acts on this session. The queue pause is no substitute: failures, freed slots and recovery clear that by themselves.
+  held: integer('held', { mode: 'boolean' }).notNull().default(false),
   createdAt: integer('created_at').notNull(),
   archivedAt: integer('archived_at'),
 })
+
+// 0062: one row per task the author handed over. The count is never stored: it is read from the jobs that carry the ID.
+export const handOvers = sqliteTable('hand_overs', {
+  id: text('id').primaryKey(),
+  leadSessionId: text('lead_session_id').notNull().references((): AnySQLiteColumn => sessions.id),
+  // Every session that ever took part, the lead first, for the report; sessions.handOverId says who belongs now
+  sessionIds: text('session_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  // prepared: the author chose it but has not sent the task, so nothing runs under it yet
+  status: text('status', { enum: ['prepared', 'active', 'ended'] }).notNull(),
+  endReason: text('end_reason').$type<HandOverEndReason>(),
+  limits: text('limits', { mode: 'json' }).$type<HandOverLimits>().notNull(),
+  refusals: text('refusals', { mode: 'json' }).$type<HandOverRefusal[]>().notNull().default([]),
+  retries: integer('retries').notNull().default(0),
+  // Children the author took out of it, and how far their work belongs to it
+  departed: text('departed', { mode: 'json' }).$type<Record<string, { seq: number; at: number }>>().notNull().default({}),
+  // Work of its members that still waited for a slot when it ended, for the report
+  unstarted: text('unstarted', { mode: 'json' }).$type<string[]>().notNull().default([]),
+  // Requests from before it that were still open or unknown when it began, so they are not bought again
+  knownJobs: text('known_jobs', { mode: 'json' }).$type<string[]>().notNull().default([]),
+  // Event cursors around the hand-over, for the list of changes
+  startSeq: integer('start_seq').notNull(),
+  endSeq: integer('end_seq'),
+  startedAt: integer('started_at').notNull(),
+  endedAt: integer('ended_at'),
+}, t => [
+  uniqueIndex('hand_overs_one_open').on(t.leadSessionId).where(sql`${t.status} <> 'ended'`),
+])
 
 export const workMessages = sqliteTable('work_messages', {
   id: text('id').primaryKey(),
@@ -114,8 +147,14 @@ export const messages = sqliteTable(
     text: text('text').notNull(),
     workDeliveryId: text('work_delivery_id'),
     skills: text('skills', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    // 0062: written by the app to carry this hand-over on, and void once that ends
+    handOverId: text('hand_over_id').references((): AnySQLiteColumn => handOvers.id),
     // 0057: typed by the author in the UI; work deliveries and product task messages stay false
     authorInput: integer('author_input', { mode: 'boolean' }).notNull().default(false),
+    // 0062: the author sent it, by typing or with a button of the page: a task, also where the app wrote the words
+    authorSent: integer('author_sent', { mode: 'boolean' }).notNull().default(false),
+    // 0005: a slash command such as /compact, run by the adapter and never sent to the Agent as text
+    command: text('command', { enum: ['compact'] }),
     deliveryState: text('delivery_state', {
       enum: ['draft', 'submitted', 'delivered', 'unknown', 'rejected', 'withdrawn'],
     }).notNull(),
@@ -480,11 +519,15 @@ export const generationJobs = sqliteTable('generation_jobs', {
   providerCancelled: integer('provider_cancelled', { mode: 'boolean' }),
   quotaDate: text('quota_date'),
   queueReason: text('queue_reason', { enum: ['concurrency_limit'] }),
+  // 0062: a step of a batch in a hand-over. The batch picks its shots itself, so it alone gives way to a shot the author has set.
+  batchStep: integer('batch_step', { mode: 'boolean' }).notNull().default(false),
+  // 0062: the hand-over this job was requested in. Paid ones count against it, whatever happens to them later.
+  handOverId: text('hand_over_id').references(() => handOvers.id),
   // References used, dropped and missing, as resolved at submission; null for jobs from before it was recorded
   referenceReport: text('reference_report', { mode: 'json' }).$type<GenerationReferences>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
-})
+}, t => [index('generation_jobs_hand_over').on(t.handOverId)])
 
 export const mediaTasks = sqliteTable('media_tasks', {
   id: text('id').primaryKey(),
@@ -499,6 +542,8 @@ export const mediaTasks = sqliteTable('media_tasks', {
   // 0024: null for timeline.export, which reads its sources from the timeline document
   sourceAssetVersionId: text('source_asset_version_id'),
   sessionId: text('session_id').references(() => sessions.id),
+  // 0062: it lives as long as this hand-over does, not only as long as the turn that asked for it
+  handOverId: text('hand_over_id').references(() => handOvers.id),
   params: text('params', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
   assetVersionIds: text('asset_version_ids', { mode: 'json' }).$type<string[]>(),
   nodeIds: text('node_ids', { mode: 'json' }).$type<string[]>(),
@@ -609,6 +654,8 @@ export const deliveryBindings = sqliteTable(
     nodeId: text('node_id'),
     slotId: text('slot_id'),
     expectedContentRevision: integer('expected_content_revision'),
+    // 0062: the shot the node stood for when the job was requested; the node's own link can change later
+    shot: text('shot', { mode: 'json' }).$type<ShotLink>(),
     // Placement hint for new_node, e.g. { nearNodeId }.
     placement: text('placement', { mode: 'json' }),
     status: text('status', { enum: ['pending', 'delivered', 'conflict', 'target_missing', 'no_output'] }).notNull(),
@@ -735,6 +782,7 @@ export const organizeProposals = sqliteTable('organize_proposals', {
   sessionId: text('session_id').notNull().references(() => sessions.id),
   mode: text('mode').$type<OrganizeMode>().notNull(),
   nodeIds: text('node_ids', { mode: 'json' }).$type<string[]>(),
+  groups: text('groups', { mode: 'json' }).$type<OrganizeGroupSpec[]>(),
   columns: text('columns', { mode: 'json' }).$type<OrganizeColumns>().notNull(),
   reason: text('reason').notNull(),
   changed: integer('changed').notNull(),

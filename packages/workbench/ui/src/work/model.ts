@@ -194,7 +194,7 @@ export function relativeTime(timestamp: number | null, now = Date.now(), locale:
 
 export function queuePosition(item: WorkItemView, slots: WorkSlotsView | null): number | null {
   if (item.waitingSlotSince === null || !slots) return null
-  const index = slots.queue.findIndex(entry => entry.spaceId === item.spaceId && entry.workItemId === item.workItemId)
+  const index = slots.queue.filter(entry => entry.spaceId === item.spaceId).findIndex(entry => entry.workItemId === item.workItemId)
   return index < 0 ? null : index + 1
 }
 

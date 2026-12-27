@@ -9,7 +9,7 @@ import { containsKey, isObject as object, outputUrl, redact, providerEndpoint, p
 import { prepareRequest } from '../prepare-request'
 import type { ProviderEntry } from '../registry'
 import { stageSyncOutput } from '../sync'
-import { ProviderError, type DownloadedOutput, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type ProviderTaskState } from '../types'
+import { ProviderError, type DownloadedOutput, type ProviderAdapter, type ProviderInputMetadata, type ProviderRequest, type SubmitOptions, type ProviderTaskState } from '../types'
 import { providerTransportError } from '../transport'
 import { MINIMAX_AUDIO_MAX_OUTPUT_BYTES, MINIMAX_IMAGE_MAX_OUTPUT_BYTES, MINIMAX_IMAGE_TIMEOUT_MS, MINIMAX_MAX_OUTPUT_BYTES, MINIMAX_MODELS, minimaxParamsSchema } from './models'
 import { minimaxMime } from './media'
@@ -179,7 +179,8 @@ export function createMiniMaxProvider(opts: MiniMaxOptions): ProviderAdapter {
   const staging = (kind: 'image' | 'audio', secret = '', body?: Record<string, unknown>) => stageSyncOutput({
     dataDir: opts.dataDir, providerId: `${opts.id}:minimax:${baseUrl}`,
     maxBytes: kind === 'audio' ? audioLimit : imageLimit, mimeTypes: kind === 'audio' ? audioMimes : imageMimes,
-    async call(req, { signal }) {
+    async call(req, { signal, sending }) {
+      sending?.()
       if (kind === 'audio') {
         const result = await api(endpoint('audio'), secret, body, signal, audioLimit * 2)
         if (result.outputBlocked) return { state: 'failed', error: { code: 'minimax_output_blocked', message: 'MiniMax music was blocked by output moderation', reason: 'generation.moderation_rejected' } }
@@ -204,7 +205,7 @@ export function createMiniMaxProvider(opts: MiniMaxOptions): ProviderAdapter {
       return outputs
     },
   })
-  async function submitVideo(request: ProviderRequest, options: { idempotencyKey: string; signal?: AbortSignal }) {
+  async function submitVideo(request: ProviderRequest, options: SubmitOptions) {
     const dir = directory(options.idempotencyKey)
     try {
       const saved = JSON.parse(await readFile(join(dir, 'task.json'), 'utf8')) as unknown
@@ -220,6 +221,7 @@ export function createMiniMaxProvider(opts: MiniMaxOptions): ProviderAdapter {
       throw new ProviderError('rejected', 'Cannot save MiniMax submission intent; request not submitted')
     }
     let result
+    options.sending?.()
     try { result = await api(endpoint('video'), secret, body, options.signal) }
     catch (error) {
       if (error instanceof CreateRejection) {
@@ -253,7 +255,7 @@ export function createMiniMaxProvider(opts: MiniMaxOptions): ProviderAdapter {
     return { state: 'succeeded', outputs: [{ ref: `video:${id}`, outputIndex: 0 }] }
   }
   return {
-    id: opts.id, type: 'minimax',
+    id: opts.id, type: 'minimax', marksSending: true,
     kinds: (['video', 'image', 'audio'] as const).filter(kind => opts[`${kind}Models`]?.length),
     models: [...opts.videoModels, ...opts.imageModels, ...audioModels].map(model => model.id),
     defaultModels: { ...(opts.videoModels[0] ? { video: opts.videoModels[0].id } : {}), ...(opts.imageModels[0] ? { image: opts.imageModels[0].id } : {}), ...(audioModels[0] ? { audio: audioModels[0].id } : {}) },

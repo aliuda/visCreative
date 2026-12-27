@@ -268,7 +268,7 @@ export function createWorkBackups(deps: { appDb: AppDb; spaces: SpaceRegistry; d
     try {
       const at = now()
       const client = db.$client
-      // Work item IDs key the global execution slots in app.db, so the copy's items get fresh IDs; foreign keys are
+      // Work item IDs key the shared reservation ledger in app.db, so the copy's items get fresh IDs; foreign keys are
       // off only for the re-keying, and checked before anything moves into place
       client.pragma('foreign_keys = OFF')
       client.transaction(() => {

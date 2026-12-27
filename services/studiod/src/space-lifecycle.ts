@@ -120,6 +120,8 @@ export function createSpaceLifecycle(deps: {
     if (row(plan.spaceId).deletedAt === null) {
       const host = deps.open(plan.spaceId, true)
       if (!host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
+      // Before anything waits: a batch could otherwise go on asking for shots meanwhile (RFC 0062)
+      host.handOver.closeAll()
       host.sessions.dispose()
       host.db.update(s.sessions).set({ queuePaused: true }).run()
       await stopExecution(host.db, host.sessions, host.generation, requestId, plan)

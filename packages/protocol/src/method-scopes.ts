@@ -48,8 +48,9 @@ export const WORK_ADMITTED: ReadonlySet<MethodName> = new Set<MethodName>([
   'events.subscribe', 'presence.update', 'canvas.get', 'canvas.apply', 'canvas.agentOperations', 'slot.history', 'history.search',
   'text.propose', 'text.proposal.list', 'text.proposal.resolve', 'text.requestDelete',
   'session.create', 'session.list', 'session.agentOptions', 'session.setAgentConfig', 'session.setApprovalMode', 'session.rename',
-  'session.resetTitle', 'session.setTitle', 'session.sendMessage', 'session.stop', 'session.sendNow', 'session.respondApproval',
+  'session.resetTitle', 'session.setTitle', 'session.sendMessage', 'session.compact', 'session.stop', 'session.sendNow', 'session.respondApproval',
   'session.resumeQueue', 'session.clearQueue', 'session.retryMessage', 'session.getTranscript',
+  'handOver.plan', 'handOver.start', 'handOver.end', 'handOver.report',
   // The session panel's own root work items: create, rename, run, release and remove them; no board, dispatch or review
   'work.list', 'work.get', 'work.create', 'work.update', 'work.activate', 'work.recall', 'work.markRead', 'work.agentOptions',
   'work.setAgentConfig', 'work.deletePlan', 'work.delete',

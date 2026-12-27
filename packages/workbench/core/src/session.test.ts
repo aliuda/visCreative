@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SkillView } from '@vis/protocol'
 import { and, currentSeq, eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
-import { type AgentRuntimePort, DispatchError, type DispatchInput } from './runtime-port'
+import { type AgentRuntimePort, type CompactInput, DispatchError, type DispatchInput } from './runtime-port'
 import { createSessionService, type SessionService } from './session-service'
 
 let db: SpaceDb
@@ -880,5 +880,135 @@ describe('Turn context facts', () => {
     sessions = createSessionService({ db, runtime: conversations.port, rootPath: dir, listSkills: () => skills, now: () => ++clock })
     expect(await turn(sid)).toBe(false)
     expect(await turn(sid)).toBe(true)
+  })
+})
+
+describe('Compacting on request', () => {
+  let compacted: CompactInput[]
+  beforeEach(() => {
+    compacted = []
+    runtime.port.compactSession = async input => { compacted.push(input) }
+  })
+  /** One finished turn with a native conversation to compact */
+  async function talked() {
+    const sid = newSession()
+    const first = await send(sid, 'A')
+    sessions.handleAgentEvent({ type: 'resume_id', sessionId: sid, resumeId: 'thr_1' })
+    endTurn(sid, first.messageId)
+    await sessions.idle()
+    return sid
+  }
+  const summary = (sessionId: string) => sessions.list({}).sessions.find(entry => entry.sessionId === sessionId)!
+  const reason = (run: () => unknown) => { try { run() } catch (error) { return (error as { details?: { reason?: string } }).details?.reason } return undefined }
+  const end = (sessionId: string, turnId: string, status: 'completed' | 'failed' | 'interrupted', detail?: string) => sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}) })
+  const noticeCodes = (sessionId: string) => sessions.getTranscript({ sessionId }).items.filter(entry => entry.kind === 'notice').map(entry => (entry.payload as { code: string }).code)
+
+  it('runs as a turn of its own, keeps the transcript, and is idempotent by requestId', async () => {
+    const sid = await talked()
+    const before = sessions.getTranscript({ sessionId: sid }).items
+    const params = { requestId: req(), sessionId: sid }
+    const { turnId } = sessions.compact(params)
+    expect(sessions.compact(params)).toEqual({ turnId })
+    await sessions.idle()
+    expect(compacted).toEqual([expect.objectContaining({ sessionId: sid, turnId, resumeId: 'thr_1' })])
+    expect(runtime.dispatched).toHaveLength(1)
+    expect(summary(sid)).toMatchObject({ activeTurnId: turnId, activeCommand: 'compact', activeTurnStartedAt: expect.any(Number) })
+    sessions.handleAgentEvent({ type: 'context_compacted', sessionId: sid })
+    end(sid, turnId, 'completed')
+    expect(summary(sid)).toMatchObject({ activeTurnId: null, activeCommand: null })
+    const after = sessions.getTranscript({ sessionId: sid }).items
+    expect(after.slice(0, before.length)).toEqual(before)
+    expect(after.slice(before.length).map(entry => entry.payload)).toEqual([expect.objectContaining({ text: '/compact', command: 'compact' }), expect.objectContaining({ code: 'context_compacted' })])
+  })
+
+  it('refuses while busy, with nothing to compact, or for an Agent that cannot, and then writes nothing', async () => {
+    const fresh = newSession()
+    expect(reason(() => sessions.compact({ requestId: req(), sessionId: fresh }))).toBe('session.compact_empty')
+    const sid = await talked()
+    const count = () => db.select().from(s.messages).all().length
+    await send(sid, 'B')
+    const messages = count()
+    expect(reason(() => sessions.compact({ requestId: req(), sessionId: sid }))).toBe('session.compact_busy')
+    delete runtime.port.compactSession
+    expect(reason(() => sessions.compact({ requestId: req(), sessionId: sid }))).toBe('session.compact_unsupported')
+    expect(count()).toBe(messages)
+    expect(compacted).toEqual([])
+  })
+
+  it.each(['prepared', 'active'] as const)('refuses in a session with a hand-over that is %s, and works again after it, lifting no hold', async status => {
+    const sid = await talked()
+    db.insert(s.handOvers).values({ id: 'ho_1', leadSessionId: sid, sessionIds: [sid], status, limits: { image: 1, video: 0, audio: 0 }, startSeq: 0, startedAt: clock }).run()
+    if (status === 'active') db.update(s.sessions).set({ handOverId: 'ho_1' }).where(eq(s.sessions.id, sid)).run()
+    expect(reason(() => sessions.compact({ requestId: req(), sessionId: sid }))).toBe('session.compact_handed_over')
+    expect(compacted).toEqual([])
+
+    db.update(s.handOvers).set({ status: 'ended', endReason: 'author' }).where(eq(s.handOvers.id, 'ho_1')).run()
+    db.update(s.sessions).set({ held: true }).where(eq(s.sessions.id, sid)).run()
+    const { turnId } = sessions.compact({ requestId: req(), sessionId: sid })
+    await sessions.idle()
+    end(sid, turnId, 'completed')
+    await sessions.idle()
+    expect(compacted).toHaveLength(1)
+    expect(db.select().from(s.sessions).where(eq(s.sessions.id, sid)).get()!.held).toBe(true)
+  })
+
+  it('messages sent meanwhile wait and go out afterwards, also when the compaction fails', async () => {
+    const sid = await talked()
+    const { turnId } = sessions.compact({ requestId: req(), sessionId: sid })
+    const queued = await send(sid, 'B')
+    expect(message(queued.messageId).deliveryState).toBe('draft')
+    end(sid, turnId, 'failed', 'The model service is unavailable')
+    await sessions.idle()
+    expect(runtime.dispatched.map(input => input.text)).toEqual(['A', 'B'])
+    expect(sessions.getTranscript({ sessionId: sid }).items.find(entry => entry.kind === 'notice')!.payload).toMatchObject({ code: 'compact_failed', reason: 'session.compact_failed', params: { detail: 'The model service is unavailable' } })
+  })
+
+  it('leaves a paused queue paused with its drafts unsent', async () => {
+    const sid = await talked()
+    const running = await send(sid, 'B')
+    const held = await send(sid, 'C')
+    await sessions.stop({ requestId: req(), sessionId: sid, turnId: turnOf(running.messageId)!.id })
+    end(sid, turnOf(running.messageId)!.id, 'interrupted')
+    const { turnId } = sessions.compact({ requestId: req(), sessionId: sid })
+    await sessions.idle()
+    end(sid, turnId, 'completed')
+    await sessions.idle()
+    expect(summary(sid).queuePaused).toBe(true)
+    expect(message(held.messageId).deliveryState).toBe('draft')
+  })
+
+  it('stopping it cancels none of the session\'s other work, and a restart neither repeats nor retries it', async () => {
+    const onStop = vi.fn()
+    sessions = createSessionService({ db, runtime: runtime.port, now: () => ++clock, onStop })
+    const sid = await talked()
+    const first = sessions.compact({ requestId: req(), sessionId: sid })
+    await sessions.idle()
+    await sessions.stop({ requestId: req(), sessionId: sid, turnId: first.turnId })
+    end(sid, first.turnId, 'interrupted')
+    expect(onStop).not.toHaveBeenCalled()
+    expect(noticeCodes(sid)).toEqual(['compact_stopped'])
+
+    const second = sessions.compact({ requestId: req(), sessionId: sid })
+    await sessions.idle()
+    sessions.dispose()
+    sessions = createSessionService({ db, runtime: runtime.port, now: () => ++clock })
+    sessions.recover()
+    await sessions.idle()
+    expect(compacted).toHaveLength(2)
+    const row = db.select().from(s.turns).where(eq(s.turns.id, second.turnId)).get()!
+    expect(row.status).toBe('interrupted')
+    expect(reason(() => sessions.retryMessage({ requestId: req(), messageId: row.messageId }))).toBe('session.message_not_retryable')
+  })
+
+  it('a compaction that fails is not reported as a failure of the work item', async () => {
+    const onWorkFailure = vi.fn()
+    sessions = createSessionService({ db, runtime: runtime.port, now: () => ++clock, onWorkFailure })
+    const sid = await talked()
+    onWorkFailure.mockClear()
+    runtime.port.compactSession = async () => { throw new Error('Codex startup failed: gone') }
+    const { turnId } = sessions.compact({ requestId: req(), sessionId: sid })
+    await sessions.idle()
+    expect(db.select().from(s.turns).where(eq(s.turns.id, turnId)).get()!.status).toBe('failed')
+    expect(onWorkFailure).not.toHaveBeenCalled()
   })
 })

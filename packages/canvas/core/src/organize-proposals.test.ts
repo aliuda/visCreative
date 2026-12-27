@@ -178,3 +178,132 @@ it('bounds all-history reads to the newest 200 proposals and retains archived se
   expect(service.list({ status: 'all' }).proposals).toHaveLength(200)
   expect(service.list({ status: 'all' }).proposals[0]).toEqual(last)
 })
+
+it('rejects an in-place proposal when a node added later collides as an obstacle, then applies after replanning and undoes once while preserving edges', () => {
+  const { idMap } = canvas.apply(user, { requestId: rid(), ops: [
+    { op: 'node.create', tempId: 'a', kind: 'image', x: 0, y: 0, w: 320, h: 320 },
+    { op: 'node.create', tempId: 'b', kind: 'image', x: 500, y: 500, w: 320, h: 320, inputNodeIds: ['a'] },
+  ] })
+  const proposal = propose({ mode: 'inPlace', nodeIds: [idMap.a!, idMap.b!], columns: 2, reason: 'Arrange in two columns.' })
+  const staleParams = preview(proposal.proposalId)
+  const added = canvas.apply(user, { requestId: rid(), ops: [
+    { op: 'node.create', tempId: 'c', kind: 'image', x: 400, y: 0, w: 320, h: 320 },
+  ] }).idMap.c!
+  const before = canvas.get({}).nodes
+  expect(() => service.resolve(staleParams)).toThrow(expect.objectContaining({
+    code: 'revision_conflict', details: { reason: 'canvas.organize_plan_changed', params: {} },
+  }))
+  expect(stored(proposal.proposalId).status).toBe('pending')
+
+  const applied = service.resolve(preview(proposal.proposalId))
+  expect(applied.proposal.status).toBe('applied')
+  const after = canvas.get({}).nodes
+  expect(after.find(node => node.nodeId === added)).toMatchObject({ x: 400, y: 0 })
+  expect(after.find(node => node.nodeId === idMap.b!)?.inputs).toEqual([idMap.a!])
+
+  canvas.undo({ requestId: rid() })
+  expect(layout()).toEqual(before.map(({ nodeId, x, y, w, h, frameId }) => ({ nodeId, x, y, w, h, frameId })))
+  expect(canvas.get({ nodeIds: [idMap.b!] }).nodes[0]?.inputs).toEqual([idMap.a!])
+})
+
+it('proposes, applies and undoes structured semantic groups while preserving node categories and supporting author-edited groups', () => {
+  const { idMap } = canvas.apply(user, { requestId: rid(), ops: [
+    { op: 'node.create', tempId: 's2', kind: 'image', title: 'Shot 2', category: 'Raw', x: 0, y: 0, w: 320, h: 320 },
+    { op: 'node.create', tempId: 'c1', kind: 'image', title: 'Lead', category: 'Raw', x: 400, y: 0, w: 320, h: 320 },
+    { op: 'node.create', tempId: 's1', kind: 'video', title: 'Shot 1', category: 'Raw', x: 800, y: 0, w: 320, h: 320 },
+  ] })
+  const groups = [
+    { title: 'Opening Sequence', nodeIds: [idMap.s1!, idMap.s2!] },
+    { title: 'Cast Reference', nodeIds: [idMap.c1!] },
+  ]
+  const proposal = propose({ mode: 'groups', groups, columns: 2, reason: 'Separate opening shots from character references.' })
+  expect(proposal.mode).toBe('groups')
+  expect(proposal.groups).toEqual(groups)
+  expect(service.list({ status: 'pending' }).proposals[0]?.groups).toEqual(groups)
+
+  const before = canvas.get({}).nodes
+  const applied = service.resolve(preview(proposal.proposalId))
+  expect(applied.proposal.status).toBe('applied')
+  const after = canvas.get({}).nodes
+  expect(after.filter(node => node.kind === 'frame').sort((a, b) => a.x - b.x).map(frame => frame.frame?.title)).toEqual(['Opening Sequence', 'Cast Reference'])
+  expect(after.find(node => node.nodeId === idMap.s1!)?.x).toBeLessThan(after.find(node => node.nodeId === idMap.s2!)!.x)
+  expect(after.find(node => node.nodeId === idMap.s1!)?.category).toBe('Raw')
+
+  canvas.undo({ requestId: rid() })
+  expect(layout()).toEqual(before.map(({ nodeId, x, y, w, h, frameId }) => ({ nodeId, x, y, w, h, frameId })))
+
+  const next = propose({ mode: 'groups', groups, columns: 2 })
+  const edited = [
+    { title: 'Hero Sheet', nodeIds: [idMap.c1!] },
+    { title: 'Shots 1-2', nodeIds: [idMap.s2!, idMap.s1!] },
+  ]
+  const params = preview(next.proposalId, { groups: edited })
+  const seq = currentSeq(db)
+  const history = db.select().from(s.undoEntries).where(eq(s.undoEntries.state, 'done')).all()
+  expect(() => service.resolve({ ...params, planDigest: 'obsolete' })).toThrow(expect.objectContaining({ code: 'revision_conflict' }))
+  expect(stored(next.proposalId)).toEqual(next)
+  const result = service.resolve(params)
+  expect(result).toMatchObject({ edited: true, operationId: params.requestId, eventSeq: currentSeq(db),
+    proposal: { status: 'applied', groups, operationId: params.requestId } })
+  expect(events(seq)).toEqual([{ proposalId: next.proposalId, status: 'applied' }])
+  expect(db.select().from(s.undoEntries).all()).toEqual([...history, expect.objectContaining({ operationId: params.requestId, state: 'done' })])
+  const afterEdited = canvas.get({}).nodes
+  expect(afterEdited.filter(node => node.kind === 'frame').sort((a, b) => a.x - b.x).map(frame => frame.frame?.title)).toEqual(['Hero Sheet', 'Shots 1-2'])
+  expect(afterEdited.find(node => node.nodeId === idMap.s2!)?.x).toBeLessThan(afterEdited.find(node => node.nodeId === idMap.s1!)!.x)
+  canvas.undo({ requestId: rid() })
+  const afterUndo = currentSeq(db)
+  expect(layout()).toEqual(before.map(({ nodeId, x, y, w, h, frameId }) => ({ nodeId, x, y, w, h, frameId })))
+  expect(service.resolve(params)).toEqual(result)
+  expect(() => service.resolve({ ...params, groups })).toThrow(expect.objectContaining({ code: 'idempotency_conflict' }))
+  expect(currentSeq(db)).toBe(afterUndo)
+})
+
+it('rejects scope expansion and non-group edits, and compares normalized surviving groups for reverted edits', () => {
+  const { idMap } = seed()
+  const groups = [{ title: 'Cast', nodeIds: [idMap.a!, 'gone'] }]
+  const other = propose()
+  expect(() => service.resolve(preview(other.proposalId, { groups }))).toThrow(expect.objectContaining({ code: 'invalid_params' }))
+  expect(stored(other.proposalId)).toEqual(other)
+  const proposal = propose({ mode: 'groups', groups })
+  const seq = currentSeq(db)
+  const outside = [{ title: 'Cast', nodeIds: [idMap.a!, idMap.b!] }]
+  expect(() => service.resolve(preview(proposal.proposalId, { groups: outside }))).toThrow(expect.objectContaining({ code: 'invalid_params' }))
+  expect(currentSeq(db)).toBe(seq)
+  expect(stored(proposal.proposalId)).toEqual(proposal)
+  const reverted = [{ title: ' Cast ', nodeIds: [idMap.a!] }]
+  expect(service.resolve(preview(proposal.proposalId, { groups: reverted }))).toMatchObject({ edited: false, proposal: { status: 'applied' } })
+})
+
+it('leaves an actionable proposal pending on an empty edit and closes only a genuinely empty original', () => {
+  const { idMap } = canvas.apply(user, { requestId: rid(), ops: [
+    { op: 'frame.create', tempId: 'frame', title: 'Crew', x: 0, y: 0, w: 368, h: 280 },
+    { op: 'node.create', tempId: 'crew', kind: 'text', x: 24, y: 56, w: 320, h: 200 },
+    { op: 'node.create', tempId: 'end', kind: 'text', x: 560, y: 0, w: 320, h: 200 },
+  ] })
+  const groups = [{ title: 'Crew', nodeIds: [idMap.crew!] }, { title: 'End', nodeIds: [idMap.end!] }]
+  const proposal = propose({ mode: 'groups', groups })
+  const edit = preview(proposal.proposalId, { groups: groups.slice(0, 1) })
+  const seq = currentSeq(db)
+  expect(() => service.resolve(edit)).toThrow(expect.objectContaining({ code: 'invalid_params', details: { reason: 'canvas.organize_nothing', params: {} } }))
+  expect(stored(proposal.proposalId)).toEqual(proposal)
+  expect(currentSeq(db)).toBe(seq)
+  canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.delete', nodeId: idMap.end! }] })
+  expect(service.resolve(edit)).toMatchObject({ edited: false, proposal: { status: 'stale' } })
+})
+
+it('rolls back an edited layout, history, events and receipt if the write callback fails', () => {
+  const { idMap } = seed()
+  const nodeIds = [idMap.a!, idMap.b!]
+  const proposal = propose({ mode: 'groups', groups: [{ title: 'Results', nodeIds }] })
+  const params = preview(proposal.proposalId, { groups: [{ title: 'Edited', nodeIds }] })
+  const before = layout()
+  const history = db.select().from(s.undoEntries).all()
+  const seq = currentSeq(db)
+  const failing = createOrganizeProposalService({ db, role: { spaceKind: 'project' }, onChanged: () => { throw new Error('Write failed') } })
+  expect(() => failing.resolve(params)).toThrow('Write failed')
+  expect(currentSeq(db)).toBe(seq)
+  expect(layout()).toEqual(before)
+  expect(db.select().from(s.undoEntries).all()).toEqual(history)
+  expect(stored(proposal.proposalId)).toEqual(proposal)
+  expect(service.resolve(params).edited).toBe(true)
+})

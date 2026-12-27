@@ -96,16 +96,37 @@ it('sends known-model notices only on request, so a strict decoder from before t
     expect(before.safeParse(catalog).error?.issues ?? []).toEqual([])
     expect(JSON.stringify(catalog)).not.toContain('"notice"')
   }
-  const withNotices = providers.list.result.parse(await manager.list({ includeNotices: true }))
+  const withBasicNotices = providers.list.result.parse(await manager.list({ includeNotices: true }))
+  expect(noticed(withBasicNotices)).toEqual(all)
+  // A strict 2026-12-01 ModelNotice decoder ({ kind, text } only) still parses includeNotices: true without includeNoticeGuidance.
+  expect(JSON.stringify(withBasicNotices)).not.toContain('"retiresOn"')
+  expect(JSON.stringify(withBasicNotices)).not.toContain('"replacements"')
+  const withNotices = providers.list.result.parse(await manager.list({ includeNotices: true, includeNoticeGuidance: true }))
   expect(noticed(withNotices)).toEqual(all)
+  // Every deprecated catalog entry names a retirement date and valid non-deprecated replacements of the same media kind.
+  for (const type of withNotices.providerTypes) {
+    for (const model of type.knownModels) {
+      if (model.notice?.kind !== 'deprecated') continue
+      expect(model.notice.retiresOn).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      expect(model.notice.replacements?.length).toBeGreaterThan(0)
+      for (const replacementId of model.notice.replacements ?? []) {
+        const target = type.knownModels.find(item => item.id === replacementId && item.kind === model.kind)
+        expect(target, `${type.type}/${model.id} replacement ${replacementId}`).toBeDefined()
+        expect(target?.notice?.kind).not.toBe('deprecated')
+      }
+    }
+  }
   // The copied decoder really is strict: it refuses the opted-in response.
   expect(before.safeParse(withNotices).error?.issues.map(issue => issue.code)).toEqual(Array(all.length).fill('unrecognized_keys'))
   // Stripping keeps one stable descriptor list per manager, as the full list already is.
   expect((await manager.list()).providerTypes).toBe((await manager.list()).providerTypes)
-  // providers.update returns the same catalog and follows the same flag.
+  expect((await manager.list({ includeNotices: true })).providerTypes).toBe((await manager.list({ includeNotices: true })).providerTypes)
+  // providers.update returns the same catalog and follows the same flags.
   const config = ProviderConfigSchema.parse({ providers: [], defaults: {} })
   expect(before.safeParse(await manager.update(config)).success).toBe(true)
   expect(noticed(await manager.update(config, { includeNotices: true }))).toEqual(all)
+  expect(JSON.stringify(await manager.update(config, { includeNotices: true }))).not.toContain('"retiresOn"')
+  expect(JSON.stringify(await manager.update(config, { includeNotices: true, includeNoticeGuidance: true }))).toContain('"retiresOn"')
 })
 
 it('keeps unavailable entries and their defaults while allowing unrelated edits or removal', async () => {

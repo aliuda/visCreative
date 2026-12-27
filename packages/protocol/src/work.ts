@@ -159,7 +159,6 @@ export type WorkInboxCounts = z.infer<typeof WorkInboxCounts>
 
 export const WorkSlotsView = z.object({
   used: z.int().nonnegative(),
-  limit: z.int().positive(),
   bySpace: z.array(z.object({ spaceId: Id, used: z.int().nonnegative(), limit: z.int().positive().nullable() })),
   // Queue waiting for slots, ordered by waitingSince.
   queue: z.array(z.object({ spaceId: Id, workItemId: Id, title: z.string(), waitingSince: z.int() })),
@@ -307,9 +306,8 @@ export const work = {
     result: WorkSlotsView,
   },
   setSlotLimit: {
-    // Without spaceId, set the global limit; with spaceId, set the project limit, where null means unlimited.
-    params: z.strictObject({ spaceId: Id.optional(), limit: z.int().min(1).max(32).nullable() })
-      .refine(p => p.limit !== null || p.spaceId !== undefined, { message: 'Global limit cannot be unlimited', path: ['limit'] }),
+    // A null limit clears this project's cap. Older unscoped writes must fail validation.
+    params: z.strictObject({ spaceId: Id, limit: z.int().min(1).max(32).nullable() }),
     result: WorkSlotsView,
   },
 } as const

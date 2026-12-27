@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { listCapabilities, toolNameOf, type MethodName } from '@vis/protocol'
-import type { DispatchInput } from '@vis/workbench-core'
+import { AUTHOR_RULES, CORE_INSTRUCTIONS, type DispatchInput } from '@vis/workbench-core'
 import { buildPrompt, SYSTEM_APPEND, systemAppend } from './prompt'
 
 const input: DispatchInput = {
@@ -14,10 +14,16 @@ it('script instructions use the vis MCP tools available to Claude', () => {
   expect(script).toContain('canvas_get')
   expect(script).toContain('canvas_apply')
   expect(SYSTEM_APPEND).toContain('vis MCP tools')
+  // Claude has no guide index in its append, so it learns here how to create the node the author rules ask for
+  for (const fact of ["kind: 'script'", "'<tempId>:main'", 'expectedRevision 为 1']) expect(script).toContain(fact)
 })
 
 it('protects existing layouts and limits organize proposals using the registered MCP name', () => {
-  for (const text of ['placements', 'Never move or resize existing nodes', 'gateway refuses it', 'mcp__vis__canvas_organize_propose', 'at most once per finished batch', 'visibly disordered', 'reason in one sentence']) {
+  for (const text of [
+    'placements', 'Never move or resize existing nodes', 'gateway refuses it', 'mcp__vis__canvas_organize_propose',
+    'at most once per finished batch', 'visibly disordered', 'reason in one sentence',
+    'groups creates titled frames from ordered groups', 'reason is display-only', 'inPlace ignores nodeIds order', 'creates no frames or headings', 'set node.setMeta.category first',
+  ]) {
     expect(SYSTEM_APPEND).toContain(text)
   }
 })
@@ -31,6 +37,41 @@ it('Without project context, preserve existing input and explain how to register
   expect(buildPrompt(input)).toBe(input.text)
   expect(SYSTEM_APPEND).toContain('asset_import_file')
   expect(SYSTEM_APPEND).toContain('canvas_apply')
+})
+
+it('carries the open-choice and plain-language rules shared with every runtime, in every environment', () => {
+  const root = { workItemId: 'root', parentId: null, hasChildren: true }
+  const child = { workItemId: 'child', parentId: 'root', hasChildren: false }
+  expect(CORE_INSTRUCTIONS).toContain(AUTHOR_RULES)
+  expect(SYSTEM_APPEND.split(AUTHOR_RULES)).toHaveLength(2)
+  expect(SYSTEM_APPEND).toContain('present options and stop before making or rendering one')
+  for (const work of [undefined, root, child]) for (const [expanded, isolated, handedOver] of [[false, false, false], [true, true, false], [true, false, false], [true, true, true], [true, false, true]] as const) {
+    const instructions = systemAppend(work, expanded, isolated, handedOver)
+    expect(instructions).toContain(AUTHOR_RULES)
+    expect(instructions).toContain('AskUserQuestion is unavailable')
+    // RFC 0062: nobody answers during a hand-over, so its note has to outrank offering directions
+    expect(instructions.includes('comes before anything in these instructions or the guides about asking, offering options')).toBe(handedOver)
+  }
+})
+
+it('preserves user text byte-for-byte between memory and the generated facts', () => {
+  const text = '  \n\tUser text  \r\nwith original spacing, $& and `ticks`.\n\n  '
+  const skill = { name: 'storyboard', description: 'Plan shots', path: '/project/skills/storyboard/SKILL.md' }
+  const turn: DispatchInput = {
+    ...input, text, skills: [skill.name], refs: [{ nodeId: 'node', slotId: 'slot', revision: 2 }],
+    projectContext: { rootPath: '/project', assetsPath: '/project/assets', skillsPath: '/project/skills', workDir: '/project/work', skills: [skill] },
+    memory: { block: '<project-memory digest="d">\nfull\n</project-memory>', slice: '<memory-slice>\nslice\n</memory-slice>', full: '<project-memory digest="d">\nfull\n</project-memory>' },
+  }
+  expect(buildPrompt({ ...input, text })).toBe(text)
+  for (const contextUnchanged of [false, true]) {
+    const prompt = buildPrompt({ ...turn, contextUnchanged })
+    const before = `${turn.memory!.block}\n\n`
+    expect(prompt.startsWith(`${before}${text}\n\n${contextUnchanged ? '<指定 skill>' : '<项目>'}\n`)).toBe(true)
+    const offset = Buffer.byteLength(before)
+    expect(Buffer.from(prompt).subarray(offset, offset + Buffer.byteLength(text))).toEqual(Buffer.from(text))
+    for (const part of ['<指定 skill>', '<引用>']) expect(prompt).toContain(part)
+    expect(prompt.endsWith(`\n\n${turn.memory!.slice}`)).toBe(true)
+  }
 })
 
 describe('Workspace hierarchy', () => {

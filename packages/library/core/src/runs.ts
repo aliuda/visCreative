@@ -1,9 +1,10 @@
 import { ulid, VisError } from '@vis/domain'
-import type { LibraryRunView, MethodParams, MethodResult } from '@vis/protocol'
-import { desc, eq, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
+import { settingsSuggestionRequestId, type LibraryRunView, type MethodParams, type MethodResult } from '@vis/protocol'
+import { and, desc, eq, inArray, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
 import { emitAssetUpdated, LABEL_FIELDS, readAsset, readLabelSnapshot, writeTags } from './assets'
 import { proposalEvent } from './proposals'
 import { emitLibraryChanged, usableLibrarySession } from './state'
+import { rootMessageId } from './memory/runs'
 
 export function readLibraryRun(tx: SpaceTx, runId: string): LibraryRunView {
   const row = tx.select().from(s.libraryRuns).where(eq(s.libraryRuns.id, runId)).get()
@@ -22,6 +23,24 @@ export function startLibraryRun(tx: SpaceTx, params: MethodParams<'library.runSt
   tx.insert(s.libraryRuns).values({ id: runId, kind: params.kind, sessionId, startedAt: now }).run()
   emitLibraryChanged(tx, now)
   return readLibraryRun(tx, runId)
+}
+
+/**
+ * The merge run whose Suggest settings task started this turn, directly or through Retry. Such a turn only proposes:
+ * the author asked for settings to review, so the gateway refuses the Agent's direct setting writes in it. The binding is
+ * the task message's receipt, never the prompt, and a reverted run keeps it: withdrawing proposals grants no writes.
+ */
+export function settingsSuggestionRun(tx: SpaceTx, sessionId: string, turnId: string): string | undefined {
+  const turn = tx.select({ messageId: s.turns.messageId }).from(s.turns).where(eq(s.turns.id, turnId)).get()
+  if (!turn) return undefined
+  const runs = tx.select({ id: s.libraryRuns.id }).from(s.libraryRuns).where(and(eq(s.libraryRuns.sessionId, sessionId), eq(s.libraryRuns.kind, 'merge'))).all()
+  if (!runs.length) return undefined
+  const root = rootMessageId(tx, turn.messageId) ?? turn.messageId
+  const byRequest = new Map(runs.map(run => [settingsSuggestionRequestId(run.id), run.id]))
+  const sent = tx.select({ requestId: s.idempotencyKeys.requestId, result: s.idempotencyKeys.result }).from(s.idempotencyKeys)
+    .where(and(inArray(s.idempotencyKeys.requestId, [...byRequest.keys()]), eq(s.idempotencyKeys.method, 'session.sendMessage'))).all()
+  const task = sent.find(row => (row.result as { messageId?: string } | null)?.messageId === root)
+  return task ? byRequest.get(task.requestId) : undefined
 }
 
 export function listLibraryRuns(tx: SpaceTx, params: MethodParams<'library.runList'>): MethodResult<'library.runList'> {

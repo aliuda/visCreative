@@ -1,3 +1,4 @@
+import { innermostFrameId } from '@vis/canvas-layout'
 import { newId, VisError } from '@vis/domain'
 import type { FrameColor } from '@vis/protocol'
 import { and, appendEvent, eq, inArray, isNull, min, spaceSchema as s, sql, type SpaceTx } from '@vis/storage'
@@ -29,6 +30,30 @@ export function frameMemberIds(tx: SpaceTx, frameNodeId: string): string[] {
   return [...ids]
 }
 
+/** The ordinary delete inverse already records the shell and every direct membership. Validate its exact effect. */
+export function assertFrameRelease(tx: SpaceTx, frameId: string) {
+  const subtree = new Set(frameMemberIds(tx, frameId))
+  const nodes = tx.select({ id: s.nodes.id, kind: s.nodes.kind, frameId: s.nodes.frameId, purpose: s.nodes.purpose,
+    x: s.nodes.x, y: s.nodes.y, w: s.nodes.w, h: s.nodes.h }).from(s.nodes).where(isNull(s.nodes.deletedAt)).all()
+  const frame = nodes.find(n => n.id === frameId)!
+  if (frame.frameId) throw VisError.of('invalid_params', 'canvas.frame_nested', {}, 'Only a top-level frame can be released')
+  if (nodes.some(n => subtree.has(n.id) && n.purpose === 'working')) {
+    throw VisError.of('invalid_params', 'canvas.frame_working', {}, 'This frame contains a working document')
+  }
+  const remaining = nodes.filter(n => n.kind === 'frame' && n.id !== frameId)
+  if (remaining.some(n => !subtree.has(n.id) && n.x < frame.x + frame.w && frame.x < n.x + n.w
+    && n.y < frame.y + frame.h && frame.y < n.y + n.h)) {
+    throw VisError.of('invalid_params', 'canvas.frame_overlap', {}, 'The frame overlaps another frame')
+  }
+  for (const node of nodes) {
+    if (node.id === frameId || !subtree.has(node.id)) continue
+    const expected = node.frameId === frameId ? null : node.frameId
+    if (innermostFrameId(node, remaining) !== expected) {
+      throw VisError.of('invalid_params', 'canvas.frame_parent_conflict', {}, 'Releasing this frame would leave inconsistent membership')
+    }
+  }
+}
+
 /** Whole-frame translation does not reassign membership, so intermediate layouts cannot eject unmoved members. */
 export function writeFramePositions(tx: SpaceTx, positions: FramePosition[], operationId: string, now: number): FramePosition[] {
   const nodes = tx.select().from(s.nodes).where(and(inArray(s.nodes.id, positions.map(position => position.nodeId)), isNull(s.nodes.deletedAt))).all()
@@ -45,16 +70,6 @@ export function writeFramePositions(tx: SpaceTx, positions: FramePosition[], ope
     appendEvent(tx, { type: 'node.updated', entityType: 'node', entityId: view.nodeId, payload: view, operationId }, now)
   }
   return previous
-}
-
-/** Choose the smallest containing frame by center point; frames can only belong to larger frames to avoid cycles in recursive moves. */
-function innermostFrameId(node: FrameNode, frames: FrameNode[]): string | null {
-  const x = node.x + node.w / 2
-  const y = node.y + node.h / 2
-  return frames.filter(frame => frame.id !== node.id
-    && (node.kind !== 'frame' || frame.w * frame.h > node.w * node.h)
-    && x >= frame.x && x <= frame.x + frame.w && y >= frame.y && y <= frame.y + frame.h)
-    .sort((a, b) => a.w * a.h - b.w * b.h || a.id.localeCompare(b.id))[0]?.id ?? null
 }
 
 export function frameIdAt(tx: SpaceTx, node: FrameNode): string | null {

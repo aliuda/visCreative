@@ -47,11 +47,12 @@ export function horizontalToolbarNodes(index: HorizontalNodeIndex, zoom: number,
   return matches
 }
 
-export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign, onDistribute, onTidy }: {
+export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, tidyHint, onAlign, onDistribute, onTidy }: {
   selected: NodeView[]
   nodes: NodeView[]
   busy: boolean
   tidyDisabled: string | null
+  tidyHint?: string | undefined
   onAlign(align: Align): void
   onDistribute(axis: 'x' | 'y'): void
   onTidy(): void
@@ -89,8 +90,8 @@ export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign,
     return toolbarOffset(anchor.nodeId, [anchor, ...candidates], zoom, size)
   }, [anchor, index, zoom, size])
   const distributeDisabled = selected.length < 3 ? m.distributeNeedThree : null
-  const button = (kind: Align | 'distributeHorizontal' | 'distributeVertical' | 'organize', label: string, action: () => void, reason: string | null = null) => (
-    <span key={kind} title={reason ?? label}><button type="button" aria-label={label} title={reason ?? label} disabled={busy || Boolean(reason)} onClick={action}>
+  const button = (kind: Align | 'distributeHorizontal' | 'distributeVertical' | 'organize', label: string, action: () => void, reason: string | null = null, hint = label) => (
+    <span key={kind} title={reason ?? hint}><button type="button" aria-label={label} title={reason ?? hint} disabled={busy || Boolean(reason)} onClick={action}>
       <Icon kind={kind} size={16} />
     </button></span>
   )
@@ -112,7 +113,7 @@ export function SelectionToolbar({ selected, nodes, busy, tidyDisabled, onAlign,
       {button('distributeHorizontal', m.distributeHorizontal, () => onDistribute('x'), distributeDisabled)}
       {button('distributeVertical', m.distributeVertical, () => onDistribute('y'), distributeDisabled)}
       <span className="vis-operation-divider" />
-      {button('organize', m.tidySelection, onTidy, tidyDisabled)}
+      {button('organize', m.tidySelection, onTidy, tidyDisabled, tidyHint)}
     </div>
     </FloatingNodeToolbar>
   </>
