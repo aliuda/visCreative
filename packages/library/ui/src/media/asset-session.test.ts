@@ -202,6 +202,241 @@ describe('asset edit session', () => {
     }
   })
 
+  describe('a Save pressed while another is out', () => {
+    /** One save held after the service took it, before its reply arrives */
+    const held = (initial: Partial<LibraryAsset>, first: Parameters<ReturnType<typeof open>['edit']>[0]) => {
+      const { state, write, host } = server(record(initial))
+      const session = open(state.asset)
+      const reply = gate()
+      state.afterUpdate = async () => { state.afterUpdate = async () => {}; await reply.wait() }
+      session.edit(first)
+      return { state, write, host, session, reply, saving: session.save(host) }
+    }
+    const sent = (updates: any[]) => updates.map(({ assetId: _id, ...update }) => update)
+
+    it('clears every tag once the first is done, with one request each', async () => {
+      const { state, host, session, reply, saving } = held({ tags: ['hero', 'moonlit'] }, { tags: 'moonlit' })
+      expect(session.view().submitted).toBe(true)
+      // The same Enter twice is one save
+      expect(await session.save(host)).toBe(false)
+      session.edit({ tags: '' })
+      expect(session.view()).toMatchObject({ busy: true, dirty: true, submitted: false })
+      const next = session.save(host)
+      expect(session.view().submitted).toBe(true)
+      expect(state.updates).toHaveLength(1)
+      reply.release()
+      expect(await saving).toBe(true)
+      expect(await next).toBe(true)
+      expect(sent(state.updates)).toEqual([{ expectedRevision: 1, tags: ['moonlit'] }, { expectedRevision: 2, tags: [] }])
+      expect(session.view()).toMatchObject({ asset: { tags: [] }, draft: { tags: '' }, dirty: false, busy: false, submitted: false })
+    })
+
+    it('restores the first value, and keeps what others changed meanwhile', async () => {
+      const { state, write, host, session, reply, saving } = held({ tags: ['hero'] }, { tags: 'moonlit' })
+      session.edit({ tags: 'hero' })
+      const next = session.save(host)
+      write({ tags: ['moonlit', 'foreign'], displayName: 'Theirs' })
+      session.observe(state.asset)
+      reply.release()
+      await saving
+      expect(await next).toBe(true)
+      expect(state.asset).toMatchObject({ tags: ['hero', 'foreign'], displayName: 'Theirs' })
+      expect(sent(state.updates).at(-1)).toEqual({ expectedRevision: 3, tags: ['hero', 'foreign'] })
+    })
+
+    it('sends only the newest one, and nothing typed after it', async () => {
+      const { state, write, host, session, reply, saving } = held({ tags: ['a'] }, { tags: 'a, b' })
+      session.edit({ tags: 'a, b, c' })
+      const replaced = session.save(host)
+      session.edit({ tags: 'b' })
+      const next = session.save(host)
+      expect(await replaced).toBe(false)
+      session.edit({ tags: 'b, unfin' })
+      write({ displayName: 'Theirs' })
+      session.observe(state.asset)
+      reply.release()
+      await saving
+      expect(await next).toBe(true)
+      expect(sent(state.updates)).toEqual([{ expectedRevision: 1, tags: ['a', 'b'] }, { expectedRevision: 3, tags: ['b'] }])
+      expect(session.view()).toMatchObject({ asset: { displayName: 'Theirs' }, draft: { name: 'Theirs', tags: 'b, unfin' }, dirty: true, busy: false })
+      await session.save(host)
+      expect(state.asset.tags).toEqual(['b', 'unfin'])
+    })
+
+    it('asks when somebody else changes the field it waits to save, and keeps what was typed after it', async () => {
+      for (const heard of ['event', 'reply', 'conflict'] as const) {
+        const { state, write, host, session, reply, saving } = held({ tags: ['a'] }, { tags: 'a, b' })
+        session.edit({ name: 'Mine' })
+        const next = session.save(host)
+        session.edit({ name: 'A' })
+        const rename = () => write({ displayName: 'Theirs' })
+        if (heard === 'event') { rename(); session.observe(state.asset) }
+        if (heard === 'conflict') state.beforeUpdate = async () => { state.beforeUpdate = async () => {}; rename() }
+        if (heard === 'reply') { rename(); session.settle() }
+        expect(session.view(), heard).toMatchObject({ draft: { name: 'A' }, dirty: true, submitted: false })
+        reply.release()
+        expect(await saving, heard).toBe(true)
+        expect(await next, heard).toBe(false)
+        expect(state.asset, heard).toMatchObject({ displayName: 'Theirs', tags: ['a', 'b'] })
+        const asked = { draft: { name: 'A' }, dirty: true, busy: false, conflict: { conflicts: ['displayName'], theirs: { displayName: 'Theirs' } } }
+        expect(session.view(), heard).toMatchObject(asked)
+        // Leaving the field, saving again or going back to the waited value settles nothing
+        session.settle()
+        expect(await session.save(host), heard).toBe(false)
+        expect(session.view(), heard).toMatchObject(asked)
+        session.edit({ name: 'Mine' })
+        session.settle()
+        expect(session.view(), heard).toMatchObject({ ...asked, draft: { name: 'Mine' } })
+        session.edit({ name: 'A' })
+        expect(state.asset.displayName, heard).toBe('Theirs')
+        if (heard === 'event') {
+          session.edit({ name: 'Theirs' })
+          session.settle()
+          // A rename by the test server is nobody's own, so saving the same value still claims it
+          expect(session.view().conflict).toBeNull()
+          expect(await session.save(host)).toBe(true)
+        } else if (heard === 'reply') {
+          session.discard(session.view().conflict!)
+          expect(session.view()).toMatchObject({ draft: { name: 'Theirs' }, dirty: false, conflict: null })
+        } else {
+          expect(await session.overwrite(host, session.view().conflict!)).toBe(true)
+          expect(state.asset.displayName).toBe('A')
+        }
+        expect(session.view(), heard).toMatchObject({ dirty: false, conflict: null })
+      }
+    })
+
+    it('never counts tags of a stopped save as saved, and asks about the disputed spelling', async () => {
+      for (const later of ['a, b, c', 'a', 'b, c'] as const) for (const choice of ['overwrite', 'discard'] as const) {
+        const { state, write, host, session, reply, saving } = held({}, { name: 'Named' })
+        session.edit({ tags: 'a, b' })
+        const next = session.save(host)
+        session.edit({ tags: later })
+        write({ tags: ['A'], userFields: ['displayName', 'tags'] })
+        session.observe(state.asset)
+        reply.release()
+        expect(await saving).toBe(true)
+        expect(await next).toBe(false)
+        session.settle()
+        const name = `${later}, ${choice}`
+        expect(session.view(), name).toMatchObject({ draft: { tags: later }, dirty: true, conflict: { conflicts: ['tags'], conflictTags: ['a'], theirs: { tags: ['A'] } } })
+        expect(await session.save(host), name).toBe(false)
+        expect(state.asset.tags, name).toEqual(['A'])
+        if (choice === 'overwrite') expect(await session.overwrite(host, session.view().conflict!), name).toBe(true)
+        else {
+          session.discard(session.view().conflict!)
+          expect(session.view().conflict, name).toBeNull()
+          await session.save(host)
+        }
+        const mine = later.split(', ')
+        expect(state.asset.tags.toSorted(), name).toEqual((choice === 'overwrite' ? mine : ['A', ...mine.filter(tag => tag !== 'a')]).toSorted())
+        expect(session.view(), name).toMatchObject({ dirty: false, conflict: null })
+      }
+    })
+
+    it('asks about a tag typed back to its start, and keeps the others apart from it', async () => {
+      const { state, write, host, session, reply, saving } = held({ tags: ['a'] }, { name: 'Named' })
+      session.edit({ tags: 'b' })
+      const next = session.save(host)
+      session.edit({ tags: 'a' })
+      write({ tags: ['A', 'theirs'], userFields: ['displayName', 'tags'] })
+      session.observe(state.asset)
+      reply.release()
+      await saving
+      expect(await next).toBe(false)
+      session.settle()
+      expect(session.view()).toMatchObject({ draft: { tags: 'a' }, dirty: true, conflict: { conflictTags: ['a'] } })
+      // An overwrite whose outcome stays unknown leaves the question open
+      state.beforeUpdate = async () => { state.beforeUpdate = async () => {}; throw { code: 'unavailable' } }
+      expect(await session.overwrite(host, session.view().conflict!)).toBe(false)
+      expect(session.view()).toMatchObject({ draft: { tags: 'a' }, dirty: true, conflict: { conflictTags: ['a'] } })
+      expect(await session.overwrite(host, session.view().conflict!)).toBe(true)
+      expect(state.asset.tags.toSorted()).toEqual(['a', 'theirs'])
+      expect(session.view()).toMatchObject({ dirty: false, conflict: null })
+    })
+
+    it('keeps the later draft an edit of the value that waited when nobody else changed it', async () => {
+      const { state, host, session, reply, saving } = held({}, { tags: 'a' })
+      session.edit({ name: 'Mine' })
+      const next = session.save(host)
+      session.edit({ name: 'A' })
+      reply.release()
+      await saving
+      expect(await next).toBe(true)
+      expect(session.view()).toMatchObject({ asset: { displayName: 'Mine' }, draft: { name: 'A' }, dirty: true, conflict: null })
+      expect(await session.save(host)).toBe(true)
+      expect(state.asset).toMatchObject({ displayName: 'A', tags: ['a'] })
+    })
+
+    it('takes a third while the second is out', async () => {
+      const { state, host, session, reply, saving } = held({}, { tags: 'one' })
+      session.edit({ tags: 'two' })
+      const second = session.save(host)
+      session.edit({ tags: 'three' })
+      const reply2 = gate()
+      reply.release()
+      state.beforeUpdate = async () => { state.beforeUpdate = async () => {}; await reply2.wait() }
+      expect(await saving).toBe(true)
+      expect(state.updates).toHaveLength(2)
+      expect(session.view()).toMatchObject({ busy: true, submitted: false, dirty: true, draft: { tags: 'three' } })
+      const third = session.save(host)
+      expect(session.view().submitted).toBe(true)
+      reply2.release()
+      expect(await second).toBe(true)
+      expect(await third).toBe(true)
+      expect(state.updates.map(update => update.tags)).toEqual([['one'], ['two'], ['three']])
+      expect(session.view()).toMatchObject({ asset: { tags: ['three'] }, dirty: false, busy: false })
+    })
+
+    it('goes out after the first was stopped, and is judged by itself', async () => {
+      const { state, write, host } = server()
+      const session = open(state.asset)
+      const read = gate()
+      state.beforeRead = read.wait
+      session.edit({ name: 'Mine', tags: 'x' })
+      write({ displayName: 'Theirs' })
+      const saving = session.save(host)
+      session.edit({ name: 'A' })
+      const next = session.save(host)
+      read.release()
+      expect(await saving).toBe(false)
+      expect(await next).toBe(true)
+      expect(state.asset).toMatchObject({ displayName: 'Theirs', tags: ['x'] })
+    })
+
+    it('waits for the author after an error, and stops with the rights or the draft', async () => {
+      for (const end of ['error', 'revoked', 'reset'] as const) {
+        const { state, host } = server()
+        const session = open(state.asset)
+        const request = gate()
+        state.beforeUpdate = async () => { await request.wait(); if (end === 'error') throw { code: 'forbidden' } }
+        session.edit({ tags: 'x' })
+        const saving = session.save(host)
+        session.edit({ tags: 'x, y' })
+        const next = session.save(host)
+        if (end === 'revoked') session.revoke()
+        if (end === 'reset') session.reset()
+        request.release()
+        expect(await saving, end).toBe(end === 'revoked')
+        expect(await next, end).toBe(false)
+        expect(state.updates, end).toHaveLength(1)
+        expect(session.view(), end).toMatchObject({ busy: false, submitted: false, dirty: end !== 'reset', draft: { tags: end === 'reset' ? '' : 'x, y' }, error: end === 'error' ? { code: 'forbidden' } : null })
+      }
+    })
+
+    it('waits for an archive too', async () => {
+      const { state, host } = server()
+      const session = open(state.asset)
+      session.edit({ tags: 'x' })
+      const archiving = session.archive(host, true)
+      expect(session.view()).toMatchObject({ busy: true, submitted: false })
+      const next = session.save(host)
+      expect(await archiving).toBe(true)
+      expect(await next).toBe(true)
+      expect(state.asset).toMatchObject({ archived: true, tags: ['x'] })
+    })
+  })
+
   it('follows the record after typing back to the start when the save was refused', async () => {
     const { state, write, host } = server()
     const session = open(state.asset)

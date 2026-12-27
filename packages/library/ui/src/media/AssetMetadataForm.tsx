@@ -53,7 +53,8 @@ export function AssetMetadataForm({ session, view, host, editable, blocked = fal
   const frozen = !editable || locked
   // Nothing over a limit can be sent, by Save or by Overwrite; the message under the field says what to change
   const sendable = !problem && !overflow && !blocked && !locked
-  const canSave = Boolean(view?.dirty) && !view?.busy && !conflict && sendable
+  // Also while a save is out, once something was typed since: a disabled button would swallow Enter without a word
+  const canSave = Boolean(view?.dirty) && !view?.submitted && !conflict && sendable
   const number = (value: number) => format.number(value)
   const text = problem && (problem.kind === 'nameLength' ? m.nameLength(problem.value) : problem.kind === 'categoryLength' ? m.categoryLength(problem.value)
     : problem.kind === 'tagLength' ? m.tagLength(problem.value, number(LIBRARY_LIMITS.label)) : m.tagCount(problem.value, number(LIBRARY_LIMITS.tags)))

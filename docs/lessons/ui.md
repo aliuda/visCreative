@@ -931,3 +931,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** the dock stays mounted across projects, so the drag went on and saved to whatever was open at release. Removing the handle fires no `lostpointercapture` on it, so nothing cleared the drag either.
 - **Instead:** record at pointer down what the drag belongs to, and end it in a layout effect when that changes or the handle goes away.
 - **Found in:** `apps/web/src/client/RightDock.tsx`, `dock-layout-render.test.ts`, 2026-12-27.
+
+## A disabled Save swallows Enter
+
+- **Symptom:** a tag edit followed at once by another one, each with Enter, sometimes saved only the first. An e2e test that waited for the first in the database failed only on slow CI.
+- **Cause:** Save was disabled until the reply arrived, and a browser does not submit a form whose default button is disabled. The record is written before its reply arrives, so watching the database does not show that the form is ready.
+- **Instead:** while a save is out, keep Save enabled once something new is typed, and send that submission after the current one. Test it with a reply that is held back.
+- **Found in:** `packages/library/ui/src/media/asset-session.ts`, `preview-tags-render.test.ts`, 2026-12-27.

@@ -222,6 +222,8 @@ describe.skipIf(!ready)('Canvas node preview direct asset tagging', () => {
     await expect.poll(async () => (await readAsset(imageAssetId))?.tags, { timeout: 10_000 }).toEqual(['archived-still'])
     expect((await readAsset(imageAssetId))?.archived).toBe(true)
 
+    // The record changes before the reply reaches the page, and only then is the draft clean.
+    await expect.poll(() => preview().locator('[data-unsaved-draft]').count(), { timeout: 10_000 }).toBe(0)
     // Once clean (saved), clicking the dark stage backdrop closes the Lightbox.
     await preview().locator('.vis-preview-stage').click({ position: { x: 20, y: 20 } })
     await expect.poll(() => preview().count()).toBe(0)

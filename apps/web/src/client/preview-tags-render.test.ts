@@ -129,23 +129,29 @@ async function mount(locale = 'en', before: Record<string, unknown> = {}) {
   })
 
   const browser = await chromium.launch({ executablePath: chromePath(), headless: true })
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
-  const errors: string[] = []
-  page.on('pageerror', error => errors.push(error.message))
-  await page.setContent('<div id="root" style="height:100vh"></div>')
-  await page.evaluate(value => { (window as any).before = value }, before)
-  {
-    const rootDir = join(import.meta.dirname, '../../../../')
-    await page.addStyleTag({
-      content: [
-        readFileSync(join(rootDir, 'packages/ui-kit/src/theme.css'), 'utf8'),
-        readFileSync(join(rootDir, 'packages/canvas/ui/src/lightbox.css'), 'utf8'),
-        readFileSync(join(rootDir, 'packages/library/ui/src/library.css'), 'utf8'),
-      ].join('\n'),
-    })
-    await page.addScriptTag({ content: bundle.outputFiles[0]!.text })
+  // The caller can close it only once it has it
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setContent('<div id="root" style="height:100vh"></div>')
+    await page.evaluate(value => { (window as any).before = value }, before)
+    {
+      const rootDir = join(import.meta.dirname, '../../../../')
+      await page.addStyleTag({
+        content: [
+          readFileSync(join(rootDir, 'packages/ui-kit/src/theme.css'), 'utf8'),
+          readFileSync(join(rootDir, 'packages/canvas/ui/src/lightbox.css'), 'utf8'),
+          readFileSync(join(rootDir, 'packages/library/ui/src/library.css'), 'utf8'),
+        ].join('\n'),
+      })
+      await page.addScriptTag({ content: bundle.outputFiles[0]!.text })
+    }
+    return { browser, page, errors }
+  } catch (error) {
+    await browser.close()
+    throw error
   }
-  return { browser, page, errors }
 }
 
 it.skipIf(!existsSync(chromePath()))('styles preview tags outside .library-panel, preserves drafts across switches/versions, guards cross-asset switches and Lightbox keys', async () => {
@@ -563,3 +569,46 @@ it.skipIf(!existsSync(chromePath()))('edits name, category and tags with explici
     expect(errors).toEqual([])
   } finally { await browser.close() }
 }, 60_000)
+
+it.skipIf(!existsSync(chromePath()))('saves on Enter again while the previous save is still out, also after moving to another asset', async () => {
+  const { browser, page, errors } = await mount()
+  try {
+    const dialog = page.getByRole('dialog', { name: 'Media preview', exact: true })
+    const tags = dialog.getByRole('textbox', { name: 'Tags', exact: true })
+    const save = dialog.getByRole('button', { name: 'Save changes', exact: true })
+    const sent = () => page.evaluate(() => (window as any).updates.map((update: any) => [update.assetId, update.tags]))
+    const hold = () => page.evaluate(() => { (window as any).delayUpdate = true })
+    const release = () => page.evaluate(() => { (window as any).delayUpdate = false; (window as any).resolveDelayed('update') })
+    await expect.poll(() => tags.inputValue()).toBe('first')
+
+    await hold()
+    await tags.fill('moonlit')
+    await tags.press('Enter')
+    await expect.poll(() => save.isDisabled()).toBe(true)
+    await tags.fill('')
+    expect(await save.isEnabled()).toBe(true)
+    await tags.press('Enter')
+    await expect.poll(() => save.isDisabled()).toBe(true)
+    expect(await sent()).toEqual([])
+    await release()
+    await expect.poll(sent).toEqual([['a1', ['moonlit']], ['a1', []]])
+    await expect.poll(() => dialog.locator('[data-unsaved-draft]').count()).toBe(0)
+    expect(await tags.inputValue()).toBe('')
+
+    // The waiting save belongs to its asset, whatever the preview shows by then
+    await hold()
+    await tags.fill('one')
+    await tags.press('Enter')
+    await tags.fill('one, two')
+    await tags.press('Enter')
+    await page.evaluate(() => { (window as any).selectNode('n2') })
+    await expect.poll(() => tags.inputValue()).toBe('second')
+    await release()
+    await expect.poll(sent).toEqual([['a1', ['moonlit']], ['a1', []], ['a1', ['one']], ['a1', ['one', 'two']]])
+    expect(await tags.inputValue()).toBe('second')
+    await page.evaluate(() => { (window as any).selectNode('n1') })
+    await expect.poll(() => tags.inputValue()).toBe('one, two')
+    expect(await dialog.locator('[data-unsaved-draft]').count()).toBe(0)
+    expect(errors).toEqual([])
+  } finally { await browser.close() }
+}, 45_000)

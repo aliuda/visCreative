@@ -57,6 +57,8 @@ export type AssetReview = {
   /** Already shown as disputed. A decision once asked for stays open until it is made or the two sides agree. */
   conflicts: readonly AssetLabelField[]
   conflictTags: readonly string[]
+  /** Stays a question until both sides agree, also where the draft reads like its start: a submitted value met another one here */
+  asked?: { conflicts: readonly AssetLabelField[]; conflictTags: readonly string[] } | undefined
 }
 const NO_REVIEW: AssetReview = { all: false, conflicts: [], conflictTags: [] }
 
@@ -65,20 +67,23 @@ export function planLabels(base: AssetLabels, mine: AssetLabels, asset: LibraryA
   const latest = labelsOf(asset)
   const plan: AssetPlan = { edited: [], fields: {}, conflicts: [], conflictTags: [], overflow: null }
   for (const field of ['displayName', 'category'] as const) {
-    if (mine[field] === base[field]) continue
+    const asked = review.asked?.conflicts.includes(field) && mine[field] !== latest[field]
+    if (mine[field] === base[field] && !asked) continue
     plan.edited.push(field)
     if (mine[field] === latest[field]) { if (!isTheirs(asset, field)) plan.fields[field] = mine[field] }
-    else if (latest[field] === base[field] && !review.all && !review.conflicts.includes(field)) plan.fields[field] = mine[field]
+    else if (!asked && latest[field] === base[field] && !review.all && !review.conflicts.includes(field)) plan.fields[field] = mine[field]
     else plan.conflicts.push(field)
   }
-  if (sameTags(mine.tags, base.tags)) return plan
-  plan.edited.push('tags')
   const [b, m, l] = [spellings(base.tags), spellings(mine.tags), spellings(latest.tags)]
+  const asked = (review.asked?.conflictTags ?? []).filter(key => m.get(key) !== l.get(key))
+  if (sameTags(mine.tags, base.tags) && !asked.length) return plan
+  plan.edited.push('tags')
   const merged = new Map<string, string>()
   for (const key of new Set([...m.keys(), ...l.keys(), ...b.keys()])) {
     const [was, want, now] = [b.get(key), m.get(key), l.get(key)]
     // Spelling counts as part of the value: re-casing is an edit, and it can collide with a removal or another spelling
-    if (want !== was && want !== now && (now !== was || review.all || review.conflictTags.includes(key))) plan.conflictTags.push(key)
+    if (asked.includes(key)) plan.conflictTags.push(key)
+    else if (want !== was && want !== now && (now !== was || review.all || review.conflictTags.includes(key))) plan.conflictTags.push(key)
     const tag = want === was ? now : want
     if (tag !== undefined) merged.set(key, tag)
   }
@@ -112,6 +117,13 @@ export function applyEdit(labels: AssetLabels, from: AssetLabels, to: AssetLabel
 }
 
 type Collision = Pick<AssetPlan, 'conflicts' | 'conflictTags'>
+/** What is left of a question once the values both sides agree on are taken out */
+export function stillOpen({ conflicts, conflictTags }: { conflicts: readonly AssetLabelField[]; conflictTags: readonly string[] }, mine: AssetLabels, latest: AssetLabels): Collision | undefined {
+  const [m, l] = [spellings(mine.tags), spellings(latest.tags)]
+  const tags = conflictTags.filter(key => m.get(key) !== l.get(key))
+  const fields = conflicts.filter(field => field === 'tags' ? tags.length > 0 : mine[field] !== latest[field])
+  return fields.length ? { conflicts: fields, conflictTags: tags } : undefined
+}
 /** Takes only the disputed values from `theirs`; everything else, other tags included, stays as it was */
 export function takeLabels(labels: AssetLabels, theirs: AssetLabels, { conflicts, conflictTags }: Collision): AssetLabels {
   return {
