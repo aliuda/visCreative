@@ -1,5 +1,9 @@
 # Agent lessons
 
+## Organizer retries can time out before the first tool call in tests
+
+The [organizer retry test](../../services/studiod/src/gateway.test.ts) got `runtime.turn_inactive` from history search on a busy runner. Packing arms the [turn timer](../../services/studiod/src/space-host.ts) before dispatch, so a shortened budget can expire during the socket handshake. Control the timer before retrying, poll real I/O on wall time, then advance to the configured deadline after checking scope and allowance.
+
 ## Shared evidence can outlive a requesting turn
 
 Another session can keep a render running after the first session stops. Check the original turn again before delivering a result or writing the notice. Beat detection also serves editor previews, so cancelling a waiter must leave that shared decode alone. See [gateway tests](../../services/studiod/src/evidence-gateway.test.ts) and [beat analysis](../../services/studiod/src/analyze-beats.ts).

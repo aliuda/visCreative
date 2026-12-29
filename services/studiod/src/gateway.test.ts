@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
@@ -384,11 +385,13 @@ describe('RFC 0057 Phase 2 history search and anchor health', () => {
       const sent = await c.call('session.sendMessage', { requestId: `memory-message-${run.runId}`, sessionId: organizer.sessionId, text: memoryOrganizeTaskText(run), refs: [], source: 'task' })
       await until(() => host.db.select().from(s.messages).where(eq(s.messages.id, sent.messageId)).get()?.deliveryState === 'rejected')
       // Packing already bound the run to the rejected turn
-      const rejectedTurn = host.db.select().from(s.memoryRuns).where(eq(s.memoryRuns.id, run.runId)).get()!.turnId
+      const { turnId: rejectedTurn, budget } = host.db.select().from(s.memoryRuns).where(eq(s.memoryRuns.id, run.runId)).get()!
       expect(rejectedTurn).toBeTruthy()
-      // A short limit makes the retried turn's timer observable
-      const row = host.db.select().from(s.memoryRuns).where(eq(s.memoryRuns.id, run.runId)).get()!
-      host.db.update(s.memoryRuns).set({ budget: { ...row.budget, turnMs: 200 } }).where(eq(s.memoryRuns.id, run.runId)).run()
+      // Retry must use the stored budget even when it differs from the default.
+      const turnMs = 45_000
+      host.db.update(s.memoryRuns).set({ budget: { ...budget, turnMs } }).where(eq(s.memoryRuns.id, run.runId)).run()
+      // Packing starts the timer before dispatch. Keep socket latency out of the turn budget.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       await c.call('session.retryMessage', { requestId: rid(), messageId: sent.messageId })
       const retried = await turnOf(organizer.sessionId)
       expect(retried.turnId).not.toBe(rejectedTurn)
@@ -399,8 +402,13 @@ describe('RFC 0057 Phase 2 history search and anchor health', () => {
       const hits = await a.call('history.search', { query: 'harbor note' })
       expect(snippets(hits).some(text => text.includes('harbor note elsewhere'))).toBe(true)
       expect(hits.budget).toMatchObject({ maxItems: 5 })
-      await until(() => interrupted.includes(retried.turnId), 3000)
-    } finally { for (const a of agents) a.close(); c.close() }
+      await vi.advanceTimersByTimeAsync(turnMs - 1)
+      expect(host.sessions.isTurnStopping(retried.turnId)).toBe(false)
+      // An early stop can already have left the stopping set after the grace period.
+      expect(interrupted).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(interrupted).toEqual([retried.turnId])
+    } finally { vi.useRealTimers(); for (const a of agents) a.close(); c.close() }
   })
 
   it('starts a milestone run only when due, idle and a slot is free, at most once a day, through the ordinary task message', async () => {
@@ -618,7 +626,8 @@ const until = async (check: () => boolean, ms = 2000) => {
   const deadline = Date.now() + ms
   while (!check()) {
     if (Date.now() > deadline) throw new Error('Timed out waiting')
-    await new Promise(r => setTimeout(r, 10))
+    // Poll real socket and dispatch progress even when the test controls the turn timer.
+    await delay(10)
   }
 }
 
