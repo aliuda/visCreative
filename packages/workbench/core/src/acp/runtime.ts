@@ -16,6 +16,7 @@ import { createTranslator } from './translate'
 import { configChoices, configOption, modelOption } from './config'
 import { killTree, spawnAgentProcess, stopGroupOnExit } from '../kill-tree'
 import { nodeChildEnv } from '../resolve-executable'
+import { skillRoots } from '../skill-roots'
 
 export const MCP_SERVER = 'vis'
 export const ACP_PROTOCOL_VERSION = 1
@@ -153,7 +154,7 @@ export function createAcpRuntime(
   }
 
   // Callers launch right after this settles, with no await in between, so the sandbox still matches what the profile checked.
-  async function prepare(sessionId: string, skillsPath?: string, work?: DispatchInput['workContext'], dir = opts.workDir(sessionId), handOver?: { projectDir: string | undefined }) {
+  async function prepare(sessionId: string, roots?: readonly string[], work?: DispatchInput['workContext'], dir = opts.workDir(sessionId), handOver?: { projectDir: string | undefined }) {
     mkdirSync(dir, { recursive: true })
     const { base, where } = launchContext(dir)
     const keychain = await profile.keychain?.({ env: opts.env ?? process.env, admissible: path => keychainClientAdmissible({ ...where, agent: base, path }) })
@@ -171,7 +172,7 @@ export function createAcpRuntime(
     // With full reach the Keychain is open whether or not agy qualified for its own exception.
     const blocked = handOver ? undefined : keychain && 'blocked' in keychain ? keychain.blocked : requested && sandbox.policy && !sandbox.keychain ? 'sandbox' : undefined
     const keychainClient = sandbox.keychain ? clients.find(client => client.path === sandbox.keychainClients?.[0]) : undefined
-    const prepared: AcpPreparedTurn = { sessionId, cwd: dir, sandbox, ...(keychainClient ? { keychainClient } : {}), ...(blocked ? { keychainBlocked: blocked } : {}), ...(skillsPath ? { skillsPath } : {}), ...(work ? { work } : {}) }
+    const prepared: AcpPreparedTurn = { sessionId, cwd: dir, sandbox, ...(keychainClient ? { keychainClient } : {}), ...(blocked ? { keychainBlocked: blocked } : {}), ...(roots ? { skillRoots: roots } : {}), ...(work ? { work } : {}) }
     const files = profile.sessionFiles?.(prepared) ?? []
     for (const file of files) {
       mkdirSync(dirname(file.path), { recursive: true })
@@ -461,7 +462,7 @@ export function createAcpRuntime(
       preparing.set(input.sessionId, pending)
       let prepared: Awaited<ReturnType<typeof prepare>>
       try {
-        prepared = await prepare(input.sessionId, input.projectContext?.skillsPath, input.workContext, undefined, input.handOver && { projectDir: input.projectContext?.rootPath })
+        prepared = await prepare(input.sessionId, input.projectContext && skillRoots(input.projectContext), input.workContext, undefined, input.handOver && { projectDir: input.projectContext?.rootPath })
       } catch (error) {
         // Nothing has started yet, so the message was certainly not delivered.
         throw error instanceof DispatchError ? error : new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)

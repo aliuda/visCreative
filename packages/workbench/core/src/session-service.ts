@@ -1,10 +1,10 @@
 import { newId, VisError } from '@vis/domain'
-import { ApprovalPayload, DEFAULT_AGENT_KIND, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
+import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
-  activeHandOver, ackWorkMessages, assertOrganizable, claimWorkMessages, markWorkMessagesDelivered, preparedHandOver, readWorkMessageBatch, type WorkMessageRow,
-  and, appendEvent, asc, desc, eq, inArray, isNotNull, isNull, max, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx,
+  activeHandOver, ackWorkMessages, assertOrganizable, claimWorkMessages, deliverableWork, markWorkMessagesDelivered, preparedHandOver, readWorkMessageBatch, type WorkMessageRow,
+  and, appendEvent, asc, desc, eq, inArray, isNotNull, isNull, max, notInArray, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx,
 } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, DispatchError, type RequestApproval, type TurnRef } from './runtime-port'
 import { resolveSnapshot } from './snapshot'
@@ -22,6 +22,9 @@ const SILENT_IDLE_MS = 10 * 60 * 1000
 const SILENT_TOOL_MS = 30 * 60 * 1000
 const WATCHDOG_INTERVAL_MS = 30_000
 const STOP_GRACE_MS = 30_000
+
+/** Selected names in the spelling the project has now, once each. A name nothing answers to stays, so the turn can say so. */
+const currentNames = (names: readonly string[], skills: readonly SkillView[] = []) => [...new Set(names.map(name => findSkill(skills, name)?.name ?? name))]
 
 // Other services read the ephemeral notice inside their own transactions. The active turn ID
 // fences old notices; globally unique session IDs and disposal keep projects isolated.
@@ -80,6 +83,17 @@ export interface SessionService {
   takenOver(sessionIds: string[]): void
 }
 
+/** Mail that arrives here starts no turn until the author does something: a pause, a hold, or work that is not in progress. */
+export function mailMustWait(t: SpaceTx, session: typeof s.sessions.$inferSelect): boolean {
+  if (session.queuePaused || session.held) return true
+  const work = session.workItemId ? t.select().from(s.workItems).where(eq(s.workItems.id, session.workItemId)).get() : undefined
+  return !!work && work.status !== 'in_progress' && work.waitingSlotSince === null
+}
+
+/** Mail waits here that the author should know of. A note that work was recalled or deleted asks for nothing, so alone it counts only on hold. */
+export const hasMail = (t: SpaceTx, session: typeof s.sessions.$inferSelect): boolean => !!t.select({ id: s.workMessages.id }).from(s.workMessages)
+  .where(and(deliverableWork(t, session.id), session.held ? undefined : notInArray(s.workMessages.kind, ['recall', 'deleted']))).get()
+
 export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummary {
   const row = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
   if (!row) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
@@ -89,11 +103,16 @@ export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummar
   const activeSince = active ? activeMessage?.at ?? active.startedAt : null
   const pending = t.select({ count: sql<number>`count(*)` }).from(s.transcriptEntries)
     .where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'approval'), sql`json_extract(${s.transcriptEntries.payload}, '$.status') = 'pending'`)).get()!.count
-  const drafts = t.select({ count: sql<number>`count(*)` }).from(s.messages).where(startable(t, sessionId)).get()!.count
-  // Mail is claimed when a turn starts. A held session starts none, so what waits is shown here, as in a paused queue.
-  const queued = drafts || (row.held && somethingWaits(t, sessionId) ? 1 : 0)
+  const drafts = t.select({ count: sql<number>`count(*)`, mail: sql<number>`count(${s.messages.workDeliveryId})` }).from(s.messages).where(startable(t, sessionId)).get()!
+  // A finished card shows only what the author typed, unless a hold is left on it: the inbox has what still needs an answer.
+  // The card says whether it is finished. Its session stays archived when it is moved on from Done.
+  const work = row.workItemId ? t.select().from(s.workItems).where(eq(s.workItems.id, row.workItemId)).get() : undefined
+  const showsMail = row.held || work?.status !== 'done' && work?.archivedAt == null
+  const typed = drafts.count - drafts.mail
+  // Mail is claimed when a turn starts. Where none can start, what waits is shown here, as one message like the turn it will be.
+  const queued = typed + (showsMail ? drafts.mail : 0) || (showsMail && mailMustWait(t, row) && hasMail(t, row) ? 1 : 0)
   const handOver = sessionHandOverSummary(t, sessionId)
-  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused || (row.held && somethingWaits(t, sessionId)), activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, activeCommand: activeMessage?.command ?? null, pendingApprovals: pending, ...(handOver ? { handOver } : {}), createdAt: row.createdAt }
+  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, ...(queued && !typed ? { queuedMailOnly: true } : {}), agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused || (row.held && somethingWaits(t, sessionId)), activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, activeCommand: activeMessage?.command ?? null, pendingApprovals: pending, ...(handOver ? { handOver } : {}), createdAt: row.createdAt }
 }
 
 export function createSessionService(deps: {
@@ -107,7 +126,10 @@ export function createSessionService(deps: {
   canCompact?: (kind: string) => boolean
   rootPath?: string
   assetPath?: (assetVersionId: string) => string
-  listSkills?: () => SkillView[]
+  /** Skills this project can run now, Global ones included. A dispatch also has the Global files put in place. */
+  listSkills?: (options?: { dispatch?: boolean }) => SkillView[]
+  /** Throws when Agents must not be given this directory to write. */
+  assertWorkDir?: (path: string) => void
   now?: () => number
   watchdog?: TurnWatchdogOptions
   acquireWorkSlot?: (workItemId: string) => boolean
@@ -117,6 +139,8 @@ export function createSessionService(deps: {
   onWorkFailure?: (t: SpaceTx, failure: WorkFailure, key: string) => void
   /** The brief this session has to read first. Written here if no path to its first turn has. */
   firstBrief?: (t: SpaceTx, sessionId: string) => WorkMessageRow | undefined
+  /** When the app starts, before what was not acknowledged is sent again: takes out briefs that were never sent and are out of date. */
+  retireBriefs?: (t: SpaceTx, sessionId: string) => void
   /** The jobs that go out with what the app wrote to carry a hand-over on. They are not stored: a copy would be out of date. */
   noteJobs?: (t: SpaceTx, handOverId: string) => string
   /** Whether a message is the task of the memory organizer */
@@ -252,6 +276,8 @@ export function createSessionService(deps: {
   function setMessageState(t: SpaceTx, messageId: string, state: typeof s.messages.$inferSelect.deliveryState, at: number, extra: { submittedAt?: number } = {}) {
     const before = t.select({ sessionId: s.messages.sessionId, deliveryState: s.messages.deliveryState }).from(s.messages).where(eq(s.messages.id, messageId)).get()
     t.update(s.messages).set({ deliveryState: state, ...extra }).where(eq(s.messages.id, messageId)).run()
+    // A refusal proves that the turn never arrived. Withdrawing the message hides it, so the turn gives up its start time, which says the same.
+    if (before?.deliveryState === 'rejected' && state === 'withdrawn') t.update(s.turns).set({ startedAt: null }).where(eq(s.turns.messageId, messageId)).run()
     appendEvent(t, { type: 'message.stateChanged', entityType: 'message', entityId: messageId, payload: { messageId, deliveryState: state } }, at)
     // Leaving queued state changes queuedMessageCount, so update the summary too
     if (before?.deliveryState === 'draft' && state !== 'draft') emitSession(t, before.sessionId, at)
@@ -365,8 +391,7 @@ export function createSessionService(deps: {
 
   function insertWorkDraft(t: SpaceTx, sessionId: string, deliveryId: string, messages: WorkMessageRow[], at: number, order?: number) {
     // Display work references without snapshot requirements: deleted outputs must not block report delivery.
-    const id = insertDraft(t, sessionId, workText(t, messages), [], at, order)
-    t.update(s.messages).set({ workDeliveryId: deliveryId }).where(eq(s.messages.id, id)).run()
+    const id = insertDraft(t, sessionId, workText(t, messages), [], at, order, [], { workDeliveryId: deliveryId })
     upsertItem(t, { sessionId, itemId: `user_${id}`, revision: 2, turnId: null, kind: 'user', payload: { messageId: id, text: workText(t, messages), refs: workRefs(messages), workDeliveryId: deliveryId } }, at)
     return id
   }
@@ -481,7 +506,7 @@ export function createSessionService(deps: {
     } : undefined
     const projectContext = deps.rootPath ? {
       rootPath: deps.rootPath, assetsPath: join(deps.rootPath, 'assets'), skillsPath: join(deps.rootPath, 'skills'),
-      workDir: session.workDir, skills: deps.listSkills?.() ?? [],
+      workDir: session.workDir, skills: deps.listSkills?.({ dispatch: true }) ?? [],
     } : undefined
     return { workContext, projectContext }
   }
@@ -498,13 +523,13 @@ export function createSessionService(deps: {
         const session = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
         if (!session || session.archivedAt !== null || session.queuePaused || session.held || heldQueues.has(sessionId) || !canRunSession(t, session) || activeTurn(t, sessionId)) return null
         if (!somethingWaits(t, sessionId)) return null
+        const brief = deps.firstBrief?.(t, sessionId)
         const drafts = t
           .select()
           .from(s.messages)
           .where(startable(t, sessionId))
           .orderBy(asc(s.messages.queueOrder))
           .all()
-        const brief = deps.firstBrief?.(t, sessionId)
         let draft = brief ? drafts.find(message => message.workDeliveryId !== null && message.workDeliveryId === brief.deliveryId) : drafts[0]
         if (!draft) {
           const deliveryId = `dlv_${newId('message', now()).slice(4)}`
@@ -614,6 +639,8 @@ export function createSessionService(deps: {
       // Resend the facts unless this native conversation already accepted exactly these; when in doubt they go out
       const facts = JSON.stringify([session.title, session.titleSource, workContext ?? null, projectContext ?? null])
       const accepted = acceptedContext.get(sessionId)
+      // An override or an edit may have changed the spelling since the message was queued
+      const skills = currentNames(message.skills, projectContext?.skills)
       const contextUnchanged = resumeId !== null && accepted?.resumeId === resumeId && accepted.facts === facts
       const compactionsBefore = compactions.get(sessionId) ?? 0
       const handOver = activeHandOver(db, sessionId)
@@ -621,7 +648,7 @@ export function createSessionService(deps: {
         sessionId, sessionTitle: session.title, titleSource: session.titleSource, turnId, text: message.text + snapshot.assetText,
         inputSnapshotId: snapshot.snapshotId, refs: snapshot.refs, resumeId, agentConfig,
         ...(workContext ? { workContext } : {}),
-        ...(message.skills.length ? { skills: message.skills } : {}),
+        ...(skills.length ? { skills } : {}),
         ...(snapshot.memory && (snapshot.memory.block || snapshot.memory.slice || snapshot.memory.full) ? { memory: {
           ...(snapshot.memory.block ? { block: snapshot.memory.block } : {}), ...(snapshot.memory.slice ? { slice: snapshot.memory.slice } : {}),
           ...(snapshot.memory.full ? { full: snapshot.memory.full } : {}),
@@ -741,10 +768,10 @@ export function createSessionService(deps: {
     if (!retry && !disposed) tx(t => recheckUnreported(t, sessionId))
   }
 
-  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = [], { authorInput = false, authorSent = false, handOverId = null, command = null }: Partial<Pick<typeof s.messages.$inferSelect, 'authorInput' | 'authorSent' | 'handOverId' | 'command'>> = {}) {
+  function insertDraft(t: SpaceTx, sessionId: string, text: string, refs: MethodParams<'session.sendMessage'>['refs'], at: number, order?: number, skills: string[] = [], { authorInput = false, authorSent = false, handOverId = null, command = null, workDeliveryId = null }: Partial<Pick<typeof s.messages.$inferSelect, 'authorInput' | 'authorSent' | 'handOverId' | 'command' | 'workDeliveryId'>> = {}) {
     const messageId = newId('message', at)
     const queueOrder = order ?? (t.select({ m: max(s.messages.queueOrder) }).from(s.messages).where(eq(s.messages.sessionId, sessionId)).get()?.m ?? 0) + 1
-    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at, authorInput, authorSent, handOverId, command }).run()
+    t.insert(s.messages).values({ id: messageId, sessionId, text, skills, deliveryState: 'draft', queueOrder, createdAt: at, authorInput, authorSent, handOverId, command, workDeliveryId }).run()
     for (const [ordinal, ref] of refs.entries()) {
       t.insert(s.messageRefs)
         .values('assetVersionId' in ref
@@ -790,10 +817,13 @@ export function createSessionService(deps: {
               if (valid) accessSync(workDir, constants.R_OK | constants.W_OK | constants.X_OK)
             } catch { valid = false }
             if (!valid) throw VisError.of('invalid_params', 'session.invalid_work_dir', {}, 'The working directory must be an existing absolute directory path')
+            deps.assertWorkDir?.(workDir)
           } else if (deps.rootPath) {
             const slug = title.toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[-.]+|[-.]+$/g, '') || `ws-${id.slice(-8)}`
             workDir = join(deps.rootPath, 'workspaces', slug)
             if (existsSync(workDir)) workDir = `${workDir}-${id.slice(-8)}`
+            // The project's workspaces folder can be a link to somewhere else
+            deps.assertWorkDir?.(workDir)
             mkdirSync(workDir, { recursive: true })
           }
           const count = t.select({ id: s.sessions.id }).from(s.sessions).where(eq(s.sessions.agentKind, agentKind)).all().length
@@ -900,9 +930,10 @@ export function createSessionService(deps: {
             throw VisError.of('not_found', 'session.asset_version_not_found', { assetVersionId: ref.assetVersionId }, `Asset version ${ref.assetVersionId} does not belong to this project or does not exist`)
           }
         }
-        const skills = [...new Set(params.skills ?? [])]
         const availableSkills = deps.listSkills?.()
-        if (availableSkills && skills.some(name => !availableSkills.some(skill => skill.name === name))) throw VisError.of('invalid_params', 'session.skill_not_found', {}, 'The selected skill is not in the project skill directory')
+        const missingSkills = (params.skills ?? []).filter(name => availableSkills && !findSkill(availableSkills, name))
+        if (missingSkills.length) throw VisError.of('invalid_params', 'session.skill_not_found', { names: missingSkills.join(', ') }, `These selected skills are no longer available in this project: ${missingSkills.join(', ')}`)
+        const skills = currentNames(params.skills ?? [], availableSkills)
         if (sender === 'author') release(t, params.sessionId)
         else assertOrganizable(t, params.sessionId)
         // The task of a hand-over must not wait behind a pause from before it
@@ -1080,14 +1111,14 @@ export function createSessionService(deps: {
           const pending = t.select().from(s.messages).where(and(eq(s.messages.workDeliveryId, original.workDeliveryId), inArray(s.messages.deliveryState, ['draft', 'submitted']))).get()
           const running = activeTurn(t, original.sessionId)
           const runningMessage = running ? t.select().from(s.messages).where(eq(s.messages.id, running.messageId)).get() : undefined
-          if (batch.some(message => message.ackedAt !== null) || pending || runningMessage?.workDeliveryId === original.workDeliveryId) throw VisError.of('busy', 'session.work_batch_not_retryable', {}, 'This work batch is already acknowledged or being delivered')
+          // Nothing is left to send when its mail was taken out or moved to another batch
+          if (!batch.length || batch.some(message => message.ackedAt !== null) || pending || runningMessage?.workDeliveryId === original.workDeliveryId) throw VisError.of('busy', 'session.work_batch_not_retryable', {}, 'This work batch is already acknowledged or being delivered')
           t.update(s.workMessages).set({ redelivered: true }).where(eq(s.workMessages.deliveryId, original.workDeliveryId)).run()
         }
         setMessageState(t, original.id, 'withdrawn', at)
         // Place retries at the front of the queue; a user retry also unpauses the queue
         const messageId = insertDraft(t, original.sessionId, original.workDeliveryId ? workText(t, readWorkMessageBatch(t, original.sessionId, original.workDeliveryId)) : original.text, refsOf(t, original.id),
           at, frontOrder(t, original.sessionId), original.skills, original)
-        if (original.workDeliveryId) t.update(s.messages).set({ workDeliveryId: original.workDeliveryId }).where(eq(s.messages.id, messageId)).run()
         release(t, original.sessionId)
         t.update(s.sessions).set({ queuePaused: false }).where(eq(s.sessions.id, original.sessionId)).run()
         emitSession(t, original.sessionId, at)
@@ -1171,7 +1202,8 @@ export function createSessionService(deps: {
               else if (!retained && carriesOn === undefined && !disposed && !stoppingTurns.has(event.turnId)) retried = retryWorkBatch(t, event.sessionId, msg.workDeliveryId, at)
             }
             if (!retried && !carriesOn && event.status !== 'completed' && !disposed && !stoppingTurns.has(event.turnId)) reportWorkFailure(t, event.sessionId, event.turnId, event.status === 'failed' ? 'turn_failed' : 'runtime_exited')
-            if (!retained && (msg?.deliveryState === 'submitted' || msg?.deliveryState === 'unknown')) setMessageState(t, turn.messageId, 'delivered', at)
+            // A start that hung after Stop ends here too, and nothing was sent
+            if (!retained && (msg?.deliveryState === 'submitted' || msg?.deliveryState === 'unknown')) setMessageState(t, turn.messageId, turn.startedAt === null && event.status !== 'completed' ? 'rejected' : 'delivered', at)
             if (event.status === 'completed' ? !stoppingTurns.has(event.turnId) : !disposed) recheckUnreported(t, event.sessionId)
             emitSession(t, event.sessionId, at)
             return true
@@ -1218,6 +1250,7 @@ export function createSessionService(deps: {
           emitSession(t, sessionId, at)
         }
         for (const session of t.select().from(s.sessions).all()) {
+          deps.retireBriefs?.(t, session.id)
           const queuedMessages = t.select().from(s.messages).where(eq(s.messages.sessionId, session.id)).all()
           const batches = new Set(queuedMessages.map(message => message.workDeliveryId).filter((id): id is string => id !== null))
           let recovered = false

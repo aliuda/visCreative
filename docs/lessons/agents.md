@@ -323,3 +323,30 @@ A tool kept writing after Stop because its Agent exited on interrupt before the 
 - **Cause:** the restriction lived in the prompt. The gateway saw an ordinary active turn of the Library session, where direct setting writes are allowed.
 - **Instead:** bind the turn to its task on the server. The UI sends the task message with a request ID derived from the run (`settingsSuggestionRequestId`); the gateway finds the turn's message (through Retry), matches its receipt to the run and refuses every other setting write in that turn. Later turns of the session stay ordinary. Memory organizer runs bind the same way.
 - **Found in:** [RFC 0052](../rfc/0052-canvas-layout.md#organize-overview-suggest-settings-and-frame-release-in-the-ui-2026-12-27), `packages/library/core/src/runs.ts` (`settingsSuggestionRun`) and `services/studiod/src/gateway.ts`.
+
+## A confirmed prompt edit can relabel its sibling
+
+- **Symptom:** Changing a video prompt marked an unchanged author frame prompt as Agent work.
+- **Cause:** The entire shot shares one `promptState`. A separate style update can also invalidate every shot across scripts.
+- **Instead:** Keep existing-row prompt suggestions in chat and inspect style usage before proposing an update. See the [regression tests](../../packages/canvas/core/src/script.test.ts) and [reference skills](../rfc/0058-timeline-editor-roadmap.md).
+
+## Codex keeps both skills when two folders hold the same name
+
+- **Symptom:** with a project skill folder and a second folder passed to `skills/extraRoots/set`, `skills/list` returned two enabled skills with one name (Codex 0.180.0).
+- **Cause:** extra roots are merged, not ranked. DeepSeek Harness gives every custom folder the same rank too.
+- **Instead:** decide precedence before handing folders over, and pass only folders whose skills won. Compare against everything a scanner finds, not only what our list shows: Codex also reads nested `SKILL.md` files, and DeepSeek Harness reads Markdown files directly in the folder.
+- **Found in:** [RFC 0033 step c](../rfc/0033-author-skill-library.md), `services/studiod/src/project-skill-names.ts`.
+
+## A cache folder in the data directory may already be somebody's project
+
+- **Symptom:** a design that emptied its own cache folder at every start would have deleted a project whose directory the author had once placed there.
+- **Cause:** project and work directories can be any absolute path, so a new folder name below the data directory is not free by definition.
+- **Instead:** mark the folder as ours when we create it, write each run into a fresh subfolder, and remove old files one by one only when name and bytes are what we wrote. Check overlaps with recorded projects, deleted ones included, before the first write.
+- **Found in:** `services/studiod/src/skill-projection.ts`.
+
+## A message that was never sent must not be revived from history
+
+- **Symptom:** Stop during the first start of a child lost its brief, and opening the project later could start an old brief by itself, also after a newer one had been worked through.
+- **Cause:** starting a turn claims its mail. The claim of a start that was interrupted stayed with a dead message, and recovery sends every batch again that was not acknowledged. Giving the mail back instead made it worse: the old copy then had to know whether it might have arrived, whether its text was current, whether a newer one existed and whose child it had been.
+- **Instead:** keep one source for what is due, here the brief on the work item, and decide at the one place where every turn starts whether it was ever sent. Retire the copies that provably were not. Take only proof that a turn did not arrive, a refused message or no start time, and treat everything else as arrived. A state such as `withdrawn` is no proof, because Retry sets it on a message that may have been received.
+- **Found in:** [RFC 0009](../rfc/0009-work-items-and-board.md#first-brief), `services/studiod/src/first-brief.test.ts`.

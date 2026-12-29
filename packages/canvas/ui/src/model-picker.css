@@ -9,7 +9,7 @@
 .vis-model-list { flex: none; max-height: min(220px, 30vh); overflow-y: auto; }
 .vis-model-list h4 { font-size: 11px; font-weight: 500; letter-spacing: 1px; color: var(--vis-text-dim); margin: 8px 0 4px; }
 .vis-model-list button { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 6px; text-align: left; border: 0; background: transparent; }
-.vis-model-list button:hover { background: var(--vis-node); }
+.vis-model-list button:hover { background: var(--vis-fill-hover); }
 .vis-model-list button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vis-model-list button > svg { flex: none; }
 .vis-model-list button > small { flex: none; font-size: 10px; padding: 2px 4px; border-radius: 3px; background: var(--vis-node); }
@@ -19,14 +19,10 @@
 .vis-model-params { flex: 0 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid var(--vis-panel-border); margin-top: 12px; padding-top: 8px; }
 .vis-param-field { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 10px 0; font-size: 12px; }
 .vis-model-params small { color: var(--vis-text-faint); margin-left: 8px; }
-.vis-model-params input, .vis-model-params select { width: 140px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-panel-border); border-radius: 4px; padding: 6px; }
+.vis-model-params input:not(.vis-switch), .vis-model-params select { width: 140px; background: var(--vis-bg); color: var(--vis-text); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); padding: 6px 8px; font: inherit; }
 .vis-param-segments { display: flex; align-items: center; gap: 3px; }
 .vis-param-segments button { font-size: 11px; padding: 4px 6px; }
-.vis-model-params .vis-param-custom { width: 92px; font-size: 11px; padding: 4px 6px; }
-.vis-param-toggle { width: 28px; height: 16px; padding: 2px; border: 0; border-radius: 8px; background: var(--vis-input-edge); flex: none; }
-.vis-param-toggle::before { content: ''; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--vis-text); transition: transform 120ms; }
-.vis-param-toggle[aria-checked=true] { background: var(--vis-accent); }
-.vis-param-toggle[aria-checked=true]::before { transform: translateX(12px); background: var(--vis-bg); }
+.vis-model-params input.vis-param-custom { width: 92px; font-size: 11px; padding: 4px 6px; }
 .vis-model-picker :focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 2px; }
 .vis-model-manage { flex: none; width: 100%; margin-top: 8px; }
 /* 与设置对话框的下拉框保持一致：去掉原生外观，用 SVG 箭头 */

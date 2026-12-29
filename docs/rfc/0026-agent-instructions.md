@@ -255,6 +255,8 @@ Two later refinements add about 60 words to the core. A requested storyboard or 
 
 The evaluation runner gained scenarios A2–A6, a check that fails on the generation attempts it can observe in the project, first-text timing per turn and model pinning; see [its README](../../apps/web/agent-eval/README.md#creator-intent-baseline-a2a6). No real Agent has run them yet.
 
+The shared author rules also ask all six runtimes to play back an open brief before multi-shot or paid work and confirm only unsettled, undelegated choices (2026-12-28). The cue adds no approval gate or guide topic. Optional [reference skills](0058-timeline-editor-roadmap.md) elaborate this behavior. The [paired evaluation](../../apps/web/agent-eval/README.md) separates controls without installed skills from selected-skill runs and checks through recall, including a single confirmed local preview.
+
 ## Open questions
 
 1. Should guides also be offered to the user, for example as a "how agents work here" page? Not in this RFC.

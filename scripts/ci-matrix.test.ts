@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { ALL_OS, CROSS_OS_PATTERNS, crossOsMatches, isCrossOsPath, selectMatrix } from './ci-matrix.mjs'
+import { repo, repoEnv } from './testing/git-repo'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const pr = (...files: string[]) => selectMatrix({ event: 'pull_request', inputOs: '', files }).os
@@ -14,6 +14,7 @@ describe('pull request matrix', () => {
     ['README.md'], ['docs/rfc/0058-interchange.md'], ['packages/canvas/ui/src/CanvasView.tsx'],
     ['packages/workbench/core/src/session.ts'], ['apps/web/src/client/App.tsx'], ['apps/web/src/client/render.test.ts'],
     ['packages/assets/src/assets.ts'], ['apps/cli/src/main.ts'], ['runtime-notes.md'], ['scripts/check-privacy.mjs'], ['.github/workflows/other.yml'],
+    ['packages/protocol/src/session.ts'], ['services/studiod/src/media.ts'], ['packages/workbench/ui/src/HomeOverlay.tsx'],
   ])('stays on Ubuntu for an ordinary change: %s', file => {
     expect(pr(file)).toEqual(['ubuntu-24.04'])
   })
@@ -27,6 +28,12 @@ describe('pull request matrix', () => {
     ['runtime/app-paths.ts'], ['runtime/login-shell-path.ts'], ['runtime/start-studiod.mjs'],
     ['packages/assets/src/temp-dir.ts'], ['packages/assets/src/temp-dir.test.ts'],
     ['apps/cli/src/cloud-credentials.ts'], ['apps/cli/src/upload-containment.ts'], ['apps/cli/src/upload-containment.test.ts'],
+    ['packages/workbench/core/src/sandbox.ts'], ['packages/workbench/core/src/sandbox.test.ts'],
+    ['packages/workbench/core/src/containment.ts'], ['packages/workbench/core/src/containment.test.ts'],
+    ['packages/protocol/src/runtime.ts'], ['packages/protocol/src/directory-name.test.ts'],
+    ['services/studiod/src/media-search.ts'], ['services/studiod/src/media-search.test.ts'],
+    ['apps/web/src/client/App.hand-over.test.ts'],
+    ['scripts/shift-left.mjs'], ['scripts/shift-left-select.mjs'], ['scripts/hooks/pre-push'], ['scripts/testing/git-repo.ts'],
     ['scripts/build-ffmpeg-windows.mjs'], ['scripts/ci-matrix.mjs'], ['.github/workflows/ci.yml'],
   ])('expands to every runner for a cross-OS change: %s', file => {
     expect(pr('README.md', file)).toEqual(ALL_OS)
@@ -73,26 +80,16 @@ describe('other events', () => {
 
 describe('command line', () => {
   it('writes the pull request matrix from the merge commit diff to GITHUB_OUTPUT', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'vis-ci-matrix-'))
-    try {
-      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=me@example.com', ...args], { cwd: dir, encoding: 'utf8' })
-      git('init', '-q')
-      writeFileSync(join(dir, 'README.md'), 'a\n')
-      git('add', '.')
-      git('commit', '-qm', 'base')
-      const run = () => {
-        const output = join(dir, 'output.txt')
-        writeFileSync(output, '')
-        execFileSync(process.execPath, [join(root, 'scripts/ci-matrix.mjs')], { cwd: dir, env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '' } })
-        return readFileSync(output, 'utf8')
-      }
-      // A single commit has no HEAD^1: the lookup fails and every runner is selected.
-      expect(run()).toBe(`os=${JSON.stringify(ALL_OS)}\n`)
-      writeFileSync(join(dir, 'README.md'), 'b\n')
-      git('commit', '-qam', 'docs')
-      expect(run()).toBe('os=["ubuntu-24.04"]\n')
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+    const { dir, commit } = repo()
+    const run = () => {
+      const output = join(dir, 'output.txt')
+      writeFileSync(output, '')
+      execFileSync(process.execPath, [join(root, 'scripts/ci-matrix.mjs')], { cwd: dir, env: repoEnv({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '' }), stdio: 'pipe' })
+      return readFileSync(output, 'utf8')
     }
+    // A single commit has no HEAD^1: the lookup fails and every runner is selected.
+    expect(run()).toBe(`os=${JSON.stringify(ALL_OS)}\n`)
+    commit('README.md', 'b\n')
+    expect(run()).toBe('os=["ubuntu-24.04"]\n')
   })
 })

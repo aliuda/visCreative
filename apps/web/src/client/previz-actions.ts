@@ -1,4 +1,4 @@
-import { extensionPosition } from '@vis/canvas-ui'
+import { extensionPosition, panelDestination } from '@vis/canvas-ui'
 import type { CanvasActions, ProviderCatalog } from '@vis/canvas-ui'
 import type { CanvasOp, JobView, MethodResult, NodeView, PrevizPanel } from '@vis/protocol'
 import { RpcError } from './rpc'
@@ -30,10 +30,13 @@ export function previzCanvasActions(call: Call, apply: Apply, catalog: () => Pro
       const node = nodes.find(node => node.nodeId === request.nodeId)
       const content = main(node)?.content
       const panel = content?.type === 'previz' ? content.doc.panels.find(panel => panel.id === request.panelId) : undefined
-      if (!node || !panel || !(panel.image ?? (panel.use === 'composition' ? panel.blockout : null))) throw new Error('Draw or import a panel first')
+      if (!node || !panel) throw new Error('Draw or import a panel first')
       const script = nodes.find(node => node.nodeId === panel.shot?.scriptNodeId)
       const scriptContent = main(script)?.content
       const linked = scriptContent?.type === 'script' && scriptContent.doc.shots.some(shot => shot.id === panel.shot?.shotId) ? panel.shot : null
+      // Another window or an Agent may have changed the panel before this page heard of it: never act on what the author did not see.
+      if (panelDestination(panel, linked) !== request.destination) throw new RpcError('revision_conflict', 'The panel changed', { reason: 'previz.panel_changed' })
+      if (!(panel.image ?? (panel.use === 'composition' ? panel.blockout : null))) throw new Error('Draw or import a panel first')
       if (request.action === 'set_frame' && (panel.use !== 'frame' || !linked)) throw new Error('Link a frame panel to a shot first')
       if (panel.use === 'frame' && panel.frameRole === 'last' && !linked) throw new Error('Link a shot first')
       let firstSlot: ReturnType<typeof main>
@@ -63,7 +66,7 @@ export function previzCanvasActions(call: Call, apply: Apply, catalog: () => Pro
       })
       let job = await call<JobView>('generation.get', { jobId: submitted.jobId, waitMs: 30_000 })
       while (['queued', 'running', 'finalizing'].includes(job.status)) job = await call<JobView>('generation.get', { jobId: job.jobId, waitMs: 30_000 })
-      if (job.status !== 'succeeded') throw new RpcError(job.error?.code ?? 'unavailable', job.error?.message ?? 'Panel generation did not succeed', job.error?.data)
+      if (job.status !== 'succeeded') throw Object.assign(new RpcError(job.error?.code ?? 'unavailable', job.error?.message ?? 'Panel generation did not succeed', job.error?.data), { jobFailed: job.status === 'failed' })
       const output = job.outputs[0]?.delivery.nodeId
       if (output && linked) await apply([{ op: 'node.setMeta', nodeId: output, shot: { ...linked, role: kind === 'image' ? 'first' : 'video' } }])
     },

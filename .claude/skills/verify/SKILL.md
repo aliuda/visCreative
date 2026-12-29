@@ -27,6 +27,8 @@ If `pnpm` is not on `PATH`, see [the lesson](../../../docs/lessons/tooling.md#pn
 
 First run `git add -N <new files>`: the privacy check cannot see untracked files. `git status --short` must show no `??` line for a file you mean to commit.
 
+`pnpm verify:l0` runs the fast checks for your changes and prints the browser files to run next (`pnpm verify:l1`). Neither replaces the full gate.
+
 | Change | While working | Before calling it done |
 | --- | --- | --- |
 | Docs or skills only | `pnpm check:privacy` | the same; open the links you added |

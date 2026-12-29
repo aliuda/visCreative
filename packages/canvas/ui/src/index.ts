@@ -21,6 +21,7 @@ export type { ScriptActions, ScriptAgentRequest, ScriptAgentState, ScriptAgentTa
 export { latestTimelineExport, timelineReadingOrder, timelineSummary, timelineExportRequest } from './timeline-card'
 export { timelineMessages } from './timeline-messages'
 export { assembleScriptTimeline, scriptConflictPart, scriptPatchParts } from './script-table'
+export { panelDestination } from './previz'
 export { previzMessages } from './previz-messages'
 
 export { extensionPosition } from './graph'

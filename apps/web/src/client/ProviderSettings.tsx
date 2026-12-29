@@ -1,24 +1,34 @@
-import { CloseIcon, IconButton, describeError, type Locale, messagesFor, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, IconButton, describeError, isComposingKey, type Locale, messagesFor, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { defaultParams, retirementStatus, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
-import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
+import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ExpectedProvider, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
+import { type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { MySkills } from './MySkills'
 import { WorkingHabits } from './WorkingHabits'
 import { MediaHostingSettings } from './MediaHostingSettings'
-import { ProxyEditor } from './ProxySettings'
-import { mySkillsMessages, workingHabitsMessages } from './messages'
+import { carriesCredentials, ProxyEditor } from './ProxySettings'
+import { TelemetrySettings, type TelemetryChoice } from './Telemetry'
 import { RecentlyDeleted } from './RecentlyDeleted'
-import { proxyMessages, settingsMessages } from './messages'
+import { settingsMessages } from './messages'
+import { ProviderHub, type ServiceStatus } from './ProviderHub'
+import { BackIcon, NoticeIcon } from './settings-icons'
+import { focusables, isFocusable, wrapTab } from './settings-focus'
+import { SettingsNav, type SettingsSection } from './SettingsNav'
+import { SettingsSelect } from './SettingsSelect'
+import { callForService } from './expected-service'
 import { localizedProvider } from './providerLabels'
 import type { ProviderCatalogClient } from './provider-catalog'
 import './provider-settings.css'
 
 type Provider = ProviderConfig['providers'][number]
 type Kind = 'image' | 'video' | 'audio'
+/** Where focus goes once React has shown the page it belongs to */
+type FocusTarget = { kind: 'field'; path: string } | { kind: 'service'; id: string } | { kind: 'heading' | 'addService' | 'limits' }
 type Props = {
   catalog: ProviderCatalog
   localePreference: Locale | null
   onLocaleChange(locale: Locale | null): Promise<void>
+  /** RFC 0063; absent in builds that can never send, which then show no such section */
+  telemetry?: TelemetryChoice | undefined
   slots?: WorkSlotsView
   projects?: { spaceId: string; name: string }[]
   spaceId?: string
@@ -27,6 +37,8 @@ type Props = {
   /** RFC 0057 Phase 3: the Working habit draft a transcript card asked to review */
   habitDraftId?: string | undefined
   initialSection?: 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'
+  /** Opens this service's own page instead of the list */
+  initialProviderId?: string | undefined
   rpc: { call<T = any>(method: string, params?: any): Promise<T>; onSkillsChanged?(listener: () => void): () => void; onHabitsChanged?(listener: () => void): () => void; onProvidersChanged?(listener: () => void): () => void }
   /** The connection's catalog client, which knows whether this daemon sends known-model notices */
   providerCatalog: Pick<ProviderCatalogClient, 'list' | 'update'>
@@ -55,6 +67,34 @@ function configuration(catalog: ProviderCatalog): ProviderConfig {
   }
 }
 
+/** What a service is as far as its credentials go. The same ID with another answer here is a different destination for them. */
+function identityOf(catalog: ProviderCatalog, id: string): string | null {
+  const provider = catalog.providers.find(provider => provider.id === id && !isBuiltin(provider.type))
+  return provider ? JSON.stringify([provider.type, provider.baseUrl ?? '', provider.region ?? null, provider.endpoints ?? null, provider.available !== false, catalog.providerTypes.some(type => type.type === provider.type)]) : null
+}
+const identities = (catalog: ProviderCatalog) => JSON.stringify(catalog.providers.map(provider => [provider.id, identityOf(catalog, provider.id)]))
+const usable = (catalog: ProviderCatalog, id: string) => catalog.providers.some(provider => provider.id === id && provider.available !== false && catalog.providerTypes.some(type => type.type === provider.type))
+
+/** Tells whether a typed key is still the same one without keeping a second copy of it. Spaces around it are never sent. */
+function markOf(key: string): string {
+  const text = key.trim()
+  let hash = 5381
+  for (let i = 0; i < text.length; i++) hash = (hash * 33) ^ text.charCodeAt(i)
+  return `${text.length}:${hash}`
+}
+
+/** Where requests with a service's key go. */
+const destinationOf = (service: Pick<Provider, 'region' | 'endpoints'> & { baseUrl?: string | undefined }) => JSON.stringify([service.baseUrl ?? '', service.region ?? null, service.endpoints ?? null])
+
+/** The endpoint without its login, or nothing when what is left may still hold one. */
+function safeEndpoint(baseUrl: string): string | undefined {
+  try {
+    const { origin, pathname } = new URL(baseUrl)
+    const endpoint = `${origin}${pathname === '/' ? '' : pathname}`
+    return origin === 'null' || carriesCredentials(endpoint) ? undefined : endpoint
+  } catch { return undefined }
+}
+
 function safeError(error: unknown, fallback: string, locale: Locale, hidden: string, secret = '') {
   let message = describeError(error instanceof Error || (error && typeof error === 'object' && 'message' in error) ? error : new Error(fallback), locale)
   if (secret) {
@@ -64,15 +104,13 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, slots, projects = [], spaceId, onSkillsUsed, initialSection, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
-  const proxyText = useMessages(proxyMessages)
-  const skillMessages = useMessages(mySkillsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
-  const habitText = useMessages(workingHabitsMessages)
   const [habitsDirty, setHabitsDirty] = useState(false)
   const [hostingDirty, setHostingDirty] = useState(false)
-  const [proxyDirty, setProxyDirty] = useState(false)
+  // By service: a proxy edit waits on its own page while the author looks at another service
+  const [proxyDirty, setProxyDirty] = useState<Record<string, boolean>>({})
   const [networkDirty, setNetworkDirty] = useState(false)
   const { locale, setLocale } = useLocale()
   const format = useFormat()
@@ -104,21 +142,48 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   const text = (value: Record<'zh' | 'en', string>) => value[locale === 'zh-CN' ? 'zh' : 'en']
   const noticeBadge = (notice: ModelNotice) => <span className={`provider-settings-model-notice is-${notice.kind}`}>{notice.kind === 'deprecated' ? m.settingsModelDeprecated : m.settingsModelRegion}</span>
   useEffect(() => { if (choosingType) chooser.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [choosingType])
+  const heading = useRef<HTMLHeadingElement>(null)
+  // Set together with the page it needs; the effect runs after that page is on screen and nothing around it is inert any more
+  const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(initialSection === 'guardrails' ? { kind: 'limits' } : null)
+  // Credentials typed but not saved, by field: how to forget each. Whatever takes such a field away asks once and forgets first.
+  const secrets = useRef(new Map<string, () => void>())
+  const noteSecret = useCallback((source: string, forget: (() => void) | null) => { if (forget) secrets.current.set(source, forget); else secrets.current.delete(source) }, [])
+  function forgetSecrets(which: (source: string) => boolean) {
+    for (const [source, forget] of [...secrets.current]) if (which(source)) { forget(); secrets.current.delete(source) }
+  }
+  function mayForgetSecrets(which: (source: string) => boolean = () => true) {
+    if (![...secrets.current.keys()].some(which)) return true
+    if (!window.confirm(m.settingsSecretDiscard)) return false
+    forgetSecrets(which)
+    return true
+  }
+  // What the page shows. It stands still while anything here is unsaved and a service changed elsewhere; the change waits in latest.
   const [knownCatalog, setKnownCatalog] = useState(catalog)
-  const currentCatalog = useRef(knownCatalog)
-  currentCatalog.current = knownCatalog
+  // What the daemon said last, for answers that arrive after the page moved on
+  const live = useRef(catalog)
   const [base, setBase] = useState(() => configuration(catalog))
   const [draft, setDraft] = useState(() => configuration(catalog))
   const [latest, setLatest] = useState<ProviderCatalog | null>(null)
-  const [selectedId, setSelectedId] = useState(catalog.providers[0]?.id ?? '')
-  const [section, setSection] = useState<'providers' | 'defaults' | 'guardrails' | 'recentlyDeleted' | 'general' | 'appearance' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'>(initialSection ?? 'providers')
+  // null is the list of services
+  const [selectedId, setSelectedId] = useState<string | null>(initialProviderId ?? null)
+  const [section, setSection] = useState<SettingsSection>(initialSection === 'guardrails' ? 'defaults' : initialSection ?? 'providers')
+  // Services whose page was opened, with the type they had then: a proxy draft stays with that service and no other
+  const [visited, setVisited] = useState<Record<string, string>>(() => {
+    const type = catalog.providers.find(provider => provider.id === initialProviderId)?.type
+    return initialProviderId && type ? { [initialProviderId]: type } : {}
+  })
   const [knownSlots, setKnownSlots] = useState(slots)
   const [slotLimits, setSlotLimits] = useState<Record<string, number | null>>({})
   const [keyEntered, setKeyEntered] = useState(false)
+  // The address on screen when the key was typed
+  const [keyFor, setKeyFor] = useState<string | null>(null)
+  const keyMark = useRef('')
+  // Counts up when the author gives up a proxy draft for a service that changed: its editor starts over
+  const [proxyResets, setProxyResets] = useState<Record<string, number>>({})
   const [busy, setBusy] = useState<'config' | 'key' | 'slots' | 'test' | null>(null)
   const [attempted, setAttempted] = useState(false)
   const [error, setError] = useState<{ key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed' | 'settingsTestFailed'; details: Record<Locale, string> } | 'slotInvalid' | null>(null)
-  const [status, setStatus] = useState<'settingsSaved' | 'settingsSlotSaved' | 'settingsKeyCleared' | 'settingsKeySaved' | 'settingsLoaded' | 'settingsTestPassed' | null>(null)
+  const [status, setStatus] = useState<'settingsServiceGone' | 'settingsSaved' | 'settingsSlotSaved' | 'settingsKeyCleared' | 'settingsKeySaved' | 'settingsLoaded' | 'settingsTestPassed' | null>(null)
   function reportError(key: 'settingsSaveFailed' | 'settingsSlotSaveFailed' | 'settingsKeyClearFailed' | 'settingsKeySaveFailed' | 'settingsTestFailed', error: unknown, secret = '') {
     const detail = (locale: Locale) => {
       const texts = messagesFor(settingsMessages, locale)
@@ -128,6 +193,8 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   }
   const dirty = JSON.stringify(draft) !== JSON.stringify(base)
   const slotsDirty = Object.keys(slotLimits).length > 0
+  const anyProxyDirty = Object.values(proxyDirty).some(Boolean)
+  const anyDirty = dirty || keyEntered || slotsDirty || skillsDirty || habitsDirty || hostingDirty || anyProxyDirty || networkDirty
   const validation = ProviderConfigSchema.safeParse(draft)
   const errors: Record<string, string> = {}
   if (attempted && !validation.success) {
@@ -148,19 +215,47 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     }
   }, [])
 
+  // After the effect that opens the dialog, which focuses its first control
   useEffect(() => {
+    const root = dialog.current
+    if (!focusTarget || !root) return
+    const find = (selector: string) => [...root.querySelectorAll<HTMLElement>(selector)].find(element => element.matches('[tabindex="-1"]') ? element.checkVisibility?.() ?? true : isFocusable(element))
+    const target = focusTarget.kind === 'field' ? find(`[data-path="${CSS.escape(focusTarget.path)}"]`) ?? find('[data-settings-invalid]')
+      : focusTarget.kind === 'service' ? find(`[data-service="${CSS.escape(focusTarget.id)}"]`) ?? addButton.current
+        : focusTarget.kind === 'addService' ? addButton.current
+          : focusTarget.kind === 'limits' ? find('[data-settings-limits]') : heading.current
+    if (!target) return
+    target.scrollIntoView({ block: focusTarget.kind === 'limits' ? 'start' : 'nearest' })
+    target.focus({ preventScroll: true })
+  }, [focusTarget])
+
+  function receive(catalog: ProviderCatalog) {
+    live.current = catalog
     const next = configuration(catalog)
+    const same = JSON.stringify(next) === JSON.stringify(base)
+    // Showing the change could take a field away with a credential in it, or put another service behind it
+    if ((dirty || keyEntered || anyProxyDirty) && (!same || identities(catalog) !== identities(knownCatalog))) { setLatest(catalog); return }
     setKnownCatalog(catalog)
-    if (JSON.stringify(next) === JSON.stringify(base)) {
-      setLatest(null)
-    } else if (dirty || keyEntered) {
-      setLatest(catalog)
-    } else {
-      setBase(next)
-      setDraft(next)
-      setLatest(null)
-    }
-  }, [catalog])
+    setLatest(null)
+    if (same) return
+    setBase(next)
+    setDraft(next)
+    keepExisting(catalog)
+  }
+  const received = useRef(receive)
+  received.current = receive
+  useEffect(() => { received.current(catalog) }, [catalog])
+
+  /** After another configuration took over: forget pages of services that are gone or are another service under the same ID. */
+  function keepExisting(result: ProviderCatalog) {
+    const alive = (id: string) => result.providers.some(provider => provider.id === id && (!visited[id] || visited[id] === provider.type))
+    setVisited(current => Object.fromEntries(Object.entries(current).filter(([id]) => alive(id))))
+    if (selectedId === null || alive(selectedId)) return
+    setSelectedId(null)
+    if (section !== 'providers') return
+    setStatus('settingsServiceGone')
+    setFocusTarget({ kind: 'heading' })
+  }
 
   useEffect(() => { setKnownSlots(slots) }, [slots])
 
@@ -168,42 +263,73 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   const providerIndex = draft.providers.findIndex(provider => provider.id === selectedId)
   const provider = draft.providers[providerIndex]
   const builtin = builtins.find(provider => provider.id === selectedId)
-  const savedProvider = knownCatalog.providers.find(provider => provider.id === selectedId && !isBuiltin(provider.type))
+  // Another type under this ID is another service: its key and proxy are not this page's to change
+  const savedProvider = knownCatalog.providers.find(saved => saved.id === selectedId && !isBuiltin(saved.type) && (!provider || saved.type === provider.type))
   const descriptor = knownCatalog.providerTypes.find(type => type.type === provider?.type)
   const readOnly = Boolean(provider && (!descriptor || savedProvider?.available === false))
+  // The author's draft is for the service on screen; its credentials must not go to what the daemon now has under this ID
+  const conflict = (id: string) => latest !== null && identityOf(latest, id) !== identityOf(knownCatalog, id)
+  const locked = selectedId !== null && conflict(selectedId)
+  const expected = (id: string): ExpectedProvider | undefined => {
+    const saved = knownCatalog.providers.find(item => item.id === id)
+    return saved && { type: saved.type, baseUrl: saved.baseUrl ?? '' }
+  }
+  // A key goes to the saved address, so it is saved only while the page shows that one, and only if it was typed for it
+  const destination = provider ? destinationOf(provider) : null
+  const moved = Boolean(provider && savedProvider && destination !== destinationOf(savedProvider))
+  const otherKey = keyEntered && keyFor !== destination
   const region = provider?.region ?? descriptor?.regions.find(region => region.baseUrl === provider?.baseUrl)?.id ?? 'custom'
-  function serviceStatus(entry: { id: string; type: string }) {
+  function serviceStatus(entry: { id: string; type: string }): ServiceStatus {
     if (isBuiltin(entry.type)) return 'configured'
     const type = knownCatalog.providerTypes.find(type => type.type === entry.type)
     const saved = knownCatalog.providers.find(item => item.id === entry.id)
     return !type || saved?.available === false ? 'unavailable' : type.needsKey && !saved?.hasKey ? 'keyMissing' : 'configured'
   }
-  const statusLabel = { configured: m.settingsConfigured, keyMissing: m.settingsNotConfigured, unavailable: m.settingsUnavailable }
+  // A pasted login makes the address invalid, so it cannot be saved, and it must not wait in a draft nobody sees either
+  const savedUrl = base.providers.find(item => item.id === provider?.id)?.baseUrl
+  const urlSecret = provider && provider.baseUrl !== savedUrl && carriesCredentials(provider.baseUrl) ? provider.id : null
+  useLayoutEffect(() => {
+    noteSecret('baseUrl', urlSecret === null ? null : () => setDraft(current => ({ ...current, providers: current.providers.map(item => item.id === urlSecret ? { ...item, baseUrl: safeEndpoint(item.baseUrl) ?? savedUrl ?? '' } : item) })))
+  }, [urlSecret, savedUrl])
   const fieldPath = `providers.${providerIndex}`
   const fieldError = (path: string) => errors[path]
     ? <span className="provider-settings-error" id={`${prefix}-${path}`}>{errors[path]}</span>
     : null
-  const errorProps = (path: string) => ({ 'aria-invalid': Boolean(errors[path]), 'aria-describedby': errors[path] ? `${prefix}-${path}` : undefined })
+  const errorProps = (path: string) => ({ 'data-path': path, 'aria-invalid': Boolean(errors[path]), 'aria-describedby': errors[path] ? `${prefix}-${path}` : undefined })
 
   function clearInput() {
     if (keyInput.current) keyInput.current.value = ''
+    keyMark.current = ''
     setKeyEntered(false)
+    noteSecret('key', null)
   }
 
+  const closed = useRef(false)
   function close() {
     if (languageBusy) return
-    if ((dirty || keyEntered || slotsDirty || skillsDirty || habitsDirty || hostingDirty || proxyDirty || networkDirty) && !window.confirm(m.settingsDiscard)) return
-    clearInput()
+    // One question covers typed credentials too: closing gives up everything that is not saved
+    if (anyDirty && !window.confirm(m.settingsDiscard)) return
+    forgetSecrets(() => true)
+    closed.current = true
     onClose()
   }
 
-  function select(id: string) {
-    clearInput()
-    setSection('providers')
+  /** Escape gives up the top layer only: the type chooser when it is open, else Settings. */
+  function dismiss() { if (choosingType) closeChooser(); else close() }
+
+  /** Every change of page. False when the author stays to save what they typed; then nothing has moved. */
+  function navigate(next: SettingsSection, id: string | null = null, focus: FocusTarget | null = null): boolean {
+    if ((next !== section || id !== selectedId) && !mayForgetSecrets()) return false
+    setSection(next)
     setSelectedId(id)
+    const type = id && [...draft.providers, ...knownCatalog.providers].find(provider => provider.id === id)?.type
+    if (type) setVisited(current => ({ ...current, [id]: type }))
     setError(null)
     setStatus(null)
+    if (focus) setFocusTarget(focus)
+    return true
   }
+  const openHub = () => navigate('providers', null, selectedId ? { kind: 'service', id: selectedId } : null)
 
   function edit(next: Provider) {
     setDraft(current => {
@@ -219,34 +345,51 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
 
   function closeChooser() {
     setChoosingType(false)
-    addButton.current?.focus()
+    setFocusTarget({ kind: 'addService' })
   }
 
   function add(type: ProviderCatalog['providerTypes'][number]) {
     const first = type.regions[0]
     const next: Provider = { id: `${type.type}-${crypto.randomUUID()}`, type: type.type, label: text(type.label), baseUrl: first?.baseUrl ?? '', ...(first ? { region: first.id } : {}), ...(type.settingsSchema ? { settings: defaultParams(type.settingsSchema) } : {}), imageModels: [], videoModels: [], audioModels: [] }
     setDraft(current => ({ ...current, providers: [...current.providers, next] }))
-    select(next.id)
-    closeChooser()
+    setChoosingType(false)
+    setVisited(current => ({ ...current, [next.id]: next.type }))
+    navigate('providers', next.id, { kind: 'heading' })
   }
 
   function remove() {
-    if (!provider || !window.confirm(m.settingsRemoveProvider(provider.label))) return
+    if (!provider || !window.confirm(m.settingsRemoveProvider(provider.label)) || !mayForgetSecrets()) return
     setDraft(current => {
       const defaults = { ...current.defaults }
       for (const kind of ['image', 'video', 'audio'] as const) if (defaults[kind]?.provider === provider.id) delete defaults[kind]
       return { ...current, providers: current.providers.filter(item => item.id !== provider.id), defaults }
     })
-    select(builtins[0]?.id ?? draft.providers.find(item => item.id !== provider.id)?.id ?? '')
+    navigate('providers', null, { kind: 'heading' })
   }
 
-  function accept(result: ProviderCatalog) {
+  /** A removal takes effect only on Save, so until then the service, its defaults and its proxy draft can come back. */
+  function restore(id: string) {
+    const saved = base.providers.find(item => item.id === id)
+    if (!saved) return
+    setDraft(current => {
+      const defaults = { ...current.defaults }
+      for (const kind of ['image', 'video', 'audio'] as const) if (!defaults[kind] && base.defaults[kind]?.provider === id) defaults[kind] = base.defaults[kind]
+      const order = (item: Provider) => { const index = base.providers.findIndex(entry => entry.id === item.id); return index < 0 ? base.providers.length : index }
+      return { ...current, providers: [...current.providers, saved].sort((a, b) => order(a) - order(b)), defaults }
+    })
+    setFocusTarget({ kind: 'service', id })
+  }
+
+  function accept(result: ProviderCatalog, held: boolean) {
     const next = configuration(result)
+    live.current = result
     setBase(next)
     setDraft(next)
-    setKnownCatalog(result)
-    setLatest(null)
     setAttempted(false)
+    // A save can come back with a service this app can no longer use. What is typed for it stays until the author lets it go.
+    const typed = held && draft.providers.some(item => (proxyDirty[item.id] || (keyEntered && item.id === selectedId)) && usable(knownCatalog, item.id) && !usable(result, item.id))
+    setLatest(typed ? result : null)
+    if (!typed) { setKnownCatalog(result); keepExisting(result) }
     onUpdated(result)
   }
 
@@ -256,20 +399,18 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     setStatus(null)
     if (busy) return
     if (!validation.success) {
-      const issue = validation.error.issues[0]
-      if (issue?.path[0] === 'limits') setSection('guardrails')
-      if (issue?.path[0] === 'defaults') setSection('defaults')
-      if (issue?.path[0] === 'providers' && typeof issue.path[1] === 'number') {
-        const invalid = draft.providers[issue.path[1]]
-        if (invalid) select(invalid.id)
-      }
-      requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
+      const path = validation.error.issues[0]!.path
+      const field: FocusTarget = { kind: 'field', path: path.join('.') }
+      const invalid = path[0] === 'providers' && typeof path[1] === 'number' ? draft.providers[path[1]] : undefined
+      if (invalid) navigate('providers', invalid.id, field)
+      else if (path[0] === 'limits' || path[0] === 'defaults') navigate('defaults', null, field)
+      else setFocusTarget(field)
       return
     }
     if (latest && !window.confirm(m.settingsOverwrite)) return
     setBusy('config')
     try {
-      accept(await providerCatalog.update(validation.data))
+      accept(await providerCatalog.update(validation.data), true)
       setStatus('settingsSaved')
     } catch (error) {
       reportError('settingsSaveFailed', error)
@@ -314,7 +455,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
       <div className="provider-settings-field">
         <label htmlFor={`${prefix}-slot-${spaceId}`}>{label}</label>
         <input id={`${prefix}-slot-${spaceId}`} type="number" min={1} max={32} step={1} placeholder={m.unlimited} disabled={Boolean(busy)} value={limit === null || Number.isNaN(limit) ? '' : limit} aria-invalid={invalid} onKeyDown={event => {
-          if (event.key === 'Enter') { event.preventDefault(); void saveSlotLimit(spaceId) }
+          if (event.key === 'Enter' && !isComposingKey(event.nativeEvent)) { event.preventDefault(); void saveSlotLimit(spaceId) }
         }} onChange={event => {
           const value = event.currentTarget.value === '' && !event.currentTarget.validity.badInput ? null : event.currentTarget.valueAsNumber
           setSlotLimits(current => {
@@ -331,22 +472,26 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   }
 
   async function changeKey(clear = false) {
-    if (!savedProvider || busy) return
+    if (!savedProvider || busy || locked || moved || (!clear && otherKey)) return
     if (clear && !window.confirm(m.settingsClearKeyConfirm)) return
-    const apiKey = keyInput.current?.value.trim() ?? ''
-    clearInput()
+    // Clearing the stored key says nothing about one being typed
+    const apiKey = clear ? '' : keyInput.current?.value.trim() ?? ''
+    if (!clear) clearInput()
     if (!clear && !apiKey) return
     setError(null)
     setStatus(null)
     setBusy('key')
+    const asked = identityOf(live.current, savedProvider.id)
     try {
-      const result = await rpc.call<{ providerId: string; hasKey: boolean }>(clear ? 'providers.clearKey' : 'providers.setKey', clear
+      const result = await callForService<{ providerId: string; hasKey: boolean }>(rpc, clear ? 'providers.clearKey' : 'providers.setKey', clear
         ? { providerId: savedProvider.id }
-        : { providerId: savedProvider.id, apiKey })
-      const catalog = currentCatalog.current
-      const next = { ...catalog, providers: catalog.providers.map(provider => provider.id === result.providerId ? { ...provider, hasKey: result.hasKey } : provider) }
-      setKnownCatalog(next)
-      onUpdated(next)
+        : { providerId: savedProvider.id, apiKey }, expected(savedProvider.id))
+      // The ID means another service by now, and this answer says nothing about that one
+      if (identityOf(live.current, savedProvider.id) !== asked) return
+      const keyed = (catalog: ProviderCatalog) => ({ ...catalog, providers: catalog.providers.map(provider => provider.id === result.providerId ? { ...provider, hasKey: result.hasKey } : provider) })
+      setKnownCatalog(keyed)
+      live.current = keyed(live.current)
+      onUpdated(live.current)
       setStatus(clear ? 'settingsKeyCleared' : 'settingsKeySaved')
     } catch (error) {
       reportError(clear ? 'settingsKeyClearFailed' : 'settingsKeySaveFailed', error, apiKey)
@@ -356,31 +501,33 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
   }
 
   async function testConnection() {
-    if (!savedProvider?.canTestConnection || !savedProvider.hasKey || dirty || keyEntered || busy) return
+    if (!savedProvider?.canTestConnection || !savedProvider.hasKey || dirty || keyEntered || proxyDirty[savedProvider.id] || networkDirty || busy || locked) return
+    const asked = identityOf(live.current, savedProvider.id)
+    const current = () => identityOf(live.current, savedProvider.id) === asked
     setBusy('test')
     setError(null)
     setStatus(null)
     try {
       await rpc.call('providers.test', { providerId: savedProvider.id })
-      setStatus('settingsTestPassed')
+      if (current()) setStatus('settingsTestPassed')
     } catch (error) {
-      reportError('settingsTestFailed', error)
+      if (current()) reportError('settingsTestFailed', error)
     } finally { setBusy(null) }
   }
 
   function trapFocus(event: KeyboardEvent<HTMLDialogElement>) {
     event.stopPropagation()
-    if (event.key !== 'Tab') return
-    const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.getClientRects().length)
-    const first = controls[0]
-    const last = controls[controls.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last?.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first?.focus()
-    }
+    if (event.nativeEvent.isComposing) return
+    // Handled here and prevented, so Chromium neither closes the dialog by itself nor asks a second time through cancel
+    if (event.key === 'Escape') { event.preventDefault(); if (!event.repeat) dismiss() }
+    if (event.key === 'Tab') wrapTab(event, choosingType && chooser.current ? chooser.current : event.currentTarget)
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    // Only this form, and only from a page whose footer offers it: editors inside Settings save on their own
+    if (event.target !== event.currentTarget || choosingType || !footer) return
+    void save()
   }
 
   function switchDraftModel(providerId: string, kind: Kind, fromModelId: string, toModelId: string, forceDefault = false) {
@@ -433,7 +580,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     return (
       <div className="provider-settings-field" key={kind}>
         <label htmlFor={`${prefix}-default-${kind}`}>{m.settingsDefaultModel(kindLabel[kind])}</label>
-        <select id={`${prefix}-default-${kind}`} disabled={Boolean(busy)} value={selected ? JSON.stringify([selected.provider, selected.model]) : ''} {...errorProps(`defaults.${kind}`)} onChange={event => {
+        <SettingsSelect id={`${prefix}-default-${kind}`} disabled={Boolean(busy)} value={selected ? JSON.stringify([selected.provider, selected.model]) : ''} {...errorProps(`defaults.${kind}`)} onChange={event => {
           const value = event.currentTarget.value
           const choice = groups.flatMap(group => group.models.map(model => ({ provider: group.id, model: model.id }))).find(choice => JSON.stringify([choice.provider, choice.model]) === value)
           setDraft(current => {
@@ -446,7 +593,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
         }}>
           <option value="">{kind === 'audio' ? m.settingsBuiltinDefaultMock : m.settingsBuiltinDefault}</option>
           {groups.map(group => <optgroup key={group.id} label={group.label}>{group.models.map((model, index) => <option key={index} value={JSON.stringify([group.id, model.id])}>{model.label || model.id || m.settingsUnnamedModel}{group.keyMissing ? m.settingsMissingKeySuffix : ''}</option>)}</optgroup>)}
-        </select>
+        </SettingsSelect>
         {defaultRetirement ? <div className="provider-settings-default-retirement" role="status">
           <span>{defaultRetirement.notice.retiresOn
             ? (defaultRetirement.status === 'retired' ? m.settingsDefaultModelRetired(defaultRetirement.notice.retiresOn) : m.settingsDefaultModelRetiring(defaultRetirement.notice.retiresOn))
@@ -460,120 +607,113 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
     )
   }
 
+  const footer = section === 'defaults' || (section === 'providers' && (selectedId !== null || dirty))
+  const kinds = (provider: Provider) => (['image', 'video', 'audio'] as const).filter(kind => provider[`${kind}Models`].length).map(kind => kindLabel[kind]).join(' · ')
+  const typeLabel = (type: string) => { const found = knownCatalog.providerTypes.find(item => item.type === type); return found ? text(found.label) : type }
+  const changed = (provider: Provider) => JSON.stringify(provider) !== JSON.stringify(base.providers.find(item => item.id === provider.id)) || Boolean(proxyDirty[provider.id])
+  const removed = base.providers.filter(saved => !draft.providers.some(item => item.id === saved.id))
+  // Every opened service keeps its proxy editor, hidden and without credentials, so an unsaved address survives a look elsewhere
+  const proxyEditors = Object.entries(visited).filter(([id, type]) => !isBuiltin(type) && usable(knownCatalog, id) && knownCatalog.providers.some(saved => saved.id === id && saved.type === type))
+  const detailHead = (title: ReactNode, action?: ReactNode) => <>
+    <button type="button" className="settings-back" disabled={Boolean(busy)} onClick={openHub}><BackIcon />{m.settingsBackToServices}</button>
+    <header className="settings-pane-head"><h2 ref={heading} tabIndex={-1} id={`${prefix}-service-title`}>{title}</h2>{action}</header>
+  </>
+  const isolation = <p className="provider-settings-isolation-notice"><NoticeIcon />{m.settingsNoAgentIsolation}</p>
   return (
-    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (choosingType) closeChooser(); else close() }} onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !dirty && !keyEntered && !slotsDirty && !skillsDirty && !habitsDirty && !hostingDirty && !proxyDirty && !networkDirty) close() }}>
-      <form noValidate onSubmit={event => { event.preventDefault(); if (section !== 'mySkills' && section !== 'workingHabits' && section !== 'hosting' && section !== 'network') void save() }}>
-        <header className="vis-dialog-header provider-settings-header">
-          <h1 id={`${prefix}-title`}>{section === 'providers' || section === 'defaults' ? m.settingsProviders : m.settingsTitle}</h1>
+    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) dismiss() }}
+      // Chromium closes a modal by itself when Escape repeats without other input, even after a refused cancel (docs/lessons/ui.md)
+      onClose={event => { const element = event.currentTarget; if (event.target === element && !closed.current && element.isConnected && !element.open) { element.showModal(); (choosingType && chooser.current ? focusables(chooser.current)[0] : heading.current)?.focus() } }}
+      onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !anyDirty && !languageBusy) close() }}>
+      <form noValidate onSubmit={submit}>
+        <header className="vis-dialog-header provider-settings-header" inert={choosingType}>
+          <h1 id={`${prefix}-title`}>{m.settingsTitle}</h1>
           <IconButton type="button" label={m.settingsClose} disabled={languageBusy} onClick={close}><CloseIcon /></IconButton>
         </header>
-        {latest ? <div className="provider-settings-update" role="status">
+        {latest ? <div className="provider-settings-update" role="status" inert={choosingType}>
           <span>{m.settingsUpdatedElsewhere}</span>
           <button type="button" disabled={Boolean(busy)} onClick={() => {
-            if ((dirty || keyEntered) && !window.confirm(m.settingsLoadConfirm)) return
-            clearInput()
-            accept(latest)
+            if ((dirty || keyEntered || anyProxyDirty) && !window.confirm(m.settingsLoadConfirm)) return
+            // Only now, after a yes: they were typed for the services as they were
+            forgetSecrets(source => source === 'key' || source === 'baseUrl' || source.startsWith('proxy:'))
             setError(null)
             setStatus('settingsLoaded')
+            setProxyResets(current => ({ ...current, ...Object.fromEntries(Object.keys(visited).filter(conflict).map(id => [id, (current[id] ?? 0) + 1])) }))
+            accept(latest, false)
           }}>{m.settingsLoadLatest}</button>
         </div> : null}
         <div className="provider-settings-body">
-          <nav className="provider-settings-list" aria-label={m.settingsProviders} onClick={event => { if (!addButton.current?.contains(event.target as Node)) setChoosingType(false) }}>
-            <h2>{m.settingsGeneral}</h2>
-            <button type="button" aria-pressed={section === 'general'} className={section === 'general' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => {
-              clearInput()
-              setSection('general')
-              setError(null)
-              setStatus(null)
-            }}>{m.settingsLanguage}</button>
-            <button type="button" aria-pressed={section === 'appearance'} className={section === 'appearance' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => {
-              clearInput()
-              setSection('appearance')
-              setError(null)
-              setStatus(null)
-            }}>{m.settingsAppearance}</button>
-            <button type="button" aria-pressed={section === 'guardrails'} className={section === 'guardrails' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => {
-              clearInput()
-              setSection('guardrails')
-              setError(null)
-              setStatus(null)
-            }}>{m.settingsGuardrails}</button>
-            <button type="button" aria-pressed={section === 'mySkills'} className={section === 'mySkills' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('mySkills'); setError(null); setStatus(null) }}>{skillMessages.title}</button>
-            <button type="button" aria-pressed={section === 'workingHabits'} className={section === 'workingHabits' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('workingHabits'); setError(null); setStatus(null) }}>{habitText.title}</button>
-            <h2>{m.settingsProviders}</h2>
-            {[...builtins, ...draft.providers].map(provider => <button type="button" key={provider.id} aria-pressed={section === 'providers' && selectedId === provider.id} className={section === 'providers' && selectedId === provider.id ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => select(provider.id)}>
-              <span>{provider.label || m.settingsUnnamedProvider}{!isBuiltin(provider.type) ? <small className="provider-settings-type-label">{knownCatalog.providerTypes.find(type => type.type === provider.type) ? text(knownCatalog.providerTypes.find(type => type.type === provider.type)!.label) : provider.type}</small> : null}</span>
-              <span className={`provider-settings-dot${serviceStatus(provider) === 'configured' ? ' is-configured' : ''}`} role="img" aria-label={statusLabel[serviceStatus(provider)]} />
-            </button>)}
-            <button ref={addButton} type="button" disabled={Boolean(busy)} aria-expanded={choosingType} onClick={() => setChoosingType(true)}>{m.settingsAddService}</button>
-            <button type="button" aria-pressed={section === 'defaults'} className={section === 'defaults' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('defaults'); setError(null); setStatus(null) }}>{m.settingsDefaultsLimits}</button>
-            <button type="button" aria-pressed={section === 'hosting'} className={section === 'hosting' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('hosting'); setError(null); setStatus(null) }}>{m.hostingTitle}</button>
-            <button type="button" aria-pressed={section === 'network'} className={section === 'network' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => { clearInput(); setSection('network'); setError(null); setStatus(null) }}>{proxyText.navTitle}</button>
-            <h2>{m.settingsData}</h2>
-            <button type="button" aria-pressed={section === 'recentlyDeleted'} className={section === 'recentlyDeleted' ? 'is-active' : ''} disabled={Boolean(busy)} onClick={() => {
-              clearInput()
-              setSection('recentlyDeleted')
-              setError(null)
-              setStatus(null)
-            }}>{m.recentlyDeleted}</button>
-          </nav>
+          <SettingsNav section={section} telemetry={Boolean(telemetry)} disabled={Boolean(busy)} inert={choosingType} onSelect={next => { if (next === 'providers') openHub(); else navigate(next) }} />
+          <div className="provider-settings-main" inert={choosingType}>
           <div className="provider-settings-content">
             <div hidden={section !== 'network'}>
               {/* The service and hosting pages already show the notice above their own key fields. */}
-              <ProxyEditor rpc={rpc} scope={{ kind: 'global' }} active={section === 'network'} agentIsolation={knownCatalog.agentIsolation} onDirtyChange={setNetworkDirty} />
+              <ProxyEditor rpc={rpc} scope={{ kind: 'global' }} active={section === 'network'} agentIsolation={knownCatalog.agentIsolation} onDirtyChange={setNetworkDirty} onSecret={forget => noteSecret('network', forget)} />
             </div>
             <div hidden={section !== 'hosting'}>
-              <MediaHostingSettings active={section === 'hosting'} rpc={rpc} agentIsolation={knownCatalog.agentIsolation} globalProxyDirty={networkDirty} onDirtyChange={setHostingDirty} onChanged={async () => {
+              <MediaHostingSettings active={section === 'hosting'} rpc={rpc} agentIsolation={knownCatalog.agentIsolation} globalProxyDirty={networkDirty} onDirtyChange={setHostingDirty} onSecret={noteSecret} onChanged={async () => {
                 const next = await providerCatalog.list()
-                setKnownCatalog(next)
+                received.current(next)
                 onUpdated(next)
               }} />
             </div>
             <MySkills draftId={draftId} rpc={rpc} active={section === 'mySkills'} {...(spaceId ? { spaceId } : {})} onDirtyChange={setSkillsDirty} {...(onSkillsUsed ? { onUsed: onSkillsUsed } : {})} />
             <WorkingHabits rpc={rpc} active={section === 'workingHabits'} draftId={habitDraftId} onDirtyChange={setHabitsDirty} />
             {section === 'general' ? <section aria-labelledby={`${prefix}-general-title`}>
-              <h2 id={`${prefix}-general-title`}>{m.settingsGeneral}</h2>
-              <div className="provider-settings-field">
-                <label htmlFor={`${prefix}-language`}>{m.settingsLanguage}</label>
-                <select id={`${prefix}-language`} disabled={languageBusy} value={languagePreference ?? 'system'} onChange={event => { void changeLanguage(event.currentTarget.value === 'system' ? null : event.currentTarget.value as Locale) }}>
-                  <option value="system">{m.settingsFollowSystem}</option>
-                  <option value="zh-CN">{m.settingsChinese}</option>
-                  <option value="en">{m.settingsEnglish}</option>
-                </select>
+              <header className="settings-pane-head"><h2 id={`${prefix}-general-title`}>{m.settingsGeneral}</h2></header>
+              <div className="settings-group">
+                <div className="provider-settings-field">
+                  <label htmlFor={`${prefix}-language`}>{m.settingsLanguage}</label>
+                  <SettingsSelect id={`${prefix}-language`} disabled={languageBusy} value={languagePreference ?? 'system'} onChange={event => { void changeLanguage(event.currentTarget.value === 'system' ? null : event.currentTarget.value as Locale) }}>
+                    <option value="system">{m.settingsFollowSystem}</option>
+                    <option value="zh-CN">{m.settingsChinese}</option>
+                    <option value="en">{m.settingsEnglish}</option>
+                  </SettingsSelect>
+                </div>
+                <div className="provider-settings-field"><span>{m.settingsAppearance}</span><span className="provider-settings-hint">{m.settingsAppearancePlaceholder}</span></div>
               </div>
               {languageBusy ? <p role="status">{m.settingsLanguageSaving}</p> : null}
               {languageError ? <p className="provider-settings-error" role="alert">{m.settingsLanguageError(describeError(languageError, locale))}</p> : null}
             </section> : null}
-            {section === 'appearance' ? <p>{m.settingsAppearancePlaceholder}</p> : null}
+            {section === 'telemetry' && telemetry ? <TelemetrySettings rpc={rpc} telemetry={telemetry} /> : null}
             {section === 'recentlyDeleted' ? <RecentlyDeleted rpc={rpc} refreshKey={projects} onChanged={onProjectsChanged ?? (() => Promise.resolve())} notify={onProjectNotice ?? (() => {})} /> : null}
-            <fieldset className="provider-settings-fields" hidden={section !== 'providers'} disabled={Boolean(busy)}>
+            {section === 'providers' && selectedId === null ? <section aria-label={m.settingsProviders}>
+              <ProviderHub headingRef={heading} addButton={addButton} disabled={Boolean(busy)} choosing={choosingType} onAdd={() => setChoosingType(true)} onRestore={restore} removed={removed}
+                onOpen={id => navigate('providers', id, { kind: 'heading' })}
+                services={draft.providers.map(provider => ({ id: provider.id, label: provider.label, type: typeLabel(provider.type), kinds: kinds(provider), status: serviceStatus(provider), unsaved: changed(provider) }))}
+                builtins={builtins.map(provider => ({ id: provider.id, label: provider.label, type: '', kinds: (['image', 'video', 'audio'] as const).filter(kind => provider.models.some(model => model.kind === kind)).map(kind => kindLabel[kind]).join(' · ') }))} />
+            </section> : null}
+            <section hidden={section !== 'providers' || selectedId === null} aria-labelledby={selectedId === null ? undefined : `${prefix}-service-title`}>
+            <fieldset className="provider-settings-fields" disabled={Boolean(busy)}>
               {provider ? <>
-                <div className="provider-settings-section-head"><h2>{descriptor ? text(descriptor.label) : m.settingsUnavailable}</h2><button type="button" className="provider-settings-danger" onClick={remove}>{m.settingsRemoveService}</button></div>
+                {detailHead(provider.label || m.settingsUnnamedProvider, <button type="button" className="provider-settings-danger" onClick={remove}>{m.settingsRemoveService}</button>)}
+                {locked ? <p role="status">{m.settingsServiceChanged}</p> : null}
                 {readOnly ? <p role="status">{m.settingsUnavailableReadOnly(describeError({ message: m.settingsUnavailable, data: { reason: savedProvider?.unavailableReason ?? 'provider.type_unavailable', params: { type: provider.type } } }, locale))}</p> : null}
                 <fieldset className="provider-settings-fields" disabled={readOnly}>
-                <div className="provider-settings-provider-fields">
-                  <div className="provider-settings-field">
+                <h3 className="settings-group-title">{m.settingsBaseCard}</h3>
+                <div className="settings-group">
+                <div className="provider-settings-field"><span>{m.settingsServiceType}</span><span className="settings-value">{descriptor ? text(descriptor.label) : provider.type}</span></div>
+                                  <div className="provider-settings-field">
                     <label htmlFor={`${prefix}-name`}>{m.settingsName}</label>
                     <input id={`${prefix}-name`} required value={provider.label} {...errorProps(`${fieldPath}.label`)} onChange={event => edit({ ...provider, label: event.currentTarget.value })} />
                     {fieldError(`${fieldPath}.label`)}
                   </div>
                   {descriptor ? <div className="provider-settings-field">
                     <label htmlFor={`${prefix}-region`}>{m.settingsRegion}</label>
-                    <select id={`${prefix}-region`} value={region} onChange={event => {
+                    <SettingsSelect id={`${prefix}-region`} value={region} onChange={event => {
                       const selected = descriptor.regions.find(region => region.id === event.currentTarget.value)
+                      if (!mayForgetSecrets(source => source === 'baseUrl')) return
                       const { region: _region, endpoints: _endpoints, ...entry } = provider
                       edit({ ...entry, ...(selected ? { region: selected.id } : descriptor.endpoints?.length ? { endpoints: {} } : {}), baseUrl: selected?.baseUrl ?? '' })
                     }}>
                       {descriptor.regions.map(region => <option key={region.id} value={region.id}>{text(region.label)}</option>)}
                       {descriptor.allowCustomBaseUrl ? <option value="custom">{m.settingsCustomUrl}</option> : null}
-                    </select>
+                    </SettingsSelect>
                   </div> : null}
                   {region === 'custom' || !descriptor ? <div className="provider-settings-field">
                     <label htmlFor={`${prefix}-url`}>{m.settingsBaseUrl}</label>
                     <input id={`${prefix}-url`} type="url" required value={provider.baseUrl} spellCheck={false} {...errorProps(`${fieldPath}.baseUrl`)} onChange={event => edit({ ...provider, baseUrl: event.currentTarget.value })} />
                     {fieldError(`${fieldPath}.baseUrl`)}
                   </div> : null}
-                </div>
                 {region === 'custom' && descriptor?.endpoints?.length ? <div className="provider-settings-endpoints">
                   <h3>{m.settingsEndpoints}</h3>
                   <p className="provider-settings-hint">{m.settingsEndpointsHint}</p>
@@ -596,37 +736,14 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                   const description = copy?.description ? text(copy.description) : field.description
                   return <div className="provider-settings-field" key={key}>
                     <label htmlFor={`${prefix}-setting-${key}`}>{copy ? text(copy.label) : field.title ?? field.description ?? key}</label>
-                    {field.enum ? <select id={`${prefix}-setting-${key}`} value={String(value ?? '')} onChange={event => update(field.enum!.find(value => String(value) === event.currentTarget.value))}>
+                    {field.enum ? <SettingsSelect id={`${prefix}-setting-${key}`} value={String(value ?? '')} onChange={event => update(field.enum!.find(value => String(value) === event.currentTarget.value))}>
                       {value === undefined ? <option value="" /> : null}
                       {field.enum.map(value => <option key={String(value)} value={String(value)}>{String(value)}</option>)}
-                    </select> : field.type === 'boolean' ? <input id={`${prefix}-setting-${key}`} type="checkbox" checked={Boolean(value)} onChange={event => update(event.currentTarget.checked)} />
+                    </SettingsSelect> : field.type === 'boolean' ? <input id={`${prefix}-setting-${key}`} type="checkbox" checked={Boolean(value)} onChange={event => update(event.currentTarget.checked)} />
                       : <input id={`${prefix}-setting-${key}`} type={field.type === 'string' ? 'text' : 'number'} min={field.minimum} max={field.maximum} step={field.type === 'integer' ? 1 : 'any'} value={String(value ?? '')} onChange={event => update(field.type === 'string' ? event.currentTarget.value : event.currentTarget.valueAsNumber)} />}
                     {description && (copy || field.title) ? <p className="provider-settings-hint">{description}</p> : null}
                   </div>
                 }) : null}
-                {descriptor?.needsKey ? <section className="provider-settings-key" aria-labelledby={`${prefix}-key-title`}>
-                  <div className="provider-settings-section-head">
-                    <h3 id={`${prefix}-key-title`}>{m.settingsServiceKey}</h3>
-                    <span className={`provider-settings-key-status${savedProvider?.hasKey ? ' is-configured' : ''}`}>{savedProvider?.hasKey ? m.settingsConfigured : m.settingsNotConfigured}</span>
-                  </div>
-                  {knownCatalog.agentIsolation === 'none' ? <p className="provider-settings-isolation-notice">{m.settingsNoAgentIsolation}</p> : null}
-                  <p className="provider-settings-hint">{savedProvider ? m.settingsKeyStorage : m.settingsSaveBeforeKey}</p>
-                  <div className="provider-settings-key-entry">
-                    <div className="provider-settings-field">
-                      <label htmlFor={`${prefix}-key`}>{m.settingsApiKey}</label>
-                      <input ref={keyInput} id={`${prefix}-key`} key={selectedId} type="password" autoComplete="off" spellCheck={false} disabled={!savedProvider} onInput={event => setKeyEntered(Boolean(event.currentTarget.value))} onKeyDown={event => {
-                        if (event.key === 'Enter') { event.preventDefault(); void changeKey() }
-                      }} />
-                    </div>
-                    <button type="button" disabled={!savedProvider || !keyEntered} onClick={() => void changeKey()}>{m.settingsSaveKey}</button>
-                    {savedProvider?.hasKey ? <button type="button" onClick={() => void changeKey(true)}>{m.settingsClearKey}</button> : null}
-                  </div>
-                  {savedProvider?.canTestConnection ? <button type="button" aria-busy={busy === 'test'} disabled={!savedProvider.hasKey || dirty || keyEntered || proxyDirty || networkDirty || Boolean(busy)} onClick={() => void testConnection()}>{m.settingsTestConnection}</button> : null}
-                  {savedProvider?.canTestConnection && (dirty || keyEntered || proxyDirty || networkDirty) ? <p className="provider-settings-hint">{keyEntered ? m.settingsSaveKeyBeforeTest : dirty || proxyDirty ? m.settingsSaveBeforeTest : m.settingsSaveNetworkBeforeTest}</p> : null}
-                </section> : null}
-                {savedProvider && !readOnly ? <ProxyEditor key={savedProvider.id} rpc={rpc} scope={{ kind: 'provider', providerId: savedProvider.id }} active={section === 'providers'} onDirtyChange={setProxyDirty} /> : null}
-                {descriptor ? <p className="provider-settings-hint">{text(descriptor.help.key)} <a href={descriptor.help.consoleUrl} target="_blank" rel="noreferrer noopener">{m.settingsConsole}</a></p> : null}
-                {descriptor?.help.model ? <p className="provider-settings-hint">{text(descriptor.help.model)}</p> : null}
                 {(descriptor?.kinds ?? ['image', 'video', 'audio'] as const).filter(kind => !readOnly || provider[`${kind}Models`].length > 0).map(kind => <fieldset className="provider-settings-models" key={kind}>
                   <legend>{m.settingsModels(kindLabel[kind])}</legend>
                   {!readOnly ? <div className="provider-settings-model-chips">{descriptor?.knownModels.filter(model => model.kind === kind && !provider[`${kind}Models`].some(added => added.id === model.id)).map(model => {
@@ -672,27 +789,59 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                   })}
                   {!readOnly ? <button type="button" onClick={() => edit({ ...provider, [`${kind}Models`]: [...provider[`${kind}Models`], { id: '', label: '' }] })}>{m.settingsCustomModel}</button> : null}
                 </fieldset>)}
+                </div>
+                {descriptor?.help.model ? <p className="provider-settings-hint">{text(descriptor.help.model)}</p> : null}
+                {descriptor?.needsKey ? <>
+                <h3 className="settings-group-title">{m.settingsKeyCard}</h3>
+                <section className="provider-settings-key settings-group" aria-labelledby={`${prefix}-key-title`}><div className="settings-card-body">
+                  {knownCatalog.agentIsolation === 'none' ? isolation : null}
+                  <div className="provider-settings-section-head">
+                    <h4 id={`${prefix}-key-title`}>{m.settingsServiceKey}</h4>
+                    <span className={`provider-settings-key-status${savedProvider?.hasKey ? ' is-configured' : ''}`}>{savedProvider?.hasKey ? m.settingsConfigured : m.settingsNotConfigured}</span>
+                  </div>
+                  <p className="provider-settings-hint">{savedProvider ? m.settingsKeyStorage : m.settingsSaveBeforeKey} {text(descriptor.help.key)} <a href={descriptor.help.consoleUrl} target="_blank" rel="noreferrer noopener">{m.settingsConsole}</a></p>
+                  <div className="provider-settings-key-entry">
+                    <div className="provider-settings-field">
+                      <label htmlFor={`${prefix}-key`}>{m.settingsApiKey}</label>
+                      <input ref={keyInput} id={`${prefix}-key`} key={selectedId} type="password" autoComplete="off" spellCheck={false} disabled={!savedProvider} readOnly={locked} onInput={event => { const typed = Boolean(event.currentTarget.value); setKeyEntered(typed); const mark = markOf(event.currentTarget.value); if (mark !== keyMark.current) setKeyFor(destination); keyMark.current = mark; noteSecret('key', typed ? clearInput : null) }} onKeyDown={event => {
+                        if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void changeKey() }
+                      }} />
+                    </div>
+                    <button type="button" disabled={!savedProvider || !keyEntered || locked || moved || otherKey} onClick={() => void changeKey()}>{m.settingsSaveKey}</button>
+                    {savedProvider?.hasKey ? <button type="button" disabled={locked || moved} onClick={() => void changeKey(true)}>{m.settingsClearKey}</button> : null}
+                  </div>
+                  {!locked && (moved || otherKey) ? <p role="status" className="provider-settings-hint">{moved ? m.settingsKeyAddressUnsaved : m.settingsKeyOtherAddress}</p> : null}
+                  {savedProvider?.canTestConnection ? <div className="settings-test"><button type="button" aria-busy={busy === 'test'} disabled={!savedProvider.hasKey || dirty || keyEntered || proxyDirty[savedProvider.id] || networkDirty || Boolean(busy) || locked} onClick={() => void testConnection()}>{m.settingsTestConnection}</button>
+                    {dirty || keyEntered || proxyDirty[savedProvider.id] || networkDirty ? <p className="provider-settings-hint">{keyEntered ? m.settingsSaveKeyBeforeTest : dirty || proxyDirty[savedProvider.id] ? m.settingsSaveBeforeTest : m.settingsSaveNetworkBeforeTest}</p> : null}</div> : null}
+                </div></section></> : descriptor ? <p className="provider-settings-hint">{text(descriptor.help.key)} <a href={descriptor.help.consoleUrl} target="_blank" rel="noreferrer noopener">{m.settingsConsole}</a></p> : null}
                 </fieldset>
-              </> : builtin ? <section aria-labelledby={`${prefix}-builtin-title`}>
-                <h2 id={`${prefix}-builtin-title`}>{builtin.label}</h2>
+              </> : builtin ? <div>
+                {detailHead(builtin.label)}
                 <p className="provider-settings-hint">{m.settingsBuiltinHint}</p>
                 {builtin.id === 'render' ? <p className="provider-settings-hint">{m.settingsRenderLibraries}</p> : null}
-                {(['image', 'video', 'audio'] as const).map(kind => <div key={kind} className="provider-settings-builtin-models"><h3>{m.settingsModels(kindLabel[kind])}</h3>{builtin.models.filter(model => model.kind === kind).length
+                <div className="settings-group">{(['image', 'video', 'audio'] as const).map(kind => <div key={kind} className="provider-settings-builtin-models"><h3>{m.settingsModels(kindLabel[kind])}</h3>{builtin.models.filter(model => model.kind === kind).length
                   ? <ul>{builtin.models.filter(model => model.kind === kind).map(model => <li key={model.id}>{model.label}{model.label !== model.id ? <> <code>{model.id}</code></> : null}</li>)}</ul>
-                  : <p className="provider-settings-hint">{m.settingsUnsupported(kindLabel[kind])}</p>}</div>)}
-              </section> : <p className="provider-settings-hint">{m.settingsChooseProvider}</p>}
+                  : <p className="provider-settings-hint">{m.settingsUnsupported(kindLabel[kind])}</p>}</div>)}</div>
+              </div> : null}
             </fieldset>
-            {section === 'guardrails' || section === 'defaults' ? <section aria-labelledby={`${prefix}-guardrails-title`}>
-              <h2 id={`${prefix}-guardrails-title`}>{section === 'defaults' ? m.settingsDefaultsLimits : m.settingsGuardrails}</h2>
-              {knownCatalog.agentIsolation === 'none' ? <p className="provider-settings-isolation-notice">{m.settingsNoAgentIsolation}</p> : null}
-              {section === 'defaults' && !choosingType ? <section className="provider-settings-defaults" aria-labelledby={`${prefix}-defaults-title`}>
-                <h3 id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
-                {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
-                <div>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
-              </section> : null}
-              <h3 id={`${prefix}-limits-title`}>{m.settingsGenerationLimits}</h3>
+            {proxyEditors.map(([id, type]) => {
+              const shown = section === 'providers' && id === selectedId && Boolean(provider) && !readOnly
+              const needsKey = knownCatalog.providerTypes.find(item => item.type === type)?.needsKey
+              return <div key={`${id}:${type}:${proxyResets[id] ?? 0}`} hidden={!shown} className="settings-group settings-proxy-card"><ProxyEditor rpc={rpc} scope={{ kind: 'provider', providerId: id }} active={shown} collapsible expected={expected(id)} locked={conflict(id)}
+                // The key card above shows the notice; without one the proxy password is the first credential on the page
+                {...(needsKey ? {} : { agentIsolation: knownCatalog.agentIsolation })}
+                onDirtyChange={dirty => setProxyDirty(current => Boolean(current[id]) === dirty ? current : { ...current, [id]: dirty })} onSecret={forget => noteSecret(`proxy:${id}`, forget)} /></div>
+            })}
+            </section>
+            <section hidden={section !== 'defaults'} aria-labelledby={`${prefix}-defaults-page`}>
+              <header className="settings-pane-head"><h2 id={`${prefix}-defaults-page`}>{m.settingsDefaultsLimits}</h2></header>
+              <h3 className="settings-group-title" id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
+              {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
+              <div className="settings-group provider-settings-defaults" role="group" aria-labelledby={`${prefix}-defaults-title`}>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
+              <h3 className="settings-group-title" id={`${prefix}-limits-title`} data-settings-limits tabIndex={-1}>{m.settingsGenerationLimits}</h3>
               <p className="provider-settings-hint">{m.settingsAgentLimitsHint}</p>
               <p className="provider-settings-hint">{m.settingsConcurrentHint}</p>
+              <div className="settings-group" role="group" aria-labelledby={`${prefix}-limits-title`}>
               {([
                 ['maxConcurrent', m.settingsMaxConcurrent], ['dailyImage', m.settingsDailyImage], ['dailyVideo', m.settingsDailyVideo], ['dailyAudio', m.settingsDailyAudio],
               ] as const).map(([key, label]) => <div className="provider-settings-field" key={key}>
@@ -704,27 +853,28 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
                 }} />
                 {fieldError(`limits.${key}`)}
               </div>)}
+              </div>
               {knownSlots && projects.length ? <>
-                <h3>{m.settingsSlotLimits}</h3>
+                <h3 className="settings-group-title">{m.settingsSlotLimits}</h3>
                 <p className="provider-settings-hint">{m.settingsSlotHint}</p>
-                {projects.map(project => slotLimitField(m.settingsProjectLimit(project.name), project.spaceId))}
+                <div className="settings-group settings-slots">{projects.map(project => slotLimitField(m.settingsProjectLimit(project.name), project.spaceId))}</div>
               </> : null}
-            </section> : null}
-            {section !== 'defaults' ? <section className="provider-settings-defaults" hidden aria-labelledby={`${prefix}-defaults-title`}>
-              <h3 id={`${prefix}-defaults-title`}>{m.settingsDefaultModels}</h3>
-              {knownCatalog.unavailableDefaults?.length ? <p role="status">{m.settingsDefaultUnavailable}</p> : null}
-              <div>{defaults('image')}{defaults('video')}{defaults('audio')}</div>
-            </section> : null}
+              {knownCatalog.agentIsolation === 'none' ? isolation : null}
+            </section>
           </div>
-          {/* Outside the scrolling content, so the page underneath cannot scroll into view */}
+          <div className="provider-settings-messages">
+            {error ? <p className="provider-settings-error" role="alert">{error === 'slotInvalid' ? m.settingsSlotInvalid : m[error.key](error.details[locale])}</p> : null}
+            {attempted && !validation.success ? <p className="provider-settings-error" role="alert" tabIndex={-1} data-settings-invalid>{m.settingsValidationError(draft.providers.some((_, index) => index !== providerIndex && Object.keys(errors).some(path => path.startsWith(`providers.${index}.`))))}</p> : null}
+            <span role="status">{busy === 'test' ? m.settingsTesting : busy ? m.settingsSaving : (status ? m[status] : dirty || slotsDirty ? m.settingsUnsaved : '')}</span>
+          </div>
+          {/* Pages whose changes apply by themselves or have their own Save offer no footer */}
+          {footer ? <footer className="vis-dialog-footer provider-settings-footer">
+            <button type="button" disabled={languageBusy} onClick={close}>{m.cancel}</button>
+            <button type="submit" className="is-primary" disabled={Boolean(busy) || !dirty} aria-busy={busy === 'config' || undefined}>{m.settingsSaveConfig}</button>
+          </footer> : null}
+          </div>
+          {/* Beside the inert page, so the page underneath cannot scroll or take focus */}
           {choosingType ? <div ref={chooser} className="provider-settings-chooser" role="dialog" aria-modal="true" aria-label={m.settingsChooseType} onKeyDown={event => {
-            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeChooser() }
-            if (event.key === 'Tab') {
-              event.stopPropagation()
-              const controls = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')]
-              if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1)?.focus() }
-              else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0]?.focus() }
-            }
             if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
               event.preventDefault()
               const cards = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-provider-card]')]
@@ -741,16 +891,6 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, sl
             <div className="provider-settings-chooser-actions"><button type="button" onClick={closeChooser}>{m.settingsChooserBack}</button></div>
           </div> : null}
         </div>
-        <div className="provider-settings-messages">
-          {error ? <p className="provider-settings-error" role="alert">{error === 'slotInvalid' ? m.settingsSlotInvalid : m[error.key](error.details[locale])}</p> : null}
-          {attempted && !validation.success ? <p className="provider-settings-error" role="alert">{m.settingsValidationError(draft.providers.some((_, index) => index !== providerIndex && Object.keys(errors).some(path => path.startsWith(`providers.${index}.`))))}</p> : null}
-          <span role="status">{busy === 'test' ? m.settingsTesting : busy ? m.settingsSaving : (status ? m[status] : dirty || slotsDirty ? m.settingsUnsaved : '')}</span>
-        </div>
-        {/* Recently deleted actions take effect immediately without Save configuration */}
-        {section === 'mySkills' || section === 'workingHabits' || section === 'recentlyDeleted' || section === 'general' || section === 'appearance' || section === 'hosting' || section === 'network' ? null : <footer className="vis-dialog-footer provider-settings-footer">
-          <button type="button" disabled={languageBusy} onClick={close}>{m.cancel}</button>
-          <button type="submit" className="is-primary" disabled={Boolean(busy) || !dirty}>{m.settingsSaveConfig}</button>
-        </footer>}
       </form>
     </dialog>
   )

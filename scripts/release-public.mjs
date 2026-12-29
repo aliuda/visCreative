@@ -128,7 +128,8 @@ async function main() {
   if (!messageFile || !existsSync(messageFile)) fail('--message <file> is required: a release summary written for the public')
 
   // The snapshot must be exactly what was verified: a clean checkout of the source ref.
-  if (git(['status', '--porcelain'])) fail('the working tree has uncommitted changes')
+  // Explicit, because status.showUntrackedFiles can hide new files
+  if (git(['status', '--porcelain', '--untracked-files=all'])) fail('the working tree has uncommitted changes')
   const sourceCommit = git(['rev-parse', '--verify', '--end-of-options', `${source}^{commit}`])
   if (git(['rev-parse', 'HEAD']) !== sourceCommit) fail(`check out ${source} first; the privacy check scans the working tree`)
   const sinceCommit = snapshotSince(git, sourceCommit, value('--since'))

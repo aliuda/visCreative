@@ -626,7 +626,7 @@ Wait for the exact text within the thread's accessible article and verify that t
 
 - **Symptom:** panning away and back lost a previz prompt, the paid model picked for it, split points and the conflict of a save that settled off screen; a resized off-screen card stayed culled at its old size.
 - **Cause:** under `onlyRenderVisibleElements` a card unmounts whenever it leaves the viewport, taking its `useState`, refs and late async results with it. React Flow also keeps a reused node's `measured` size and handles, so culling tested the old bounds.
-- **Instead:** keep such state in the canvas node-state store (`packages/canvas/ui/src/node-state.ts`) under a name that does not change on the first save, for example a slot role rather than a slot id. Let an async completion change it only if its own request is still the current one, forget it when the panel closes, and prune it when the node is deleted. Drop `measured` when a node's size changes from outside (`toFlowNode`).
+- **Instead:** keep such state in the canvas node-state store (`packages/canvas/ui/src/node-state.ts`) under a name that does not change on the first save, for example a slot role rather than a slot id. Let an async completion change it only if its own request is still the current one, and prune it when the node is deleted. Closing a panel must not forget text the author typed: Escape in the previz panel controls once did, although a click outside kept it. Drop `measured` when a node's size changes from outside (`toFlowNode`).
 
 ## A card a few dozen pixels wide still decodes its whole original
 
@@ -938,3 +938,66 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** Save was disabled until the reply arrived, and a browser does not submit a form whose default button is disabled. The record is written before its reply arrives, so watching the database does not show that the form is ready.
 - **Instead:** while a save is out, keep Save enabled once something new is typed, and send that submission after the current one. Test it with a reply that is held back.
 - **Found in:** `packages/library/ui/src/media/asset-session.ts`, `preview-tags-render.test.ts`, 2026-12-27.
+
+## A read overtaken by a later one still has news for its caller
+
+- **Symptom:** restoring a work from a backup said both "restored" and "restore failed: project not found", and left the old work open.
+- **Cause:** a change notice started a second read of the project list while the restore waited for its own. `refreshProjects` dropped the overtaken answer and returned, before the later list had arrived, so the caller opened a project the page did not know yet. Creating and importing projects had the same gap.
+- **Instead:** give callers that open a project next their own refresh (`refreshProjectsToOpen`), which applies its own list unless one from a later read is already in the view. A read started after a change contains that change, so its caller needs no other read. Keep dropping every other overtaken read, the page's own and those after a deletion: connecting on one can open a project that is gone, or start another read whose failure leaves the page unsubscribed. Do not make a caller wait for a later read: it would inherit that read's failure, and a steady stream of notices would hold it up without end. Only the latest read replaces a deleted open project. Test with lists that differ, answered in both orders.
+- **Found in:** `apps/web/src/client/space.ts`, `space.test.ts`, `writing-works-phase1.e2e.ts`, 2026-12-28.
+
+## A portaled form submits the form around it
+
+- **Symptom:** a `<form>` rendered with `createPortal` to `document.body`, so that it is not nested in the DOM, still triggered the submit handler of the Settings form.
+- **Cause:** React sends a portal's events to its parents in the component tree, wherever the element sits in the document.
+- **Instead:** stop propagation in the portaled form's `onSubmit`, and let the outer handler act only when `event.target === event.currentTarget`. Refuse to save from an editor that is not the visible one.
+- **Found in:** `apps/web/src/client/ProxySettings.tsx`, `settings-render.test.ts`.
+
+## Hiding a page is not the same as forgetting its secrets
+
+- **Symptom:** a proxy address such as `http://user:password@host` stayed in a hidden Settings page after the password field beside it had been cleared.
+- **Cause:** the cleanup covered the fields named user and password, and an address can carry both. A flag that said "a password was typed" also outlived the field when the mode changed.
+- **Instead:** each editor registers how to forget what was typed while there is something to forget. Whoever hides, folds or removes it asks once, calls that, and only then moves on. Count half-typed addresses too.
+- **Found in:** `apps/web/src/client/ProviderSettings.tsx` and `ProxySettings.tsx`.
+
+## A sticky bar stops at the padding of its scroll container
+
+- **Symptom:** a notice with `position: sticky; bottom: 0` floated 20 px above the edge, with rows showing under it.
+- **Cause:** Chromium measures sticky offsets from the scroll container's box without its padding.
+- **Instead:** use a negative offset smaller than the padding, change it together with the padding at other widths, and give the container `scroll-padding-bottom` so focus never lands under the bar.
+- **Found in:** `apps/web/src/client/my-skills.css`.
+
+## `non-scaling-stroke` does not see the canvas zoom
+
+- **Symptom:** connection lines kept fading at 25% zoom after `vector-effect: non-scaling-stroke` was added, while the same rule works in the minimap.
+- **Cause:** the property undoes transforms inside the SVG, such as the minimap's `viewBox`. React Flow zooms with a CSS transform on an HTML ancestor.
+- **Instead:** divide the width by `--vis-zoom`, and let `zoom-scale.ts` write that on the edge layer only.
+- **Found in:** `packages/canvas/ui/src/graph.ts` and `CanvasView.tsx`, 2026-12-29.
+
+## A menu inside a canvas card opens behind the next card
+
+- **Symptom:** the **+** menu beside a card was cut off by its neighbor, whatever its `z-index`.
+- **Cause:** every React Flow node is a stacking context, and later nodes paint over earlier ones.
+- **Instead:** render the menu through `FloatingNodeToolbar`. It lives in the toolbar layer and still belongs to the card in React, so events bubble as before. The Tab order follows the document, not React: move the focus into the menu and back by hand, and listen for outside presses in the capture phase, because the canvas and the dock stop some of them.
+- **Found in:** `packages/canvas/ui/src/CanvasView.tsx`, 2026-12-29.
+
+## A sticky fade in a padded scroller stops short of the edge
+
+- **Symptom:** a `position: sticky; bottom: 0` fade inside a text card drew a band through the middle of its last line.
+- **Cause:** a sticky element cannot leave its containing block. For a direct child that is the scroller's content box, which ends above the bottom padding, however long the text is.
+- **Instead:** put the fade on the parent that does not scroll.
+- **Found in:** `.vis-text-card-content` in `packages/canvas/ui/src/canvas.css`, 2026-12-29.
+
+## A closed popover menu is still a `[role="menu"]`
+
+- **Symptom:** card toolbars never appeared while a session was open.
+- **Cause:** a rule hid them with `body:has([role="menu"])`. The session composer keeps its approval menu in the document as a closed `popover`.
+- **Instead:** match `[role="menu"]:not([popover])` or `[role="menu"]:popover-open`.
+- **Found in:** `packages/canvas/ui/src/canvas.css` by `apps/web/e2e/transparent-render.e2e.ts`, 2026-12-29.
+
+## A render test without the stylesheet passes for the wrong reason
+
+- **Symptom:** a test that focused category pills passed on code known to clip them.
+- **Cause:** `LibraryPanel` does not import `library.css`; the app does. Without it the pills wrapped onto several lines and nothing scrolled.
+- **Instead:** import the stylesheets the app imports, assert the precondition (here, that the row overflows), and run the new test once on the code before the fix.
+- **Found in:** `apps/web/src/client/quiet-surfaces-render.test.ts`, 2026-12-29.

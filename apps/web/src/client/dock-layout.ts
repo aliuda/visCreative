@@ -71,6 +71,18 @@ export function dockMetrics(layout: Pick<DockLayout, 'width' | 'split'>, viewpor
   return { split, overlay, pane, maxPane, total: pane * panes }
 }
 
+/** How the canvas controls arrange themselves in what a floating dock leaves in view: each step adds to the ones before it. */
+const ROOM = [['compact', 725], ['tight', 486], ['slim', 340], ['minimal', 220], ['none', 160]] as const
+
+/**
+ * What an open floating dock does to the canvas. Other side panels sit between the two, so the dock covers those first and only the
+ * rest of it reaches the canvas; `room` follows the width that is really in view, whichever of them took it.
+ */
+export function canvasUnderDock(total: number, viewport: number, reserved = 0): { inset: number; room: string } {
+  const visible = viewport - Math.max(total, DOCK_RAIL_WIDTH + reserved)
+  return { inset: Math.max(0, total - DOCK_RAIL_WIDTH - reserved), room: ROOM.filter(([, below]) => visible < below).map(([name]) => name).join(' ') }
+}
+
 const onResize = (listener: () => void) => {
   window.addEventListener('resize', listener)
   return () => window.removeEventListener('resize', listener)

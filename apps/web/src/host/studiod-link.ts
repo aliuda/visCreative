@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
-import { PROTOCOL_VERSION, type ErrorData, type HelloResult } from '@vis/protocol'
+import { normalizeHelloMetadata, PROTOCOL_VERSION, type ClientDeclaration, type ErrorData, type HelloResult } from '@vis/protocol'
 
 /** Host-initiated calls use string IDs with this prefix; browser requests must not use it */
 export const HOST_ID_PREFIX = 'host:'
@@ -29,6 +29,8 @@ export type StudiodLink = {
 export async function openStudiodLink(opts: {
   socketPath: string
   tokenPath: string
+  /** RFC 0063: which app this is and whether it opted out. Without it the daemon keeps telemetry off for everyone it serves. */
+  client?: ClientDeclaration | undefined
   onMessage?: (line: string) => void
   onClose?: () => void
 }): Promise<StudiodLink> {
@@ -86,7 +88,7 @@ export async function openStudiodLink(opts: {
   })
   let server: StudiodLink['server']
   try {
-    server = await call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token } })
+    server = normalizeHelloMetadata(await call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token }, ...(opts.client ? { client: opts.client } : {}) }))
   } catch (error) {
     socket.destroy()
     throw error

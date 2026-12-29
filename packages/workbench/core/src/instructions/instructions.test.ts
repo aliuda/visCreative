@@ -16,6 +16,14 @@ function hasEnglishGuideProse(guide: { topic: string; body: string }): boolean {
   return !/\p{Script=Han}/u.test(prose)
 }
 
+it('adds one short alignment cue without expanding the guide index', () => {
+  // Freeze the trimmed RFC 0026 fragment before the open-brief cue so the delta includes its separator.
+  const previousAuthorRulesLength = 1450
+  expect(AUTHOR_RULES.length - previousAuthorRulesLength).toBeLessThanOrEqual(220)
+  expect(AUTHOR_RULES.match(/For an open brief[^.]+\./g)).toEqual([expect.stringContaining('confirm only unsettled, undelegated choices')])
+  expect(GUIDES).toHaveLength(12)
+})
+
 it('keeps the core within the 1200-word budget and ends with the generated guide index', () => {
   expect(CORE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(1200)
   // RFC 0057 Phase 3: a saved delegation habit counts as the author's stated wish for a child's model, in the root rule
@@ -47,6 +55,16 @@ it('permits only literal vendor reference identifiers in the generation guide an
   expect(hasEnglishGuideProse({ topic: 'generation', body: `${body} 其他文字` })).toBe(false)
   for (const token of ['`视频`', '`图片n`', '`@音频`', '`@@图片1`', '视频1']) expect(hasEnglishGuideProse({ topic: 'generation', body: token })).toBe(false)
   for (const guide of GUIDES.filter(guide => guide.topic !== 'generation')) expect(hasEnglishGuideProse({ topic: guide.topic, body })).toBe(false)
+})
+
+it('limits unavailable-default advice to unresolved models and preserves the notice join', () => {
+  const guide = getGuide('generation').guide!.body
+  expect(guide).toContain('includeNotices: true, includeNoticeGuidance: true')
+  expect(guide).toContain('Use the default model only for its own provider')
+  expect(guide).toContain('saved params apply only to generate')
+  expect(guide).toMatch(/Only if still unresolved .*unavailableDefaults/)
+  expect(guide).toContain('discard a resolved target because an unrelated default is unavailable')
+  expect(guide).toContain('by type, kind and model ID together')
 })
 
 it('teaches labeling and setting proposals through the library guide', () => {
@@ -205,6 +223,20 @@ describe('workspace and turn facts', () => {
     expect(turnPrompt(fresh)).toBe(`${full.memory!.full}\n\n${turnPrompt(full)}`)
   })
 
+  it('names selected skills the project no longer offers without sending the Agent after their files', () => {
+    const skill = { name: 'storyboard', description: 'Plan shots', path: '/project/skills/storyboard/SKILL.md' }
+    const project = { rootPath: '/project', assetsPath: '/project/assets', skillsPath: '/project/skills', workDir: '/project/work', skills: [skill] }
+    const mixed = turnPrompt({ ...input, contextUnchanged: true, skills: ['storyboard', 'gone'], projectContext: project })
+    expect(mixed).toContain(`<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n- ${JSON.stringify(skill)}\n</selected-skills>`)
+    expect(mixed).toContain('<unavailable-skills>')
+    expect(mixed).toContain('Do not look for their files')
+    expect(mixed).toContain('- "gone"\n</unavailable-skills>')
+    const only = turnPrompt({ ...input, contextUnchanged: true, skills: ['gone'], projectContext: { ...project, skills: [] } })
+    expect(only).not.toContain('<selected-skills>')
+    expect(only).toContain('<unavailable-skills>')
+    expect(turnPrompt({ ...input, skills: ['storyboard'], projectContext: project })).not.toContain('unavailable-skills')
+  })
+
   it('retains explicitly selected unknown skills when project context is absent', () => {
     expect(turnPrompt({ ...input, skills: ['custom'] })).toContain('- {"name":"custom"}')
   })
@@ -212,6 +244,26 @@ describe('workspace and turn facts', () => {
 
 describe('hand-over (RFC 0062)', () => {
   const limits = { image: 20, video: 8, audio: 0 }
+  it('keeps selected advice in ordinary, lead, child and resumed ordinary turns', () => {
+    for (const mode of ['ordinary', 'lead', 'child', 'exit'] as const) {
+      const handOver = mode === 'lead' || mode === 'child' ? { role: mode, limits } : undefined
+      const turn = turnPrompt({ ...input, skills: ['sharpen'], contextUnchanged: mode === 'exit', ...(handOver ? { handOver } : {}) })
+      expect(turn).toContain('<selected-skills>')
+      const instructions = agentInstructions({ environment: { access: handOver ? 'full' : 'expanded', isolation: 'sandbox' } })
+      expect(instructions).toContain('confirm only unsettled')
+      if (handOver) {
+        expect(turn.indexOf('<hand-over>')).toBeGreaterThan(turn.indexOf('</selected-skills>'))
+        expect(turn).toContain('Batches start without an approval')
+        expect(turn).toContain('only through proposals')
+        expect(turn).toContain(mode === 'lead' ? 'reviewBy: parent' : 'report to it as usual')
+      } else {
+        expect(turn).not.toContain('<hand-over>')
+        expect(instructions).toContain('Batches must wait for user approval')
+        expect(instructions).not.toContain('The author handed this task over')
+      }
+    }
+  })
+
   it('tells lead and child what the author’s absence means for the turn', () => {
     const lead = handOverNote({ role: 'lead', limits })
     const child = handOverNote({ role: 'child', limits })

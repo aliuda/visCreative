@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { downloadFont } from './font-download.mjs'
 import { extractFontZip } from './font-zip.mjs'
 
 // Node 24 enables proxy environment handling at startup, before its first fetch.
@@ -19,26 +20,13 @@ const root = fileURLToPath(new URL('../resources/fonts/', import.meta.url))
 const target = join(root, 'files')
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
-async function download(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(90_000) })
-  if (!response.ok) throw new Error(`Font download returned HTTP ${response.status}: ${url}`)
-  const chunks = []
-  let size = 0
-  for await (const chunk of response.body) {
-    size += chunk.byteLength
-    if (size > 64 * 1024 ** 2) throw new Error(`Font download exceeds 64 MB: ${url}`)
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
-}
-
 async function verifiedFile(file, expected, url, archive) {
   const path = join(target, file)
   let bytes
   try { bytes = await readFile(path) } catch (error) { if (error.code !== 'ENOENT') throw error }
   const cached = !!bytes
   if (!bytes) {
-    const downloaded = await download(url)
+    const downloaded = await downloadFont(url)
     if (archive) {
       if (sha256(downloaded) !== archive.archiveSha256) {
         await rm(path, { force: true })

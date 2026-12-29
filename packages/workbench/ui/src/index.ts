@@ -27,6 +27,7 @@ export { AgentModelsContext, createAgentModelCatalog } from './agentModels'
 export type { SeriesProjectHost, ProjectSeriesInput } from './series-model'
 
 export { SkillCopyBadges } from './SkillCopyBadges'
+export { GlobalSkillState } from './GlobalSkillState'
 export type { SkillDraftHost } from './SkillDraftCard'
 export type { HabitDraftHost } from './HabitDraftCard'
 export { habitCategoryMessages } from './messages'

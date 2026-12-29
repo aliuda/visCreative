@@ -26,6 +26,15 @@ it('parses legacy and effective capabilities for the initial handshake and live 
   }
 })
 
+it('accepts handshakes with and without runtime metadata, and ignores values it does not know (RFC 0063)', () => {
+  const legacy = { protocolVersion: 1, studiodVersion: '0.0.0', runtimeEpoch: 'epoch' }
+  expect(runtime.hello.result.parse(legacy).buildChannel).toBeUndefined()
+  const current = { ...legacy, buildChannel: 'preview', osPlatform: 'darwin', osVersionMajor: 15 }
+  expect(runtime.hello.result.parse(current)).toEqual(current)
+  // A newer daemon may add a channel or platform; the handshake still has to succeed.
+  expect(runtime.hello.result.parse({ ...legacy, buildChannel: 'nightly', osPlatform: 'haiku', osVersionMajor: '15' })).toEqual(legacy)
+})
+
 it('bounds cloud error details while accepting future reasons and preserving local diagnostics', () => {
   const error = { code: 'quota_exceeded', message: 'Quota reached', reason: 'cloud.future_reason', params: { retry: false, used: 4, check: 'size' } }
   expect(CloudErrorEnvelope.parse({ error: { ...error, future: 'field' } })).toEqual({ error })

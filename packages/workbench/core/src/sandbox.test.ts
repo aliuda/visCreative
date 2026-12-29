@@ -60,7 +60,7 @@ describe('Codex sandbox policy', () => {
       '(version 1)',
       '(allow default)',
       '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent"))',
-      `(deny file-read* (subpath "<root>/data/run") (subpath "<root>/data/providers.json") (subpath "<root>/home/.vis-dev/run") (subpath "<root>/home/.ssh") (subpath "<root>/home/${protectedRuntime}") (subpath "<root>/home/.claude") (subpath "<root>/home/.claude.json") (subpath "<root>/home/Library/Keychains") (subpath "/Library/Keychains") (require-all (subpath "<root>/data") (regex #"/app[.]db[^/]*$")) (require-all (subpath "<root>/data/spaces") (regex #"/space[.]db[^/]*$")) (require-all (subpath "<root>/home") (regex #"/[.]claude[.]json[.][^/]*$")))`,
+      `(deny file-read* (subpath "<root>/data/run") (subpath "<root>/data/providers.json") (subpath "<root>/home/.vis-dev/run") (subpath "<root>/home/.ssh") (subpath "<root>/home/${protectedRuntime}") (subpath "<root>/home/.claude") (subpath "<root>/home/.claude.json") (subpath "<root>/home/Library/Keychains") (subpath "/Library/Keychains") (require-all (subpath "<root>/data") (regex #"/(app|telemetry)[.]db[^/]*$")) (require-all (subpath "<root>/data/spaces") (regex #"/space[.]db[^/]*$")) (require-all (subpath "<root>/home") (regex #"/[.]claude[.]json[.][^/]*$")))`,
       '(deny file-write*)',
       `(allow file-write* (subpath "<root>/data/spaces/own/sessions/work") (subpath "<root>/home/${agent === 'codex' ? '.codex' : '.dsh'}") (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))`,
     ].join('\n'))
@@ -279,7 +279,7 @@ describe.skipIf(process.platform !== 'darwin')('macOS sandbox enforcement', () =
       join(home, 'Library', 'Keychains', 'fake-keychain'),
       join(home, '.claude', 'fake-config'), join(home, '.claude.json'), join(home, '.claude.json.backup'),
       ...['', '-wal', '-shm', '-journal', '.bak'].map(suffix => join(dataDir, 'spaces', 'own', `space.db${suffix}`)),
-      join(dataDir, 'providers.json'), ...['', '-wal', '-shm', '-journal', '.bak'].map(suffix => join(dataDir, `app.db${suffix}`)),
+      join(dataDir, 'providers.json'), ...['', '-wal', '-shm', '-journal', '.bak'].map(suffix => join(dataDir, `app.db${suffix}`)), join(dataDir, 'telemetry.db'), join(dataDir, 'telemetry.db-wal'),
     ]
     const media = [join(dataDir, 'spaces', 'own', 'blobs', 'fake-asset'), join(dataDir, 'spaces', 'own', 'project', 'skills', 'test', 'SKILL.md')]
     for (const path of [...forbidden, ...media, join(cwd, 'own.txt'), join(root, 'outside.txt')]) {

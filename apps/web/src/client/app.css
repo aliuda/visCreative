@@ -119,19 +119,26 @@
 
 .app-workspace > .vis-work-board { flex: 1; min-width: 0; box-sizing: border-box; }
 .app-view-switch [role=tablist] { display: flex; flex: none; gap: 2px; }
-.app-view-switch [role=tab][aria-selected=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
-.app-header .app-toolbar-button { position: relative; display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; }
+/* A sunk track with one raised thumb, as in the dock's tabs: a resting tab is only text */
+.app-view-switch [role=tab] { height: 30px; padding: 0 13px; border: 0; border-radius: 7px; background: transparent; color: var(--vis-text-dim); font-weight: 500; }
+.app-view-switch [role=tab]:not([aria-selected=true]):hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.app-view-switch [role=tab]:not([aria-selected=true]):active { background: var(--vis-key-pressed); box-shadow: var(--vis-key-pressed-shadow); }
+.app-view-switch [role=tab][aria-selected=true] { background: var(--vis-thumb); color: var(--vis-text); box-shadow: var(--vis-thumb-shadow); }
+.app-view-switch [role=tab]:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+/* The header is one surface: its buttons get a fill on hover or while open, never a box of their own */
+.app-header .app-toolbar-button { position: relative; display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.app-header .app-toolbar-button:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.app-header .app-toolbar-button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
 /* Every action on the right is 30px high and 8px from the next; badges and popovers hang outside that box. */
 .app-header-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
 .app-header .app-toolbar-button[aria-expanded=true] { border-color: transparent; background: var(--vis-accent-soft); color: var(--vis-accent-text); }
-.app-header .app-library-toggle { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 0 10px; }
 /* One badge language across the header, matching the comments count: dark ink on the accent stays above 4.5:1. */
 .app-toolbar-badge { position: absolute; top: -4px; right: -4px; box-sizing: border-box; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--vis-accent); color: var(--vis-person-ink); font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; box-shadow: 0 0 0 2px var(--vis-panel); }
 .app-toolbar-badge.vis-work-project-dot { min-width: 0; padding: 0; background: transparent; box-shadow: none; color: var(--vis-warn); }
 .app-header .is-full, .vis-work-project-dot { color: var(--vis-warn); }
 
 .app-workspace { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
-.app-view-switch { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 16px; max-width: calc(100% - 32px); padding: 6px 8px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); box-shadow: var(--vis-shadow); }
+.app-view-switch { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; top: 16px; left: calc((100% - var(--vis-dock-inset, 0px)) / 2); transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 16px; max-width: calc(100% - var(--vis-dock-inset, 0px) - 32px); padding: 2px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-track-floating); box-shadow: var(--vis-track-shadow), var(--vis-shadow); }
 .app-workspace > .vis-work-board { padding-top: 80px; }
 /* RFC 0055: the Team inbox panel and the notice shown when a cloud project connection ends. No animation. */
 .app-header .app-team-button { width: auto; padding: 0 10px; }

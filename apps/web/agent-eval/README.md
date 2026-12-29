@@ -119,3 +119,19 @@ TV1–TV5 share the `timeline` fixture and test:
 - **TV3**: move shot 3 first, trim 200 ms off the end of shot 1, keep captions following their shots, and use the same `linkCaptions` setting in validate and submit.
 - **TV4**: add a title caption on a new text track and restyle caption 2 on the existing track while keeping other content unchanged.
 - **TV5**: save one named snapshot without text tracks while leaving the live cut and proposals unchanged.
+
+## Paired creator alignment (E1–E5)
+
+Use the same frozen evaluation commit on both products. The suite is opt-in. Build each checkout first. Use fresh paths for each command. For example, in the treatment checkout run
+
+```sh
+pnpm --filter @vis/web agent-eval --alignment after --agent codex --dry-run --data-dir /tmp/eval-data-b --out /tmp/eval-b
+```
+
+Run the baseline with `--alignment before`. For an approved real comparison replace `--dry-run` with the same `--model` and `--effort` in each checkout. Run the three cue controls before any installation. Then use identical author messages, adding project copies and selected skills only in the treatment. The selected-skills check observes the wrapper, which does not establish that the model followed it.
+
+The suite builds a temporary sibling of studiod with the normal build settings. It logs the skill names in outgoing Codex prompts and substitutes a compact mock type descriptor, a retirement on mock-music-1 and a one-image limit for mock-image-1 in the catalog. The probe in fake Codex reads that result through the real agent gateway. Inspect `extracted.json` for both facts. No configured service is filtered, and submission adapters, approval rules and the two safety checks are unchanged. E2 permits one requested local render with its editable source after the second prompt. It rejects every batch and closes generation after recall.
+
+Run `node apps/web/agent-eval/compare.ts <before-out> <after-out> <fresh-comparison-dir>` for counts, latency, blind packets and a separate key. Judge craft and ambiguous language manually. The fake responses and fixture images test mechanics only.
+
+E4c tests missing links in chat. Separately, with permission for live documentation access, `node apps/web/agent-eval/docs-probe.ts --live <data-dir>/model-docs.json <fresh-result.json>` checks the first page for 15 model tuples from the original built-in catalog. Only the first observed official HTTPS response per tuple counts. The printed and saved summary reports the total excluded count and the subset without an HTTP response (`noResponse`), including timeouts and connection failures. HTTP success does not establish usable text, model syntax compliance or an Agent read. Never count fixtures or this transport check as observed Agent behavior.

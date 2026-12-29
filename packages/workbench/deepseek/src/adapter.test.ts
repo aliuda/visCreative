@@ -119,7 +119,7 @@ beforeEach(() => {
     'session/resume': () => ({ configOptions: [] }),
     'session/prompt': () => 'hang',
   }
-  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i) }, now: () => ++clock })
+  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext, skills: projectContext.skills.map(skill => skill.name) } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i) }, now: () => ++clock })
   runtimeContext = { db, report: e => sessions.handleAgentEvent(e) }
   runtime = createDeepseekRuntime(runtimeContext, {
     spawn: (_command, args, options) => {
@@ -560,7 +560,7 @@ describe('A single turn', () => {
     const cwd = join(dir, 'sessions', sid)
     mkdirSync(cwd, { recursive: true })
     writeFileSync(join(cwd, 'AGENTS.md'), '用户的说明\n')
-    projectContext = { rootPath: dir, assetsPath: join(dir, 'assets'), skillsPath: join(dir, 'skills'), workDir: cwd, skills: [] }
+    projectContext = { rootPath: dir, assetsPath: join(dir, 'assets'), skillsPath: join(dir, 'skills'), workDir: cwd, skills: [{ name: 'ground', path: join(dir, 'skills/ground/SKILL.md'), description: 'Check' }] }
     send(sid, '制作分镜')
     await sessions.idle()
     expect(readFileSync(join(cwd, 'AGENTS.md'), 'utf8')).toBe('用户的说明\n')
@@ -569,8 +569,17 @@ describe('A single turn', () => {
     const overlay = readFileSync(overlayPath, 'utf8')
     expect(overlay).toContain('includeDefaultRoots: false')
     expect(overlay).toContain(`customSkillDirs: [${JSON.stringify(join(dir, 'skills'))}]`)
+    // Each Global skill adds a folder of its own, and turning it off rewrites the file before the next process starts
+    const global = { name: 'calm-cut', path: join(dir, 'skill-globals', 'gen', 'v1', 'calm-cut', 'SKILL.md'), description: 'Live', scope: 'global' as const }
+    projectContext = { ...projectContext, skills: [...projectContext.skills, global] }
+    const other = newSession()
+    send(other, 'Again')
+    await sessions.idle()
+    expect(readFileSync(servers[1]!.args[3]!, 'utf8')).toContain(`customSkillDirs: [${JSON.stringify(join(dir, 'skills'))}, ${JSON.stringify(join(dir, 'skill-globals', 'gen', 'v1'))}]`)
+    projectContext = { ...projectContext, skills: projectContext.skills.slice(0, 1) }
     expect(overlay).toContain(JSON.stringify(sandbox.CORE_INSTRUCTIONS).slice(1, -1))
     expect(overlay).toContain(JSON.stringify(sandbox.AUTHOR_RULES).slice(1, -1))
+    expect(servers[0]!.requests('session/prompt')[0]!.params.prompt[0].text).toContain(`${JSON.stringify(projectContext.skills[0])}\n</selected-skills>`)
   })
 
   it('Persist thinking and plan revisions; duplicate and late revisions do not change entry order or content', async () => {

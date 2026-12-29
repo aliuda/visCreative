@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { visibleArea } from './visible-area'
 
 type Point = { left: number; top: number }
 type Rect = Point & { right: number; bottom: number }
@@ -59,15 +60,16 @@ export function usePromptPanelBounds(root: RefObject<HTMLElement | null>, enable
     if (!canvas || !toolbar) return
     const host = canvas.closest('[data-canvas-surface]') ?? canvas.parentElement ?? canvas
     const panel = element.matches('.vis-prompt-panel') ? element : element.querySelector('.vis-prompt-panel')
+    const visible = visibleArea(canvas)
     let observed = new Set<Element>()
     const update = () => {
       // Controls come and go while the panel is open, so look them up on every pass.
       const obstacles = [...host.querySelectorAll('[data-canvas-obstacle]')]
-      const targets = new Set<Element>([element, canvas, ...obstacles])
+      const targets = new Set<Element>([element, canvas, visible, ...obstacles])
       for (const target of observed) if (!targets.has(target)) resize.unobserve(target)
       for (const target of targets) if (!observed.has(target)) resize.observe(target)
       observed = targets
-      const area = canvas.getBoundingClientRect()
+      const area = visible.getBoundingClientRect()
       element.style.setProperty('--vis-prompt-max-height', `${Math.min(360, area.height - 24)}px`)
       // An open popover turns clipping off and may lift the height cap, so keep the answer from before it opened.
       if (panel && getComputedStyle(panel).overflowY !== 'visible') panel.toggleAttribute('data-scrolls', panel.scrollHeight > panel.clientHeight + 1)

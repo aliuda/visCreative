@@ -5,16 +5,20 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
 
-type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[] }
+type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean }
 type Box = { left: number; top: number; right: number; bottom: number }
-const BREAKPOINTS = [400, 485, 486, 708, 709, 934, 935, 970, 971, 1200]
+const BREAKPOINTS = [400, 485, 486, 724, 725, 950, 951, 992, 993, 1200]
 let browser: Browser
 let page: Page
 let js: string
 let css: string
 const mount = async (setup: Setup) => {
-  await page.evaluate(setup => (window as any).mount(setup), setup as any)
-  await page.locator('.vis-canvas-toolbar').waitFor()
+  // Until React has committed, the page still shows the canvas mounted before
+  await page.evaluate(async setup => {
+    (window as any).mount(setup)
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }, setup as any)
+  await page.locator('.vis-canvas-toolbar').waitFor({ state: 'attached' })
 }
 const resize = (width: number) => page.evaluate(async width => {
   document.querySelector<HTMLElement>('[data-canvas-surface]')!.style.width = `${width}px`
@@ -54,6 +58,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         import '@vis/ui-kit/theme.css'
         import './app.css'
         import { CanvasView } from '@vis/canvas-ui'
+        import { RightDock } from './RightDock'
         const root = createRoot(document.getElementById('root'))
         const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="teal"/></svg>')
         const asset = { type: 'asset', assetVersionId: 'asset', kind: 'image', mime: 'image/svg+xml', width: 400, height: 300 }
@@ -75,10 +80,25 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
           onImportWriting() {}, onCreateScript: nothing, onCreatePreviz: nothing, onCreateScene: nothing, onCreateTimeline: nothing, library: { label: 'Library', open: false, toggle() { window.ran = 'library' } } }
         let mounts = 0
         // The offset stands in for the project sidebar: fixed popovers must still land at the pointer.
-        window.mount = ({ width = 1200, height = 720, nodes = [] }) => root.render(<LocaleProvider key={++mounts} locale="en" setLocale={() => {}}>
-          <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
-            <CanvasView nodes={nodes.map(name => all[name])} {...actions} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
-          </div></LocaleProvider>)
+        const canvas = nodes => <CanvasView nodes={nodes.map(name => all[name])} {...actions} history={{ undo() {}, redo() {} }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+        // The page around a dock, as App.tsx lays it out: the Team inbox stands between the canvas and the dock
+        const Docked = ({ nodes, dock: { width, reserved } }) => {
+          const [layout, setLayout] = React.useState({ open: true, tab: 'sessions', width, split: false })
+          return <main className="app-main" style={{ height: '100vh' }}>
+            <div className="app-stage"><div className="app-stage-content">
+              <div className="app-workspace" data-canvas-surface>
+                <div className="app-view-switch" data-canvas-obstacle="top"><div role="tablist"><button role="tab" aria-selected>Canvas</button><button role="tab">Board</button></div></div>
+                {canvas(nodes)}
+              </div>
+              {reserved ? <aside className="app-team-panel">Team</aside> : null}
+            </div></div>
+            <RightDock layout={layout} owner="project" onLayoutChange={patch => setLayout(current => ({ ...current, ...patch }))} reserved={reserved} library={<p>Library</p>} sessions={<input aria-label="Session search" style={{ margin: 200 }} />} />
+          </main>
+        }
+        window.mount = ({ width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
+          {dock ? <Docked nodes={nodes} dock={dock} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
+            <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+          </div>}</LocaleProvider>)
       ` }, bundle: true, write: false, outdir: '/tmp/vis-hud-bundle', format: 'iife', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     })
     js = built.outputFiles.find(file => file.path.endsWith('.js'))!.text
@@ -90,6 +110,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await page.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
   }, 30_000)
   beforeEach(async () => {
+    await page.setViewportSize({ width: 1360, height: 760 })
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.goto('http://localhost/')
     await page.addStyleTag({ content: css })
@@ -105,9 +126,9 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
       const { canvas, toolbar, navigation, upload, fit } = await hud()
       const gap = navigation.left - toolbar.right
       if (gap < 12 || toolbar.left < canvas.left || navigation.right > canvas.right || !upload || !fit) failures.push(`${width}: gap ${gap}, upload ${upload}, fit ${fit}`)
-      if (width < 709 && toolbar.right - toolbar.left > 230) failures.push(`${width}: toolbar ${toolbar.right - toolbar.left}`)
+      if (width < 725 && toolbar.right - toolbar.left > 230) failures.push(`${width}: toolbar ${toolbar.right - toolbar.left}`)
       if (width < 486 && navigation.right - navigation.left > 96) failures.push(`${width}: zoom bar ${navigation.right - navigation.left}`)
-      if (width >= 935 && Math.abs((toolbar.left + toolbar.right - canvas.left - canvas.right) / 2) > 1) failures.push(`${width}: off center`)
+      if (width >= 951 && Math.abs((toolbar.left + toolbar.right - canvas.left - canvas.right) / 2) > 1) failures.push(`${width}: off center`)
     }
     expect(failures).toEqual([])
   }, 30_000)
@@ -180,6 +201,215 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     expect(map.nodes.filter(([fill]) => fill === 'rgb(150, 150, 150)')).toHaveLength(2)
   })
 
+  it('opens the extend menu over the next card, not behind it', async () => {
+    await mount({ nodes: ['sourced', 'neighbor'] })
+    await page.getByRole('button', { name: 'Reset zoom', exact: true }).click()
+    await select('sourced')
+    await page.getByRole('button', { name: 'Extend node', exact: true }).click()
+    const reached = await page.locator('.vis-node-extend-menu').evaluate(menu => {
+      const box = menu.getBoundingClientRect(), next = document.querySelector('.react-flow__node[data-id="neighbor"]')!.getBoundingClientRect()
+      return { over: box.right > next.left + 20, buttons: [...menu.querySelectorAll('button')].map(button => {
+        const { left, top, width, height } = button.getBoundingClientRect()
+        return [0.1, 0.5, 0.9].every(part => button.contains(document.elementFromPoint(left + width * part, top + height / 2)))
+      }) }
+    })
+    expect(reached).toEqual({ over: true, buttons: [true, true, true] })
+  })
+
+  it('puts the card toolbar away during a drag and under a context menu, and keeps it for its own menu', async () => {
+    await mount({ nodes: ['sourced'] })
+    await select('sourced')
+    const toolbar = page.locator('.vis-operations-toolbar')
+    await expect.poll(() => toolbar.isVisible()).toBe(true)
+    await page.getByRole('button', { name: 'More operations', exact: true }).click()
+    await page.getByRole('menu', { name: 'More operations', exact: true }).waitFor()
+    expect(await toolbar.isVisible()).toBe(true)
+    await page.keyboard.press('Escape')
+    const card = (await page.locator('.react-flow__node[data-id="sourced"]').boundingBox())!
+    const at = { x: card.x + card.width / 2, y: card.y + card.height / 2 }
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+    await page.mouse.move(at.x - 60, at.y - 40, { steps: 5 })
+    await expect.poll(() => toolbar.isVisible()).toBe(false)
+    await page.mouse.up()
+    await expect.poll(() => toolbar.isVisible()).toBe(true)
+    await page.mouse.click(at.x - 60, at.y - 40, { button: 'right' })
+    await page.locator('.vis-context-menu').waitFor()
+    expect(await toolbar.isVisible()).toBe(false)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => toolbar.isVisible()).toBe(true)
+  })
+
+  it('keeps card labels and handles at their size when zoomed in', async () => {
+    await mount({ nodes: ['sourced'] })
+    await page.getByRole('button', { name: 'Reset zoom', exact: true }).click()
+    await select('sourced')
+    const sizes = () => page.evaluate(() => {
+      const card = document.querySelector('.react-flow__node[data-id="sourced"]')!
+      const label = card.querySelector<HTMLElement>('.vis-node-label')!
+      const handle = card.querySelector('.vis-node-extension > button')!.getBoundingClientRect()
+      const { right } = card.getBoundingClientRect()
+      return { zoom: new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform).a,
+        text: Math.round(11 * label.getBoundingClientRect().height / label.offsetHeight), handle: Math.round(handle.width), gap: Math.round(handle.left - right) }
+    })
+    expect(await sizes()).toEqual({ zoom: 1, text: 11, handle: 22, gap: 16 })
+    for (let step = 0; step < 4; step++) await page.getByRole('button', { name: 'Zoom in on canvas', exact: true }).click()
+    await expect.poll(async () => (await sizes()).zoom).toBeGreaterThan(1.7)
+    const { text, handle } = await sizes()
+    expect(text).toBeLessThanOrEqual(12)
+    expect(handle).toBeLessThanOrEqual(24)
+  })
+
+  const openExtend = async () => {
+    const trigger = page.getByRole('button', { name: 'Extend node', exact: true })
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await page.locator('.vis-node-extend-menu').waitFor()
+    return trigger
+  }
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName)
+
+  it('moves the focus through the extend menu and back to its button', async () => {
+    await mount({ nodes: ['sourced', 'neighbor'] })
+    await select('sourced')
+    await openExtend()
+    expect(await focused()).toBe('Extend with image generation')
+    await page.keyboard.press('Tab')
+    expect(await focused()).toBe('Extend with audio generation')
+    await page.keyboard.press('ArrowDown')
+    expect(await focused()).toBe('Extend with video generation')
+    await page.keyboard.press('Escape')
+    const menu = page.locator('.vis-node-extend-menu')
+    await expect.poll(() => menu.count()).toBe(0)
+    expect(await focused()).toBe('Extend node')
+    // Escape closed the menu and left the card selected
+    expect(await page.locator('.react-flow__node.selected').count()).toBe(1)
+    await page.keyboard.press('Enter')
+    await menu.waitFor()
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(() => menu.count()).toBe(0)
+    expect(await focused()).toBe('Extend node')
+    await page.keyboard.press('Enter')
+    await menu.waitFor()
+    await page.keyboard.press('End')
+    await page.keyboard.press('Tab')
+    await expect.poll(() => menu.count()).toBe(0)
+    expect(await focused()).not.toMatch(/^Extend with/)
+  })
+
+  it('closes the extend menu on a press on the canvas or the dock, and when the focus leaves', async () => {
+    await page.setViewportSize({ width: 1000, height: 760 })
+    await mount({ nodes: ['sourced'], dock: { width: null } })
+    await select('sourced')
+    const menu = page.locator('.vis-node-extend-menu')
+    const field = page.getByRole('textbox', { name: 'Session search', exact: true })
+    for (const leave of [() => field.click({ force: true }), () => page.getByRole('tab', { name: 'Sessions', exact: true }).click(), () => field.focus()]) {
+      await openExtend()
+      await leave()
+      await expect.poll(() => menu.count()).toBe(0)
+    }
+    await openExtend()
+    await page.mouse.click(30, 300)
+    await expect.poll(() => menu.count()).toBe(0)
+  })
+
+  it('opens the extend menu where it can be reached when its button is beside a floating dock', async () => {
+    for (const viewport of [1020, 800]) {
+      await page.setViewportSize({ width: viewport, height: 760 })
+      await mount({ nodes: ['sourced'], dock: { width: null } })
+      await select('sourced')
+      const place = () => page.evaluate(() => ({ button: document.querySelector('.vis-node-extension > button')!.getBoundingClientRect().right, dock: document.querySelector('.right-dock-surface')!.getBoundingClientRect().left }))
+      // Pan until the button ends 4px before the dock
+      await page.mouse.move(12, 300)
+      await expect.poll(async () => {
+        const { button, dock } = await place()
+        const off = button - (dock - 4)
+        if (Math.abs(off) > 1) await page.mouse.wheel(off, 0)
+        return Math.abs(off)
+      }).toBeLessThanOrEqual(1)
+      await page.locator('.vis-node-extension > button').click()
+      await page.locator('.vis-node-extend-menu').waitFor()
+      const hit = await page.evaluate(() => {
+        const reaches = (element: Element) => { const { left, top, width, height } = element.getBoundingClientRect(); return [0.05, 0.5, 0.95].every(part => element.contains(document.elementFromPoint(left + width * part, top + height / 2))) }
+        return [document.querySelector('.vis-node-extension > button')!, ...document.querySelectorAll('.vis-node-extend-menu button')].map(reaches)
+      })
+      expect(hit, `${viewport}px`).toEqual([true, true, true, true])
+    }
+  })
+
+  it('lays every control out inside what a floating dock leaves in view', async () => {
+    const failures: string[] = []
+    // width: null is the default 360px, 320 the smallest and 560 the largest the author can set; 340 is the Team inbox
+    for (const viewport of [1020, 860, 800, 700, 560]) for (const width of [null, 320, 560]) for (const reserved of [0, 340]) {
+      if (viewport - reserved - 44 < 160) continue
+      await page.setViewportSize({ width: viewport, height: 760 })
+      await mount({ nodes: ['image', 'far'], dock: { width, reserved } })
+      const state = await page.evaluate(() => {
+        const shown = (element: Element) => element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && element.getClientRects().length > 0
+        const canvas = document.querySelector('.react-flow')!.getBoundingClientRect(), dock = document.querySelector('.right-dock-surface')!.getBoundingClientRect()
+        const edge = Math.min(canvas.right, dock.left)
+        const controls = [...document.querySelectorAll('.app-view-switch [role=tab], .vis-canvas-history button, .vis-canvas-toolbar button, .vis-canvas-navigation button')].filter(shown)
+        const buried = controls.filter(control => {
+          const { left, right, top, width, height } = control.getBoundingClientRect()
+          return left < canvas.left || right > edge || ![0.1, 0.5, 0.9].every(part => control.contains(document.elementFromPoint(left + width * part, top + height / 2)))
+        })
+        const panels = [...document.querySelectorAll('.app-view-switch, .react-flow__panel')].filter(shown).map(panel => ({ name: panel.className, box: panel.getBoundingClientRect() }))
+        const crossed = panels.flatMap(({ name, box }, index) => panels.slice(index + 1).filter(other => box.left < other.box.right && box.right > other.box.left && box.top < other.box.bottom && box.bottom > other.box.top).map(other => `${name} x ${other.name}`))
+        return { room: edge - canvas.left, inset: getComputedStyle(document.querySelector('.app-main')!).getPropertyValue('--vis-dock-inset'), overlap: Math.max(0, canvas.right - dock.left), count: controls.length, buried: buried.map(control => control.getAttribute('aria-label') ?? control.textContent), crossed }
+      })
+      const at = `${viewport}/${width}/${reserved}, ${state.room}px in view`
+      if (parseFloat(state.inset) !== state.overlap) failures.push(`${at}: inset ${state.inset} for ${state.overlap}px covered`)
+      if (state.buried.length) failures.push(`${at}: buried ${state.buried}`)
+      if (state.crossed.length) failures.push(`${at}: ${state.crossed}`)
+      if (state.room >= 160 ? state.count < 6 : state.count) failures.push(`${at}: ${state.count} controls`)
+      if (state.room < 160) continue
+      await page.getByRole('button', { name: 'More tools', exact: true }).click()
+      const menu = await page.evaluate(() => {
+        const edge = Math.min(document.querySelector('.react-flow')!.getBoundingClientRect().right, document.querySelector('.right-dock-surface')!.getBoundingClientRect().left)
+        const { left, right } = document.querySelector('.vis-toolbar-menu')!.getBoundingClientRect()
+        const names = [...document.querySelectorAll('.vis-canvas-toolbar > button, .vis-toolbar-menu button')].filter(button => button.getClientRects().length).map(button => button.getAttribute('aria-label') ?? button.textContent)
+        // Scrolled into view one by one, each item has to be the thing under the pointer
+        const buried = [...document.querySelectorAll('.vis-toolbar-menu button')].filter(button => button.getClientRects().length).filter(button => {
+          button.scrollIntoView({ block: 'nearest' })
+          const { left, top, width, height } = button.getBoundingClientRect()
+          return ![0.05, 0.5, 0.95].every(part => button.contains(document.elementFromPoint(left + width * part, top + height / 2)))
+        }).map(button => button.textContent)
+        return { buried, inside: left >= 0 && right <= edge, tools: ['Text', 'Generate image', 'Generate audio', 'Generate video', 'Upload', 'Library'].filter(name => !names.includes(name)) }
+      })
+      if (!menu.inside) failures.push(`${at}: the menu leaves the view`)
+      if (menu.buried.length) failures.push(`${at}: covered in the menu ${menu.buried}`)
+      if (menu.tools.length) failures.push(`${at}: nowhere to find ${menu.tools}`)
+    }
+    expect(failures).toEqual([])
+  }, 60_000)
+
+  it('closes More when another layout takes it away, so a card gets its toolbar back', async () => {
+    await page.setViewportSize({ width: 1020, height: 760 })
+    await mount({ nodes: ['sourced'], dock: { width: null } })
+    await select('sourced')
+    const toolbar = page.getByRole('toolbar', { name: 'Node operations', exact: true })
+    await expect.poll(() => toolbar.isVisible()).toBe(true)
+    await page.getByRole('button', { name: 'More tools', exact: true }).click()
+    await expect.poll(() => toolbar.isVisible()).toBe(false)
+    await page.setViewportSize({ width: 1280, height: 760 })
+    await expect.poll(() => page.locator('.vis-toolbar-menu').count()).toBe(0)
+    await expect.poll(() => toolbar.isVisible()).toBe(true)
+  })
+
+  it('centers the empty canvas legend in what is in view, in both languages', async () => {
+    for (const locale of ['en', 'zh-CN'] as const) for (const viewport of [1020, 860, 800, 560]) {
+      await page.setViewportSize({ width: viewport, height: 760 })
+      await mount({ locale, dock: { width: null } })
+      const { left, right, edge } = await page.locator('.vis-empty-shortcuts').evaluate(section => {
+        const boxes = [...section.querySelectorAll('h2, p, dt, dd')].filter(element => element.getClientRects().length).map(element => element.getBoundingClientRect())
+        return { left: Math.min(...boxes.map(box => box.left)), right: Math.max(...boxes.map(box => box.right)), edge: document.querySelector('.right-dock-surface')!.getBoundingClientRect().left }
+      })
+      expect(left, `${locale} ${viewport}`).toBeGreaterThanOrEqual(0)
+      expect(right, `${locale} ${viewport}`).toBeLessThanOrEqual(edge)
+      expect(Math.abs(left - (edge - right)), `${locale} ${viewport}`).toBeLessThanOrEqual(2)
+    }
+  })
+
   it('fades the minimap out when it has nothing to add', async () => {
     const slot = page.locator('.vis-minimap-slot')
     const opacity = () => slot.evaluate(element => getComputedStyle(element).opacity)
@@ -193,5 +423,26 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await expect.poll(opacity).toBe('1')
     await page.emulateMedia({ reducedMotion: 'reduce' })
     expect(await slot.evaluate(element => getComputedStyle(element).transitionDuration)).toBe('0s')
+  })
+
+  it('keeps accent fill and border on open or pressed canvas tools while hovered', async () => {
+    await mount({ nodes: ['image'], libraryOpen: true })
+    const library = page.locator('.vis-canvas-toolbar > button[aria-expanded="true"]')
+    const working = page.locator('.vis-canvas-toolbar > button.vis-working-toggle')
+    const plain = page.locator('.vis-canvas-toolbar > button[aria-label="Text"]')
+    await working.click()
+    await expect.poll(() => working.getAttribute('aria-pressed')).toBe('true')
+    // Confirm hover styles apply on a resting tool before checking selected ones
+    expect(await plain.evaluate(el => getComputedStyle(el).backgroundImage)).toBe('none')
+    await plain.hover()
+    await expect.poll(() => plain.evaluate(el => getComputedStyle(el).backgroundImage)).toContain('linear-gradient')
+    for (const button of [library, working]) {
+      await button.hover()
+      const state = await button.evaluate(el => {
+        const style = getComputedStyle(el)
+        return { bg: style.backgroundColor, bgImage: style.backgroundImage, border: style.borderTopColor, shadow: style.boxShadow }
+      })
+      expect(state).toEqual({ bg: 'rgba(123, 127, 255, 0.18)', bgImage: 'none', border: 'rgb(123, 127, 255)', shadow: 'none' })
+    }
   })
 })

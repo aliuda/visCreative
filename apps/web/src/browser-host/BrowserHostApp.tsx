@@ -13,10 +13,12 @@ import { createWebsiteUploadClient, type UploadClient } from '../client/upload-c
 import type { HostFragment, HostLocale, ParentBridge } from './bridge'
 import { createProjectNotices } from './notices'
 import { createBrowserSession } from './session'
+import type { HostedTelemetry } from './telemetry'
+import { TelemetryButton, TelemetryConsentBar } from './TelemetryConsent'
 
 const toLocale = (locale: HostLocale): Locale => locale === 'en' ? 'en' : 'zh-CN'
 
-export function BrowserHostApp({ fragment, bridge, buildCommit }: { fragment: HostFragment; bridge: ParentBridge; buildCommit?: string | undefined }) {
+export function BrowserHostApp({ fragment, bridge, telemetry, onMounted, buildCommit }: { fragment: HostFragment; bridge: ParentBridge; telemetry: HostedTelemetry; onMounted(): void; buildCommit?: string | undefined }) {
   const [locale, setLocale] = useState(() => toLocale(fragment.locale))
   const localeRef = useRef(locale)
   localeRef.current = locale
@@ -29,6 +31,7 @@ export function BrowserHostApp({ fragment, bridge, buildCommit }: { fragment: Ho
     projectId: fragment.projectId, getLocale: () => localeRef.current, buildCommit,
     onConnection: (state, reason) => bridge.post({ v: 1, type: 'connection', state, ...(reason ? { reason } : {}) }),
     onReloadRequired: () => bridge.post({ v: 1, type: 'reload-required' }),
+    onFirstConnection: telemetry.connected,
   }))
   const state = useSyncExternalStore(session.subscribe, session.getState)
   // Usage moves when an upload or a timeline export settles; the parent refreshes its storage meter, nothing else
@@ -43,10 +46,12 @@ export function BrowserHostApp({ fragment, bridge, buildCommit }: { fragment: Ho
       else setTarget(previous => ({ threadId: message.threadId, review: message.review, seq: previous.seq + 1 }))
     })
     bridge.post({ v: 1, type: 'ready' })
+    telemetry.startup('succeeded', performance.now())
+    onMounted()
     bridge.post({ v: 1, type: 'connection', state: 'connecting' })
     session.start()
     return () => { off(); session.dispose() }
-  }, [bridge, session])
+  }, [bridge, session, telemetry, onMounted])
   // Report only real changes, so a target the parent just sent is not echoed back to it. The author's own choice also
   // becomes the target under the same seq: it is not reapplied now, but it reopens once a reconnect has the project back.
   const lastTarget = useRef(`${fragment.threadId}:${fragment.review}`)
@@ -70,13 +75,15 @@ export function BrowserHostApp({ fragment, bridge, buildCommit }: { fragment: Ho
 
   return <LocaleProvider locale={locale} setLocale={next => setLocale(next ?? detectLocale())}>
     <div className="app">
+      <TelemetryConsentBar telemetry={telemetry} />
       <main className="app-main">
         {state.conn
           ? <BrowserWorkspace conn={state.conn} uploads={uploads} notify={projectNotices.notify} onReconnect={session.reconnect}
-            reconnecting={state.pending} target={target} onTargetChange={onTargetChange} onUsageChanged={usageChanged} onOpenTeams={bridge.embedded ? openTeams : undefined} />
+            reconnecting={state.pending} target={target} onTargetChange={onTargetChange} onUsageChanged={usageChanged} onExportEnded={telemetry.exported} onOpenTeams={bridge.embedded ? openTeams : undefined} />
           : state.connection === 'ended' ? <div className="app-workspace"><CloudEndedCard ended="access_ended" onOpenTeams={bridge.embedded ? openTeams : undefined} /></div>
           : <ConnectingNotice />}
       </main>
+      <TelemetryButton telemetry={telemetry} />
       <Notices notices={notices} onDismiss={projectNotices.dismiss} />
     </div>
   </LocaleProvider>
@@ -91,6 +98,7 @@ type WorkspaceProps = {
   target: CommentTarget
   onTargetChange(target: { threadId: string | null; review: boolean }): void
   onUsageChanged(): void
+  onExportEnded: HostedTelemetry['exported']
   onOpenTeams?: (() => void) | undefined
 }
 
@@ -98,11 +106,11 @@ type WorkspaceProps = {
  * One workspace for the project across its connections: a reconnect keeps open editors and their drafts (W4 §6.4), and
  * lost access, signing out or a downgrade closes them inside the workspace.
  */
-function BrowserWorkspace({ conn, uploads, notify, onReconnect, reconnecting, target, onTargetChange, onUsageChanged, onOpenTeams }: WorkspaceProps) {
+function BrowserWorkspace({ conn, uploads, notify, onReconnect, reconnecting, target, onTargetChange, onUsageChanged, onExportEnded, onOpenTeams }: WorkspaceProps) {
   const shell = useMessages(messages)
   const nodeLabel = useCallback((node: Parameters<typeof refLabel>[0]) => refLabel(node, shell), [shell])
   return <CloudCanvasWorkspace conn={conn} host={WEBSITE_HOST} uploadClient={uploads} notify={notify} nodeLabel={nodeLabel}
-    onReconnect={onReconnect} reconnecting={reconnecting} target={target} onTargetChange={onTargetChange} onUsageChanged={onUsageChanged} onOpenTeams={onOpenTeams} />
+    onReconnect={onReconnect} reconnecting={reconnecting} target={target} onTargetChange={onTargetChange} onUsageChanged={onUsageChanged} onExportEnded={onExportEnded} onOpenTeams={onOpenTeams} />
 }
 
 function ConnectingNotice() {

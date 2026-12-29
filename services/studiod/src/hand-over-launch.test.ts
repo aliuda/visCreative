@@ -252,7 +252,7 @@ describe.each(kinds)('%s through the app', kind => {
       return rest
     }
     const stop = async () => { await host.sessions.stop({ requestId: rid(), sessionId, turnId: current().activeTurnId! }); await expect.poll(() => current().activeTurnId).toBeNull() }
-    const handOver = () => host.handOver.start({ requestId: rid(), sessionId, limits: { image: 1, video: 0, audio: 0 } })
+    const handOver = () => host.handOver.start({ requestId: rid(), sessionId, limits: { image: 1, video: 0, audio: 0 }, working: false })
 
     // The first turn opens a conversation; every later one resumes it, so the second is the one to compare with
     await launch(); await stop()
@@ -291,7 +291,7 @@ async function handOverTask(kind: Kind, available = true) {
   watchTurns(host.db)
   dispose = () => { expectNoStrayTurns(host.db); return host.close() }
   const { sessionId } = host.sessions.create({ requestId: 'create', agentKind: kind })
-  const { handOverId } = await host.handOver.start({ requestId: 'start', sessionId, limits: handOver.limits })
+  const { handOverId } = await host.handOver.start({ requestId: 'start', sessionId, limits: handOver.limits, working: false })
   system.available = available
   host.sessions.sendMessage({ requestId: 'send', sessionId, text: 'Make the film', refs: [] })
   return { host, sessionId, handOverId }

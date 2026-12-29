@@ -6,7 +6,7 @@ export const DEFAULT_MODEL = 'deepseek-flash'
 
 export const DISABLED_ENTRIES = ['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-web', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow']
 
-export function dshOverlay(model: string = DEFAULT_MODEL, skillsPath?: string, expanded = false, work?: DispatchInput['workContext'], isolation: 'sandbox' | 'none' = 'sandbox', handedOver = false): string {
+export function dshOverlay(model: string = DEFAULT_MODEL, skillRoots: readonly string[] = [], expanded = false, work?: DispatchInput['workContext'], isolation: 'sandbox' | 'none' = 'sandbox', handedOver = false): string {
   const mode = expanded ? 'danger-full-access' : 'read-only'
   const approval = expanded ? 'ask' : 'never'
   const preset = expanded ? isolation === 'sandbox' ? 'vis-isolated' : 'vis-unisolated' : 'vis-read-only'
@@ -40,7 +40,7 @@ export function dshOverlay(model: string = DEFAULT_MODEL, skillsPath?: string, e
     '    enabled: false',
   ]
   lines.push('- id: system-prompt', '  config:', '    personaPrefix: You are a coding agent powered by the {{model}} model.', `    personaSuffix: ${JSON.stringify(agentInstructions(expanded, work, isolation, handedOver))}`)
-  if (skillsPath) lines.push('- id: skill-filesystem', '  config:', '    includeDefaultRoots: false', `    customSkillDirs: [${JSON.stringify(skillsPath)}]`)
+  if (skillRoots.length) lines.push('- id: skill-filesystem', '  config:', '    includeDefaultRoots: false', `    customSkillDirs: [${skillRoots.map(path => JSON.stringify(path)).join(', ')}]`)
   lines.push('- id: acp', '  config:', '    provider: deepseek-official', `    model: ${JSON.stringify(model)}`)
   return `${lines.join('\n')}\n`
 }

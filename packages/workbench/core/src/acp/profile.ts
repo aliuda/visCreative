@@ -14,7 +14,8 @@ export type AcpPreparedTurn = {
   /** With the Keychain open: the verified executable the launch must start, checked again just before it starts. */
   keychainClient?: AcpKeychainClient
   work?: DispatchInput['workContext']
-  skillsPath?: string
+  /** Folders for the Agent's own skill discovery; absent without a project. */
+  skillRoots?: readonly string[]
 }
 
 /** A verified executable: its canonical path and the identity of the file that passed the check. */

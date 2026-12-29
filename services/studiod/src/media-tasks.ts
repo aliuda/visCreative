@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createFfmpegMedia, type AssetStore, type MediaTools, type ProcessedMedia, type StagedBlob } from '@vis/assets'
 import { applyOps, assertAgentMediaWrite, readNodes, PROJECT_ROLE, type Actor, type SpaceRole } from '@vis/canvas-core'
 import { newId, ulid, VisError } from '@vis/domain'
-import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, TimelineExportQcReport, type TimelineExportRange } from '@vis/protocol'
+import { exportRangeFits, LOCAL_OPERATION_OUTPUT, partialExportRange, MEDIA_EXPORT_RETENTION_MS, MEDIA_MAX_WAIT_MS, MEDIA_TASK_TIMEOUT_MS, operationKind, timelineDurationMs, timelineExportOptions, timelineHasPicture, type InterchangeFormat, type CanvasOp, type LocalOperation, type MediaTaskProgress, type MediaTaskView, type ExportOf, type MethodParams, TimelineExportQcReport, type TimelineExportRange } from '@vis/protocol'
 import { activeHandOver, and, appendEvent, eq, inArray, isNotNull, readHandOver, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { findInstanceTurn } from './auth'
 import { exportTimeline, measureExport } from './timeline-export'
@@ -102,7 +102,9 @@ export function hasActiveMediaTasks(tx: SpaceTx): boolean {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).limit(1).get() !== undefined
 }
 
-export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void; onDelivered?: (assetVersionId: string) => void }) {
+export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void; onDelivered?: (assetVersionId: string) => void;
+  /** After the commit: a new export, and the end of any task, which can repeat. Both must return at once and never throw. */
+  onExportCreated?: (task: { taskId: string; format: 'mp4' | 'm4a' | 'mov' | InterchangeFormat; lengthMs?: number }) => void; onEnded?: (task: { taskId: string; succeeded: boolean; error?: { code: string } }) => void }) {
   const { db, assets } = deps
   const media = deps.media ?? createFfmpegMedia()
   const now = deps.now ?? Date.now
@@ -152,6 +154,10 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
   }
 
   function notify(taskId: string) {
+    if (deps.onEnded) {
+      const task = db.select({ status: s.mediaTasks.status, error: s.mediaTasks.error }).from(s.mediaTasks).where(eq(s.mediaTasks.id, taskId)).get()
+      if (task?.status === 'succeeded' || task?.status === 'failed') deps.onEnded({ taskId, succeeded: task.status === 'succeeded', ...(task.error ? { error: task.error } : {}) })
+    }
     for (const wake of waiters.get(taskId) ?? []) wake()
     waiters.delete(taskId)
   }
@@ -507,6 +513,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       const sessionId = actor.kind === 'agent' ? actor.sessionId : null
       const turn = authorize(db, sessionId)
       const { waitMs: _wait, ...params } = p
+      let created: Parameters<NonNullable<typeof deps.onExportCreated>>[0] | undefined
       const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'media.process', params: { ...params, sessionId } }, tx => {
         const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
         let sourceAssetVersionId: string | null = null
@@ -540,8 +547,14 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
         }).run()
         emit(tx, taskId)
         if (turn) turns.set(taskId, turn)
+        if (p.operation === 'video.exportMov') created = { taskId, format: 'mov' }
+        if (p.operation === 'timeline.export' && slot.content.type === 'timeline') {
+          const range = (params as { range?: TimelineExportRange }).range
+          created = { taskId, format: timelineExportOptions(params).audioOnly || !timelineHasPicture(slot.content.doc) ? 'm4a' : 'mp4', lengthMs: range ? range.endMs - range.startMs : timelineDurationMs(slot.content.doc) }
+        }
         return { taskId }
       }, now)
+      if (created) deps.onExportCreated?.(created)
       if (readMediaTask(db, taskId).status === 'queued' && !inflightByTask.has(taskId)) {
         inflightByTask.add(taskId)
         void limiter.enqueue(() => runTask(taskId)).finally(() => { inflightByTask.delete(taskId) })
@@ -557,6 +570,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       // FCPXML (1.4B) references media by absolute URL only, so it always points at the copies inside the bundle
       if (p.format === 'fcpxml' && !p.copyMedia) throw VisError.of('invalid_params', 'interchange.copy_required', { format: p.format }, 'FCPXML export needs copied media')
       const { roots, ...request } = p
+      let lengthMs: number | undefined
       const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'timeline.exportInterchange', params: request }, tx => {
         const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
         if (slot.content.type !== 'timeline') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Timeline export requires a timeline document slot')
@@ -576,8 +590,10 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
           sessionId: null, params: { ...keys, targetDir: p.targetDir }, createdAt: now(), updatedAt: now(),
         }).run()
         emit(tx, taskId)
+        lengthMs = timelineDurationMs(doc)
         return { taskId }
       }, now)
+      if (lengthMs !== undefined) deps.onExportCreated?.({ taskId, format: p.format, lengthMs })
       if (readMediaTask(db, taskId).status === 'queued' && !inflightByTask.has(taskId)) {
         inflightByTask.add(taskId)
         void limiter.enqueue(() => runTask(taskId)).finally(() => { inflightByTask.delete(taskId) })

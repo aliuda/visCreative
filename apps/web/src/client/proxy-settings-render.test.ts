@@ -142,15 +142,23 @@ describe.skipIf(!existsSync(chromePath()))('proxy settings editor', () => {
     expect(await page.evaluate('window.calls.at(-1)')).toEqual(['proxy.update', { scope: { kind: 'global' }, mode: 'custom', url: 'http://proxy.example.test:3128', credentials: { username: 'proxy user', password: SECRET } }])
   })
 
+  // A service is opened from the list, which every other page leads back to
+  const openArk = async () => {
+    await page.getByRole('navigation').getByRole('button', { name: 'Generation services' }).click()
+    await page.getByRole('button', { name: /^Ark/ }).click()
+  }
+
   it('discloses on every credential page, the global network proxy included, that Windows Agents could read saved credentials', async () => {
     const notice = 'Agents on Windows run without an isolation sandbox and could read API keys and passwords stored on this computer. Only use agents in projects you trust.'
     const visible = () => page.getByText(notice, { exact: true }).filter({ visible: true }).count()
     await page.evaluate(`window.showSettings({ agentIsolation: 'none' })`)
     // One notice per page: the service and hosting proxy editors sit under the notice their page already shows.
-    for (const name of ['Network proxy', 'Media hosting', /^Ark/]) {
+    for (const name of ['Network proxy', 'Media hosting']) {
       await page.getByRole('button', { name }).click()
       await expect.poll(visible).toBe(1)
     }
+    await openArk()
+    await expect.poll(visible).toBe(1)
     await page.evaluate(`window.showSettings({ agentIsolation: 'sandbox' })`)
     await page.getByRole('button', { name: 'Network proxy' }).click()
     await expect.poll(() => page.getByLabel('Proxy address').isDisabled()).toBe(false)
@@ -159,7 +167,7 @@ describe.skipIf(!existsSync(chromePath()))('proxy settings editor', () => {
 
   it('holds the service and hosting connection tests while the global proxy has unsaved changes', async () => {
     await page.evaluate('window.showSettings()')
-    await page.getByRole('button', { name: /^Ark/ }).click()
+    await openArk()
     const providerTest = page.getByRole('button', { name: 'Test connection' })
     await expect.poll(() => providerTest.isDisabled()).toBe(false)
     await page.getByRole('button', { name: 'Media hosting' }).click()
@@ -169,7 +177,7 @@ describe.skipIf(!existsSync(chromePath()))('proxy settings editor', () => {
     await page.getByRole('button', { name: 'Network proxy' }).click()
     await page.getByLabel('Proxy address').fill('http://proxy.example.test:3128')
     const hint = 'The network proxy has unsaved changes. Save them before testing the connection.'
-    await page.getByRole('button', { name: /^Ark/ }).click()
+    await openArk()
     expect(await providerTest.isDisabled()).toBe(true)
     // The hidden section keeps its own copy of the hint; only the visible one counts.
     await expect.poll(() => page.getByText(hint).filter({ visible: true }).count()).toBe(1)
@@ -183,7 +191,7 @@ describe.skipIf(!existsSync(chromePath()))('proxy settings editor', () => {
     await expect.poll(() => page.getByRole('status').filter({ hasText: 'Proxy settings saved' }).count()).toBe(1)
     await page.getByRole('button', { name: 'Media hosting' }).click()
     await expect.poll(() => hostingTest.isDisabled()).toBe(false)
-    await page.getByRole('button', { name: /^Ark/ }).click()
+    await openArk()
     await expect.poll(() => providerTest.isDisabled()).toBe(false)
   })
 })

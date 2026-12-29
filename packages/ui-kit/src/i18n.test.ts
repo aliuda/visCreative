@@ -34,5 +34,8 @@ describe('UI language (0018)', () => {
     expect(formatter('zh-CN').bytes(2 * 1024 ** 3)).toBe('2 GB')
     expect(formatter('en').relativeTime(0, 3 * 60_000)).toBe('3 minutes ago')
     expect(formatter('zh-CN').relativeTime(0, 3 * 60_000)).toBe('3分钟前')
+    expect([30_000, 3 * 60_000, 119 * 60_000, 50 * 3_600_000].map(now => formatter('en').shortRelativeTime(0, now))).toEqual(['now', '3m ago', '1h ago', '2d ago'])
+    expect(formatter('en').shortRelativeTime(5_000, 0)).toBe('now')
+    expect(formatter('zh-CN').shortRelativeTime(0, 3 * 60_000)).toBe('3分钟前')
   })
 })

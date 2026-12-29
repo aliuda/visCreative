@@ -22,6 +22,7 @@ import { timelineSnapshot } from './timeline-snapshots'
 import { writing, writingWork, writingExport, text, seriesText } from './writing'
 import { scene } from './scene'
 import { timeline } from './timeline-patch'
+import { telemetry } from './telemetry'
 import { timelineComments } from './timeline-comments'
 import { timelineInspect, timelineReviewImages } from './timeline-inspect'
 import { comment, presence, review } from './collaboration'
@@ -484,14 +485,18 @@ const CORE_METHODS = {
   'space.importPackage': { ...projectPackage.importPackage, callers: ui, summary: '导入项目包为新项目' },
   'fs.pickDirectory': { ...fs.pickDirectory, callers: ui, summary: '选择本机目录' },
   'fs.validateDirectory': { ...fs.validateDirectory, callers: ui, summary: '检查已有目录' },
-  'fs.listSkills': { ...fs.listSkills, callers: ui, summary: '列出项目技能' },
+  'fs.listSkills': { ...fs.listSkills, callers: ui, summary: '列出项目可用的技能，含全局 Skill' },
   'fs.reveal': { ...fs.reveal, callers: ui, summary: '在文件管理器显示目录或素材' },
   'preferences.get': { ...preferences.get, callers: ui, summary: '读取界面偏好' },
   'preferences.set': { ...preferences.set, callers: ui, summary: '设置界面偏好' },
+  // RFC 0063: consent and collection belong to the author; no Agent can read, start or feed them.
+  'telemetry.record': { ...telemetry.record, callers: ui, summary: '记录启动结果或当天的使用' },
+  'telemetry.status': { ...telemetry.status, callers: ui, summary: '读取遥测状态和待发送的事件' },
   'skill.copyUpdate': { ...skill.copyUpdate, callers: ui, summary: '更新项目固定版本副本' },
   'skill.copyReset': { ...skill.copyReset, callers: ui, summary: '将项目副本重置到固定版本' },
   'skill.copyPublish': { ...skill.copyPublish, callers: ui, summary: '将项目副本发布为我的 Skill 新版本' },
   'skill.setAutoAdd': { ...skill.setAutoAdd, callers: ui, summary: '选择是否加入新项目' },
+  'skill.setGlobal': { ...skill.setGlobal, callers: ui, summary: '选择是否在所有项目中可用' },
   'skill.libraryDelete': { ...skill.libraryDelete, callers: ui, summary: '从我的 Skill 删除' },
   'skill.export': { ...skill.export, callers: ui, summary: '导出 SKILL.md' },
   'skill.importDrafts': { ...skill.importDrafts, callers: ui, summary: '将 Markdown 导入为待审阅草稿' },

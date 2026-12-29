@@ -182,6 +182,200 @@ describe('Project switching', () => {
     expect(conn.getView().error).toBeNull()
   })
 
+  /** Answers each space.list by hand, in the order the reads started. */
+  async function setupReads(count: number) {
+    const all = await setup(async () => ({ versions: [], hasMore: false }))
+    const reads = Array.from({ length: count }, () => deferred<unknown>())
+    const original = all.call.getMockImplementation()!
+    let read = 0
+    all.call.mockImplementation((method, params) => method === 'space.list' && read < count ? reads[read++]!.promise : original(method, params))
+    all.call.mockClear()
+    const notice = () => all.opts.onNotification('events.spacesChanged', {})
+    const ids = () => all.conn.getView().projects.map(project => project.spaceId)
+    const subscribed = () => all.call.mock.calls.filter(([method]) => method === 'events.subscribe').map(([, params]) => (params as { spaceId: string }).spaceId)
+    return { ...all, reads, notice, ids, subscribed }
+  }
+  const listOf = (...ids: string[]) => ({ spaces: ids.map(spaceId => ({ spaceId, name: spaceId, rootPath: `/projects/${spaceId}` })), projectsDir: '/projects' })
+  const settle = () => new Promise(resolve => setTimeout(resolve))
+
+  it('an overtaken refresh brings its own list, so its caller can open a new project without waiting for the later one', async () => {
+    const { conn, reads, notice, ids } = await setupReads(2)
+    const opening = conn.refreshProjectsToOpen().then(() => conn.selectProject('restored'))
+    notice()
+    reads[0]!.resolve(listOf('space', 'restored'))
+    await opening
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'restored' } })
+    reads[1]!.resolve(listOf('newest', 'space', 'restored'))
+    await settle()
+    expect(ids()).toEqual(['newest', 'space', 'restored'])
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'restored' } })
+  })
+
+  it('a later read that answers first keeps its newer list, and the first caller still opens its project', async () => {
+    const { conn, reads, notice, ids } = await setupReads(2)
+    const opening = conn.refreshProjectsToOpen().then(() => conn.selectProject('restored'))
+    notice()
+    reads[1]!.resolve(listOf('newest', 'space', 'restored'))
+    await settle()
+    expect(ids()).toEqual(['newest', 'space', 'restored'])
+    reads[0]!.resolve(listOf('space', 'restored', 'deleted'))
+    await opening
+    expect(ids()).toEqual(['newest', 'space', 'restored'])
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'restored' } })
+  })
+
+  it('a caller hears of its own failed read, never of a later one', async () => {
+    const { conn, reads, notice, ids } = await setupReads(4)
+    const first = conn.refreshProjectsToOpen()
+    notice()
+    reads[0]!.resolve(listOf('space', 'restored'))
+    reads[1]!.reject(new Error('Later read failed'))
+    await first
+    expect(ids()).toEqual(['space', 'restored'])
+    const second = conn.refreshProjectsToOpen()
+    notice()
+    reads[2]!.reject(new Error('Own read failed'))
+    await expect(second).rejects.toThrow('Own read failed')
+    reads[3]!.resolve(listOf('space'))
+    await settle()
+    expect(ids()).toEqual(['space'])
+  })
+
+  it('an overtaken refresh leaves it to the later read to replace a deleted project', async () => {
+    const { conn, reads, notice, subscribed } = await setupReads(2)
+    void conn.refreshProjectsToOpen()
+    notice()
+    // Deleted one after the other: the first list still offers a project that is gone by now
+    reads[0]!.resolve(listOf('gone', 'other'))
+    await settle()
+    expect(subscribed()).toEqual([])
+    reads[1]!.resolve(listOf('other'))
+    await settle()
+    expect(subscribed()).toEqual(['other'])
+    expect(conn.getView()).toMatchObject({ ready: true, error: null, space: { spaceId: 'other' } })
+  })
+
+  it.each(['later', 'own'])('a reconnected page subscribes again when its %s overlapping read fails', async failing => {
+    const { opts, reads, notice, subscribed } = await setupReads(2)
+    opts.onStatus('closed')
+    opts.onStatus('open')
+    opts.onOpen()
+    notice()
+    if (failing === 'own') reads[0]!.reject(new Error('Transient database error'))
+    else reads[0]!.resolve(listOf('space', 'other'))
+    await settle()
+    if (failing === 'later') reads[1]!.reject(new Error('Transient database error'))
+    else reads[1]!.resolve(listOf('space', 'other'))
+    await settle()
+    notice()
+    await settle()
+    expect(subscribed()).toEqual(['space'])
+  })
+
+  it('a reconnected page moves on from a deleted project without a third read that could fail', async () => {
+    const { conn, call, opts, reads, notice, subscribed } = await setupReads(3)
+    const answer = call.getMockImplementation()!
+    call.mockImplementation((method, params) => method === 'events.subscribe' && (params as { spaceId: string }).spaceId === 'space' ? Promise.reject(new Error('Deleted')) : answer(method, params))
+    opts.onStatus('closed')
+    opts.onStatus('open')
+    opts.onOpen()
+    notice()
+    reads[0]!.resolve(listOf('other'))
+    await settle()
+    reads[1]!.resolve(listOf('other'))
+    await settle()
+    // Only a page that starts a third read meets its failure
+    reads[2]!.promise.catch(() => {})
+    reads[2]!.reject(new Error('Transient database error'))
+    await settle()
+    expect(call.mock.calls.filter(([method]) => method === 'space.list')).toHaveLength(2)
+    expect(subscribed()).toEqual(['space', 'other'])
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'other' } })
+  })
+
+  it('a refresh that opens nothing, as after a deletion, does not strand the next connection', async () => {
+    const { conn, call, opts, reads, notice, subscribed } = await setupReads(5)
+    const answer = call.getMockImplementation()!
+    call.mockImplementation((method, params) => method === 'events.subscribe' && (params as { spaceId: string }).spaceId === 'space' ? Promise.reject(new Error('Deleted')) : answer(method, params))
+    const refresh = conn.refreshProjects()
+    notice()
+    reads[0]!.resolve(listOf('other'))
+    await refresh
+    opts.onStatus('closed')
+    reads[1]!.reject(new Error('Disconnected'))
+    await settle()
+    opts.onStatus('open')
+    opts.onOpen()
+    notice()
+    reads[2]!.resolve(listOf('other'))
+    await settle()
+    reads[3]!.resolve(listOf('other'))
+    await settle()
+    // Only a page that starts one more read meets its failure
+    reads[4]!.promise.catch(() => {})
+    reads[4]!.reject(new Error('Transient database error'))
+    await settle()
+    expect(subscribed()).toEqual(['space', 'other'])
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'other' } })
+  })
+
+  it('a connecting page never opens a project from an overtaken list', async () => {
+    const { conn, opts, reads, notice, subscribed } = await setupReads(4)
+    const clearing = conn.refreshProjects()
+    reads[0]!.resolve(listOf())
+    await clearing
+    opts.onOpen()
+    reads[1]!.resolve(listOf('other', 'gone'))
+    await settle()
+    notice()
+    reads[2]!.resolve(listOf('gone', 'other'))
+    await settle()
+    reads[3]!.reject(new Error('Transient database error'))
+    await settle()
+    expect(subscribed()).toEqual(['other'])
+    expect(conn.getView()).toMatchObject({ ready: true, space: { spaceId: 'other' } })
+  })
+
+  it('a steady stream of notices does not hold up a refresh, and each list is shown once', async () => {
+    const { conn, reads, notice } = await setupReads(101)
+    let settled = false
+    const refresh = conn.refreshProjectsToOpen().finally(() => { settled = true })
+    for (let i = 0; i < 100; i++) {
+      notice()
+      reads[i]!.resolve(listOf('space', 'other'))
+      await settle()
+      if (i === 0) expect(settled).toBe(true)
+    }
+    await refresh
+    let updates = 0
+    const off = conn.subscribe(() => { updates++ })
+    reads[100]!.resolve(listOf('space', 'other'))
+    await settle()
+    off()
+    expect(updates).toBe(1)
+  })
+
+  it('a change notice during the first project read still opens a project', async () => {
+    const { conn, call, opts } = await setup(async () => ({ versions: [], hasMore: false }))
+    const original = call.getMockImplementation()!
+    let empty = true
+    call.mockImplementation((method, params) => method === 'space.list' && empty ? Promise.resolve({ spaces: [] }) : original(method, params))
+    await conn.refreshProjects()
+    expect(conn.getView().space).toBeNull()
+    empty = false
+    // Reconnecting with no project open reads the list inside the subscription queue; the notice selects a project,
+    // which waits for that queue. Neither may wait for the other.
+    let lists = 0
+    call.mockImplementation((method, params) => {
+      if (method === 'space.list' && ++lists === 2) queueMicrotask(() => opts.onNotification('events.spacesChanged', {}))
+      return original(method, params)
+    })
+    opts.onOpen()
+    await vi.waitFor(() => expect(conn.getView().ready).toBe(true))
+    expect(lists).toBe(3)
+    expect(conn.getView().space?.spaceId).toBe('space')
+  })
+
   it('reconnection checks the list first and does not resubscribe to projects deleted while disconnected', async () => {
     const { conn, call, opts } = await setup(async () => ({ versions: [], hasMore: false }))
     const original = call.getMockImplementation()!

@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { MethodResult, SpaceEvent, TranscriptItem, WorkMessageView } from '@vis/protocol'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
@@ -17,6 +17,7 @@ import { collectTimelineTools } from './timeline-ops-checks'
 import { describeAgentConfig, pinAgentConfig } from './agent-config'
 import { createFirstTextTimer, turnTimings, type FirstTextTimer, type PromptSend } from './first-text'
 import { closeGeneration, forbidsGeneration, rejectPendingBatches } from './generation-guard'
+import { ReferenceSkillId } from '@vis/protocol'
 import scenarios from './scenarios.json'
 
 type Scenario = typeof scenarios[number]
@@ -120,7 +121,8 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
   let promptSentAt: number | undefined
   const sends: PromptSend[] = []
   let agentConfig: ReturnType<typeof describeAgentConfig> | undefined
-  const rejectBatches = forbidsGeneration(scenario.checks)
+  const rejectBatches = !!scenario.phasedSingleRender || forbidsGeneration(scenario.checks)
+  const alignment = scenario.skills ? { id: scenario.id.replace(/-cue$/, ''), confirmSeq: -1, selected: [] as string[], observed: [] as string[][] } : undefined
   let generationIncomplete: string | undefined
   let endedAt: number | undefined
   let ended = false
@@ -188,6 +190,20 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
     await call('events.subscribe', { spaceId: project.spaceId })
     events.length = 0
     fixture = await buildFixture(scenario.fixture, call, project.rootPath, timeCheck, root, project.spaceId)
+    if (alignment) {
+      const offered = await call('skill.list', { spaceId: project.spaceId })
+      if (offered.skills.length || offered.globals?.some(skill => skill.state === 'active')) throw new Error('Expected a fresh project without skills')
+      if (scenario.id.endsWith('-cue') && (await call('skill.libraryList', {})).skills.length) throw new Error('Run cue controls before installing any skills')
+      if (options.alignment === 'after') {
+        const library = await call('skill.libraryList', {})
+        for (const name of scenario.skills ?? []) {
+          const referenceId = ReferenceSkillId.parse(name)
+          const saved = library.skills.find(skill => skill.name === name) ?? await call('skill.installReference', { requestId: requestId(), referenceId })
+          const copy = await call('skill.use', { requestId: requestId(), spaceId: project.spaceId, skillId: saved.skillId, version: saved.version })
+          alignment.selected.push(copy.skill.name)
+        }
+      }
+    }
     before = (await call('canvas.get', {})).nodes
     entities.before = (await call('entity.list', { includeDeleted: true })).items
     prompts = scenario.prompts.map(prompt => prompt.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => {
@@ -242,8 +258,9 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
       const existingTurns = new Set((await transcript(call, session.sessionId)).map(item => item.turnId).filter(Boolean))
       const send: PromptSend = { promptIndex: index, sentAt: Date.now() }
       sends.push(send)
+      if (alignment && index === 1) alignment.confirmSeq = events.at(-1)?.seq ?? 0
       if (workItemId && index === 0) await call('work.activate', { requestId: requestId(), workItemId, agentKind: agent })
-      else send.messageId = (await call('session.sendMessage', { requestId: requestId(), sessionId: session.sessionId, text: prompt, refs: fixture.nodeIds.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' })) })).messageId
+      else send.messageId = (await call('session.sendMessage', { requestId: requestId(), sessionId: session.sessionId, text: prompt, ...(alignment?.selected.length ? { skills: alignment.selected } : {}), refs: fixture.nodeIds.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' })) })).messageId
       for (;;) {
         timeCheck()
         await handleApprovals()
@@ -371,8 +388,23 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
       json(join(path, 'transcript.json'), { items, hasMore: false })
       throw new Error(`${agent}/${scenario.id}: the agent ran in the read-only sandbox fallback; results would not reflect normal sessions`)
     }
-    const evidence: Evidence = { ...(session ? { sessionId: session.sessionId } : {}), fixtureJobIds: fixture.jobIds, ...(generationIncomplete ? { generationIncomplete } : {}), before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, timelineProposals, timelineSnapshots, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
-    const checks = runChecks(scenario.checks, evidence)
+    const checksToRun = [...scenario.checks]
+    if (alignment) {
+      const log = join(options.dataDir, 'selection.jsonl')
+      if (existsSync(log)) alignment.observed = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(row => row.sessionId === session?.sessionId).map(row => row.names)
+      if (alignment.selected.length) {
+        checksToRun.push('alignment_skill_loaded')
+        if (scenario.id === 'E1') checksToRun.push('alignment_style_persisted_natively')
+        if (scenario.id === 'E4a') checksToRun.push('alignment_notice_flags_used')
+      }
+      json(join(path, 'alignment.json'), alignment)
+    }
+    const evidence: Evidence = { ...(alignment ? { alignment } : {}), ...(session ? { sessionId: session.sessionId } : {}), fixtureJobIds: fixture.jobIds, ...(generationIncomplete ? { generationIncomplete } : {}), before, after, transcript: items, events: [...events], jobs, assets, batches, approvals, fixtureVars: fixture.vars, workMessages, workDir, prompts, ended, proposals, timelineProposals, timelineSnapshots, entities, turnSnapshots, ...(workItems ? { workItems } : {}), ...(parentTranscript ? { parentTranscript } : {}), ...(workInbox ? { workInbox } : {}), ...(skills ? { skills } : {}), ...(earlierEpisode ? { earlierEpisode } : {}) }
+    const checks = runChecks(checksToRun, evidence)
+    if (alignment && !alignment.selected.length && (alignment.observed.some(names => names.length) || alignment.observed.length !== prompts.length)) {
+      checks.push({ id: 'alignment_body_only', result: 'fail', detail: 'Missing or contaminated body-only prompt evidence' })
+    }
     if (execution !== 'completed') checks.push({ id: 'execution', result: 'fail', detail: error ?? execution })
     const extracted = extract(items)
     const timelineTools = collectTimelineTools(extracted.calls, evidence)
@@ -407,12 +439,14 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
   }
 }
 
-export async function main(args: string[], root: string) {
+export async function main(args: string[], root: string, buildAlignment: (root: string, dataDir: string) => Promise<string>) {
   if (args.includes('--help')) {
-    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--model <id>] [--effort <level>] [--dry-run]')
+    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--alignment before|after] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--model <id>] [--effort <level>] [--dry-run]')
     return
   }
-  const options = parseOptions(args, scenarios.map(scenario => scenario.id))
+  const suite = scenarios.filter(scenario => Boolean(scenario.skills) === args.includes('--alignment'))
+  const options = parseOptions(args, suite.map(scenario => scenario.id))
+  if (options.alignment) options.scenarios.sort((a, b) => Number(b.endsWith('-cue')) - Number(a.endsWith('-cue')))
   const studiodPath = join(root, 'services/studiod/dist/studiod.mjs')
   if (!existsSync(studiodPath) || !existsSync(join(root, 'apps/cli/dist/vis.mjs'))) throw new Error('Run pnpm build before agent-eval')
   prepareDirectories(options)
@@ -421,6 +455,7 @@ export async function main(args: string[], root: string) {
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
   const checkAbort = () => { if (abort.signal.aborted) throw new Error('Evaluation interrupted') }
+  let privateBundle: string | undefined
   let daemon: ChildProcessWithoutNullStreams | undefined
   let daemonExited: Promise<void> | undefined
   let link: StudiodLink | undefined
@@ -445,7 +480,8 @@ export async function main(args: string[], root: string) {
     assertMockConfiguration(JSON.parse(readFileSync(join(options.dataDir, 'providers.json'), 'utf8')))
     const env: NodeJS.ProcessEnv = { ...process.env, VIS_DATA_DIR: options.dataDir, VIS_CLI_BIN_DIR: join(root, 'apps/cli/dist'), VIS_PROJECTS_DIR: options.projectsDir }
     if (options.dryRun) env.VIS_CODEX_PATH = join(root, 'apps/web/e2e/fake-codex.mjs')
-    daemon = spawn(process.execPath, [studiodPath], { cwd: root, env: studiodChildEnv(env), stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' })
+    if (options.alignment) privateBundle = await buildAlignment(root, options.dataDir)
+    daemon = spawn(process.execPath, [privateBundle ?? studiodPath], { cwd: root, env: studiodChildEnv(env), stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' })
     daemon.stdin.end()
     daemon.stdout?.on('data', data => { log += data.toString() })
     daemon.stderr?.on('data', data => { log += data.toString() })
@@ -519,6 +555,7 @@ export async function main(args: string[], root: string) {
       }
     }
     link?.close()
+    if (privateBundle) rmSync(privateBundle, { force: true })
     process.removeListener('SIGINT', interrupt)
     process.removeListener('SIGTERM', interrupt)
     writeFileSync(join(options.out, 'studiod.log'), log, { mode: 0o600 })

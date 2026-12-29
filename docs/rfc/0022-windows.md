@@ -83,7 +83,7 @@ macOS 上 `sandbox-exec` 阻止 Agent 读取密钥、studiod 令牌和数据库�
 - 环境变量白名单补上 Windows 必需的变量：`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`SystemRoot`、`ComSpec`、`PATHEXT`、`TEMP`、`TMP`。缺少这些变量时，Node、PowerShell 和 Git 都会出问题。
 - **事先提醒**（不做 mock 默认值，也不需要额外确认）：
   - 设置 › 生成服务：在 Windows 上，密钥输入框上方常驻一条提示：「Windows 上 Agent 没有隔离沙箱，理论上能读取本机保存的 API Key 和密码。只在信任的项目里使用 Agent。」
-  - 设置 › 通用 › 安全与额度：同样的说明。
+  - 设置 › 通用 › 安全与额度：同样的说明。(Since 2026-12-29 that page is Settings › Defaults and limits. A service that needs no key shows the notice above its own proxy credentials.)
   - Note (RFC 0056): the global Settings › Network proxy page shows the same notice, since proxy credentials go to the same credential store; the service and hosting proxy editors sit on pages that already show it.
   - 文案放在 `messages.ts`，中英文都有。隔离方式从 `providers.list` 的结果里取：新增 `agentIsolation: 'sandbox' | 'none'`（浏览器拿不到 `runtime.hello` 的结果，握手由 web 宿主代做）。
 - README 的安全部分写清楚两个平台的区别。

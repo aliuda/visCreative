@@ -179,9 +179,29 @@ SQL 与协议的 `sessions.work_item_id` / `SessionSummary.workItemId` 暂留 nu
 - 回合真正开始时，按 `delivery_id` 整批写入 `delivered_at`。Agent 处理完、回合结束时，整批写入 `acked_at`。**确认一律按批次，不按单条消息 ID**。Orca 等待脚本踩过的坑：按单条 ID 确认，会重复读到上一轮没确认完的旧消息。
 - 回合失败或进程重启时，`delivered_at` 已写而 `acked_at` 为空的批次会重新投递一次，并在消息头标明“重新投递”。
 - Note (2026-12): when the report's target session calls `work.review` (approve or reject) with a matching `expectedRevision` on the item's current `reviewReportId` while that done report is still unclaimed, the same transaction writes its `acked_at` without a `delivery_id` and emits `work.messageAcked`. The session has handled the report, so it no longer wakes that session in a new turn after the current one. Only that one row changes: a report already claimed into a batch keeps its normal delivery and batch acknowledgement, and sibling messages, ordering, retries, restart recovery and `read_at` are untouched. The revision binds the review to the report the session read: without `expectedRevision` the current report may be a newer one it never saw (the author rejected the old one and the child reported again), so such a review leaves the report pending and it is delivered as before. A read through `work.get`, or a review by the user or by another session, does not count as handling.
+- Note (2026-12): mail that cannot start a turn by itself, because the queue is paused or the work is in To do or In review, waits in sight. The panel shows it as one message with **Continue** or **Reopen work and send**, and `work.reopen` accepts `resumeSessionId` for it. Showing it starts nothing, and a pause ends only as before. One click is one request: reopening wakes the session itself, so nothing can arrive after a later Stop and start the rest. While a card is in Done it shows only what the author typed, unless a hand-over left it on hold, and a question stays in the inbox. A note that work was recalled or deleted does not count by itself, except as a message that a restart put in the queue again. Known limit: a click counts as given when its request arrives. If another window stops the work or ends a hand-over first, a request that was still on its way goes on with what waits. The page never sends a request again after its connection broke.
 - 发给用户的消息显示在看板卡片和收件箱里，用户这一侧按工作项标记已读（`read_at`），不按批次确认。
 - **已读不等于已解决**：卡片角标显示未读数，打开后消失；橙色“等待回复”状态一直保留，直到这条 `question` / `blocked` / `escalation` 被回复或随回收结束（写入 `resolved_by`）。
 - `work.inbox` 只返回未读或未解决的消息。界面在收件箱这次打开期间保留刚处理掉的条目，显示“已由你回复”或 `already_resolved` 附带的首次回复，关闭后再打开时才移除。
+
+### First brief
+
+Added 2026-12. The brief of a child is the one on its work item. Work messages of kind `brief` are copies on their way to the Agent.
+
+- **When it is due.** In the transaction that starts a turn, if the work is a child and none of its turns may have reached an Agent, the brief as it is now goes first, before anything the author typed. Copies that were never sent are retired in the same transaction. An empty brief means none.
+- **What counts as reached.** Every turn gets its start time just before it is sent. A turn did not reach the Agent if its message was refused, or if it has no start time and was not delivered. When the message of a refused turn is withdrawn, for Send now or Retry, the turn gives up its start time, so the proof is not lost. Everything else counts as reached, and the brief is not repeated. So one whose receipt is unknown is sent again only as before: by the one redelivery after a restart, or by Retry.
+- **When the app starts,** a copy that was never sent is retired if a newer copy exists, if a later turn may have reached the Agent, or if its start was stopped or refused and the text on the card has changed or was erased since. Before this, opening a project could start an old brief by itself. This also holds for top-level work: a description that was never sent does not start any more once something newer took its place. If nothing did, it waits or goes on as before.
+- **Retired** means acknowledged without a batch or a delivery time. The rest of its batch is left as it was.
+
+After Stop during the first start the brief shows as not delivered, and nothing waits. It goes with the next message the author types, or when the work is started again from To do. An Agent that refuses to start is tried twice for each such act.
+
+Known limits:
+
+- A report, reply or feedback in a start that was interrupted is not sent again until the app restarts, and then by itself.
+- A child that is made top-level before it had its brief is top-level work from then on: the brief is not put before what the author types. What was on its way to it can still arrive later: by itself when the app starts, unless the session is paused, with **Continue** after that, or in a hand-over, where it counts as a task that waits. Starting the card again, from To do or Done, sends the description as well, so it can go out twice.
+- A first start that was stopped is made up for when the app starts, unless the session is still paused. A move to In review and back ends that pause. So the work starts then without a new act, unless the text on the card has changed.
+- An edit reaches the first brief of a child. It does not reach a copy that waits or starts for another reason: a repeat from the board, or a description of top-level work, also when the end of the app cut its start off. These go out as they were.
+- An edit while the Agent is starting does not change what it gets. When the card also goes through To do and back at that moment, without Stop, both copies are sent.
 
 ### 谁能派发与管理子项
 

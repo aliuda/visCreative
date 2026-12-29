@@ -85,7 +85,7 @@ it('launches the SDK binary through Seatbelt with native tools and keeps vis cre
   for (const path of ['.claude', '.claude.json']) expect(denied).toContain(JSON.stringify(join(root, 'home', path)))
   expect(policy).toContain('(global-name "com.apple.securityd")')
   for (const path of ['data/run', 'data/providers.json', 'home/Library/Keychains']) expect(denied).toContain(JSON.stringify(join(root, path)))
-  expect(denied).toContain('/app[.]db')
+  expect(denied).toContain('/(app|telemetry)[.]db')
   expect(denied).toContain('/space[.]db')
   expect(policy.split('\n').at(-1)).toContain(JSON.stringify(join(root, 'data/agents/claude')))
   expect(policy.split('\n').at(-1)).not.toContain(JSON.stringify(join(root, 'home/.claude')))
@@ -472,5 +472,85 @@ describe('a hand-over with a Keychain sign-in', () => {
     const { sessionId } = sessions.create({ requestId: requestId(), agentKind: 'claude' })
     await expect(turn(sessionId, 'turn-1', true)).rejects.toMatchObject({ kind: 'rejected' })
     expect(launched).toEqual([])
+  })
+})
+
+describe('Global skills outside the project (RFC 0033 step c)', () => {
+  const file = (version: string, name = 'calm-cut') => {
+    const directory = join(root, 'data/skill-globals/gen', version, name)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'SKILL.md'), 'Global')
+    return join(directory, 'SKILL.md')
+  }
+  const withSkills = (skills: { name: string; path: string; scope?: 'global' }[]) => {
+    sessions.dispose()
+    sessions = createSessionService({ db, runtime, rootPath: join(root, 'project'), listSkills: () => skills.map(skill => ({ ...skill, description: 'About it' })) })
+  }
+
+  it('Windows: reads exactly this turn’s files without asking, and nothing beside, above or behind them', async () => {
+    options.platform = 'win32'
+    const path = file('v1')
+    const sibling = file('v2')
+    const library = join(root, 'data/skill-library/id/v1')
+    mkdirSync(library, { recursive: true })
+    writeFileSync(join(library, 'SKILL.md'), 'Library')
+    writeFileSync(join(root, 'project/shared.md'), 'Project')
+    withSkills([{ name: 'calm-cut', path, scope: 'global' }])
+    const sessionId = await start('auto')
+    // The SDK gets no wider scope: a directory there has no read-only form
+    expect(sdk.additionalDirectories).toEqual([join(root, 'project')])
+    for (const [tool, input] of [['Read', { file_path: path }], ['Read', { file_path: join(root, 'project/shared.md') }], ['Grep', { path, pattern: 'Global' }], ['Glob', { pattern: path }]] as const) {
+      await expect(sdk.canUseTool!(tool, input, { ...permission(), ...(tool === 'Read' ? { blockedPath: input.file_path } : {}) })).resolves.toMatchObject({ behavior: 'allow' })
+    }
+    expect(approvals(sessionId)).toEqual([])
+    const asked: [string, Record<string, unknown>][] = [
+      ['Read', { file_path: sibling }], ['Read', { file_path: join(library, 'SKILL.md') }], ['Read', { file_path: join(root, 'data/providers.json') }],
+      // A pattern that starts with the file reaches others; so does one that is relative to it or whose magic is not a star
+      ...['*', '?', '[a]', '{,x}', '@(x)', '+(x)', '!(x)', '|x'].map((suffix): [string, Record<string, unknown>] => ['Glob', { pattern: `${path}${suffix}` }]),
+      ['Glob', { path, pattern: '*' }], ['Glob', { path, pattern: 'SKILL.md' }], ['Glob', { path }],
+      ['Glob', { path: join(path, '..'), pattern: '**/*' }], ['Grep', { path: join(root, 'data/skill-globals'), pattern: 'x' }],
+      ['Write', { file_path: path, content: 'x' }], ['Edit', { file_path: path, old_string: 'G', new_string: 'g' }], ['MultiEdit', { file_path: path }], ['NotebookEdit', { notebook_path: path }],
+      ['Bash', { command: 'cat SKILL.md' }],
+    ]
+    for (const [index, [tool, input]] of asked.entries()) {
+      const pending = sdk.canUseTool!(tool, input, permission())
+      expect(approvals(sessionId), tool).toHaveLength(index + 1)
+      expect(approvals(sessionId).at(-1)!.payload).toMatchObject({ status: 'pending' })
+      respond(sessionId, 'deny')
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' })
+    }
+  })
+
+  it('Windows: a listed file that leads elsewhere through a link, and a project skill outside its project, still ask', async () => {
+    options.platform = 'win32'
+    const real = file('v1')
+    symlinkSync(join(root, 'data/skill-globals/gen/v1'), join(root, 'redirected'), 'junction')
+    const redirected = join(root, 'redirected/calm-cut/SKILL.md')
+    const unscoped = file('v3', 'local')
+    withSkills([{ name: 'calm-cut', path: redirected, scope: 'global' }, { name: 'local', path: unscoped }])
+    const sessionId = await start()
+    for (const path of [redirected, real, unscoped]) {
+      const pending = sdk.canUseTool!('Read', { file_path: path }, permission())
+      expect(approvals(sessionId).at(-1)!.payload).toMatchObject({ status: 'pending' })
+      respond(sessionId, 'deny')
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' })
+    }
+  })
+
+  it('keeps the restricted sign-in path as it was: read-only tools, no callback, no wider directories', async () => {
+    delete options.env!.ANTHROPIC_AUTH_TOKEN
+    withSkills([{ name: 'calm-cut', path: file('v1'), scope: 'global' }])
+    await start()
+    expect(sdk).toMatchObject({ permissionMode: 'dontAsk', tools: ['Read', 'Glob', 'Grep'], additionalDirectories: [join(root, 'project')] })
+    expect(sdk.canUseTool).toBeUndefined()
+  })
+
+  it('macOS: the sandbox neither hides the files nor lets anything write them', async () => {
+    withSkills([{ name: 'calm-cut', path: file('v1'), scope: 'global' }])
+    await start()
+    const policy = launched[0]!.args[1]!
+    expect(policy).toContain('(deny file-write*)')
+    expect(policy).not.toContain('skill-globals')
+    expect(policy).not.toContain('skill-library')
   })
 })

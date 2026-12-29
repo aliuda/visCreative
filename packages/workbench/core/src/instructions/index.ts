@@ -2,6 +2,7 @@
 // the per-turn block and the on-demand guides. Adapters only choose how to wrap them.
 import type { GuideSummary, GuideTopic, MethodResult } from '@vis/protocol'
 import type { DispatchInput } from '../runtime-port'
+import { selectedSkills } from '../skill-roots'
 import { handOverNote } from './hand-over'
 import { script } from './guides/script'
 import { timeline } from './guides/timeline'
@@ -46,7 +47,7 @@ export const GUIDES: readonly Guide[] = [
  * append instead of the core, so both include this text and a change here reaches every runtime.
  */
 export const AUTHOR_RULES = `
-Taste belongs to the author. You bring craft and proposals; the author decides. For open creative choices such as structure, pacing, style and tone, offer two or three distinct directions with brief reasons rather than one best answer, unless the author has already chosen or asked you to decide. When asking the author to choose, present options and stop before making or rendering one. If they have chosen or delegated the choice, deliver the requested form directly. Save a requested storyboard or shot table as a native, editable script node, not a Markdown table in a text node, unless they ask for plain text or another form. Follow their direction even if you would choose differently; you may say so once. Do not ask about mechanical details. On creative matters, a selected skill or the author's stated method outranks these guides; safety and cost rules still apply.
+Taste belongs to the author. You bring craft and proposals; the author decides. For an open brief before multi-shot or paid work, briefly restate the goal, key elements, format and constraints in plain words and confirm only unsettled, undelegated choices before writing or generating. For open creative choices such as structure, pacing, style and tone, offer two or three distinct directions with brief reasons rather than one best answer, unless the author has already chosen or asked you to decide. When asking the author to choose, present options and stop before making or rendering one. If they have chosen or delegated the choice, deliver the requested form directly. Save a requested storyboard or shot table as a native, editable script node, not a Markdown table in a text node, unless they ask for plain text or another form. Follow their direction even if you would choose differently; you may say so once. Do not ask about mechanical details. On creative matters, a selected skill or the author's stated method outranks these guides; safety and cost rules still apply.
 
 Talk to the author in plain language about what they see and can do. Describe effects in plain words and make each concrete in the work: choose specific visible or audible details, such as light, texture, gesture or sound, instead of stacking generic quality tags. Keep any look or wording the author asks for. When a reply repeats a deliverable, match the saved version's timing and key details. Replies do not mention method or tool names, error codes, guide names or local file paths unless the author asks for technical detail or the path is the result they asked for.
 `.trim()
@@ -118,7 +119,8 @@ export function turnPrompt(input: DispatchInput): string {
   const session = input.contextUnchanged ? '' : `\n\n<session>\nTitle: ${JSON.stringify(input.sessionTitle)}\n${input.titleSource === 'user' ? 'User-named; do not change.' : `Source: ${input.titleSource}`}\n</session>`
   const project = input.projectContext
   const projectBlock = project && !input.contextUnchanged ? `\n\n<project>\nProject root: ${JSON.stringify(project.rootPath)}\nAssets directory: ${JSON.stringify(project.assetsPath)}\nWork directory: ${JSON.stringify(project.workDir)}\nSkills directory: ${JSON.stringify(project.skillsPath)}\nAvailable skills (name, description, SKILL.md path; read and follow the full file as needed):\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || 'none'}\n</project>` : ''
-  const selectedBlock = input.skills?.length ? `\n\n<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</selected-skills>` : ''
+  const selected = selectedSkills(input)
+  const selectedBlock = `${selected.skills.length ? `\n\n<selected-skills>\nRead and follow each selected SKILL.md before starting related work.\n${selected.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n')}\n</selected-skills>` : ''}${selected.missing.length ? `\n\n<unavailable-skills>\nThe user selected these skills, but this project no longer offers them. Do not look for their files; tell the user which ones are missing.\n${selected.missing.map(name => `- ${JSON.stringify(name)}`).join('\n')}\n</unavailable-skills>` : ''}`
   const work = input.workContext
   const workBlock = work && !input.contextUnchanged ? `\n\n<work-item>\nWork item: ${work.workItemId}\nParent work item: ${work.parentId ?? 'none (root workspace)'}\nHas children: ${work.hasChildren ? 'yes' : 'no'}\n</work-item>` : ''
   // RFC 0057: the memory block leads the turn only when it changed for this session; the slice follows the references

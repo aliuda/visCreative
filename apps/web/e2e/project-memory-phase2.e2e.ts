@@ -54,7 +54,7 @@ async function gotoMemory(target: Page, zh = false) {
   if (zh && await target.locator('html').getAttribute('lang') !== 'zh-CN') {
     await target.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = target.getByRole('dialog', { name: 'Settings', exact: true })
-    await settings.getByRole('button', { name: 'Language', exact: true }).click()
+    await settings.getByRole('button', { name: 'General', exact: true }).click()
     await settings.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
     await expect.poll(() => target.locator('html').getAttribute('lang')).toBe('zh-CN')
     await target.getByRole('button', { name: '关闭设置', exact: true }).click()

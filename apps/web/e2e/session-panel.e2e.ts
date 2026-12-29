@@ -464,7 +464,11 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
       if (!accept) await header.getByText('已暂停，2 条消息等待发送', { exact: true }).waitFor()
     }
     for (const text of ['撤回草稿 A', '撤回草稿 B']) await page.locator('.vis-item.is-user').filter({ hasText: text }).getByText('已撤回', { exact: true }).waitFor()
-    await expect.poll(async () => (await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)).toMatchObject({ queuePaused: true, queuedMessageCount: 0, activeTurnId: null })
+    await expect.poll(async () => (await admin.call('session.list', {})).sessions.find(session => session.sessionId === sessionId)).toMatchObject({ queuePaused: true, queuedMessageCount: 1, queuedMailOnly: true, activeTurnId: null })
+    // The report still waits and can go on, and there is nothing left to clear
+    await header.getByText('已暂停，1 条消息等待发送', { exact: true }).waitFor()
+    await header.getByRole('button', { name: '继续', exact: true }).waitFor()
+    expect(await header.getByRole('button', { name: '清空', exact: true }).count()).toBe(0)
     expect((await admin.call('work.get', { spaceId, workItemId: child.workItemId })).messages.find(message => message.messageId === report.messageId)).toMatchObject({ body: '清空后仍需投递的回报', ackedAt: null })
     await composer().fill('清空后发送')
     await page.getByRole('button', { name: '发送', exact: true }).click()
@@ -847,8 +851,8 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     expect(await page.getByRole('button', { name: '发送', exact: true }).isDisabled()).toBe(true)
     expect(await page.getByRole('button', { name: 'Skill', exact: true }).isDisabled()).toBe(true)
     const header = page.locator('.vis-session-heading')
-    await header.getByText('1 条消息未发送，因为工作已结束', { exact: true }).waitFor()
-    await page.getByText('未发送：工作已结束', { exact: true }).waitFor()
+    await header.getByText('工作未在进行，1 条消息等待发送', { exact: true }).waitFor()
+    await page.getByText('未发送：工作未在进行', { exact: true }).waitFor()
     expect(await header.getByRole('button', { name: '重开工作并发送', exact: true }).isEnabled()).toBe(true)
     expect(await header.getByRole('button', { name: '清空', exact: true }).isEnabled()).toBe(true)
     mkdirSync('/tmp/vis-round2', { recursive: true })
@@ -879,7 +883,7 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     await page.getByRole('button', { name: '发送', exact: true }).click()
     await page.getByText('请保留并发送这条消息', { exact: true }).waitFor()
     await admin.call('work.move', { requestId: rid(), spaceId, workItemId: item.workItemId, status: 'done' })
-    await page.getByText('未发送：工作已结束', { exact: true }).waitFor()
+    await page.getByText('未发送：工作未在进行', { exact: true }).waitFor()
     await page.getByRole('button', { name: '重开工作并发送', exact: true }).click()
     await expect.poll(async () => (await work(item.workItemId)).status).toBe('in_progress')
     await expect.poll(() => {

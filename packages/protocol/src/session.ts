@@ -99,6 +99,8 @@ export const SessionSummary = z.object({
   approvalMode: ApprovalMode.optional(),
   // 0015: queued (draft) message count, allowing "N waiting to send" after refresh; legacy events lack this field and default to 0.
   queuedMessageCount: z.int().nonnegative().optional(),
+  // Set when all of it is work mail, such as a brief or a child's question: session.clearQueue has nothing to withdraw then.
+  queuedMailOnly: z.boolean().optional(),
   // 0062: the hand-over this session takes part in, or the last one it led; absent when there was none.
   handOver: HandOverSummary.optional(),
   createdAt: z.int(),

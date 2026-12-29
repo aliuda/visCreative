@@ -174,6 +174,16 @@ it('runs a relocated app, generates and renders locally, and reuses its Electron
     expect(executable).toContain(binary)
     expect(execFileSync('ps', ['-p', String(daemonPid), '-o', 'command='], { encoding: 'utf8' })).toContain(join(resources, 'studiod/dist/studiod.mjs'))
   }
+  // The daemon, the page and the app must agree on the packaged version (RFC 0063).
+  const { studiodVersion, buildChannel, osPlatform, osVersionMajor } = admin!.server
+  expect(studiodVersion).toBe(await electronApp!.evaluate(({ app }) => app.getVersion()))
+  // A package made without an explicit version is dev; one made with it follows its semver prerelease.
+  const expected = studiodVersion.split('+', 1)[0]!.includes('-') ? 'preview' : 'release'
+  if (process.env.VIS_RELEASE_VERSION) expect({ studiodVersion, buildChannel }).toEqual({ studiodVersion: process.env.VIS_RELEASE_VERSION, buildChannel: expected })
+  else expect(['dev', expected]).toContain(buildChannel)
+  expect(osPlatform).toBe(process.platform)
+  expect(osVersionMajor).toBeGreaterThanOrEqual(10)
+  expect(await page.evaluate(() => ({ ...document.documentElement.dataset }))).toMatchObject({ appVersion: studiodVersion, buildChannel })
   console.info('studiod executable verified: the packaged app binary is running its .mjs entry in Node mode')
   if (windows) {
     const shim = join(dataDir, 'run/cli/vis.cmd')

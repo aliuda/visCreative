@@ -70,6 +70,10 @@ export const BakuScene = z.strictObject({
   })).min(1).max(64),
 })
 
+/** The service a credential was typed for. An ID can come to mean another service, and a secret must not follow it there. */
+export const ExpectedProvider = z.strictObject({ type: z.string().min(1), baseUrl: z.string() })
+export type ExpectedProvider = z.infer<typeof ExpectedProvider>
+
 const ModelConfig = z.strictObject({ id: z.string().min(1), label: z.string().min(1) })
 const DefaultModel = z.strictObject({ provider: Id, model: z.string().min(1) })
 export const isBuiltinProviderType = (type: string) => type === 'mock' || type === 'render' || type === 'baku'
@@ -307,10 +311,10 @@ export const providers = {
   list: { params: z.strictObject({ includeNotices, includeNoticeGuidance }), result: ProviderCatalog },
   update: { params: z.strictObject({ config: ProviderConfigSchema, includeNotices, includeNoticeGuidance }), result: ProviderCatalog },
   setKey: {
-    params: z.strictObject({ providerId: Id, apiKey: z.string().trim().min(1) }),
+    params: z.strictObject({ providerId: Id, apiKey: z.string().trim().min(1), expected: ExpectedProvider.optional() }),
     result: KeyStatus,
   },
-  clearKey: { params: z.strictObject({ providerId: Id }), result: KeyStatus },
+  clearKey: { params: z.strictObject({ providerId: Id, expected: ExpectedProvider.optional() }), result: KeyStatus },
   test: { params: z.strictObject({ providerId: Id }), result: z.strictObject({ ok: z.literal(true) }) },
 } as const
 

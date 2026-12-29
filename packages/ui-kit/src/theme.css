@@ -49,6 +49,26 @@
   --vis-focus: #7b7fff;
   /* 普通按钮悬停用的中性描边，不用主色 */
   --vis-border-strong: #5a5a5a;
+  /* Quiet controls have no box at rest. Hover, pressed and selected rows are white fills, so they lighten whatever surface they sit on */
+  --vis-fill-hover: rgba(255, 255, 255, 0.06);
+  --vis-fill-active: rgba(255, 255, 255, 0.10);
+  /* One lit pixel along the top edge of a raised control */
+  --vis-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --vis-highlight-accent: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  /* Lit from above, in neutral grays only. A track is one step below what holds it; its open tab and the floating islands stand up from what is
+     around them with a 2 to 3% gradient, a lit top edge and a tight shadow. `border-box` keeps a gradient from repeating under the border */
+  --vis-track: var(--vis-surface-canvas);
+  --vis-track-floating: var(--vis-surface-chrome);
+  --vis-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+  --vis-thumb: linear-gradient(#393939, #313131) border-box;
+  --vis-thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 2px rgba(0, 0, 0, 0.5);
+  --vis-island: linear-gradient(#313131, #2a2a2a) border-box;
+  --vis-island-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.45), var(--vis-shadow-hud);
+  /* A tool under the pointer is a small key; pressed, it sinks */
+  --vis-key: linear-gradient(rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.06)) padding-box;
+  --vis-key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --vis-key-pressed: linear-gradient(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.28)) padding-box;
+  --vis-key-pressed-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
   --vis-ok: #4cc38a;
   --vis-warn: #e8b04b;
   --vis-danger: #f17474;
@@ -89,34 +109,64 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button {
+:where(button) {
   font: inherit;
   color: var(--vis-text);
-  background: var(--vis-node);
+  /* The lit edge and the gradient are images over the plain fill, so a rule that sets its own background drops them too */
+  background: linear-gradient(rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.07)) 0 0 / 100% 1px no-repeat, linear-gradient(rgba(255, 255, 255, 0.045), transparent), var(--vis-node);
   border: 1px solid var(--vis-node-border);
   border-radius: var(--vis-radius-sm);
   padding: 4px 10px;
   cursor: pointer;
 }
-button:hover { border-color: var(--vis-border-strong); }
+button:hover:where(:not(:disabled, [aria-disabled="true"])) { border-color: var(--vis-border-strong); }
+/* Zero specificity so any button with its own background drops the press shade too; layer 1 is the 1px lit edge, so the shade goes into layer 2 */
+:where(button:active:not(:disabled, [aria-disabled="true"])) { background-image: none, linear-gradient(rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0.32)); }
 /* The browser default (#757575) is below 4.5:1 on every dark surface */
 ::placeholder { color: var(--vis-text-faint); opacity: 1; }
 button:disabled { opacity: 0.5; cursor: default; }
 button[aria-busy="true"]:disabled { opacity: 0.78; cursor: progress; }
 
 /* 全站唯一的主按钮样式（0019）；每个对话框最多一个 */
-button.is-primary { background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); font-weight: 600; }
-button.is-primary:hover:not(:disabled) { background: var(--vis-accent-fill-hover); border-color: var(--vis-accent-fill-hover); }
+button.is-primary { background: var(--vis-accent-fill); background-image: linear-gradient(rgba(255, 255, 255, 0.10), transparent); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); font-weight: 600; box-shadow: var(--vis-highlight-accent), 0 1px 2px rgba(0, 0, 0, 0.4); }
+button.is-primary:hover:not(:disabled) { background: var(--vis-accent-fill-hover); background-image: linear-gradient(rgba(255, 255, 255, 0.10), transparent); border-color: var(--vis-accent-fill-hover); }
+button.is-primary:active:not(:disabled) { background-image: none; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35); }
+/* Fading ink and fill together left 2.3:1. A blocked primary turns gray at full opacity (4.9:1, 4.5:1 inside a modal), and one that is
+   working keeps its fill, so the two states no longer look alike */
+button.is-primary:disabled { background: var(--vis-surface-hud); border-color: var(--vis-border-hud); color: var(--vis-text-faint); opacity: 1; box-shadow: none; }
+button.is-primary[aria-busy="true"]:disabled { background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); opacity: 1; }
+
+/* A switch is a checkbox whose change applies at once. The thumb takes the text color, so ink and fill stay a tested pair */
+input.vis-switch {
+  appearance: none; position: relative; flex: none; width: 36px; height: 20px; margin: 2px 0; padding: 0;
+  border: 1px solid var(--vis-text-faint); border-radius: 10px; background: transparent; color: var(--vis-text-dim); cursor: pointer;
+}
+/* The drawing stays 20px high; the target is 24px */
+input.vis-switch::before { content: ''; position: absolute; inset: -3px -1px; }
+input.vis-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: currentColor; transition: transform 120ms ease-out; }
+input.vis-switch:checked { background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); }
+input.vis-switch:checked::after { transform: translateX(16px); }
+input.vis-switch:hover:not(:disabled, :checked) { border-color: var(--vis-text); }
+input.vis-switch:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
+input.vis-switch:disabled { opacity: 0.5; cursor: default; }
+input.vis-switch[aria-busy="true"]:disabled { opacity: 0.78; cursor: progress; }
+/* System colors replace fills, so the outline and thumb must carry the state */
+@media (forced-colors: active) {
+  input.vis-switch { border-color: ButtonText; }
+  input.vis-switch::after { forced-color-adjust: none; background: ButtonText; }
+  input.vis-switch:checked { border-color: Highlight; }
+  input.vis-switch:checked::after { background: Highlight; }
+}
 
 /* 圆形发送按钮（0019）：会话输入卡片与画布生成框共用；可发送时主色，运行中加 is-stop 变成停止 */
 button.vis-send-button {
   display: inline-grid; place-items: center;
   width: 30px; height: 30px; padding: 0; border-radius: 50%;
-  background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent);
+  background: var(--vis-accent-fill); border-color: var(--vis-accent-fill); color: var(--vis-on-accent); box-shadow: var(--vis-highlight-accent);
 }
 button.vis-send-button:hover:not(:disabled):not(.is-stop) { background: var(--vis-accent-fill-hover); border-color: var(--vis-accent-fill-hover); }
-button.vis-send-button:disabled { background: var(--vis-node); border-color: var(--vis-node-border); color: var(--vis-text-faint); opacity: 1; }
-button.vis-send-button.is-stop { background: var(--vis-text); border-color: var(--vis-text); color: var(--vis-bg); }
+button.vis-send-button:disabled { background: var(--vis-fill-hover); border-color: transparent; color: var(--vis-text-faint); opacity: 1; box-shadow: none; }
+button.vis-send-button.is-stop { background: var(--vis-text); border-color: var(--vis-text); color: var(--vis-bg); box-shadow: none; }
 button.vis-send-button.is-stop:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
 button.vis-send-button svg { width: 16px; height: 16px; }
 
@@ -141,7 +191,7 @@ dialog.vis-dialog::backdrop { background: var(--vis-scrim); }
 .vis-dialog-footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 16px 20px; }
 .vis-popover { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); background: var(--vis-panel); border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-shadow); border-radius: 10px; color: var(--vis-text); }
 button.vis-icon-button { display: inline-grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; background: transparent; border: 0; }
-button.vis-icon-button:hover:not(:disabled) { background: var(--vis-node); }
+button.vis-icon-button:hover:not(:disabled) { background: var(--vis-fill-hover); }
 button.vis-icon-button svg { width: 16px; height: 16px; }
 .vis-running-icon { color: var(--vis-text-faint); }
 .vis-running-icon.is-active { color: var(--vis-accent); animation: vis-running-spin 1s linear infinite; }
@@ -149,11 +199,13 @@ button.vis-icon-button svg { width: 16px; height: 16px; }
 @keyframes vis-running-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   dialog.vis-dialog[open], .vis-running-icon.is-active { animation: none; }
+  input.vis-switch::after { transition: none; }
 }
 
 /* Alpha is a media fact, independent of the surrounding surface's theme. */
 .vis-alpha-media:is(div, button, video) {
   background-color: var(--vis-alpha-light);
   background-image: conic-gradient(var(--vis-alpha-dark) 25%, transparent 0 50%, var(--vis-alpha-dark) 0 75%, transparent 0);
+  background-repeat: repeat;
   background-size: 24px 24px;
 }

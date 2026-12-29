@@ -381,7 +381,7 @@ describe.skipIf(!ready)('Project memory', () => {
       if (await zh.locator('html').getAttribute('lang') !== 'zh-CN') {
         await zh.getByRole('button', { name: 'Settings', exact: true }).click()
         const settings = zh.getByRole('dialog', { name: 'Settings', exact: true })
-        await settings.getByRole('button', { name: 'Language', exact: true }).click()
+        await settings.getByRole('button', { name: 'General', exact: true }).click()
         await settings.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
         await expect.poll(() => zh.locator('html').getAttribute('lang')).toBe('zh-CN')
         await zh.getByRole('button', { name: '关闭设置', exact: true }).click()

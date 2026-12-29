@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
@@ -1773,6 +1773,10 @@ describe('UI preferences (0018)', () => {
     const a = await agent(dispatched[0]!.token)
     await expect(a.call('preferences.get')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(a.call('preferences.set', { locale: 'en' })).rejects.toMatchObject({ code: 'forbidden' })
+    // RFC 0063: telemetry consent, records and status belong to the author
+    await expect(a.call('preferences.set', { locale: null, telemetry: { choice: true, noticeVersion: 1 } })).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(a.call('telemetry.record', { event: 'day_active' })).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(a.call('telemetry.status')).rejects.toMatchObject({ code: 'forbidden' })
     expect(await c.call('preferences.get')).toEqual({ locale: null })
     a.close()
     c.close()
@@ -1812,7 +1816,7 @@ describe('Author skill permissions (0033)', () => {
     expect(await a.call('skill.proposeDraft', params)).toEqual(proposed)
     expect((await c.call('skill.libraryList')).skills).toEqual([])
     for (const [method, input] of [
-      ...['copyUpdate', 'copyReset', 'copyPublish', 'setAutoAdd', 'libraryDelete', 'export', 'importDrafts', 'draftState'].map(name => [`skill.${name}`, {}] as const),
+      ...['copyUpdate', 'copyReset', 'copyPublish', 'setAutoAdd', 'setGlobal', 'libraryDelete', 'export', 'importDrafts', 'draftState'].map(name => [`skill.${name}`, {}] as const),
       ['skill.libraryList', {}], ['skill.libraryGet', { skillId: 'anything' }],
       ['skill.librarySave', { ...params, requestId: rid(), draftId: proposed.draft.draftId, expectedRevision: 1 }],
       ['skill.discardDraft', { draftId: proposed.draft.draftId, expectedRevision: 1 }],
@@ -1826,6 +1830,30 @@ describe('Author skill permissions (0033)', () => {
     await expect(a.call('skill.proposeDraft', { ...params, requestId: rid() })).rejects.toMatchObject({ code: 'forbidden' })
     a.close()
     c.close()
+  })
+
+  it('a Global skill reaches the picker and the next turn, tells every window, and leaves again (step c)', async () => {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const drafts = await c.call('skill.importDrafts', { requestId: rid(), files: [{ filename: 'a.md', content: '---\nname: calm-cut\ndescription: Quiet pacing\n---\nHold the pauses.' }] })
+    const draft = drafts.drafts[0]
+    const saved = await c.call('skill.librarySave', { requestId: rid(), draftId: draft.draftId, expectedRevision: 1, name: draft.name, description: draft.description, body: draft.body })
+    expect(await c.call('fs.listSkills', { spaceId })).toEqual({ skills: [] })
+    const watcher = await ui()
+    const before = watcher.notifications.length
+    const global = await c.call('skill.setGlobal', { skillId: saved.skillId, expectedRevision: saved.revision, enabled: true })
+    await until(() => watcher.notifications.slice(before).some(n => n.method === 'events.skillsChanged'))
+    const { skills } = await c.call('fs.listSkills', { spaceId })
+    expect(skills).toMatchObject([{ name: 'calm-cut', scope: 'global' }])
+    expect(await c.call('skill.list', { spaceId })).toMatchObject({ skills: [], globals: [{ skillId: saved.skillId, state: 'active' }] })
+    const { sessionId } = await c.call('session.create', { requestId: rid() })
+    await c.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Cut it', refs: [], skills: ['Calm-Cut'] })
+    await until(() => dispatched.length === 1)
+    expect(readFileSync(skills[0].path, 'utf8')).toContain('Hold the pauses.')
+    await c.call('skill.setGlobal', { skillId: saved.skillId, expectedRevision: global.revision, enabled: false })
+    expect(await c.call('fs.listSkills', { spaceId })).toEqual({ skills: [] })
+    dispatched[0]!.end()
+    watcher.close(); c.close()
   })
 
   it('refuses proposals from sessions without a work item', async () => {
@@ -1926,6 +1954,87 @@ describe('Project skill management', () => {
       ['skill.discard', { stagingId: staged.stagingId }], ['skill.remove', { name: '来源' }],
     ] as const) await expect(a.call(method, params)).rejects.toMatchObject({ code: 'forbidden' })
     a.close()
+    c.close()
+  })
+
+  it('removes the row the author chose when two folders share a name, and nothing once that folder changed', async () => {
+    const c = await ui()
+    const root = studiod.spaces.get(spaceId)!.rootPath
+    const text = '---\nname: copyme\ndescription: About it\n---\nBody'
+    const { drafts } = await c.call('skill.importDrafts', { requestId: rid(), files: [{ filename: 'a.md', content: text }] })
+    const saved = await c.call('skill.librarySave', { requestId: rid(), draftId: drafts[0].draftId, expectedRevision: 1, name: 'copyme', description: 'About it', body: 'Body' })
+    const files = () => Object.fromEntries(['a-real', 'copyme'].map(folder => [folder, existsSync(join(root, 'skills', folder, 'SKILL.md'))]))
+    const prepare = async () => {
+      for (const folder of ['a-real', 'copyme']) rmSync(join(root, 'skills', folder), { recursive: true, force: true })
+      await c.call('skill.use', { requestId: rid(), spaceId, skillId: saved.skillId, version: saved.version })
+      writeFileSync(join(root, 'skills', 'copyme', 'SKILL.md'), 'no frontmatter')
+      mkdirSync(join(root, 'skills', 'a-real'))
+      writeFileSync(join(root, 'skills', 'a-real', 'SKILL.md'), text)
+      const { skills } = await c.call('skill.list', { spaceId })
+      expect(skills.map((skill: { name: string }) => skill.name)).toEqual(['copyme', 'copyme'])
+      return ['a-real', 'copyme'].map(dir => { const row = skills.find((skill: { path: string }) => basename(dirname(skill.path)) === dir); return { spaceId, name: 'copyme', dir, expectedHash: row.hash, origin: row.copy ? { skillId: row.copy.skillId, version: row.copy.version } : null } })
+    }
+    for (const [chosen, left] of [[0, 'copyme'], [1, 'a-real']] as const) {
+      const rows = await prepare()
+      const { removedPath } = await c.call('skill.remove', rows[chosen])
+      expect(basename(removedPath).startsWith(rows[chosen]!.dir)).toBe(true)
+      expect(files()).toEqual({ 'a-real': left === 'a-real', copyme: left === 'copyme' })
+    }
+    const rows = await prepare()
+    // An older window sends the name alone
+    expect((await c.raw('skill.remove', { spaceId, name: 'copyme' })).error).toMatchObject({ data: { code: 'invalid_params', reason: 'skill.remove_ambiguous' } })
+    // Replaced between the question and the answer
+    writeFileSync(join(root, 'skills', 'copyme', 'SKILL.md'), 'rewritten meanwhile')
+    expect((await c.raw('skill.remove', rows[1])).error).toMatchObject({ data: { code: 'revision_conflict', reason: 'skill.remove_changed' } })
+    for (const dir of ['..', '../skills/a-real', 'a-real/.', 'gone']) expect((await c.raw('skill.remove', { ...rows[0], dir })).error).toMatchObject({ data: { reason: 'skill.remove_changed' } })
+    expect((await c.raw('skill.remove', { spaceId, name: 'copyme', dir: 'a-real' })).error).toMatchObject({ data: { code: 'invalid_params' } })
+    expect(files()).toEqual({ 'a-real': true, copyme: true })
+    c.close()
+  })
+
+  it('neither publishes nor removes a copy whose pin was swapped behind the same text', async () => {
+    const c = await ui()
+    const root = studiod.spaces.get(spaceId)!.rootPath
+    const create = async (body: string) => {
+      const { drafts } = await c.call('skill.importDrafts', { requestId: rid(), files: [{ filename: 'a.md', content: `---\nname: twins\ndescription: About it\n---\n${body}` }] })
+      const saved = await c.call('skill.librarySave', { requestId: rid(), draftId: drafts[0].draftId, expectedRevision: 1, name: 'twins', description: 'About it', body })
+      return c.call('skill.setGlobal', { skillId: saved.skillId, expectedRevision: 1, enabled: body === 'Global' })
+    }
+    const plain = await create('Plain'), global = await create('Global')
+    expect([plain.revision, global.revision]).toEqual([2, 2])
+    const folder = join(root, 'skills', 'twins')
+    const edited = '---\nname: twins\ndescription: About it\n---\nEdited here'
+    const pin = async (skill: { skillId: string; version: string }) => {
+      rmSync(folder, { recursive: true, force: true })
+      await c.call('skill.use', { requestId: rid(), spaceId, skillId: skill.skillId, version: skill.version })
+      writeFileSync(join(folder, 'SKILL.md'), edited)
+      return (await c.call('skill.list', { spaceId })).skills[0]
+    }
+    const origin = ({ copy }: { copy: { skillId: string; version: string } }) => ({ skillId: copy.skillId, version: copy.version })
+    const row = await pin(plain)
+    const swapped = await pin(global)
+    expect([swapped.path, swapped.hash]).toEqual([row.path, row.hash])
+    const publish = (shown: typeof row, revision: number) => ({ requestId: rid(), spaceId, path: shown.path, expectedHash: shown.hash, expectedRevision: revision, origin: origin(shown), globalAware: true })
+    const remove = (shown: typeof row, pinned: unknown = origin(shown)) => ({ spaceId, name: 'twins', dir: 'twins', expectedHash: shown.hash, origin: pinned })
+    expect((await c.raw('skill.copyPublish', publish(row, 2))).error).toMatchObject({ data: { code: 'revision_conflict' } })
+    const conflict = { data: { code: 'revision_conflict', reason: 'skill.remove_changed' } }
+    expect((await c.raw('skill.remove', remove(row))).error).toMatchObject(conflict)
+    expect((await c.raw('skill.remove', remove(row, null))).error).toMatchObject(conflict)
+    for (const part of [{ version: 'a'.repeat(64) }, { skillId: plain.skillId }]) expect((await c.raw('skill.remove', remove(swapped, { ...origin(swapped), ...part }))).error).toMatchObject(conflict)
+    expect((await c.raw('skill.remove', { spaceId, name: 'twins', dir: 'twins', expectedHash: row.hash })).error).toMatchObject({ data: { code: 'invalid_params' } })
+    for (const [skill, body] of [[plain, 'Plain'], [global, 'Global']]) expect(await c.call('skill.libraryGet', { skillId: skill.skillId })).toMatchObject({ revision: 2, body })
+    expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe(edited)
+    // The copy that is there now goes where it says, a lost answer is repeated, and then it can be removed
+    const request = publish(swapped, 2)
+    const published = await c.call('skill.copyPublish', request)
+    expect(published).toMatchObject({ skillId: global.skillId, revision: 3 })
+    expect(await c.call('skill.copyPublish', request)).toEqual(published)
+    // Losing the pin makes it another row as well
+    const listed = (await c.call('skill.list', { spaceId })).skills[0]
+    rmSync(join(folder, '.vis-skill-origin.json'))
+    expect((await c.raw('skill.remove', remove(listed))).error).toMatchObject(conflict)
+    await c.call('skill.remove', remove(listed, null))
+    expect(existsSync(folder)).toBe(false)
     c.close()
   })
 

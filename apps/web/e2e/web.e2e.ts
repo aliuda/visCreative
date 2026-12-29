@@ -2119,6 +2119,28 @@ describe.skipIf(!ready)('Web UI', () => {
       expect(await page.locator('.vis-item.is-user .vis-skill-chip').textContent()).toBe('/e2e-story')
       console.info('Projects and workspaces screenshot (1600x1000, 2x); agent cwd / prompt: agent-evidence.jsonl:', join(tmpdir(), 'vis-m'))
     })
+
+    it('sends a copied reference only with a nonempty body', async () => {
+      const saved = await admin.call('skill.installReference', { requestId: 'install-ground', referenceId: 'ground' })
+      await admin.call('skill.use', { requestId: 'use-ground', skillId: saved.skillId, version: saved.version, spaceId: project.spaceId })
+      await page.reload()
+      const title = '连续创建的工作区'
+      await openSession(title)
+      const session = (await admin.call('session.list')).sessions.find((session: any) => session.title === title)
+      const composer = page.locator('.vis-composer textarea')
+      await composer.fill('/ground')
+      await page.getByRole('listbox', { name: 'Skill' }).getByRole('option').filter({ hasText: 'ground' }).click()
+      expect(await composer.inputValue()).toBe('')
+      const send = page.getByRole('button', { name: '发送', exact: true })
+      expect(await send.isDisabled()).toBe(true)
+      await composer.fill('   ')
+      expect(await send.isDisabled()).toBe(true)
+      const body = 'Check the brief'
+      await sendAndCheckCwd(body, session.workDir)
+      await page.locator('.vis-item.is-user .vis-skill-chips').getByText('/ground', { exact: true }).waitFor()
+      const prompt = agentEvidence(session.workDir).find(item => item.method === 'turn/start' && item.prompt?.startsWith(body)).prompt
+      expect(prompt).toMatch(/<selected-skills>[\s\S]*"name":"ground"[\s\S]*<\/selected-skills>/)
+    })
   })
 
 })

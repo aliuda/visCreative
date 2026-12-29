@@ -7,7 +7,7 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_PREVIZ, emptyPrevizPanel, type CanvasOp, type NodeView, type PrevizDoc, type PrevizPanel } from '@vis/protocol'
 import { spaceSchema as s } from '../../../packages/storage/src/index'
-import { createMockProvider, type ProviderType } from '../../../packages/generation/src/index'
+import { createMockProvider, ProviderError, type ProviderType } from '../../../packages/generation/src/index'
 import { codexRuntime } from '../../../services/studiod/src/codex'
 import { createMemorySecretStore } from '../../../services/studiod/src/secret-store'
 import { startStudiod, type Studiod } from '../../../services/studiod/src/studiod'
@@ -34,6 +34,10 @@ let sessionId: string
 let spaceId: string
 let referenceLimit = 9
 let keyFixtureCalls = 0
+let submitGate: Promise<void> | undefined
+let submitError: Error | undefined
+/** Server notifications the page has not received yet; undefined delivers them at once. Replies always pass. */
+let lateNotifications: (() => void)[] | undefined
 const errors: string[] = []
 const apply = (ops: CanvasOp[]) => admin.call('canvas.apply', { requestId: crypto.randomUUID(), ops })
 const nodes = async (): Promise<NodeView[]> => (await admin.call('canvas.get', {})).nodes
@@ -74,7 +78,8 @@ describe.skipIf(!ready)('Previz canvas panels', () => {
     mkdirSync(screenshots, { recursive: true })
     dir = mkdtempSync(join(tmpdir(), 'vis-previz-panels-'))
     vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
-    const mock = createMockProvider({ latencyMs: 0 })
+    // Without a lookup by key, a submission that got no answer has an unknown outcome at once.
+    const { findTaskByIdempotencyKey: _lookup, ...mock } = createMockProvider({ latencyMs: 0 })
     const keyType: ProviderType = {
       type: 'key-fixture', label: { zh: 'Key fixture', en: 'Key fixture' }, needsKey: true, kinds: ['image'], regions: [], allowCustomBaseUrl: true,
       knownModels: [{ id: 'fixture-image', kind: 'image', label: 'Fixture image' }], verified: false,
@@ -84,7 +89,7 @@ describe.skipIf(!ready)('Previz canvas panels', () => {
     }
     writeFileSync(join(dir, 'providers.json'), JSON.stringify({ providers: [{ id: 'key-fixture', type: 'key-fixture', label: 'Key fixture', baseUrl: 'https://example.invalid', imageModels: [{ id: 'fixture-image', label: 'Fixture image' }], videoModels: [], audioModels: [] }], defaults: {}, limits: { maxConcurrent: 3, dailyImage: 5, dailyVideo: 5, dailyAudio: 5 } }))
     daemon = await startStudiod({ dataDir: dir, studiodVersion: 'previz-panels-e2e', secretStore: createMemorySecretStore(),
-      providerTypes: [keyType], providers: [{ ...mock, referenceImageLimitFor: () => referenceLimit }, { ...mock, id: 'render', type: 'render', kinds: ['video'], models: ['html'], defaultModels: { video: 'html' } }], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' } },
+      providerTypes: [keyType], providers: [{ ...mock, referenceImageLimitFor: () => referenceLimit, async submit(...args) { await submitGate; if (submitError) throw submitError; return mock.submit(...args) } }, { ...mock, id: 'render', type: 'render', kinds: ['video'], models: ['html'], defaultModels: { video: 'html' } }], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' } },
       runtimes: { codex: codexRuntime({ dataDir: dir, socketPath: studiodEndpoint(dir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) },
     })
     spaceId = daemon.spaces.create('Previz panels').spaceId
@@ -408,6 +413,260 @@ describe.skipIf(!ready)('Previz canvas panels', () => {
     await expect.poll(() => prompt.innerText()).toBe('Keep this direction while I look elsewhere')
     expect(await generation.getByText('Paid', { exact: true }).count()).toBe(1)
     expect(keyFixtureCalls).toBe(0)
+  })
+
+  it.each(['prompt', 'expand button', 'use choice', 'shot choice'])('closes on Escape from the %s and shows the typed prompt again when reopened', async from => {
+    await select()
+    const prompt = popover().getByRole('textbox', { name: 'Prompt', exact: true })
+    await prompt.fill('Words the author just typed')
+    if (from === 'expand button') await popover().getByRole('button', { name: 'Expand prompt', exact: true }).focus()
+    if (from === 'use choice') await popover().getByRole('radio', { name: 'Composition reference', exact: true }).focus()
+    if (from === 'shot choice') await popover().getByRole('combobox', { name: 'Shot', exact: true }).focus()
+    await page.keyboard.press('Escape')
+    await expect.poll(() => popover().count()).toBe(0)
+    // Another panel keeps its own prompt.
+    await select(2)
+    expect(await prompt.innerText()).toBe('Camera layout 2')
+    await select()
+    expect(await prompt.innerText()).toBe('Words the author just typed')
+  })
+
+  it('leaves Escape to the input method while text is being composed', async () => {
+    await select()
+    const prompt = popover().getByRole('textbox', { name: 'Prompt', exact: true })
+    await prompt.fill('Words ')
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 })
+    // Browsers report keys an input method handles with key code 229.
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 229 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    expect(await popover().count()).toBe(1)
+    await cdp.send('Input.insertText', { text: '你' })
+    await cdp.detach()
+    expect(await prompt.innerText()).toBe('Words 你')
+  })
+
+  /** Holds every submission at the provider until the returned release is called, so a job is surely still running. */
+  function holdSubmissions() {
+    let release = () => {}
+    submitGate = new Promise(resolve => { release = resolve })
+    return () => { release(); submitGate = undefined }
+  }
+  const jobCount = () => daemon.spaces.get(spaceId)!.db.select().from(s.generationJobs).all().length
+  const generate = () => popover().getByRole('button', { name: /^Generate (frame|video)$/ })
+  async function closeBy(way: string) {
+    if (way === 'Escape') {
+      await popover().getByRole('radio', { name: 'Composition reference', exact: true }).focus()
+      await page.keyboard.press('Escape')
+    } else await page.locator('.react-flow__pane').click({ position: { x: 20, y: 500 } })
+    await expect.poll(() => popover().count()).toBe(0)
+  }
+
+  it.each(['Escape', 'a click outside'])('keeps one job when the panel is closed with %s and the same prompt is sent again', async way => {
+    const before = jobCount()
+    const release = holdSubmissions()
+    try {
+      await select()
+      const prompt = popover().getByRole('textbox', { name: 'Prompt', exact: true })
+      await prompt.fill('Send this only once')
+      await generate().click()
+      await expect.poll(jobCount).toBe(before + 1)
+      await closeBy(way)
+      await select()
+      expect(await prompt.innerText()).toBe('Send this only once')
+      await generate().click()
+      await expect.poll(() => generate().isDisabled()).toBe(true)
+    } finally { release() }
+    await finishJobs(0, 'image')
+    expect(await popover().getByRole('alert').count()).toBe(0)
+    expect(jobCount()).toBe(before + 1)
+  })
+
+  it.each(['Escape', 'a click outside'])('gives each shot its own output when the panel is closed with %s and linked to another shot while a job runs', async way => {
+    const link = (index: number) => ({ scriptNodeId: scriptId, shotId: shotIds[index]! })
+    await setPanel({ shot: link(0) })
+    await card().getByRole('button', { name: 'Panel 1, Shot 1', exact: true }).waitFor()
+    const before = jobCount()
+    const release = holdSubmissions()
+    try {
+      await select()
+      await generate().click()
+      await expect.poll(jobCount).toBe(before + 1)
+      await closeBy(way)
+      // The link changes outside this page, as from another window or an Agent.
+      await setPanel({ shot: link(1) })
+      await card().getByRole('button', { name: 'Panel 1, Shot 2', exact: true }).waitFor()
+      await select()
+      await generate().click()
+      await expect.poll(jobCount).toBe(before + 2)
+      // Back at the first shot, its running job is found again instead of being bought twice.
+      await popover().getByRole('combobox', { name: 'Shot', exact: true }).selectOption(JSON.stringify(link(0)))
+      await card().getByRole('button', { name: 'Panel 1, Shot 1', exact: true }).waitFor()
+      await closeBy(way)
+      await select()
+      await generate().click()
+      await expect.poll(() => generate().isDisabled()).toBe(true)
+    } finally { release() }
+    const links = async () => (await nodes()).filter(node => node.kind === 'image').map(node => node.shot?.shotId ?? 'none').sort()
+    await expect.poll(links, { timeout: 10_000 }).toEqual([shotIds[0]!, shotIds[1]!].sort())
+    await expect.poll(() => generate().isEnabled(), { timeout: 10_000 }).toBe(true)
+    expect(await popover().getByRole('alert').count()).toBe(0)
+    expect(await links()).toEqual([shotIds[0]!, shotIds[1]!].sort())
+    expect(jobCount()).toBe(before + 2)
+  })
+
+  it('generates a video of its own when the use of the panel changes while its frame is still running', async () => {
+    const before = jobCount()
+    const release = holdSubmissions()
+    try {
+      await select()
+      await generate().click()
+      await expect.poll(jobCount).toBe(before + 1)
+      await closeBy('Escape')
+      await setPanel({ use: 'frame', frameRole: 'first' })
+      await select()
+      await popover().getByRole('button', { name: 'Generate video', exact: true }).click()
+      await expect.poll(jobCount).toBe(before + 2)
+    } finally { release() }
+    await finishJobs(0, 'video')
+    expect(await popover().getByRole('alert').count()).toBe(0)
+  })
+
+  describe('while a change made elsewhere is still on its way to the page', () => {
+    let usual: Page
+    beforeAll(async () => {
+      // A page of its own: passing every message through the test slows the page down a little.
+      usual = page
+      page = await browser.newPage({ locale: 'en-US', viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
+      page.setDefaultTimeout(5000)
+      page.on('pageerror', error => errors.push(error.message))
+      await page.routeWebSocket(() => true, socket => {
+        const server = socket.connectToServer()
+        server.onMessage(message => {
+          const late = lateNotifications
+          if (late && (JSON.parse(String(message)).id ?? null) === null) late.push(() => socket.send(message))
+          else socket.send(message)
+        })
+      })
+      await page.goto(host.url, { waitUntil: 'domcontentloaded' })
+    })
+    afterAll(async () => {
+      await page.close()
+      page = usual
+    })
+
+    /** Changes the panel elsewhere, clicks before the page hears of it, then lets the news arrive. */
+    async function clickBeforeNews(fields: Partial<PrevizPanel>, button: string) {
+      const made = async () => ({ jobs: jobCount(), nodes: (await nodes()).length })
+      const before = await made()
+      lateNotifications = []
+      try {
+        await setPanel(fields)
+        await popover().getByRole('button', { name: button, exact: true }).click()
+        // The click is over once the panel answers or something was made.
+        await expect.poll(async () => await popover().getByRole('alert').count() > 0 || JSON.stringify(await made()) !== JSON.stringify(before)).toBe(true)
+        expect(await made()).toEqual(before)
+        expect(await popover().getByRole('alert').textContent()).toBe('This panel just changed. Check it and try again')
+      } finally {
+        const late = lateNotifications
+        lateNotifications = undefined
+        for (const deliver of late) deliver()
+      }
+    }
+
+    it('submits nothing for a shot the author did not see, then one job for the shot shown', async () => {
+      const link = (index: number) => ({ scriptNodeId: scriptId, shotId: shotIds[index]! })
+      await setPanel({ shot: link(0) })
+      await card().getByRole('button', { name: 'Panel 1, Shot 1', exact: true }).waitFor()
+      await select()
+      const before = jobCount()
+      const release = holdSubmissions()
+      try {
+        await clickBeforeNews({ shot: link(1) }, 'Generate frame')
+        await card().getByRole('button', { name: 'Panel 1, Shot 2', exact: true }).waitFor()
+        await generate().click()
+        await expect.poll(jobCount).toBe(before + 1)
+        expect(await popover().getByRole('alert').count()).toBe(0)
+        await closeBy('a click outside')
+        await select()
+        await generate().click()
+        await expect.poll(() => generate().isDisabled()).toBe(true)
+      } finally { release() }
+      await expect.poll(async () => (await nodes()).filter(node => node.kind === 'image').map(node => node.shot?.shotId), { timeout: 10_000 }).toEqual([shotIds[1]])
+      await expect.poll(() => generate().isEnabled(), { timeout: 10_000 }).toBe(true)
+      expect(jobCount()).toBe(before + 1)
+    })
+
+    it('submits nothing for a use the author did not see, then one job for the use shown', async () => {
+      await select()
+      const before = jobCount()
+      await clickBeforeNews({ use: 'frame', frameRole: 'first' }, 'Generate frame')
+      await popover().getByRole('button', { name: 'Generate video', exact: true }).click()
+      await finishJobs(0, 'video')
+      expect(jobCount()).toBe(before + 1)
+      expect(await popover().getByRole('alert').count()).toBe(0)
+    })
+
+    it('sets no frame on a shot the author did not see, then one on the shot shown', async () => {
+      const link = (index: number) => ({ scriptNodeId: scriptId, shotId: shotIds[index]! })
+      await setPanel({ use: 'frame', frameRole: 'first', shot: link(0) })
+      await card().getByRole('button', { name: 'Panel 1, Shot 1', exact: true }).waitFor()
+      await select()
+      await clickBeforeNews({ shot: link(1) }, 'Set as first frame')
+      await card().getByRole('button', { name: 'Panel 1, Shot 2', exact: true }).waitFor()
+      await popover().getByRole('button', { name: 'Set as first frame', exact: true }).click()
+      await expect.poll(async () => (await nodes()).filter(node => node.kind === 'image').map(node => node.shot)).toEqual([{ ...link(1), role: 'first' }])
+    })
+  })
+
+  it.each(['running', 'unknown'])('starts no second job when a link to a deleted shot is cleared while the outcome is %s', async outcome => {
+    // Both ways the output belongs to no shot: the link was dead before it was cleared.
+    await setPanel({ shot: { scriptNodeId: scriptId, shotId: shotIds[0]! } })
+    await apply([{ op: 'node.delete', nodeId: scriptId }])
+    await tile().getByText('Stale shot link', { exact: true }).waitFor()
+    const before = jobCount()
+    const release = outcome === 'running' ? holdSubmissions() : () => {}
+    if (outcome === 'unknown') submitError = new ProviderError('timeout', 'No answer from the service')
+    try {
+      await select()
+      await generate().click()
+      await expect.poll(jobCount).toBe(before + 1)
+      if (outcome === 'unknown') await popover().getByRole('alert').waitFor()
+      await closeBy('a click outside')
+      await select()
+      await popover().getByRole('combobox', { name: 'Shot', exact: true }).selectOption('')
+      await tile().getByText('Stale shot link', { exact: true }).waitFor({ state: 'detached' })
+      await expect.poll(() => generate().isEnabled()).toBe(true)
+      await generate().click()
+      if (outcome === 'unknown') await popover().getByRole('alert').waitFor()
+      else await expect.poll(() => generate().isDisabled()).toBe(true)
+    } finally { release(); submitError = undefined }
+    if (outcome === 'running') {
+      await finishJobs(0, 'image')
+      expect(await popover().getByRole('alert').count()).toBe(0)
+      expect((await nodes()).filter(node => node.kind === 'image').map(node => node.shot)).toEqual([null])
+    }
+    expect(jobCount()).toBe(before + 1)
+  })
+
+  it.each([
+    { outcome: 'known to have failed', error: () => new ProviderError('rejected', 'The service refused this prompt'), more: 1 },
+    { outcome: 'unknown', error: () => new ProviderError('timeout', 'No answer from the service'), more: 0 },
+  ])('starts $more more jobs for the same prompt when the outcome is $outcome', async ({ error, more }) => {
+    const before = jobCount()
+    submitError = error()
+    try {
+      await select()
+      await generate().click()
+      await popover().getByRole('alert').waitFor()
+      expect(jobCount()).toBe(before + 1)
+      await closeBy('Escape')
+      await select()
+      expect(await popover().getByRole('alert').count()).toBe(0)
+      await generate().click()
+      await popover().getByRole('alert').waitFor()
+      expect(jobCount()).toBe(before + 1 + more)
+    } finally { submitError = undefined }
   })
 
   it('shows stale links and creates an Agent draft with a reference without sending', async () => {

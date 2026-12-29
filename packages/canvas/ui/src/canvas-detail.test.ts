@@ -15,6 +15,8 @@ describe('Readable zoom contract', () => {
       expect(label).toBeGreaterThanOrEqual(11 - 1e-6)
       expect(label).toBeLessThan(11 * 1.091)
     }
+    // Zoomed in, the picture grows and the label above it does not
+    for (let zoom = 1; zoom <= 4; zoom += 0.01) expect(11 * zoom * nodeLabelScale(zoom)).toBeLessThan(11 * 1.091)
   })
 
   it('steps the zoom text compensates for eight times per halving', () => {
@@ -74,9 +76,9 @@ describe('Canvas zoom state', () => {
     zoom.trackText(text)
     zoom.trackers.frame(frame)
     zoom.trackers.label(label)
-    for (const value of [0.9, 0.89, 0.8, 0.79, 0.5, 0.05, 0.2, 0.72, 1]) zoom.set(value)
+    for (const value of [0.9, 0.89, 0.8, 0.79, 0.5, 0.05, 0.2, 0.72, 1, 2]) zoom.set(value)
     const [at90, at80, at50, at20, at72] = [0.9, 0.8, 0.5, 0.2, 0.72].map(value => String(zoomStep(value)))
-    expect(label.values).toEqual([at90, at80, at50, at20, at72, 'removed'])
+    expect(label.values).toEqual([at90, at80, at50, at20, at72, 'removed', '2'])
     expect(frame.values).toEqual([at80, at50, at20, at72, 'removed'])
     // Still the summary at 0.72 on the way back in, so its sizes still follow the zoom.
     expect(text.values).toEqual([at50, at20, at72, 'removed'])

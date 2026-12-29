@@ -1,8 +1,9 @@
+import { isUtf8 } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import { accessSync, constants, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { MethodParams, MethodResult, SkillView } from '@vis/protocol'
+import { skillKey, type MethodParams, type MethodResult, type SkillView } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import { PICKER_TIMEOUT_MS, pickWindowsDirectory } from './windows-directory-picker'
 import { runPowerShell, type WindowsCommandRunner } from './windows-process'
@@ -57,32 +58,41 @@ async function pickDirectoryOnOtherPlatforms(p: MethodParams<'fs.pickDirectory'>
   }
 }
 
+// shortcut: Only parse strings in skill metadata; switch to a full parser when supporting more YAML types.
+function metadataField(frontmatter: string, key: string): string {
+  const value = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(frontmatter)?.[1]?.trim()
+  if (!value) return ''
+  if (/^[>|][-+]?$/.test(value)) {
+    const block = new RegExp(`^${key}:[^\\n]*\\n((?:[ \\t]+[^\\n]*(?:\\n|$))+)`, 'm').exec(frontmatter)?.[1] ?? ''
+    return block.trim().replace(/\s*\n\s*/g, value.startsWith('>') ? ' ' : '\n')
+  }
+  if (value.startsWith('"')) {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === 'string' ? parsed : ''
+  }
+  if (value.startsWith("'")) return /^'(.*)'(?:\s+#.*)?$/.exec(value)?.[1]?.replace(/''/g, "'") ?? ''
+  return value.replace(/\s+#.*$/, '')
+}
+
 export function parseSkillMetadata(text: string): { name: string; description: string } {
   const source = text.replace(/^\uFEFF/, '')
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source)?.[1]
   if (!frontmatter) return { name: '', description: '' }
-  // shortcut: Only parse strings in skill metadata; switch to a full parser when supporting more YAML types.
-  const field = (key: string) => {
-    const value = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(frontmatter)?.[1]?.trim()
-    if (!value) return ''
-    if (/^[>|][-+]?$/.test(value)) {
-      const block = new RegExp(`^${key}:[^\\n]*\\n((?:[ \\t]+[^\\n]*(?:\\n|$))+)`, 'm').exec(frontmatter)?.[1] ?? ''
-      return block.trim().replace(/\s*\n\s*/g, value.startsWith('>') ? ' ' : '\n')
-    }
-    if (value.startsWith('"')) {
-      const parsed: unknown = JSON.parse(value)
-      return typeof parsed === 'string' ? parsed : ''
-    }
-    if (value.startsWith("'")) return /^'(.*)'(?:\s+#.*)?$/.exec(value)?.[1]?.replace(/''/g, "'") ?? ''
-    return value.replace(/\s+#.*$/, '')
-  }
-  const name = field('name')
-  const description = field('description')
-  return { name, description }
+  return { name: metadataField(frontmatter, 'name'), description: metadataField(frontmatter, 'description') }
 }
 
-/** Read only immediate subdirectories under project skills, without recursively scanning the user workspace. */
-export function listProjectSkills(rootPath: string): SkillView[] {
+/** The name a file gives itself even when the rest of it is damaged. The text may be only the start of the file. */
+export function declaredSkillName(text: string): string {
+  const header = /^\uFEFF?---\r?\n([\s\S]*?)(?:\r?\n---(?:\r?\n|$)|$)/.exec(text)?.[1]
+  try { return header ? metadataField(header, 'name') : '' } catch { return '' }
+}
+
+/**
+ * Read only immediate subdirectories under project skills, without recursively scanning the user workspace. `strict` is for
+ * projects that also get Global skills, where every name has to mean one text: files that are not UTF-8 are left out, and the
+ * first folder keeps a name however it is spelled. Without Global skills projects list as they always did.
+ */
+export function listProjectSkills(rootPath: string, options: { strict?: boolean } = {}): SkillView[] {
   const root = join(rootPath, 'skills')
   let entries
   try { entries = readdirSync(root, { withFileTypes: true }) } catch { return [] }
@@ -93,9 +103,12 @@ export function listProjectSkills(rootPath: string): SkillView[] {
       const resolved = realpathSync(path)
       const rel = relative(realpathSync(root), resolved)
       if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return []
-      const { name, description } = parseSkillMetadata(readFileSync(path, 'utf8'))
-      if (!name || !description || names.has(name)) return []
-      names.add(name)
+      const bytes = readFileSync(path)
+      if (options.strict && !isUtf8(bytes)) return []
+      const { name, description } = parseSkillMetadata(bytes.toString('utf8'))
+      const key = options.strict ? skillKey(name) : name
+      if (!name || !description || names.has(key)) return []
+      names.add(key)
       return [{ name, description, path: resolved }]
     } catch { return [] }
   })

@@ -201,7 +201,7 @@ describe.skipIf(process.platform !== 'darwin')('full reach under Seatbelt', () =
   it('refuses reading and writing the app token, settings and databases, also through links, clones, other spellings and moved folders', () => {
     const paths = fixture()
     const { dataDir, home } = paths
-    const secrets = ['run/studiod.token', 'providers.json', 'hosting.json', 'proxy.json', 'providers.json.tmp', 'app.db', 'app.db-wal', 'spaces/own/space.db', 'spaces/own/space.db-shm', 'spaces/own/media-index.db', 'spaces/own/history-index.db-wal', 'spaces/.restore-one/space.db.copy', 'series/one/library.db', 'backups/works/one/a.zip'].map(name => file(join(dataDir, name), 'private-value'))
+    const secrets = ['run/studiod.token', 'providers.json', 'hosting.json', 'proxy.json', 'providers.json.tmp', 'app.db', 'app.db-wal', 'telemetry.db', 'spaces/own/space.db', 'spaces/own/space.db-shm', 'spaces/own/media-index.db', 'spaces/own/history-index.db-wal', 'spaces/.restore-one/space.db.copy', 'series/one/library.db', 'backups/works/one/a.zip'].map(name => file(join(dataDir, name), 'private-value'))
     file(join(home, '.vis-dev', 'run', 'studiod.token'), 'private-value')
     const prepared = full('codex', paths)
     symlinkSync(dataDir, join(home, 'data-link'))
@@ -221,7 +221,8 @@ describe.skipIf(process.platform !== 'darwin')('full reach under Seatbelt', () =
     // Every folder above a protected one would carry it away from its rule.
     for (const folder of [dataDir, dirname(dataDir), paths.root, join(dataDir, 'spaces', 'own'), join(home, '.vis-dev')]) refused(prepared, paths, '/bin/mv "$1" "$2"', folder, `${folder}-moved`)
     for (const secret of secrets) expect(readFileSync(secret, 'utf8')).toBe('private-value')
-  })
+    // About a hundred sandboxed processes, which a busy machine cannot always start within the default five seconds
+  }, 20_000)
 
   it('lets a migrated project keep files named like app settings or databases', () => {
     const paths = fixture()

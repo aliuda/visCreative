@@ -7,11 +7,11 @@ import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage
 import type { SpaceDb } from '@vis/storage'
 import { AgentModelOption } from '@vis/protocol'
 import { VisError } from '@vis/domain'
-import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
+import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, globalSkillFiles, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
 import { translate } from './translate'
 import { claudeSandbox } from './descriptor'
-import { canonicalToolPath, insideDirectories } from './paths'
+import { canonicalToolPath, insideDirectories, isOneOfFiles } from './paths'
 
 /** Restricted fallback when outer isolation is unavailable. */
 export const TOOLS = ['Read', 'Glob', 'Grep']
@@ -268,6 +268,9 @@ export function createClaudeRuntime(
     // Preserve link/.. segments until canonical checks have followed the symlink.
     const toolPath = (path: string) => path === '~' ? home : /^~[/\\]/.test(path) ? `${home}${sep}${path.slice(2)}` : isAbsolute(path) ? path : `${cwd}${sep}${path}`
     const roots = [cwd, ...(input.projectContext ? [input.projectContext.rootPath] : [])]
+    // Global skills live outside the project. Only these exact files are read without asking, never the folder around them.
+    const globalSkills = globalSkillFiles(input.projectContext)
+    const platform = opts.platform ?? process.platform
     return async (toolName, toolInput, permission) => {
       const deny = () => ({ behavior: 'deny' as const, message: 'The author did not approve this tool call.' })
       if (!active() || permission.signal.aborted) return deny()
@@ -279,6 +282,8 @@ export function createClaudeRuntime(
         if (isolated) return { behavior: 'allow', updatedInput: toolInput }
         let path = toolName === 'Read' ? toolInput.file_path : toolInput.path ?? cwd
         let complete = typeof path === 'string' && Boolean(path)
+        // A Glob names a Global file only when its pattern is that path itself; a wildcard after it reaches other files too.
+        const exactFile = toolName !== 'Glob' || (typeof toolInput.pattern === 'string' && isAbsolute(toolInput.pattern) && !/[*?[\]{}()!@+|]/.test(toolInput.pattern))
         if (toolName === 'Glob' && typeof toolInput.pattern === 'string') {
           const pattern = toolInput.pattern
           if (pattern.includes('..') || /[{}()]/.test(pattern)) complete = false
@@ -286,7 +291,7 @@ export function createClaudeRuntime(
         }
         const absolute = typeof path === 'string' ? toolPath(path) : undefined
         const targets = [...(absolute ? [absolute] : []), ...(permission.blockedPath ? [toolPath(permission.blockedPath)] : [])]
-        if (complete && targets.length && targets.every(target => insideDirectories(target, roots, opts.platform ?? process.platform))) return { behavior: 'allow', updatedInput: toolInput }
+        if (complete && targets.length && targets.every(target => insideDirectories(target, roots, platform) || (exactFile && isOneOfFiles(target, globalSkills, platform)))) return { behavior: 'allow', updatedInput: toolInput }
         detail = absolute ? canonicalToolPath(absolute) ?? absolute : 'Read path unavailable'
       } else if (toolName === 'Bash') {
         kind = 'command'

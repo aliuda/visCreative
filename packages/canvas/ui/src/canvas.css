@@ -23,8 +23,10 @@
   border-color: var(--vis-node-border-selected);
   box-shadow: 0 0 0 3px var(--vis-canvas), 0 0 0 4px var(--vis-node-border-selected);
 }
+/* An unselected card answers the pointer with its edge; states that color the edge keep their color */
+.react-flow__node:hover > .vis-node:not(.is-selected, .is-generating, .has-problem) { border-color: rgba(255, 255, 255, 0.24); }
 .vis-node-label {
-  /* Below zoom 1 the label holds 11 to 12px on screen: zoom-scale.ts sets --vis-zoom on it, in steps (zoomStep). It grows up from
+  /* The label holds 11 to 12px on screen at every zoom: zoom-scale.ts sets --vis-zoom on it, in steps (zoomStep). It grows up from
      its bottom left corner and is as wide as the card. Its height soon gives up the spare room around the text:
      toolbars above the card keep clear of it, and it stays within 40 canvas px, the smallest gap automatic placement leaves
      above a card, down to zoom 0.42. */
@@ -32,7 +34,7 @@
   bottom: calc(100% + 7px);
   left: 5px;
   width: calc((100% - 10px) * var(--vis-zoom, 1));
-  height: max(14px, 26px * var(--vis-zoom, 1) - 6px);
+  height: clamp(14px, 26px * var(--vis-zoom, 1) - 6px, 20px);
   transform: scale(calc(1 / var(--vis-zoom, 1)));
   transform-origin: bottom left;
   display: flex;
@@ -109,25 +111,26 @@
 @keyframes vis-flash { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
 
 .vis-node-extend { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 2px; border: 1px solid var(--vis-text-faint); border-radius: 50%; color: var(--vis-text-dim); background: var(--vis-canvas); }
-.vis-node-extend-left { position: absolute; left: -38px; top: calc(50% - 11px); }
-.vis-node-extension { position: absolute; right: -38px; top: calc(50% - 11px); }
+/* Past zoom 1 the handles keep the size and the 16px gap they have at 100% */
+.vis-node-extend-left, .vis-node-extension { --vis-handle-scale: calc(1 / max(1, var(--vis-zoom, 1))); position: absolute; top: calc(50% - 11px); transform: scale(var(--vis-handle-scale)); }
+.vis-node-extend-left { left: calc(-22px - 16px * var(--vis-handle-scale)); transform-origin: right center; }
+.vis-node-extension { right: calc(-22px - 16px * var(--vis-handle-scale)); transform-origin: left center; }
 .vis-node-extend-menu {
   --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud);
-  position: absolute;
-  left: 31px;
-  top: -8px;
   min-width: 110px;
+  outline: none;
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding: 5px;
   border: 1px solid var(--vis-panel-border);
-  border-radius: var(--vis-radius-sm);
+  border-radius: var(--vis-radius);
   background: var(--vis-panel);
+  color: var(--vis-text);
   box-shadow: var(--vis-shadow);
 }
 .vis-node-extend-menu button { display: flex; align-items: center; gap: 8px; border: none; padding: 7px; background: transparent; white-space: nowrap; }
-.vis-node-extend-menu button:hover { background: var(--vis-node); }
+.vis-node-extend-menu button:hover { background: var(--vis-fill-hover); }
 
 .vis-node-prompt {
   --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud);
@@ -170,23 +173,34 @@
 .is-picking-reference .react-flow__node { cursor: crosshair; }
 .vis-reference-hint { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); padding: 8px 14px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); color: var(--vis-text-dim); background: var(--vis-panel); box-shadow: var(--vis-shadow); }
 
-.vis-canvas-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 6px; padding: 7px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
-.vis-canvas-toolbar button, .vis-canvas-navigation button { display: flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 4px; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
-.vis-canvas-toolbar button:hover, .vis-canvas-navigation button:hover { background: var(--vis-node); color: var(--vis-text); }
-/* A tool whose panel is open (Organize, the Library) stays marked like a pressed toggle, tying the panel to its trigger. */
-.vis-canvas-toolbar > button[aria-expanded="true"] { background: var(--vis-accent-soft); border-color: var(--vis-accent); color: var(--vis-text); }
-.vis-toolbar-divider { height: 18px; width: 1px; background: var(--vis-node-border); margin: 0 2px; }
+.vis-canvas-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 4px; padding: 6px; background: var(--vis-island); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-island-shadow); }
+.vis-canvas-toolbar button, .vis-canvas-navigation button { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 4px; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.vis-canvas-toolbar button:hover:enabled, .vis-canvas-navigation button:hover { border-color: transparent; background: var(--vis-key); color: var(--vis-text); box-shadow: var(--vis-key-shadow); }
+.vis-canvas-toolbar button:active:enabled, .vis-canvas-navigation button:active { background: var(--vis-key-pressed); box-shadow: var(--vis-key-pressed-shadow); }
+/* Icons of 20, 18 and 16px stand side by side; their lines all come out at about 1.45px */
+.vis-canvas-toolbar > :is(button, .vis-toolbar-more) svg { stroke-width: 1.75; }
+.vis-canvas-navigation svg { width: 18px; height: 18px; stroke-width: 1.9; }
+/* A tool whose panel is open (Organize, the Library) or a pressed toggle (Working) stays marked like a pressed toggle, even while hovered. */
+.vis-canvas-toolbar > button:is([aria-expanded="true"], [aria-pressed="true"]):enabled { background: var(--vis-accent-soft); border-color: var(--vis-accent); color: var(--vis-text); box-shadow: none; }
+/* A groove: a dark line and the light one beside it */
+.vis-toolbar-divider { height: 18px; width: 2px; background: linear-gradient(90deg, rgba(0, 0, 0, 0.45) 50%, rgba(255, 255, 255, 0.09) 50%); margin: 0 5px; }
 /* The hairline is a shadow: a border would take its width out of the box and clip the SVG inside. */
-.vis-minimap-slot { --vis-minimap-outline: #a5a8ff; transition: opacity 120ms; }
-.react-flow__panel.vis-minimap-slot { bottom: 44px; }
-.vis-minimap-slot > .vis-minimap { position: relative; margin: 0; border-radius: var(--vis-radius-sm); overflow: hidden; box-shadow: 0 0 0 1px var(--vis-panel-border), var(--vis-shadow); }
+.vis-minimap-slot { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); --vis-minimap-outline: #a5a8ff; transition: opacity 120ms; }
+/* --vis-dock-inset: how much of the canvas's right side the host covers with a floating panel. This box is what stays in view; it
+   draws nothing, and anything placed by script measures it instead of the canvas (visibleArea in visible-area.ts). */
+.vis-canvas-visible { position: absolute; inset: 0 var(--vis-dock-inset, 0px) 0 0; visibility: hidden; pointer-events: none; }
+.react-flow__panel:is(.vis-minimap-slot, .vis-canvas-navigation) { right: var(--vis-dock-inset, 0px); }
+.react-flow__panel.vis-minimap-slot { bottom: 46px; }
+.vis-minimap-slot > .vis-minimap { position: relative; margin: 0; border-radius: var(--vis-radius); overflow: hidden; box-shadow: 0 0 0 1px var(--vis-panel-border), var(--vis-shadow); }
 .vis-minimap .react-flow__minimap-node { stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .vis-minimap .react-flow__minimap-mask { stroke: var(--vis-minimap-outline); stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .vis-minimap-slot.is-idle, .react-flow[data-minimap-yields] .vis-minimap-slot { opacity: 0; }
 .vis-minimap-slot.is-idle, .vis-minimap-slot.is-idle *, .react-flow[data-minimap-yields] .vis-minimap-slot, .react-flow[data-minimap-yields] .vis-minimap-slot * { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .vis-minimap-slot { transition: none; } }
-.vis-canvas-navigation { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-panel); box-shadow: var(--vis-shadow-hud); }
-.vis-canvas-navigation .vis-zoom-value { width: 46px; font-size: 11px; }
+.vis-canvas-navigation { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); box-shadow: var(--vis-island-shadow); }
+.vis-canvas-navigation .vis-zoom-value { width: 46px; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* Above the zoom bar and the minimap, which come later in the document and can stand where the menu opens */
+.react-flow__panel.vis-canvas-toolbar:has(.vis-toolbar-menu) { z-index: 6; }
 .vis-toolbar-more { display: none; }
 .vis-toolbar-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; left: 0; bottom: calc(100% + 8px); width: 200px; max-height: min(420px, calc(100vh - 160px)); overflow-y: auto; padding: 5px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
 .vis-canvas-toolbar .vis-toolbar-menu button { width: 100%; height: 30px; justify-content: flex-start; gap: 8px; padding: 4px 8px; font-size: 12px; text-align: start; }
@@ -194,14 +208,15 @@
 .vis-canvas-toolbar .vis-toolbar-menu .vis-toolbar-menu-navigation { display: none; }
 /* The toolbar (13 tools at most) and the zoom bar share the bottom edge; each step keeps at least 12px between them. Session and
    library panels narrow the canvas without narrowing the window, so these follow the canvas. */
-@container (max-width: 970.98px) {
-  .react-flow__panel.vis-canvas-toolbar { gap: 3px; }
+@container (max-width: 992.98px) {
+  .react-flow__panel.vis-canvas-toolbar { gap: 2px; }
+  .vis-toolbar-divider { margin: 0 4px; }
 }
-@container (max-width: 934.98px) {
+@container (max-width: 950.98px) {
   .react-flow__panel.vis-canvas-toolbar.bottom.center { left: 0; transform: none; }
 }
-@container (max-width: 708.98px) {
-  .react-flow__panel.vis-canvas-toolbar { gap: 6px; }
+@container (max-width: 724.98px) {
+  .react-flow__panel.vis-canvas-toolbar { gap: 4px; }
   .react-flow__panel.vis-canvas-toolbar > .is-secondary, .react-flow__panel.vis-canvas-toolbar > .vis-toolbar-divider { display: none; }
   .react-flow__panel.vis-canvas-toolbar > .vis-toolbar-more { display: block; }
 }
@@ -221,7 +236,7 @@
   overflow-y: auto;
   padding: 5px;
   border: 1px solid var(--vis-panel-border);
-  border-radius: 8px;
+  border-radius: var(--vis-radius);
   background: var(--vis-panel);
   color: var(--vis-text);
   box-shadow: var(--vis-shadow-hud);
@@ -234,13 +249,13 @@
   min-height: 34px;
   padding: 6px 9px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--vis-radius-sm);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
 }
-.vis-context-menu button:hover, .vis-context-menu button:focus-visible { background: var(--vis-node); }
+.vis-context-menu button:hover, .vis-context-menu button:focus-visible { background: var(--vis-fill-hover); }
 .vis-context-menu button:disabled { opacity: .35; cursor: default; }
 .vis-context-menu kbd { font: inherit; font-size: 11px; color: var(--vis-text-dim); }
 .vis-context-menu hr { border: 0; border-top: 1px solid var(--vis-panel-border); margin: 4px; }
@@ -275,12 +290,16 @@
   .vis-relation-edge .react-flow__edge-path { transition: stroke 120ms, stroke-width 120ms, opacity 120ms; }
 }
 
-.vis-empty-shortcuts { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; color: var(--vis-text-dim); pointer-events: none; }
-.vis-empty-shortcuts h2 { font-size: 16px; font-weight: 500; }
+.vis-empty-shortcuts { position: absolute; inset: 0 var(--vis-dock-inset, 0px) 0 0; z-index: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; color: var(--vis-text-dim); pointer-events: none; }
+.vis-empty-shortcuts h2 { margin: 0; color: var(--vis-text); font-size: 15px; font-weight: 600; }
+.vis-empty-shortcuts p { margin: 6px 0 0; color: var(--vis-text-faint); font-size: 12px; }
+.vis-empty-shortcuts .vis-shortcut-list { min-width: min(400px, 90%); margin: 20px 0 12px; }
 .vis-shortcut-list { margin: 0; font-size: 12px; }
-.vis-shortcut-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; padding: 7px 0; }
-.vis-shortcut-list dd { margin: 0; color: var(--vis-text-dim); text-align: right; }
+.vis-shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 32px; padding: 4px 0; }
+.vis-empty-shortcuts .vis-shortcut-list > div + div { border-top: 1px solid var(--vis-border-chrome); }
+.vis-shortcut-list dd { margin: 0; color: var(--vis-text-faint); text-align: right; }
 .vis-shortcut-list kbd { font: inherit; }
+.vis-keycap { display: inline-block; box-sizing: border-box; min-width: 20px; padding: 0 5px; border: 1px solid var(--vis-border-hud); border-bottom-color: var(--vis-border-strong); border-radius: 5px; background: var(--vis-surface-card); color: var(--vis-text-dim); font-size: 11px; line-height: 18px; text-align: center; }
 dialog.vis-shortcut-dialog { width: min(760px, 90vw); max-height: 85vh; overflow: auto; }
 .vis-shortcut-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
 .vis-shortcut-groups h3 { font-size: 13px; color: var(--vis-text-dim); }
@@ -346,7 +365,6 @@ dialog.vis-organize-dialog[open] { width: min(740px, 92vw); max-width: 740px; ma
 .vis-code-tools { flex: none; }
 .vis-code-body > .vis-node-text-body, .vis-code-body > .vis-node-text-edit { flex: 1; min-height: 0; }
 
-.vis-working-toggle[aria-pressed="true"] { background: var(--vis-accent-soft); border-color: var(--vis-accent); }
 .vis-node-markdown { white-space: normal; font-size: 13px; }
 .vis-node-text-summary { display: block; white-space: pre-wrap; overflow: hidden; }
 /* Zoomed out, text cards keep a readable on-screen size: title and summary sizes divide by --vis-zoom. Further out
@@ -355,9 +373,9 @@ dialog.vis-organize-dialog[open] { width: min(740px, 92vw); max-width: 740px; ma
    on each text body rather than the canvas: a custom property inherits, so changing it on the canvas would restyle every
    element of every card on every zoom frame. */
 .vis-canvas-wrap.is-low-detail .vis-text-card-content > .vis-writing-card-bar { display: none; }
-.vis-canvas-wrap.is-text-summary .vis-node-text-body:has(> .vis-node-text-summary) { position: relative; overflow: hidden; padding: calc(6px / var(--vis-zoom)); }
-/* A long summary fades into the card instead of ending in half a line. */
-.vis-canvas-wrap.is-text-summary .vis-node-text-body:has(> .vis-node-text-summary)::after { content: ''; position: absolute; inset: auto 0 0; height: calc(18px / var(--vis-zoom)); background: linear-gradient(transparent, var(--vis-node) 85%); pointer-events: none; }
+.vis-canvas-wrap.is-text-summary .vis-node-text-body:has(> .vis-node-text-summary) { overflow: hidden; padding: calc(6px / var(--vis-zoom)); }
+/* One column of fixed height never splits a line: a line that does not fit whole moves on to a second column, outside the card. */
+.vis-canvas-wrap.is-text-summary .vis-node-text-summary { height: 100%; columns: 1; column-fill: auto; column-gap: 0; orphans: 1; widows: 1; }
 .vis-node-text-summary > .vis-node-text-overview-title { font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: calc(14px / var(--vis-zoom, 1)); line-height: 1.3; margin-bottom: calc(4px / var(--vis-zoom, 1)); }
 .vis-node-text-summary > span:not(.vis-node-text-overview-title) { display: block; font-size: calc(12px / var(--vis-zoom, 1)); line-height: 1.4; color: var(--vis-text-dim); }
 .vis-node-markdown > :first-child { margin-top: 0; }
@@ -379,7 +397,9 @@ dialog.vis-organize-dialog[open] { width: min(740px, 92vw); max-width: 740px; ma
 .vis-writing-card-bar button { font: inherit; color: var(--vis-text); background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); padding: 5px 9px; cursor: pointer; }
 .vis-writing-card-bar button:hover { border-color: var(--vis-accent); }
 
-.vis-text-card-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+.vis-text-card-content { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+/* The card's lower edge cuts a scrolling text wherever it falls, so its last pixels fade out. Any taller and it would dim a line that fits */
+.vis-text-card-content::after { content: ''; position: absolute; inset: auto 0 0; height: 8px; background: linear-gradient(transparent, var(--vis-node)); pointer-events: none; }
 .vis-text-card-content > .vis-writing-card-bar { flex: none; }
 .vis-source-copy-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 12px; border-bottom: 1px dashed var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px; }
 .vis-source-copy-strip > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; }
@@ -392,9 +412,40 @@ dialog.vis-organize-dialog[open] { width: min(740px, 92vw); max-width: 740px; ma
 .vis-organize-modes label { display: grid; grid-template-columns: auto minmax(0, max-content); align-items: center; gap: 2px 6px; }
 .vis-organize-modes small { grid-column: 2; color: var(--vis-text-dim); font-size: 11px; }
 .vis-organize-columns { display: flex; align-items: center; gap: 12px; margin: 12px 0 }
-.vis-organize-proposal-bar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; top: 76px; left: 16px; right: 16px; z-index: 5; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-panel); box-shadow: var(--vis-shadow-hud); color: var(--vis-text-dim); font-size: 12px; }
-.vis-organize-proposal-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Centered non-modal floating action island below the top view switcher: fits its content without blocking side canvas interaction. No entrance animation (RFC 0052). */
+.vis-organize-proposal-bar {
+  --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud);
+  position: absolute; top: 70px; left: calc((100% - var(--vis-dock-inset, 0px)) / 2); transform: translateX(-50%); z-index: 5;
+  width: max-content; max-width: min(580px, calc(100% - var(--vis-dock-inset, 0px) - 32px));
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius);
+  background: var(--vis-island);
+  box-shadow: var(--vis-island-shadow);
+  color: var(--vis-text); font-size: 12px; line-height: 1.4;
+}
+.vis-organize-proposal-icon {
+  flex: none; display: inline-grid; place-items: center;
+  width: 26px; height: 26px; border-radius: 7px;
+  background: var(--vis-accent-soft); color: var(--vis-accent-text);
+}
+.vis-organize-proposal-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.vis-organize-proposal-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vis-organize-proposal-title { flex: 0 1 auto; min-width: 0; color: var(--vis-text); font-size: 12px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-organize-proposal-index { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--vis-node); color: var(--vis-text-dim); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.vis-organize-proposal-source { flex: 0 10 auto; min-width: 0; max-width: 120px; color: var(--vis-text-faint); font-size: 11px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-organize-proposal-desc {
+  color: var(--vis-text-dim); font-size: 11px; line-height: 1.4;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.vis-organize-proposal-actions { flex: none; display: flex; align-items: center; gap: 6px; margin-left: 2px; }
 .vis-organize-proposal-bar button { flex: none; }
+.vis-organize-proposal-bar button:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 2px; }
+.vis-organize-proposal-preview { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; line-height: 1; white-space: nowrap; }
+.vis-organize-proposal-more { height: 28px; padding: 0 8px; border-color: transparent; border-radius: 7px; background: transparent; color: var(--vis-text-dim); font-size: 11px; white-space: nowrap; }
+.vis-organize-proposal-more:hover:not(:disabled) { background: var(--vis-fill-hover); border-color: transparent; color: var(--vis-text); }
+.vis-organize-proposal-dismiss { border-radius: 7px; color: var(--vis-text-dim); }
+.vis-organize-proposal-dismiss:hover:not(:disabled) { color: var(--vis-text); }
 .vis-organize-proposal-reason { overflow-wrap: anywhere; white-space: pre-wrap; }
 .vis-snap-guides { position: absolute; inset: 0; pointer-events: none; z-index: 8; overflow: hidden; }
 .vis-snap-guides i, .vis-snap-guides b { position: absolute; display: block; background: var(--vis-accent); animation: none; transition: none; }
@@ -402,7 +453,11 @@ dialog.vis-organize-dialog[open] { width: min(740px, 92vw); max-width: 740px; ma
 .vis-snap-guides b { left: 0; right: 0; height: 1px; }
 .vis-selection-toolbar > span:not(.vis-operation-divider) { display: flex; }
 .vis-selection-obstacle { position: absolute; pointer-events: none; }
-body:has(dialog[open], [role="menu"]) .react-flow__node-toolbar:has(.vis-selection-toolbar) { display: none; }
+/* Card toolbars give way to a dialog or a menu, and a card's own one also to a drag, which would carry it over the fixed controls. A
+   popover menu stays in the document while it is closed, so only an open one counts. A toolbar's own menu is part of it. Hidden,
+   not unmounted, so an operation the toolbar is running keeps its state. */
+body:has(dialog[open], [role="menu"]:not([popover]), [role="menu"]:popover-open) .react-flow__node-toolbar:is(:has(.vis-selection-toolbar), :has(.vis-operations-toolbar)):not(:has([role="menu"])),
+.vis-canvas-wrap.is-dragging .react-flow__node-toolbar:has(.vis-operations-toolbar) { display: none; }
 
 /* RFC 0053: a rejected save keeps the draft and offers the author both versions. */
 /* Prompt toolbars disable pointer events outside the prompt shell; the conflict choice must stay clickable there. */
@@ -482,9 +537,9 @@ body:has(dialog[open], [role="menu"]) .react-flow__node-toolbar:has(.vis-selecti
 .vis-pipeline-layouts small { color: var(--vis-text-faint); font-size: 11px; }
 .vis-pipeline-result {
   --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud);
-  position: absolute; top: 76px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px;
+  position: absolute; top: 76px; left: calc((100% - var(--vis-dock-inset, 0px)) / 2); transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px;
   padding: 6px 6px 6px 12px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-panel);
   box-shadow: var(--vis-shadow-hud); color: var(--vis-text); font-size: 12px; white-space: nowrap;
 }
-/* Below a pending suggestion's bar instead of over its middle. */
-.vis-organize-proposal-bar ~ .vis-pipeline-result { top: 132px; }
+/* Below a pending suggestion's floating island instead of over its middle. */
+.vis-organize-proposal-bar ~ .vis-pipeline-result { top: 148px; }

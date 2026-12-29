@@ -21,6 +21,7 @@ import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
 import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
 import { ProviderSettings } from './ProviderSettings'
+import { TelemetryPrompt, type TelemetryChoice } from './Telemetry'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
 import { nodeDecorations, sortedNodes } from './store'
 import { useWorkUI } from './WorkUI'
@@ -52,7 +53,7 @@ import { createScriptSettingsHost, createSettingsHost } from './library-settings
 import { createSeriesProjectHost } from './series-project-host'
 import type { ProjectSeriesInput, TimelineReviewCardHost } from '@vis/workbench-ui'
 import { useTimelineReview } from './timeline-review'
-import type { CloudCanvasTicket } from '@vis/protocol'
+import { findSkill, skillFolder, skillKey, type CloudCanvasTicket } from '@vis/protocol'
 import { useMemorySuggestions } from './memory-suggestions'
 import { DESKTOP_HOST } from './cloud-capabilities'
 import { kindLabels, refLabel } from './node-labels'
@@ -70,7 +71,7 @@ const rid = () => `web-${crypto.randomUUID()}`
 export function createHandOverHost(rpc: RpcClient, views: Pick<HandOverHost, 'locate' | 'exists' | 'review' | 'thumbnailUrl'>): HandOverHost {
   return {
     plan: sessionId => rpc.call('handOver.plan', { sessionId }),
-    start: (sessionId, limits, requestId) => rpc.call('handOver.start', { requestId, sessionId, limits }),
+    start: (sessionId, limits, working, requestId) => rpc.call('handOver.start', { requestId, sessionId, limits, working }),
     end: (handOverId, requestId) => rpc.call('handOver.end', { requestId, handOverId }),
     report: handOverId => rpc.call('handOver.report', { handOverId }),
     ...views,
@@ -112,7 +113,7 @@ function mentionNode(node: NodeView, nodes: Map<string, NodeView>, selected: boo
   return { nodeId: node.nodeId, label, detail, selected, title: node.title ?? undefined }
 }
 
-export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void> }) {
+export function App({ conn, localePreference, onLocaleChange, telemetry }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void>; telemetry?: TelemetryChoice | undefined }) {
   const { locale } = useLocale()
   const pm = useMessages(previzMessages)
   const m = useMessages(messages)
@@ -130,17 +131,20 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const [settingsSection, setSettingsSection] = useState<'guardrails' | 'mySkills' | 'workingHabits' | 'hosting'>()
   const [settingsDraft, setSettingsDraft] = useState<string>()
   const [settingsHabitDraft, setSettingsHabitDraft] = useState<string>()
+  const openSettings = useCallback((entry: { section?: typeof settingsSection; draftId?: string; habitDraftId?: string } = {}) => {
+    setSettingsSection(entry.section); setSettingsDraft(entry.draftId); setSettingsHabitDraft(entry.habitDraftId); setSettingsOpen(true)
+  }, [])
   const skillDraftHost = useMemo(() => ({
     state: (draftId: string) => conn.rpc.call<MethodResult<'skill.draftState'>>('skill.draftState', { draftId }),
     discard: (draftId: string, expectedRevision: number) => conn.rpc.call('skill.discardDraft', { draftId, expectedRevision }),
     subscribe: (listener: () => void) => conn.rpc.onSkillsChanged?.(listener) ?? (() => {}),
-    review: (draftId: string) => { setSettingsDraft(draftId); setSettingsSection('mySkills'); setSettingsOpen(true) },
+    review: (draftId: string) => openSettings({ section: 'mySkills', draftId }),
   }), [conn])
   // RFC 0057 Phase 3: an Agent's Working habit draft is reviewed and saved only in Settings > Working habits
   const habitDraftHost = useMemo(() => ({
     state: (draftId: string) => conn.rpc.call<MethodResult<'habit.draftState'>>('habit.draftState', { draftId }),
     subscribe: (listener: () => void) => conn.rpc.onHabitsChanged?.(listener) ?? (() => {}),
-    review: (draftId: string) => { setSettingsHabitDraft(draftId); setSettingsSection('workingHabits'); setSettingsOpen(true) },
+    review: (draftId: string) => openSettings({ section: 'workingHabits', habitDraftId: draftId }),
   }), [conn])
   const agentModels = useMemo(() => createAgentModelCatalog(kind => conn.rpc.call<MethodResult<'work.agentOptions'>>('work.agentOptions', { agentKind: kind }).then(result => result.models)), [conn])
   const [usageOpen, setUsageOpen] = useState(false)
@@ -169,7 +173,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const timelineSeekSeq = useRef(0)
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === ',') { event.preventDefault(); setSettingsOpen(true) }
+      if ((event.metaKey || event.ctrlKey) && event.key === ',') { event.preventDefault(); openSettings() }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
@@ -187,8 +191,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const isWork = view.space?.kind === 'work'
   const home = useHomeOverlay(view.ready ? spaceId : undefined, nodes)
   const generationSettings = useMemo(() => ({ catalog: providers, spaceId: spaceId ?? '', onManage: (section?: 'hosting') => {
-    setSettingsSection(section)
-    setSettingsOpen(true)
+    openSettings({ section })
   } }), [providers, spaceId])
   useEffect(() => {
     if (!view.ready) { setUsage(null); return }
@@ -391,10 +394,10 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const backupCopy = useMessages(workExportMessages)
   const restoreWork = useCallback(async (file: File) => {
     const restored = await uploadWorkBackup(conn.token, file, `work-backup-${crypto.randomUUID()}`)
-    await conn.refreshProjects()
     notify({ kind: 'info', text: backupCopy.restored(restored.name) })
-    await selectLocalProject(restored.spaceId)
-  }, [conn, notify, backupCopy, selectLocalProject])
+    // The work exists from here on, so a failure to open it must not read as a failed restore
+    await conn.refreshProjectsToOpen().then(() => selectLocalProject(restored.spaceId)).catch(fail(() => currentMessages.current.switchProject))
+  }, [conn, notify, fail, backupCopy, selectLocalProject])
   const timelineReturnFocus = useRef<string | null>(null)
   const closeWriting = useCallback(() => { showWriting(null); requestAnimationFrame(() => { document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(timelineReturnFocus.current ?? '')}"]`)?.focus({ preventScroll: true }) }) }, [])
   const closeWritingImport = useCallback(() => setWritingImportAt(null), [])
@@ -505,7 +508,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   })
   const refs = openSessionId ? sessionRefs[openSessionId] ?? [] : []
   const setRefs = (update: string[] | ((value: string[]) => string[])) => { if (openSessionId) setSessionRefs(current => ({ ...current, [openSessionId]: typeof update === 'function' ? update(current[openSessionId] ?? []) : update })) }
-  const [skills, setSkills] = useState<SkillOption[]>([])
+  const [loadedSkills, setSkills] = useState<SkillOption[] | null>(null)
+  const skills = loadedSkills ?? []
   const [skillManager, setSkillManager] = useState<{ spaceId: string; importOpen: boolean } | null>(null)
   const refreshSkills = useCallback(async () => {
     if (!spaceId) return
@@ -523,7 +527,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     return {
       list: async (id = target) => {
         const result = await conn.rpc.call<MethodResult<'skill.list'>>('skill.list', { spaceId: id })
-        return { skillsPath: result.skillsPath ?? '', skills: result.skills ?? [], problems: result.problems ?? [] }
+        return { skillsPath: result.skillsPath ?? '', skills: result.skills ?? [], problems: result.problems ?? [], globals: result.globals ?? [] }
       },
       projects: async () => (await conn.rpc.call<MethodResult<'space.list'>>('space.list', {})).spaces ?? [],
       folder: async () => {
@@ -544,7 +548,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         return { imported: result.imported ?? [], replaced: result.replaced ?? [] }
       },
       discard: async stagingId => { await conn.rpc.call('skill.discard', { stagingId }) },
-      remove: name => conn.rpc.call<MethodResult<'skill.remove'>>('skill.remove', { spaceId: target, name }),
+      remove: skill => conn.rpc.call<MethodResult<'skill.remove'>>('skill.remove', { spaceId: target, name: skill.name, ...(skill.hash ? { dir: skillFolder(skill), expectedHash: skill.hash, origin: skill.copy ? { skillId: skill.copy.skillId, version: skill.copy.version } : null } : {}) }),
+      use: async ({ skillId, version }) => { if (target) await conn.rpc.call('skill.use', { requestId: rid(), spaceId: target, skillId, version }) },
+      manage: () => { setSkillManager(null); openSettings({ section: 'mySkills' }) },
       reveal: async () => {
         const result = await conn.rpc.call<MethodResult<'fs.reveal'>>('fs.reveal', { spaceId: target, skills: true })
         if (!result.revealed) notify({ kind: 'info', text: m.skillPath(result.path ?? '') })
@@ -555,9 +561,12 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     }
   }, [conn, skillManager?.spaceId, refreshSkills, notify, m])
   const [sessionSkills, setSessionSkills] = useState<Record<string, SkillOption[]>>({})
-  const selectedSkills = openSessionId ? sessionSkills[openSessionId] ?? [] : []
+  const chosenSkills = openSessionId ? sessionSkills[openSessionId] ?? [] : []
+  // A choice is a name: it follows an edit or a project override to the skill that now answers to it, and says so when none does
+  const selectedSkills = chosenSkills.map(chosen => findSkill(skills, chosen.name) ?? (loadedSkills ? { ...chosen, missing: true } : chosen))
+    .filter((skill, index, all) => all.findIndex(other => skillKey(other.name) === skillKey(skill.name)) === index)
   const setSelectedSkills = (update: SkillOption[] | ((value: SkillOption[]) => SkillOption[])) => { if (openSessionId) setSessionSkills(current => ({ ...current, [openSessionId]: typeof update === 'function' ? update(current[openSessionId] ?? []) : update })) }
-  useEffect(() => { setOpenSessionId(null); selection.set([]); setSessionRefs({}); setSessionSkills({}); setSkills([]); setFocusRequest(undefined) }, [spaceId])
+  useEffect(() => { setOpenSessionId(null); selection.set([]); setSessionRefs({}); setSessionSkills({}); setSkills(null); setFocusRequest(undefined) }, [spaceId])
   useEffect(() => {
     if (!openSessionId) return
     conn.loadTranscript(openSessionId).catch(fail(() => currentMessages.current.readTranscript))
@@ -565,7 +574,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   }, [openSessionId, conn, fail])
   useEffect(() => {
     let current = true
-    setSkills([])
+    setSkills(null)
     if (spaceId && view.ready) conn.rpc.call<{ skills: SkillOption[] }>('fs.listSkills', { spaceId }).then(result => { if (current) setSkills(result.skills ?? []) }, fail(() => currentMessages.current.readSkills))
     return () => { current = false }
   }, [spaceId, conn, view.ready, fail])
@@ -575,7 +584,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     closeSession: () => setOpenSessionId(null),
     focusNode: nodeId => { setFocusRequest(request => ({ nodeId, seq: (request?.seq ?? 0) + 1 })) },
     locateChanges,
-    openSettings: () => { setSettingsSection('guardrails'); setSettingsOpen(true) },
+    openSettings: () => openSettings({ section: 'guardrails' }),
   })
   const organizeProposalHost = useMemo(() => ({
     state: (proposalId: string) => organizeSuggestions.byId.get(proposalId),
@@ -757,7 +766,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       const { drafts } = await conn.rpc.call<MethodResult<'skill.importDrafts'>>('skill.importDrafts', { requestId: rid(), files: [file], source: 'memory' })
       const draft = drafts[0]
       if (!draft) return
-      setSettingsDraft(draft.draftId); setSettingsSection('mySkills'); setSettingsOpen(true)
+      openSettings({ section: 'mySkills', draftId: draft.draftId })
     },
   } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel])
   const renderPreviewTags = useMemo(() => assetLibraryHost
@@ -839,7 +848,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     ...(view.ready ? [command('usage', commandText(messages, 'usageLabel', locale, commandSynonyms.usage), () => setUsageOpen(true))] : []),
     ...(cloud && cloudSignedIn ? [command('team', commandText(cloudCanvasMessages, 'team', locale, commandSynonyms.team), () => setTeamOpen(open => !open))] : []),
     ...(cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && boardAndCanvas && view.space ? [command('move-to-cloud', commandText(messages, 'moveToCloud', locale, commandSynonyms.cloud), () => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) })] : []),
-    command('settings', commandText(messages, 'settings', locale, commandSynonyms.settings), () => setSettingsOpen(true), { shortcut: 'Mod ,', covered: true }),
+    command('settings', commandText(messages, 'settings', locale, commandSynonyms.settings), () => openSettings(), { shortcut: 'Mod ,', covered: true }),
   ], commandRegistry)
   const refChips: RefChip[] = refs.map(nodeId => ({ nodeId }))
   // @ reference candidates: selected canvas nodes first, then canvas order; frames are organizational containers and cannot be references
@@ -929,7 +938,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const onCreateProject = async (name: string, rootPath: string | undefined, agentKind: AgentKind | null, series?: ProjectSeriesInput) => {
     const project = await conn.rpc.call('space.create', { requestId: rid(), name, ...(rootPath ? { rootPath } : {}), ...series })
     if (project.skippedSkills?.length) notify({ kind: 'info', text: sm.skipped(project.skippedSkills.join(', ')) })
-    await conn.refreshProjects()
+    await conn.refreshProjectsToOpen()
     await selectLocalProject(project.spaceId)
     // The project already exists; do not roll it back if the first workspace fails, as users can retry in the session area
     if (agentKind) await onCreate({ spaceId: project.spaceId, agentKind }).catch(fail(() => currentMessages.current.firstWorkspace))
@@ -937,7 +946,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
   const createWork = async (params: MethodParams<'writing.createWork'>) => {
     const result = await conn.rpc.call('writing.createWork', params)
     showWriting(null)
-    await conn.refreshProjects()
+    await conn.refreshProjectsToOpen()
     await selectLocalProject(result.workId)
   }
   const onPickDirectory = useCallback(async (defaultPath?: string) => {
@@ -960,7 +969,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
     try {
       await conn.rpc.call('session.sendMessage', { requestId: rid(), sessionId: openSessionId, text, refs: [...sent.map(nodeId => ({ nodeId, versionPolicy: 'latest-at-execution' as const })), ...attachments.refs], skills: selectedSkills.map(skill => skill.name) })
       attachments.clear(sentAttachmentIds)
-      if (conn.getView().space?.spaceId === spaceId) { setRefs(current => current.filter(id => !sent.includes(id))); setSelectedSkills(current => current.filter(skill => !selectedSkills.some(sentSkill => sentSkill.path === skill.path))) }
+      if (conn.getView().space?.spaceId === spaceId) { setRefs(current => current.filter(id => !sent.includes(id))); setSelectedSkills(current => current.filter(skill => !chosenSkills.includes(skill))) }
     } catch (error) {
       fail(() => currentMessages.current.send)(error)
       throw error
@@ -1018,8 +1027,8 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
             onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
           {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
             onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
-          {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button app-library-toggle" aria-label={memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} title={`${memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{libraryMessages.library}{memorySuggestions.waiting ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(memorySuggestions.waiting)}</span> : null}</button> : null}
-          <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => setSettingsOpen(true)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
+          {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button" aria-label={memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} title={`${memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{memorySuggestions.waiting ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(memorySuggestions.waiting)}</span> : null}</button> : null}
+          <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => openSettings()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
         </div>
       </header>
       <main className={`app-main${writingOpen ? ' is-writing' : ''}`}>
@@ -1126,8 +1135,9 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
           onManageSkills={importOpen => { if (spaceId) setSkillManager({ spaceId, importOpen }) }}
           skills={skills}
           selectedSkills={selectedSkills}
-          onAddSkill={skill => setSelectedSkills(list => list.some(item => item.path === skill.path) ? list : [...list, skill])}
-          onRemoveSkill={path => setSelectedSkills(list => list.filter(skill => skill.path !== path))}
+          // Its own object: a skill chosen again while a message is on its way must not leave with that message
+          onAddSkill={skill => setSelectedSkills(list => list.some(item => skillKey(item.name) === skillKey(skill.name)) ? list : [...list, { ...skill }])}
+          onRemoveSkill={name => setSelectedSkills(list => list.filter(skill => skillKey(skill.name) !== skillKey(name)))}
           onAgentOptions={async sessionId => (await conn.rpc.call('session.agentOptions', { sessionId })).models}
           onSetAgentConfig={async (sessionId, config) => { await conn.rpc.call('session.setAgentConfig', { requestId: rid(), sessionId, ...config }) }}
           onSend={onSend}
@@ -1176,13 +1186,13 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => setSettingsOpen(false)} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)
         notify({ kind: 'info', text: pkg.imported(project.name) })
         if (project.skippedSkills?.length) notify({ kind: 'info', text: sm.skipped(project.skippedSkills.join(', ')) })
-        void conn.refreshProjects().then(() => selectLocalProject(project.spaceId)).catch(fail(() => currentMessages.current.refreshProjects))
+        void conn.refreshProjectsToOpen().then(() => selectLocalProject(project.spaceId)).catch(fail(() => currentMessages.current.refreshProjects))
       }} /> : null}
       {cloud && cloudPackage?.kind === 'upload' ? <CloudTransferEntry key={cloudPackage.spaceId} rpc={conn.rpc} spaceId={cloudPackage.spaceId} name={cloudPackage.name} onClose={closeCloudPackage}
         current={!cloudCanvas && view.space?.spaceId === cloudPackage.spaceId}
@@ -1197,7 +1207,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
       {/* Bound to the open cloud project: leaving it, losing access or a downgrade closes the dialog (the download carries on). */}
       {cloudPackage?.kind === 'download' && cloudCanvas?.projectId === cloudPackage.projectId ? <CloudDownloadEntry key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} rpc={conn.rpc}
         projectId={cloudPackage.projectId} name={cloudPackage.name} onClose={closeCloudPackage}
-        onOpenLocalSpace={(id: string) => { closeCloudPackage(); void conn.refreshProjects().then(() => selectLocalProject(id)).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}
+        onOpenLocalSpace={(id: string) => { closeCloudPackage(); void conn.refreshProjectsToOpen().then(() => selectLocalProject(id)).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}
       {home.open ? <HomeOverlay projects={view.projects} projectId={cloudCanvas ? null : spaceId ?? null} projectsDir={view.projectsDir} slots={view.work.slots} jobs={usage?.jobs} currentJobs={running} seriesHost={seriesProjectHost}
         loadWorkItems={async () => (await conn.rpc.call<MethodResult<'work.list'>>('work.list', { scope: 'all' })).items}
         coverUrl={(id, cover) => `/previews/${encodeURIComponent(id)}/${encodeURIComponent(cover.assetVersionId)}/${cover.kind === 'video' ? 'poster' : 'thumbnail'}?t=${encodeURIComponent(conn.token)}`}
@@ -1206,6 +1216,7 @@ export function App({ conn, localePreference, onLocaleChange }: { conn: SpaceCon
         onCreateWork={cloudCanvas ? undefined : () => setNewWork({})} onClose={home.hide} /> : null}
       {deletingProject ? <ProjectDeleteDialog name={deletingProject.name} plan={deletingProject.plan} loading={deletingProject.loading} busy={deletingProject.busy} error={deletingProject.error} onClose={() => { if (!deletingProject.busy) setDeletingProject(null) }} onDelete={() => { void deleteProject() }} /> : null}
 
+      {telemetry?.ask && view.ready ? <TelemetryPrompt choose={telemetry.choose} onLater={telemetry.later} /> : null}
       <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />
     </div></CommandPaletteProvider></AgentModelsContext.Provider></AgentsContext.Provider>
   )

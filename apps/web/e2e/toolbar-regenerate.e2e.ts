@@ -228,7 +228,7 @@ describe.skipIf(!ready)('Regenerate from the node toolbar', () => {
     expect(await regenerate().innerText()).toBe('Regenerate')
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
-    await settings.getByRole('button', { name: 'Language', exact: true }).click()
+    await settings.getByRole('button', { name: 'General', exact: true }).click()
     await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
     await expect.poll(() => page.locator('html').getAttribute('lang')).toBe('zh-CN')
     await page.getByRole('button', { name: '关闭设置', exact: true }).click()

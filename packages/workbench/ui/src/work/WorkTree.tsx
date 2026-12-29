@@ -2,11 +2,13 @@ import { useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { workMessages } from '../messages'
 import type { WorkItemView, WorkSessionView, WorkStatus } from '@vis/protocol'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { canReparentWorkItem, getWorkActivity, reparentTargets, sortWorkItems, statusLabels } from './model'
+import { canReparentWorkItem, reparentTargets, sortWorkItems, statusLabels } from './model'
 import type { WorkCardAction } from './WorkCard'
 import { SlimWorkCard } from './SlimWorkCard'
+import { WorkStatusMark } from './WorkStatusMark'
+import { AgentIcon } from '../AgentIcon'
 import { SessionIcon } from '../SessionIcon'
-import { childPreview, shortStatus } from './sessionPanelModel'
+import { childPreview, lastActivityAt, shortStatus } from './sessionPanelModel'
 import type { WorkTreeDrag } from './WorkStatusDropBar'
 
 export type WorkTreeProps = {
@@ -46,6 +48,12 @@ export function WorkTree(p: WorkTreeProps) {
   const drag = useRef<Drag | null>(null)
   const tree = useRef<HTMLElement>(null)
   const suppressClick = useRef(false)
+  // Rows show how long ago something happened; nothing else re-renders a quiet list
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
   const dragChanged = useRef(p.onDragChange)
   dragChanged.current = p.onDragChange
   const clearDrag = () => {
@@ -126,7 +134,7 @@ export function WorkTree(p: WorkTreeProps) {
         dragChanged.current?.({ item: current.item, status: destination?.kind === 'status' ? destination.status : null })
         setAnnouncement(destination?.kind === 'status' ? t.dropStatus(statuses[destination.status]) : destination?.kind === 'parent' ? t.asChild(destination.item.title) : t.dragging(current.item.title))
       }} onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)} onLostPointerCapture={event => { if (drag.current) finishDrag(event, true) }}>
-      <SlimWorkCard item={item} parentTitle={parentTitle} selected={item.sessions.some(session => session.sessionId === p.openSessionId)} grabbed={!!moving} onSelect={p.onSelect} onAction={p.onAction} onMove={p.onMove} onReparent={p.onReparent} parentTargets={reparentTargets(item, sorted)} queuePosition={p.queuePositions?.[item.workItemId]} />
+      <SlimWorkCard item={item} parentTitle={parentTitle} selected={item.sessions.some(session => session.sessionId === p.openSessionId)} grabbed={!!moving} now={now} onSelect={p.onSelect} onAction={p.onAction} onMove={p.onMove} onReparent={p.onReparent} parentTargets={reparentTargets(item, sorted)} queuePosition={p.queuePositions?.[item.workItemId]} />
     </div>
   }
   const roots = sorted.filter(item => item.status !== 'done' && (!item.parentId || !p.items.some(parent => parent.workItemId === item.parentId && parent.status !== 'done')))
@@ -143,7 +151,7 @@ export function WorkTree(p: WorkTreeProps) {
         return <div key={item.workItemId} className="vis-work-tree-node">
           {card(item)}
           {children.length > 3 && !searching ? <button type="button" className="vis-work-fold vis-work-children-fold" aria-expanded={expanded} onClick={() => toggleChildren(item.workItemId)}>{t.childItems(format.number(all.length), finished ? format.number(finished) : undefined)} <span aria-hidden="true" className={expanded ? 'is-open' : undefined}><SessionIcon kind="chevron" /></span></button> : null}
-          {children.length ? <div role="list" aria-label={t.childItemsLabel(item.title)} className="vis-work-tree-children">{expanded ? <>{children.map(child => card(child))}{children.length > 3 && !searching ? <button type="button" className="vis-work-fold vis-work-children-more" onClick={() => toggleChildren(item.workItemId)}>{t.collapse}</button> : null}</> : <>{childPreview(children).map(child => <button key={child.workItemId} type="button" className="vis-child-preview" aria-label={t.childPreviewLabel(child.title, shortStatus(child, p.queuePositions?.[child.workItemId], locale))} onClick={() => p.onSelect(child)}>{getWorkActivity(child) !== 'idle' ? <span className={`vis-work-activity is-${getWorkActivity(child)}`} aria-hidden="true" /> : null}<span className="vis-work-card-title">{child.title}</span><span>{shortStatus(child, p.queuePositions?.[child.workItemId], locale)}</span>{child.unreadCount ? <span className="vis-work-unread" aria-label={t.unread(format.number(child.unreadCount))}>{format.number(child.unreadCount)}</span> : null}</button>)}<button type="button" className="vis-work-fold vis-work-children-more" onClick={() => toggleChildren(item.workItemId)}>{t.moreChildren(format.number(children.length - 3))}</button></>}</div> : null}
+          {children.length ? <div role="list" aria-label={t.childItemsLabel(item.title)} className="vis-work-tree-children">{expanded ? <>{children.map(child => card(child))}{children.length > 3 && !searching ? <button type="button" className="vis-work-fold vis-work-children-more" onClick={() => toggleChildren(item.workItemId)}>{t.collapse}</button> : null}</> : <>{childPreview(children).map(child => <button key={child.workItemId} type="button" className="vis-child-preview" aria-label={t.childPreviewLabel(child.title, shortStatus(child, p.queuePositions?.[child.workItemId], locale))} onClick={() => p.onSelect(child)}><span className="vis-work-card-heading"><WorkStatusMark item={child} /><span className="vis-work-card-title">{child.title}</span>{child.unreadCount ? <span className="vis-work-unread" aria-label={t.unread(format.number(child.unreadCount))}>{format.number(child.unreadCount)}</span> : null}<time className="vis-slim-meta">{format.shortRelativeTime(lastActivityAt(child), now)}</time></span><span className="vis-unit-line">{[...new Set(child.sessions.map(session => session.agentKind))].slice(0, 2).map(kind => <AgentIcon key={kind} kind={kind} />)}<span>{shortStatus(child, p.queuePositions?.[child.workItemId], locale)}</span></span></button>)}<button type="button" className="vis-work-fold vis-work-children-more" onClick={() => toggleChildren(item.workItemId)}>{t.moreChildren(format.number(children.length - 3))}</button></>}</div> : null}
         </div>
       })}
       {done.length ? <div className="vis-work-done-group"><button type="button" className="vis-work-fold" aria-expanded={doneOpen || searching} onClick={() => setDoneOpen(!doneOpen)}>{t.doneItemsCount(format.number(done.length))} <span aria-hidden="true" className={doneOpen || searching ? 'is-open' : undefined}><SessionIcon kind="chevron" /></span></button>{doneOpen || searching ? <div role="list" aria-label={t.doneItems}>{done.map(item => card(item, p.items.find(parent => parent.workItemId === item.parentId)?.title))}</div> : null}</div> : null}

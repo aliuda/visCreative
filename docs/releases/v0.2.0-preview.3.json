@@ -1,0 +1,74 @@
+{
+  "version": "0.2.0-preview.3",
+  "date": "2026-12-27",
+  "headline": {
+    "zh": "长任务交给 Agent",
+    "en": "Hand off long tasks"
+  },
+  "summary": {
+    "zh": "把一个任务整个交给 Agent，它会一直做到完成，再给你一份报告。",
+    "en": "Give an Agent one whole task. It works until the task is done, then leaves you a report."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "把耗时的任务托管给 Agent：先设定它在应用里最多生成多少图片、视频和音频，随时可以结束，完成后会收到一份报告。托管期间，它可以完全访问你的电脑，不再逐项询问。",
+      "en": "Hand a long task over to an Agent. Choose how many pictures, clips and audio files it may generate in the app, end it whenever you like, and get a report when it is done. While it works, it has full access to your computer and does not stop to ask."
+    },
+    {
+      "category": "added",
+      "zh": "整理画布：先预览按创作阶段分组的整张画布，确认后才会应用。Agent 也可以提议分组，由你改好再用。",
+      "en": "Organize canvas: preview the whole canvas grouped by production stage before anything is applied. Agents can suggest groups too, and you can edit them first."
+    },
+    {
+      "category": "added",
+      "zh": "在画布上放大查看素材时，可以直接修改名称、类别和标签，资产库同步更新，连续保存也不会漏掉。",
+      "en": "Change a media file’s name, category and tags while previewing it on the canvas. The Library updates with it, and quick back-to-back saves are all kept."
+    },
+    {
+      "category": "added",
+      "zh": "会话太长时，输入 /compact 就能精简前文，接着往下聊。",
+      "en": "When a session gets long, type /compact to shorten what came before and carry on."
+    },
+    {
+      "category": "added",
+      "zh": "Agent 做完一轮后，会用卡片建议哪些内容值得记住。",
+      "en": "After an Agent finishes a turn, cards suggest what is worth remembering."
+    },
+    {
+      "category": "improved",
+      "zh": "你亲自选定的素材受到保护：Agent 要清空、删除或替换它，必须先经你确认。",
+      "en": "Media you chose yourself is protected: an Agent needs your confirmation before clearing, deleting or replacing it."
+    },
+    {
+      "category": "improved",
+      "zh": "每个项目各自排队，一个项目忙起来，不再占用其他项目的名额。",
+      "en": "Each project has its own queue, so one busy project won’t hold up the others."
+    },
+    {
+      "category": "improved",
+      "zh": "模型即将停用或已经下线时，会有醒目提示和替代建议，换不换由你决定。",
+      "en": "When a model is being retired or is gone, you see a clear notice and a suggested replacement. Switching is up to you."
+    },
+    {
+      "category": "improved",
+      "zh": "新项目的文件夹沿用你起的标题，在 Mac 和 Windows 上都能正常使用，重名也会自动区分。",
+      "en": "New project folders keep the title you gave them, work on both Mac and Windows, and stay distinct when two titles match."
+    },
+    {
+      "category": "improved",
+      "zh": "工作项很多的项目，反应更快了。",
+      "en": "Projects with many work items respond faster."
+    },
+    {
+      "category": "fixed",
+      "zh": "项目还没加载完就调整侧边栏，改动不再丢失。",
+      "en": "Changes you make to the sidebar while a project is still loading are no longer lost."
+    },
+    {
+      "category": "fixed",
+      "zh": "拖动侧边栏面板时切换项目，拖动会正常结束。",
+      "en": "Switching projects while dragging a sidebar panel now ends the drag cleanly."
+    }
+  ]
+}

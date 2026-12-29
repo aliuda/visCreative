@@ -95,6 +95,8 @@ export type SpaceConnection = {
   onEvent?(listener: (event: SpaceEvent) => void): () => void
   onSeriesChanged?(listener: () => void): () => void
   refreshProjects(): Promise<void>
+  /** Only for a caller that opens a project next: brings its own list even when a later read overtakes it. */
+  refreshProjectsToOpen(): Promise<void>
   selectProject(spaceId: string): Promise<void>
   mergeWorkItems(items: readonly WorkItemView[]): void
   removeWorkItems(workItemIds: readonly string[]): void
@@ -160,6 +162,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   let view: SpaceView = { projects: cloud ? [cloud.project] : [], projectsDir: '', providers: null, status: 'connecting', space: cloud?.project ?? null, ready: false, error: null, state: emptyState(), talk: emptyTranscripts(), work: emptyWork() }
   let projectEpoch = 0
   let projectsRead = 0
+  let projectsApplied = 0
   // Global notifications have no seq; new notifications and connections invalidate in-flight reads.
   let workInboxRead = 0
   let workSlotsRead = 0
@@ -184,14 +187,17 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     catch (error) { set({ error: { kind: 'request', error } }) }
   }
 
-  async function refreshProjects(reconcile = true) {
+  async function refreshProjects(reconcile = true, toOpen = false) {
     // A cloud canvas is bound to exactly one project, and the host refuses project lifecycle calls.
     if (cloud) return
     const read = ++projectsRead
+    // A caller about to open a project needs its own list, so a later read makes it stale only once in the view
+    const stale = () => read !== projectsRead && (!toOpen || read < projectsApplied)
     let result: { spaces: ProjectSummary[]; projectsDir?: string }
     try { result = await rpc.call<typeof result>('space.list') }
-    catch (error) { if (read === projectsRead) throw error; return }
-    if (read !== projectsRead) return
+    catch (error) { if (!stale()) throw error; return }
+    if (stale()) return
+    projectsApplied = read
     const { spaces, projectsDir = '' } = result
     const activeIds = new Set(spaces.map(space => space.spaceId))
     const items = new Map([...view.work.items].filter(([, item]) => activeIds.has(item.spaceId)))
@@ -199,7 +205,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     const membershipChanged = current && JSON.stringify(current.series) !== JSON.stringify(view.space?.series)
     set({ projects: spaces, projectsDir, ...(current ? { space: current } : {}), ...(items.size !== view.work.items.size ? { work: { ...view.work, items } } : {}) })
     if (membershipChanged) for (const listener of seriesListeners) listener()
-    if (!reconcile) return
+    if (!reconcile || read !== projectsRead) return
     if (view.space && activeIds.has(view.space.spaceId)) return
     if (spaces[0]) await selectProject(spaces[0].spaceId)
     else {
@@ -694,6 +700,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
       return () => seriesListeners.delete(listener)
     },
     refreshProjects,
+    refreshProjectsToOpen: () => refreshProjects(true, true),
     selectProject,
     mergeWorkItems,
     removeWorkItems: ids => set({ work: removeWorkItems(view.work, ids) }),

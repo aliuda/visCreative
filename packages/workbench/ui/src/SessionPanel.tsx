@@ -1,5 +1,5 @@
 import type { HandOverHost } from './hand-over-host'
-import type { HandOverSummary } from '@vis/protocol'
+import { findSkill, skillKey, type HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
 import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
@@ -112,7 +112,8 @@ export type SessionPanelProps = ViewedImageHost & {
   onManageSkills?(importOpen: boolean): void
   selectedSkills: SkillOption[]
   onAddSkill(skill: SkillOption): void
-  onRemoveSkill(path: string): void
+  /** By name: an edit gives a Global skill another path while it stays the same choice */
+  onRemoveSkill(name: string): void
   onAgentOptions(sessionId: string): Promise<AgentModelOption[]>
   onSetAgentConfig(sessionId: string, config: SessionSummary['agentConfig']): Promise<void>
   onSend(text: string): Promise<void>
@@ -188,7 +189,7 @@ export function SessionPanel(p: SessionPanelProps) {
           {p.showProjectSwitcher !== false ? <ProjectSwitcher {...p} /> : null}
           <div className="vis-workspace-create"><button className="vis-workspace-new" disabled={!project} aria-label={m.startCreating} aria-describedby={createTooltipId} onClick={() => setDialog('workspace')}><PlusIcon /></button><span id={createTooltipId} role="tooltip" className="vis-create-tooltip">{m.startCreating}</span></div>
         </div> : <header className="vis-session-heading">
-          <div className="vis-session-heading-row"><button type="button" aria-label={m.backToList} title={m.backToList} onClick={() => p.onSelect(null)}>←</button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
+          <div className="vis-session-heading-row"><button type="button" className="vis-session-back" aria-label={m.backToList} title={m.backToList} onClick={() => p.onSelect(null)}><BackIcon /></button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
           <div className="vis-session-heading-row"><span className="vis-slim-status">{expandedWork ? statusLabels(locale)[expandedWork.status] : ''}</span>{workSessions.length > 1 ? <div role="tablist" aria-label={m.agent} className="vis-agent-tabs" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
             event.preventDefault()
@@ -208,6 +209,10 @@ export function SessionPanel(p: SessionPanelProps) {
       {dialog === 'workspace' && p.projectId ? <WorkspaceDialog projects={p.projects} projectId={p.projectId} onClose={() => setDialog(null)} onCreate={p.onCreate} onPickDirectory={p.onPickDirectory} onValidateDirectory={p.onValidateDirectory} onListSkills={p.onListSkills} /> : null}
     </aside>
   )
+}
+
+function BackIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 8H3m4-4L3 8l4 4" /></svg>
 }
 
 function PlusIcon() {
@@ -243,8 +248,10 @@ function QueueStatus({ session, archived, blocked, onReopen, onResume, onClear }
   }
   return <div className="vis-queue-status">
     <span role="status">{blocked ? m.queueEnded(format.number(count)) : m.queueCount(format.number(count))}</span>
-    <button disabled={pending || (archived && !blocked)} onClick={() => void act(false)}>{blocked ? m.reopenAndSend : m.continue}</button>
-    <button disabled={pending} title={m.clearQueueTitle} onClick={() => void act(true)}>{m.clearQueue}</button>
+    <span className="vis-queue-actions">
+      <button disabled={pending || (archived && !blocked)} onClick={() => void act(false)}>{blocked ? m.reopenAndSend : m.continue}</button>
+      {session.queuedMailOnly ? null : <button disabled={pending} title={m.clearQueueTitle} onClick={() => void act(true)}>{m.clearQueue}</button>}
+    </span>
     {error ? <span role="alert">{describeError(error, locale)}</span> : null}
   </div>
 }
@@ -689,7 +696,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
         <div className="vis-refs">
           <Attachments attachments={p.attachments} onRemove={p.onRemoveAttachment} assetUrl={p.assetUrl} posterUrl={p.posterUrl} />
           <RefThumbs refs={p.refs} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} onRemoveRef={p.onRemoveRef} />
-          {p.selectedSkills.map(skill => <span className="vis-skill-chip" key={skill.path} title={skill.path}><SkillIcon />/{skill.name}<IconButton label={m.removeSkill(skill.name)} onClick={() => p.onRemoveSkill(skill.path)}><CloseIcon /></IconButton></span>)}
+          {p.selectedSkills.map(skill => <span className={`vis-skill-chip${skill.missing ? ' is-missing' : ''}`} key={skillKey(skill.name)} title={skill.missing ? m.skillUnavailable : skill.path}><SkillIcon />/{skill.name}{skill.missing ? <span className="vis-skill-chip-note">{m.skillUnavailable}</span> : null}<IconButton label={m.removeSkill(skill.name)} onClick={() => p.onRemoveSkill(skill.name)}><CloseIcon /></IconButton></span>)}
 
         </div>
         {mentionListShown ? <div ref={picker} className="vis-popover vis-skill-picker vis-mention-picker">
@@ -703,7 +710,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
         </div> : null}
         {pickerOpen && mode === 'skill' ? <div ref={picker} className="vis-popover vis-skill-picker">
           <input ref={search} aria-label={m.searchSkill} placeholder={m.searchSkill} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={pickerKey} />
-          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div><button type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(0)} onClick={chooseCompact}><strong>/compact</strong><span>{running ? m.compactBusy : m.compactDescription}</span></button></div> : null}{commandCount && filtered.length ? <div className="vis-mention-group" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{p.selectedSkills.some(selected => selected.path === skill.path) ? ' ✓' : ''}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
+          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div><button type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(0)} onClick={chooseCompact}><strong>/compact</strong><span>{running ? m.compactBusy : m.compactDescription}</span></button></div> : null}{commandCount && filtered.length ? <div className="vis-mention-group" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{findSkill(p.selectedSkills, skill.name) ? ' ✓' : ''}{skill.scope === 'global' ? <small className="vis-skill-scope">{m.globalSkill}</small> : null}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
           <div className="vis-popover vis-skill-picker-actions"><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(true) }}>{m.importSkill}</button><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(false) }}>{m.manage}</button></div>
         </div> : null}
         <textarea

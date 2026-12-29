@@ -156,7 +156,9 @@ export const HAND_OVER_ENDED_NOTICE = 'hand_over_ended'
 
 export const handOver = {
   plan: { params: z.strictObject({ sessionId: Id }), result: HandOverPlan },
-  start: { params: z.strictObject({ requestId: RequestId, sessionId: Id, limits: HandOverLimits }), result: HandOverSummary },
+  // working: what the plan said when the author decided. Start refuses if that is no longer so. Optional only so that a page
+  // from before the field gets a refusal in words; without it nothing starts.
+  start: { params: z.strictObject({ requestId: RequestId, sessionId: Id, limits: HandOverLimits, working: z.boolean().optional() }), result: HandOverSummary },
   // Ending twice returns the ended one
   end: { params: z.strictObject({ requestId: RequestId, handOverId: Id }), result: HandOverSummary },
   report: { params: z.strictObject({ handOverId: Id }), result: HandOverReport },

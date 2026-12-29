@@ -155,6 +155,33 @@ describe.skipIf(!ready)('Right dock', () => {
     expect(errors).toEqual([])
   })
 
+  it('keeps every canvas control clear of a floating dock', async () => {
+    const covered = () => page.evaluate(() => {
+      const edge = document.querySelector('.right-dock-surface')!.getBoundingClientRect().left
+      const controls = [...document.querySelectorAll('.app-view-switch [role=tab], .vis-canvas-history button, .vis-canvas-toolbar > button, .vis-canvas-toolbar .vis-toolbar-more > button, .vis-canvas-navigation button')]
+        .filter(control => control.getClientRects().length)
+      const reached = (control: Element) => {
+        const { left, right, top, height, width } = control.getBoundingClientRect()
+        return right <= edge && control.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+      }
+      return { shown: controls.length, covered: controls.filter(control => !reached(control)).map(control => control.getAttribute('aria-label') ?? control.textContent) }
+    })
+    for (const width of [1020, 860, 800]) {
+      await open(first, { width, height: 800 })
+      await expect.poll(async () => (await covered()).covered, { message: `${width}px` }).toEqual([])
+      expect((await covered()).shown).toBeGreaterThanOrEqual(11)
+    }
+    // What the bar leaves out is still in its menu, and closing the dock brings the full bar back
+    await page.setViewportSize({ width: 1020, height: 800 })
+    await button('More tools').click()
+    await page.getByRole('menuitem', { name: 'Generate audio', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await button('Collapse dock').click()
+    await expect.poll(() => button('Generate audio').isVisible()).toBe(true)
+    expect(await page.locator('.app-main').evaluate(element => element.style.getPropertyValue('--vis-dock-inset'))).toBe('')
+    expect(errors).toEqual([])
+  })
+
   it('drags between 320 and 560px, resets on double-click, and keeps each project its own layout', async () => {
     await open(first, { width: 1440, height: 900 })
     await expect.poll(() => width(dock())).toBe(400)

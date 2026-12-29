@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { matchCommands } from '@vis/ui-kit'
-import { canvasCommands, canvasZoomKey, EmptyShortcuts, formatShortcut, SHORTCUTS, ShortcutDialog } from './shortcuts'
+import { canvasCommands, canvasZoomKey, EmptyShortcuts, formatShortcut, SHORTCUTS, ShortcutDialog, shortcutParts } from './shortcuts'
 
 describe('Canvas shortcut list', () => {
   it('The empty canvas shows only the eight most common shortcuts; the full panel shows all items in four groups', () => {
@@ -25,6 +25,14 @@ describe('Canvas shortcut list', () => {
   it('Replace modifiers for the platform while preserving other keys', () => {
     expect(formatShortcut('Mod C / Mod ⇧ Z / Ctrl Y', true)).toBe('⌘ C / ⌘ ⇧ Z / Ctrl Y')
     expect(formatShortcut('Mod C / Mod ⇧ Z / Ctrl Y', false)).toBe('Ctrl C / Ctrl ⇧ Z / Ctrl Y')
+  })
+
+  it('draws keys as keycaps, leaves gestures as words and keeps the text unchanged', () => {
+    const caps = (keys: string) => shortcutParts(keys).filter(part => part.key).map(part => part.text)
+    expect(caps('⌘ C / ⌘ ⇧ Z / Ctrl Y')).toEqual(['⌘', 'C', '⌘', '⇧', 'Z', 'Ctrl', 'Y'])
+    expect(caps('Drag empty canvas / two-finger scroll; pinch / ⌘ wheel')).toEqual(['⌘'])
+    expect(caps('⌘ \\')).toEqual(['⌘', '\\'])
+    for (const { keys } of SHORTCUTS) expect(shortcutParts(keys).map(part => part.text).join('')).toBe(keys)
   })
 
   it.each([

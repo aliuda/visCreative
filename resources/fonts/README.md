@@ -8,6 +8,10 @@ The manifest pins every download and its SHA-256 digest, including license texts
 The fetcher verifies cached files on every run and deletes a mismatched file before
 failing. Rerun the command to download a deleted file.
 
+HTTP 429 and 5xx responses and dropped connections are retried up to three times,
+after 1, 3 and 9 seconds. Other HTTP errors, a refused connection, a failed name
+lookup, the 90-second timeout and a checksum mismatch fail at once.
+
 Smiley Sans is published only as a ZIP. Its official v2.0.1 release is the single
 approved archive exception: the fetcher verifies the archive hash, reads its central
 directory, and extracts only `SmileySans-Oblique.ttf` in memory into the fixed

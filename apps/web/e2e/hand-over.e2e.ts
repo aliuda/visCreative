@@ -1,5 +1,5 @@
 // RFC 0062 in the real page: real daemon, gateway and Codex adapter, a scripted fake Codex and a fake paid service.
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,6 +35,10 @@ let received = ''
 /** Saves of a manuscript that the test holds back, until it lets the oldest go on. */
 let holdSaves = false
 const saves: (() => void)[] = []
+/** Requests of the page to go on with a queue, held back while this is set. */
+let resumes: (() => void)[] | undefined
+/** Holds an Agent back while it gets ready, before it has a message. */
+let holdStart: (() => Promise<void>) | undefined
 
 // "paid" by type, free in truth: nothing leaves this process
 const service = (): ProviderAdapter => {
@@ -48,12 +52,14 @@ const service = (): ProviderAdapter => {
 
 const words = {
   en: { locale: 'en-US', saved: 'en', permissions: /^Permissions:/, ask: 'Ask first', entry: /^Hand over…/, title: 'Hand over', pictures: 'Pictures', clips: 'Clips', learn: 'Learn more', stop: 'Stop', start: 'Hand over', task: 'Send the task and it will start',
-    status: 'Hand-over status', end: 'End', endTitle: 'End the hand-over?', endConfirm: 'Stop and end', keep: 'Keep going', goOn: 'Continue', reopen: 'Reopen work and send', library: 'Library', memory: 'Memory', organize: 'Organize memory', organizeSession: 'Memory session', organizeStart: 'Start', organizeRefused: 'This session is handed over, or still waits for you after a hand-over. Choose another one', childHint: 'End it in the main session', composer: 'Message the Agent', send: 'Send', report: 'Hand-over report', finished: 'Task finished', details: 'Details, 2 refused', play: 'Play Fog', open: 'Open Harbour', review: 'Review My words', locate: 'Locate Refused: too bright', rejectAll: 'Reject all', closeWriting: 'Close writing page', more: /^Show \d+ more$/, takesOver: 'The task goes on. Its requests are allowed from now on, including any waiting for you. Full access follows when the Agent ends its current turn.' },
+    status: 'Hand-over status', end: 'End', endTitle: 'End the hand-over?', endConfirm: 'Stop and end', keep: 'Keep going', goOn: 'Continue', cancel: 'Cancel', clear: 'Clear', undelivered: 'Not delivered', reopen: 'Reopen work and send', library: 'Library', memory: 'Memory', organize: 'Organize memory', organizeSession: 'Memory session', organizeStart: 'Start', organizeRefused: 'This session is handed over, or still waits for you after a hand-over. Choose another one', childHint: 'End it in the main session', composer: 'Message the Agent', send: 'Send', report: 'Hand-over report', finished: 'Task finished', details: 'Details, 2 refused', play: 'Play Fog', open: 'Open Harbour', review: 'Review My words', locate: 'Locate Refused: too bright', rejectAll: 'Reject all', closeWriting: 'Close writing page', more: /^Show \d+ more$/, takesOver: 'The task goes on. Its requests are allowed from now on, including any waiting for you. Full access starts next turn.', nowWorking: 'Not handed over yet. Since you opened this, the session has got a task. Starting now takes it over, as described above.', nowIdle: 'Not handed over yet. The task has ended since you opened this. Starting now waits for you to send a new one.' },
   zh: { locale: 'zh-CN', saved: 'zh-CN', permissions: /^\u6743\u9650/, ask: '\u5148\u8be2\u95ee', entry: /^\u6258\u7ba1\u2026/, title: '\u6258\u7ba1', pictures: '\u56fe\u7247', clips: '\u89c6\u9891', learn: '\u4e86\u89e3\u66f4\u591a', stop: '\u505c\u6b62', start: '\u5f00\u59cb\u6258\u7ba1', task: '\u53d1\u9001\u4efb\u52a1\uff0c\u5b83\u5c31\u4f1a\u5f00\u59cb',
-    status: '\u6258\u7ba1\u72b6\u6001', end: '\u7ed3\u675f', endTitle: '\u7ed3\u675f\u6258\u7ba1\uff1f', endConfirm: '\u505c\u6b62\u5e76\u7ed3\u675f', keep: '\u7ee7\u7eed\u6258\u7ba1', goOn: '\u7ee7\u7eed', reopen: '\u91cd\u5f00\u5de5\u4f5c\u5e76\u53d1\u9001', library: '\u8d44\u4ea7\u5e93', memory: '\u8bb0\u5fc6', organize: '\u6574\u7406\u8bb0\u5fc6', organizeSession: '\u6574\u7406\u8bb0\u5fc6\u4f1a\u8bdd', organizeStart: '\u5f00\u59cb\u6574\u7406', organizeRefused: '\u8fd9\u4e2a\u4f1a\u8bdd\u6b63\u5728\u6258\u7ba1\uff0c\u6216\u6258\u7ba1\u7ed3\u675f\u540e\u8fd8\u6ca1\u7ee7\u7eed\u3002\u8bf7\u6362\u4e00\u4e2a\u4f1a\u8bdd', childHint: '\u5728\u4e3b\u4f1a\u8bdd\u91cc\u7ed3\u675f', composer: '\u7ed9 Agent \u53d1\u6d88\u606f', send: '\u53d1\u9001', report: '\u6258\u7ba1\u62a5\u544a', finished: '\u4efb\u52a1\u5b8c\u6210', details: '\u8be6\u60c5\uff0c2 \u9879\u88ab\u62d2\u7edd', play: '\u64ad\u653e Fog', open: '\u67e5\u770b\u5927\u56fe Harbour', review: '\u67e5\u770b\u5efa\u8bae My words', locate: '\u5b9a\u4f4d Refused: too bright', rejectAll: '\u5168\u90e8\u62d2\u7edd', closeWriting: '\u5173\u95ed\u5199\u4f5c\u9875', more: /^\u663e\u793a\u5176\u4f59/, takesOver: '\u5f53\u524d\u4efb\u52a1\u4f1a\u63a5\u7740\u505a\u3002\u4ece\u73b0\u5728\u8d77\u81ea\u52a8\u5141\u8bb8\u5b83\u7684\u8bf7\u6c42\uff0c\u5305\u62ec\u6b63\u5728\u7b49\u4f60\u786e\u8ba4\u7684\uff1b\u8fd9\u4e00\u8f6e\u7ed3\u675f\u540e\uff0cAgent \u83b7\u5f97\u5b8c\u6574\u6743\u9650\u3002' },
+    status: '\u6258\u7ba1\u72b6\u6001', end: '\u7ed3\u675f', endTitle: '\u7ed3\u675f\u6258\u7ba1\uff1f', endConfirm: '\u505c\u6b62\u5e76\u7ed3\u675f', keep: '\u7ee7\u7eed\u6258\u7ba1', goOn: '\u7ee7\u7eed', cancel: '\u53d6\u6d88', clear: '\u6e05\u7a7a', undelivered: '\u672a\u9001\u8fbe', reopen: '\u91cd\u5f00\u5de5\u4f5c\u5e76\u53d1\u9001', library: '\u8d44\u4ea7\u5e93', memory: '\u8bb0\u5fc6', organize: '\u6574\u7406\u8bb0\u5fc6', organizeSession: '\u6574\u7406\u8bb0\u5fc6\u4f1a\u8bdd', organizeStart: '\u5f00\u59cb\u6574\u7406', organizeRefused: '\u8fd9\u4e2a\u4f1a\u8bdd\u6b63\u5728\u6258\u7ba1\uff0c\u6216\u6258\u7ba1\u7ed3\u675f\u540e\u8fd8\u6ca1\u7ee7\u7eed\u3002\u8bf7\u6362\u4e00\u4e2a\u4f1a\u8bdd', childHint: '\u5728\u4e3b\u4f1a\u8bdd\u91cc\u7ed3\u675f', composer: '\u7ed9 Agent \u53d1\u6d88\u606f', send: '\u53d1\u9001', report: '\u6258\u7ba1\u62a5\u544a', finished: '\u4efb\u52a1\u5b8c\u6210', details: '\u8be6\u60c5\uff0c2 \u9879\u88ab\u62d2\u7edd', play: '\u64ad\u653e Fog', open: '\u67e5\u770b\u5927\u56fe Harbour', review: '\u67e5\u770b\u5efa\u8bae My words', locate: '\u5b9a\u4f4d Refused: too bright', rejectAll: '\u5168\u90e8\u62d2\u7edd', closeWriting: '\u5173\u95ed\u5199\u4f5c\u9875', more: /^\u663e\u793a\u5176\u4f59/, takesOver: '\u5f53\u524d\u4efb\u52a1\u4f1a\u63a5\u7740\u505a\u3002\u4ece\u73b0\u5728\u8d77\u81ea\u52a8\u5141\u8bb8\u5b83\u7684\u8bf7\u6c42\uff0c\u5305\u62ec\u6b63\u5728\u7b49\u4f60\u786e\u8ba4\u7684\u3002\u4ece\u4e0b\u4e00\u8f6e\u5f00\u59cb\uff0cAgent \u6709\u5b8c\u6574\u6743\u9650\u3002', nowWorking: '\u8fd8\u6ca1\u6709\u5f00\u59cb\u6258\u7ba1\u3002\u6253\u5f00\u8fd9\u4e2a\u7a97\u53e3\u540e\uff0c\u4f1a\u8bdd\u53c8\u6709\u4e86\u4efb\u52a1\u3002\u73b0\u5728\u5f00\u59cb\u4f1a\u63a5\u624b\u5b83\uff0c\u89c1\u4e0a\u65b9\u8bf4\u660e\u3002', nowIdle: '\u8fd8\u6ca1\u6709\u5f00\u59cb\u6258\u7ba1\u3002\u6253\u5f00\u8fd9\u4e2a\u7a97\u53e3\u540e\uff0c\u539f\u6765\u7684\u4efb\u52a1\u5df2\u7ecf\u7ed3\u675f\u3002\u73b0\u5728\u5f00\u59cb\u4f1a\u7b49\u4f60\u53d1\u9001\u65b0\u4efb\u52a1\u3002' },
 }
 type Words = typeof words.en
 const session = async (sessionId: string): Promise<SessionSummary> => (await admin.call('session.list')).sessions.find((item: SessionSummary) => item.sessionId === sessionId)
+/** Start as the dialog does: with what the plan says at that moment */
+const handOver = async (sessionId: string, limits: object) => admin.call('handOver.start', { requestId: rid(), sessionId, limits, working: (await admin.call('handOver.plan', { sessionId })).working })
 const status = (w: Words) => page.getByRole('group', { name: w.status, exact: true })
 const report = (w: Words) => page.getByRole('region', { name: w.report, exact: true }).last()
 
@@ -73,6 +79,12 @@ async function show(title: string, w: Words) {
   await page.getByRole('listitem', { name: new RegExp(`^${title}`) }).last().click()
   await page.getByRole('textbox', { name: w.composer, exact: true }).waitFor()
 }
+/** What the fake Agent of this session was sent, message by message; also of one that is archived. */
+const prompts = async (sessionId: string): Promise<string[]> => {
+  const { sessions } = await admin.call('session.list', { includeArchived: true })
+  const log = join(sessions.find((item: SessionSummary) => item.sessionId === sessionId).workDir, '.vis-e2e-agent.jsonl')
+  return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(record => record.method === 'turn/start').map(record => record.prompt) : []
+}
 const child = (scenario: object) => `\u5de5\u4f5c\u4ee3\u7406\u68c0\u67e5\uff1a${JSON.stringify(scenario)}`
 /** The author's words go into the message; what the fake Agent does with them lies beside its session. */
 async function send(sessionId: string, text: string, does: object, w: Words) {
@@ -91,13 +103,17 @@ async function narrow(on: boolean, w: Words) {
 /** The daemon, also a second time on what the first one left. */
 async function startApp() {
   const codex = codexRuntime({ dataDir: dir, socketPath: studiodEndpoint(dir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } })
+  const gated: typeof codex = ctx => {
+    const runtime = codex(ctx)
+    return { ...runtime, async ensureReady(sessionId) { await holdStart?.(); await runtime.ensureReady(sessionId) } }
+  }
   // Linux has no hand-over, but CI runs there: keep the page and the daemon under test and leave only the launch out
   const anywhere: typeof codex = ctx => {
-    const runtime = codex(ctx)
+    const runtime = gated(ctx)
     return { ...runtime, handOverReadiness: async () => ({ ready: true }), dispatchTurn: ({ handOver: _, ...input }) => runtime.dispatchTurn(input) }
   }
   daemon = await startStudiod({ dataDir: dir, studiodVersion: 'hand-over-e2e', secretStore: createMemorySecretStore(), providers: [service()], defaults: { image: { provider: 'paid' }, video: { provider: 'paid' } },
-    runtimes: { codex: process.platform === 'linux' ? anywhere : codex } })
+    runtimes: { codex: process.platform === 'linux' ? anywhere : gated } })
 }
 async function connect() {
   admin = await openStudiodLink({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath })
@@ -129,7 +145,8 @@ describe.skipIf(!ready)('Hand over', () => {
       const server = socket.connectToServer()
       socket.onMessage(raw => {
         const { method, params } = JSON.parse(String(raw))
-        if (holdSaves && method === 'canvas.apply' && params.ops[0].op === 'slot.setText') saves.push(() => server.send(raw))
+        if (resumes && method === 'session.resumeQueue') resumes.push(() => server.send(raw))
+        else if (holdSaves && method === 'canvas.apply' && params.ops[0].op === 'slot.setText') saves.push(() => server.send(raw))
         else server.send(raw)
       })
     })
@@ -151,7 +168,7 @@ describe.skipIf(!ready)('Hand over', () => {
     await narrow(false, w)
     const sessionId = await open('Page task', w)
     await admin.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'book', kind: 'text', title: 'Window', format: 'markdown', content: { text: '# Chapter one\n\nBy the window.\n\n# Chapter two\n\nOutside.' } }] })
-    await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+    await handOver(sessionId, { image: 0, video: 0, audio: 0 })
     await status(w).waitFor()
     await page.getByRole('button', { name: 'Fit canvas', exact: true }).click()
     await page.getByRole('button', { name: 'Open writing page', exact: true }).first().click()
@@ -183,7 +200,7 @@ describe.skipIf(!ready)('Hand over', () => {
       ['timeline-edit', 'Review Harbour cut', page.getByRole('button', { name: 'Close editor', exact: true })],
     ] as const) {
       const sessionId = await open(`Suggest ${button}`, w)
-      await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      await handOver(sessionId, { image: 0, video: 0, audio: 0 })
       await admin.call('session.sendMessage', { requestId: rid(), sessionId, text, refs: [] })
       await expect.poll(async () => (await session(sessionId)).handOver?.status, { timeout: 20_000 }).toBe('ended')
       await report(w).getByRole('button', { name: button, exact: true }).click()
@@ -199,7 +216,7 @@ describe.skipIf(!ready)('Hand over', () => {
     const slot = async (key: string) => (await admin.call('canvas.get')).nodes.find((node: { nodeId: string }) => node.nodeId === idMap[key]).slots[0]
     const propose = await Promise.all(['North', 'South'].map(async key => ({ slotId: (await slot(key)).slotId, baseRevision: 1, summary: 'Colours', edits: [{ find: 'blue', replace: 'golden' }] })))
     const sessionId = await open('Two manuscripts', w)
-    await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+    await handOver(sessionId, { image: 0, video: 0, audio: 0 })
     await send(sessionId, 'Read both', { scenario: 'hand-over', propose }, w)
     const review = (key: string) => report(w).getByRole('button', { name: `Review ${key}`, exact: true })
     const manuscript = page.getByRole('textbox', { name: 'Manuscript', exact: true })
@@ -260,7 +277,7 @@ describe.skipIf(!ready)('Hand over', () => {
       const propose = await Promise.all(titles.map(async title => ({ slotId: (await slot(title)).slotId, baseRevision: 1, summary: 'Colours', edits: [{ find: 'blue', replace: 'golden' }] })))
       // Never a title used before: until the page hears that the last one is done, both cards would answer to it
       const sessionId = await open(`Review ${kind} ${++opened}`, w)
-      await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      await handOver(sessionId, { image: 0, video: 0, audio: 0 })
       await send(sessionId, 'Read them', { scenario: 'hand-over', propose }, w)
       await review('North').click({ timeout: 20_000 })
       await expect.poll(look).toBe('North')
@@ -305,7 +322,7 @@ describe.skipIf(!ready)('Hand over', () => {
     await narrow(false, w)
     const sessionId = await open('Older mail', w)
     const { item } = await admin.call('work.dispatch', { requestId: rid(), parentId: (await session(sessionId)).workItemId, title: 'Older child', brief: child({ scenario: 'question' }), agentKind: 'codex', activate: false })
-    await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+    await handOver(sessionId, { image: 0, video: 0, audio: 0 })
     await send(sessionId, 'The film', { scenario: 'hand-over' }, w)
     await report(w).waitFor({ timeout: 20_000 })
     const goOn = page.getByRole('button', { name: w.goOn, exact: true })
@@ -326,7 +343,7 @@ describe.skipIf(!ready)('Hand over', () => {
     await send(sessionId, 'Wait for the logo', { scenario: 'hold' }, w)
     await admin.call('work.activate', { requestId: rid(), workItemId: item.workItemId })
     await expect.poll(async () => (await kid()).status).toBe('in_review')
-    const { handOverId } = await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+    const { handOverId } = await handOver(sessionId, { image: 0, video: 0, audio: 0 })
     await admin.call('handOver.end', { requestId: rid(), handOverId })
     await admin.call('work.reply', { requestId: rid(), workItemId: item.workItemId, body: child({ scenario: 'hold' }) })
     await show('Logo', w)
@@ -340,6 +357,40 @@ describe.skipIf(!ready)('Hand over', () => {
     await admin.call('session.stop', { requestId: rid(), sessionId: childSession, turnId: (await session(childSession)).activeTurnId })
   }, 60_000)
 
+  it.each(['Stop', 'End'])('lets one click on Reopen start work once, whatever arrives late after %s', async how => {
+    const w = words.en
+    await narrow(false, w)
+    const sessionId = await open(`Reopened ${how}`, w), { workItemId, workDir } = await session(sessionId)
+    const script = (does: object) => writeFileSync(join(workDir, '.vis-e2e-script.json'), JSON.stringify(does))
+    script({ scenario: 'hold' })
+    await admin.call('work.move', { requestId: rid(), workItemId, status: 'in_review' })
+    for (const text of ['First', 'Second']) await admin.call('session.sendMessage', { requestId: rid(), sessionId, text, refs: [] })
+    sent = []
+    const late: (() => void)[] = resumes = []
+    try {
+      await page.getByRole('button', { name: w.reopen, exact: true }).click()
+      await expect.poll(async () => (await prompts(sessionId)).length).toBe(1)
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
+      // The author stops it from another window. What the page asked for before that must not start the rest.
+      if (how === 'End') {
+        const { handOverId } = await handOver(sessionId, { image: 0, video: 0, audio: 0 })
+        await admin.call('handOver.end', { requestId: rid(), handOverId })
+      } else await admin.call('session.stop', { requestId: rid(), sessionId, turnId: (await session(sessionId)).activeTurnId })
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
+      const goOn = page.getByRole('button', { name: w.goOn, exact: true })
+      await goOn.waitFor()
+      script({ scenario: 'hand-over', asks: false, pictures: [`After ${how}`] })
+      resumes = undefined
+      for (const request of late) request()
+      // A later change of the same session shows that everything before it has been dealt with
+      await admin.call('session.rename', { requestId: rid(), sessionId, title: `Renamed ${how}` })
+      await expect.poll(() => received.includes(`Renamed ${how}`)).toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect([await prompts(sessionId), sent, (await session(sessionId)).activeTurnId]).toEqual([[expect.stringContaining('First')], [], null])
+      expect(await goOn.isVisible()).toBe(true)
+    } finally { resumes = undefined }
+  }, 60_000)
+
   it.each([false, true])('gives a child that never had a turn its first brief before what was typed to it, with the same button (waited for its first slot: %s)', async waited => {
     const w = words.en
     await narrow(false, w)
@@ -351,7 +402,7 @@ describe.skipIf(!ready)('Hand over', () => {
       if (waited) await admin.call('work.setSlotLimit', { spaceId, limit: daemon.spaces.workSlots.view().bySpace.find(row => row.spaceId === spaceId)!.used })
       const { item, queued } = await admin.call('work.dispatch', { requestId: rid(), parentId: (await session(sessionId)).workItemId, title, brief: 'Only use the original photo', agentKind: 'codex', activate: waited })
       expect(queued).toBe(waited)
-      const { handOverId } = await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      const { handOverId } = await handOver(sessionId, { image: 0, video: 0, audio: 0 })
       await admin.call('handOver.end', { requestId: rid(), handOverId })
       await admin.call('work.setSlotLimit', { spaceId, limit: null })
       const kid = item.sessions[0].sessionId as string
@@ -409,7 +460,7 @@ describe.skipIf(!ready)('Hand over', () => {
     await page.evaluate(id => localStorage.setItem(`vis.dock.${id}`, JSON.stringify({ open: true, tab: 'sessions', width: 340, split: true })), spaceId)
     await page.reload({ waitUntil: 'domcontentloaded' })
     const memory = await open('Memory', w)
-    await admin.call('handOver.start', { requestId: rid(), sessionId: memory, limits: { image: 0, video: 0, audio: 0 } })
+    await handOver(memory, { image: 0, video: 0, audio: 0 })
     await admin.call('session.sendMessage', { requestId: rid(), sessionId: memory, text: `memory-proposal ${JSON.stringify([{ action: 'create', reason: 'Discussed', entry: { kind: 'visual_directive', title: 'No rain', statement: 'Dry days only' } }])}`, refs: [] })
     const rain = report(w).getByRole('button', { name: 'Review No rain', exact: true })
     await rain.click()
@@ -420,7 +471,7 @@ describe.skipIf(!ready)('Hand over', () => {
     await expect.poll(() => rain.count()).toBe(0)
 
     const setting = await open('Setting', w)
-    await admin.call('handOver.start', { requestId: rid(), sessionId: setting, limits: { image: 2, video: 0, audio: 0 } })
+    await handOver(setting, { image: 2, video: 0, audio: 0 })
     await send(setting, 'Look at the coat', { scenario: 'hand-over', pictures: ['New coat', 'Old coat'], setting: 'Louise' }, w)
     const louise = report(w).getByRole('button', { name: 'Review Louise', exact: true })
     await louise.click({ timeout: 20_000 })
@@ -438,6 +489,20 @@ describe.skipIf(!ready)('Hand over', () => {
       const over = await locator.evaluate(element => [...element.querySelectorAll<HTMLElement>('*')].filter(child => child.getClientRects().length > 0 && child.className !== 'app-notices' && !['SVG', 'PATH'].includes(child.tagName.toUpperCase()))
         .filter(child => child.getBoundingClientRect().right > element.getBoundingClientRect().right + 0.5 || (child.scrollWidth > child.clientWidth + 1 && getComputedStyle(child).display !== 'inline' && getComputedStyle(child).textOverflow !== 'ellipsis')).map(child => `${child.tagName}.${child.className} ${child.textContent}`.trim()))
       expect(over).toEqual([])
+    }
+
+    /** The text of what waits stays on one line, and its buttons stay together: beside it or, where they do not fit, below. */
+    const oneLine = async (buttons: number) => {
+      const row = await page.locator('.vis-queue-status').evaluate(element => {
+        const text = element.querySelector('[role="status"]')!, box = text.getBoundingClientRect()
+        return { lines: Math.round(box.height / Number.parseFloat(getComputedStyle(text).fontSize) / 1.5), left: box.left, bottom: box.bottom,
+          buttons: [...element.querySelectorAll('button')].map(button => { const { left, top } = button.getBoundingClientRect(); return { left, top } }) }
+      })
+      expect(row.lines).toBe(1)
+      expect(row.buttons).toHaveLength(buttons)
+      expect(new Set(row.buttons.map(button => button.top)).size).toBe(1)
+      if (row.buttons[0]!.top >= row.bottom) expect(row.buttons[0]!.left).toBeCloseTo(row.left, 0)
+      await fits(page.locator('.vis-session-panel'))
     }
 
     it('starts in three clicks, never asks, stays inside the limit and says at a glance what happened', async () => {
@@ -623,7 +688,7 @@ describe.skipIf(!ready)('Hand over', () => {
         await send(sessionId, 'Wait for the poster', { scenario: 'hold' }, w)
         await admin.call('work.activate', { requestId: rid(), workItemId: item.workItemId })
         await expect.poll(async () => (await kid()).status).toBe('in_review')
-        const { handOverId } = await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+        const { handOverId } = await handOver(sessionId, { image: 0, video: 0, audio: 0 })
         await admin.call('work.setSlotLimit', { spaceId, limit: daemon.spaces.workSlots.view().bySpace.find(row => row.spaceId === spaceId)!.used })
         const feedback = child({ scenario: 'hold' })
         expect((await admin.call('work.review', { requestId: rid(), workItemId: item.workItemId, decision: 'reject', feedback })).queued).toBe(true)
@@ -644,11 +709,132 @@ describe.skipIf(!ready)('Hand over', () => {
       } finally { await admin.call('work.setSlotLimit', { spaceId, limit: null }) }
     }, 60_000)
 
+    it.each(['stopped', 'moved to review'])('shows the question of a child that waits in work the author %s, and sends it once with the button', async how => {
+      await narrow(small, w)
+      const title = `Lead ${how} ${name}`
+      const sessionId = await open(title, w)
+      const { item } = await admin.call('work.dispatch', { requestId: rid(), parentId: (await session(sessionId)).workItemId, title: `Kid ${how} ${name}`, brief: child({ scenario: 'question' }), agentKind: 'codex', activate: false })
+      if (how === 'stopped') {
+        await send(sessionId, 'Plan the film', { scenario: 'hold' }, w)
+        await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
+        await page.getByRole('button', { name: w.stop, exact: true }).last().click()
+        await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
+      } else await admin.call('work.move', { requestId: rid(), workItemId: (await session(sessionId)).workItemId, status: 'in_review' })
+      // From here on the fake answers what it gets
+      writeFileSync(join((await session(sessionId)).workDir, '.vis-e2e-script.json'), '{}')
+      const questions = async () => (await prompts(sessionId)).filter(prompt => prompt.includes('\u8bf7\u9009\u62e9\u7248\u672c A \u6216 B')).length
+      const button = page.getByRole('button', { name: how === 'stopped' ? w.goOn : w.reopen, exact: true })
+      expect(await button.count()).toBe(0)
+      await admin.call('work.activate', { requestId: rid(), workItemId: item.workItemId })
+      // Without a reload
+      await button.waitFor()
+      expect(await page.getByRole('button', { name: w.clear, exact: true }).count()).toBe(0)
+      expect((await session(sessionId)).activeTurnId).toBeNull()
+      await oneLine(1)
+      await shot(how === 'stopped' ? '17-question-behind-stop' : '18-question-in-review')
+      expect(await questions()).toBe(0)
+      await button.click()
+      await button.waitFor({ state: 'hidden' })
+      await expect.poll(questions).toBe(1)
+      // The Agent answers, so the question is dealt with and nothing sends it again
+      await expect.poll(async () => (await admin.call('work.get', { workItemId: item.workItemId })).messages.find((message: { kind: string }) => message.kind === 'question').ackedAt).toBeTruthy()
+      expect([await questions(), (await session(sessionId)).activeTurnId]).toEqual([1, null])
+    }, 60_000)
+
+    it('sends a brief that Stop kept from the Agent before what is typed next, once', async () => {
+      await narrow(small, w)
+      const lead = await open(`Set ${name}`, w)
+      let ready!: () => void
+      const opened = new Promise<void>(resolve => { ready = resolve })
+      holdStart = () => opened
+      try {
+        const { item } = await admin.call('work.dispatch', { requestId: rid(), parentId: (await session(lead)).workItemId, title: `Cover ${name}`, brief: 'Only use the original photo', agentKind: 'codex' })
+        const kid = item.sessions[0].sessionId as string
+        await show(`Cover ${name}`, w)
+        await page.getByRole('button', { name: w.stop, exact: true }).last().click()
+        await expect.poll(async () => (await session(kid)).queuePaused).toBe(true)
+        holdStart = undefined
+        ready()
+        await expect.poll(async () => (await session(kid)).activeTurnId).toBeNull()
+        await page.getByText(w.undelivered, { exact: true }).waitFor()
+        // The brief is on the card, not in the queue, so there is nothing to go on with
+        expect(await page.getByRole('button', { name: w.goOn, exact: true }).count()).toBe(0)
+        await fits(page.locator('.vis-session-panel'))
+        await shot('16-stopped-at-start')
+        expect(await prompts(kid)).toEqual([])
+        await page.getByRole('textbox', { name: w.composer, exact: true }).fill('Use a blue border')
+        await page.getByRole('button', { name: w.send, exact: true }).click()
+        await expect.poll(async () => (await prompts(kid)).length).toBe(2)
+        await expect.poll(async () => (await session(kid)).activeTurnId).toBeNull()
+        await shot('16-then-typed')
+        expect(await prompts(kid)).toEqual([expect.stringContaining('Only use the original photo'), expect.stringContaining('Use a blue border')])
+        expect((await prompts(kid))[1]).not.toContain('Only use the original photo')
+      } finally { holdStart = undefined; ready() }
+    }, 60_000)
+
+    it('offers Clear beside the same button for messages the author typed', async () => {
+      await narrow(small, w)
+      const sessionId = await open(`Typed ${name}`, w), { workItemId } = await session(sessionId)
+      await send(sessionId, 'Plan the film', { scenario: 'hold' }, w)
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
+      for (const text of ['Add a border', 'Use the blue one']) await admin.call('session.sendMessage', { requestId: rid(), sessionId, text, refs: [] })
+      await page.getByRole('button', { name: w.stop, exact: true }).last().click()
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
+      await page.getByRole('button', { name: w.goOn, exact: true }).waitFor()
+      await oneLine(2)
+      await shot('19-typed-behind-stop')
+      await admin.call('work.move', { requestId: rid(), workItemId, status: 'in_review' })
+      await page.getByRole('button', { name: w.reopen, exact: true }).waitFor()
+      await oneLine(2)
+      await shot('20-typed-in-review')
+    }, 60_000)
+
+    it('starts nothing when the session changed under the open dialog, says what is different and keeps the numbers', async () => {
+      await narrow(small, w)
+      const sessionId = await open(`Changed ${name}`, w), { workDir } = await session(sessionId)
+      const dialog = page.getByRole('dialog', { name: w.title, exact: true }), start = dialog.getByRole('button', { name: w.start, exact: true })
+      const pictures = dialog.getByRole('spinbutton', { name: w.pictures, exact: true })
+      const show = async () => {
+        await page.getByRole('button', { name: w.permissions }).click()
+        await page.getByRole('menuitem', { name: w.entry }).click()
+        await pictures.fill('7')
+      }
+      writeFileSync(join(workDir, '.vis-e2e-script.json'), JSON.stringify({ scenario: 'hold' }))
+      await show()
+      expect(await dialog.getByText(w.takesOver, { exact: true }).count()).toBe(0)
+      await admin.call('session.sendMessage', { requestId: rid(), sessionId, text: 'From another window', refs: [] })
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
+      await start.click()
+      await dialog.getByText(w.nowWorking, { exact: true }).waitFor()
+      await dialog.getByText(w.takesOver, { exact: true }).waitFor()
+      expect(await pictures.inputValue()).toBe('7')
+      expect((await session(sessionId)).handOver).toBeUndefined()
+      await fits(dialog)
+      await shot('21-changed-to-working')
+      await dialog.getByRole('button', { name: w.cancel, exact: true }).click()
+
+      await show()
+      await admin.call('session.stop', { requestId: rid(), sessionId, turnId: (await session(sessionId)).activeTurnId })
+      await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
+      await start.click()
+      await dialog.getByText(w.nowIdle, { exact: true }).waitFor()
+      expect(await dialog.getByText(w.takesOver, { exact: true }).count()).toBe(0)
+      expect(await pictures.inputValue()).toBe('7')
+      expect((await session(sessionId)).handOver).toBeUndefined()
+      await fits(dialog)
+      await shot('22-changed-to-idle')
+      // The dialog now says what is so, and the second click does it
+      await start.click()
+      await dialog.waitFor({ state: 'hidden' })
+      expect((await session(sessionId)).handOver).toMatchObject({ awaitingTask: true, limits: { image: 7 } })
+      await admin.call('handOver.end', { requestId: rid(), handOverId: (await session(sessionId)).handOver!.handOverId })
+    }, 60_000)
+
     it('says why the memory cannot be organized in a session that is handed over', async () => {
       await narrow(small, w)
       const title = `Busy ${name}`
       const sessionId = await open(title, w)
-      const { handOverId } = await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      const { handOverId } = await handOver(sessionId, { image: 0, video: 0, audio: 0 })
       await status(w).waitFor()
       await page.getByRole('tab', { name: w.library, exact: true }).click()
       await page.getByRole('tab', { name: w.memory, exact: true }).click()
@@ -673,14 +859,14 @@ describe.skipIf(!ready)('Hand over', () => {
     it('shows a former lead the hand-over it works in now', async () => {
       await narrow(small, w)
       const sessionId = await open(`Former ${name}`, w)
-      await admin.call('handOver.start', { requestId: rid(), sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      await handOver(sessionId, { image: 0, video: 0, audio: 0 })
       await send(sessionId, 'The first film', { scenario: 'hand-over' }, w)
       await report(w).getByText(w.finished).waitFor({ timeout: 20_000 })
       const parent: SessionSummary = await admin.call('session.create', { requestId: rid(), agentKind: 'codex' })
       await admin.call('work.reparent', { requestId: rid(), workItemId: (await session(sessionId)).workItemId, parentId: parent.workItemId })
       await send(sessionId, 'Help with the second', { scenario: 'hold' }, w)
       await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
-      const { handOverId } = await admin.call('handOver.start', { requestId: rid(), sessionId: parent.sessionId, limits: { image: 0, video: 0, audio: 0 } })
+      const { handOverId } = await handOver(parent.sessionId, { image: 0, video: 0, audio: 0 })
       await status(w).getByText(w.childHint).waitFor()
       expect(await page.getByRole('button', { name: w.permissions }).count()).toBe(0)
       // Its own report stays where it was
@@ -692,7 +878,51 @@ describe.skipIf(!ready)('Hand over', () => {
     }, 60_000)
   })
 
-  // Last, because the app starts again on another port
+  /** The author quits the app and opens it again, on another port. */
+  async function restartApp(w: Words) {
+    admin.close(); await host.close(); await daemon.stop('user_quit')
+    await startApp(); await connect()
+    await page.goto(host.url, { waitUntil: 'domcontentloaded' })
+    await narrow(false, w)
+  }
+
+  // Last, because the app starts again
+  it.each([false, true])('shows on a finished card, once the app was opened again, only what the author typed (typed: %s)', async typed => {
+    const w = words.en, title = `Finished ${typed}`
+    await narrow(false, w)
+    const { item } = await admin.call('work.create', { requestId: rid(), title, brief: child({ scenario: 'hold' }), chat: { agentKind: 'codex' } })
+    const { sessionId } = item.sessions[0]
+    const back = page.getByRole('button', { name: /^(Back to list|\u8fd4\u56de\u5217\u8868)$/ })
+    if (await back.isVisible()) await back.click()
+    await page.getByRole('listitem', { name: new RegExp(`^${title}`) }).click()
+    await expect.poll(async () => (await session(sessionId)).activeTurnId).not.toBeNull()
+    await page.getByRole('button', { name: w.stop, exact: true }).last().click()
+    await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
+    if (typed) await admin.call('session.sendMessage', { requestId: rid(), sessionId, text: 'Add a border', refs: [] })
+    await admin.call('work.move', { requestId: rid(), workItemId: item.workItemId, status: 'done' })
+    await restartApp(w)
+    // The restart has put the description, which was never acknowledged, in the queue again
+    const { sessions } = await admin.call('session.list', { includeArchived: true })
+    expect(sessions.find((item: SessionSummary) => item.sessionId === sessionId)).toMatchObject({ queuedMessageCount: typed ? 1 : 0, activeTurnId: null })
+    if (await back.isVisible()) await back.click()
+    await page.getByRole('button', { name: /^Done/ }).click()
+    await page.getByRole('listitem', { name: new RegExp(`^${title}`) }).click()
+    await page.getByText('This session is archived. You can only view its history.', { exact: true }).waitFor()
+    if (typed) await page.getByRole('button', { name: w.reopen, exact: true }).waitFor()
+    expect([await page.getByRole('button', { name: w.reopen, exact: true }).count(), await page.getByRole('button', { name: w.clear, exact: true }).count()]).toEqual(typed ? [1, 1] : [0, 0])
+    await page.screenshot({ path: join(shots, `en-23-finished${typed ? '-typed' : ''}.png`), animations: 'disabled' })
+    if (typed) return
+    // Out of Done it shows what waits, in both other columns, without a reload, and the button sends it
+    for (const status of ['todo', 'done', 'in_review'] as const) {
+      await admin.call('work.move', { requestId: rid(), workItemId: item.workItemId, status })
+      await page.getByRole('button', { name: w.reopen, exact: true }).waitFor({ state: status === 'done' ? 'hidden' : 'visible' })
+    }
+    const before = (await prompts(sessionId)).length
+    await page.getByRole('button', { name: w.reopen, exact: true }).click()
+    await expect.poll(async () => (await prompts(sessionId)).length).toBe(before + 1)
+    await page.getByRole('button', { name: w.reopen, exact: true }).waitFor({ state: 'hidden' })
+  }, 60_000)
+
   it.each(['on the board, then the author types', 'after a restart, then the author types', 'after a restart, and the author does nothing'])('takes over a description that waits to be read again, inside a zero limit, and End stops it: %s', async how => {
     const w = how.includes('nothing') ? words.zh : words.en
     await narrow(false, w)
@@ -713,16 +943,13 @@ describe.skipIf(!ready)('Hand over', () => {
     await page.getByRole('button', { name: w.stop, exact: true }).click()
     await expect.poll(async () => (await session(sessionId)).activeTurnId).toBeNull()
     if (how.startsWith('after a restart')) {
-      admin.close(); await host.close(); await daemon.stop('user_quit')
-      await startApp(); await connect()
-      await page.goto(host.url, { waitUntil: 'domcontentloaded' })
-      await narrow(false, w)
+      await restartApp(w)
       await show()
     }
-    // Only the restart leaves a message to see. The dialog says what goes on either way
+    // The description waits either way, in sight, and the dialog says what goes on
     const goOn = page.getByRole('button', { name: w.goOn, exact: true })
-    if (how.startsWith('after a restart')) await goOn.waitFor()
-    else expect(await goOn.count()).toBe(0)
+    await goOn.waitFor()
+    expect(await page.getByRole('button', { name: w.clear, exact: true }).count()).toBe(0)
     writeFileSync(join(workDir, '.vis-e2e-script.json'), JSON.stringify({ scenario: 'hand-over', pictures: ['Eight posters'], hold: true }))
     await page.getByRole('button', { name: w.permissions }).click()
     await page.getByRole('menuitem', { name: w.entry }).click()

@@ -1,0 +1,75 @@
+# What the strict privacy check cannot judge by itself (RFC 0042 §1): binaries, and lines exempted from the rules.
+# Look at the place first, then add its line from: node scripts/check-privacy.mjs --list-unreviewed
+# Only the SHA-256 counts; the place helps a reader. An exempted value is listed together with the marker above it.
+
+# Exemptions: public names of third parties, one synthetic address, and lines that only describe the marker
+6de776eb61c1abd9bbd75f229a26c6c1cc7fd8a4d35e01e734649293141b8037  AGENTS.md:100
+97b09fc9507732daa43a6bf34c43b9e92b60af66049d73a8bc69977dd56e94e4  CONTRIBUTING.md:40
+8ea4e6d96f34d55d9e3acdf7cab61650416718e0555271c48ecf10ec208f9938  docs/rfc/0012-audio-assets-and-generation.md:85
+83b4ff9e6826f560ebded182193cf270f6230262bca0b8e3999a18a29edc1889  docs/rfc/0012-audio-assets-and-generation.md:86
+298888b5c1d8f51324615f6abd60d283b4a869b742df7f9b82ba6e0d80ce463f  docs/rfc/0041-acp-agents.md:29
+d49ca690e5b6dce264fb3da8e2178e759fa872866d1611be26666407dd8479a3  docs/rfc/0041-acp-agents.md:30
+93d0811a690636eb372f15fcbdd3f71a1441b5bb9418f4d9e7dcc465c0064a71  docs/rfc/0042-open-source-practices.md:65
+44069a97a6f1e954724fb5ee61d954bb9bc770eedfdcccf9d4c7ca0ad0fbd8e8  packages/generation/src/providers/minimax/music.test.ts:128
+9eabc4020afb40c7c1a0637aa7dffba29fbf912e90b7a5d8bd15a9b4aa460c35  scripts/check-privacy.mjs:220
+6760abe37c53b5a4678020611bdc0e509585d8cd943f2a01261b2a0ccddcbc6e  scripts/privacy-rules.mjs:26
+7b3be28009994ca949e30267aec41393ffb8905ee8129583fe570abc2e3e56ed  scripts/privacy-rules.test.ts:38
+e0ffe46f8c9330637ee0e6a61990141150b601cdb8bb2c43f7868fbbd7142470  scripts/privacy-rules.test.ts:39
+22e13d63d57926e57e9e45ea795660412aa03a73cb235b570caa9e2d5656b1da  scripts/privacy-rules.test.ts:40
+
+# Binaries: the baseline of 2026-12-29, every file already published on the public main branch
+b2ad7304b92f4a6d6c5724ef47118b5860f6fdfde47f7532b1db7348b4e2b4d6  docs/images/en/board.webp
+fd33cf2ba62d2620eeaf05e07a9412b4e7811f95642cb0c61d04b4182f6b3e0b  docs/images/en/cleanup-card.webp
+e92a6ba9d025af9181426a9b4468d6805669d4384822d147d4fefcf6e71315ee  docs/images/en/context-menu.webp
+cad4bb0fb7d9ae434215f470440a8fef72bafa31d54ffb67e439ce2b2c13f67f  docs/images/en/hero.webp
+ebd2e0e4915736d6aaf398b0f7dba500e5bb2db96908b8bb30a5818f567cb216  docs/images/en/inbox.webp
+4e429889fa9fe06772a5389a151b52f64c28e274140f5cbad672459d32fbfaf9  docs/images/en/library-media.webp
+678d0a5abc606cfebe097555d7be0868eb9c0ffe432385d7d5b35b12fd070f4b  docs/images/en/library-settings.webp
+5d4c8611d8ea01c0d6f11ac7af9d66894394bad8f2734ad846d9d086889251ec  docs/images/en/previz-editor.webp
+0ac1047f1820f8157a1ba988863f34306c2fd7c9ac28f657240cc60da62a2346  docs/images/en/previz.webp
+5bf77a8164ba7c8ba613149d03affadd9091b92281c27cc3870aef1361c45994  docs/images/en/providers.webp
+f9f7a16a5bfd19481edc22036df3df8d8777b2674a9eba79b97474aa4060c321  docs/images/en/review.webp
+6a6da806b985b1492ff526fab0c58e27cc9dd01582e670ad13250e92470bfbd3  docs/images/en/scene-editor.webp
+f5cd116c40f39eba291c101a9f97518884c804c24aecc7a6e4be62349279dc03  docs/images/en/script-cast.webp
+dd6210f8c58628aa85a91ed145d1ae50f2d9c65336baa3fc974911aa14e856ea  docs/images/en/script-prompts.webp
+82c97b3e1b5dd0cd92dee9a80a357a5d32083d99f488f7149e309902e4565cce  docs/images/en/script.webp
+6b3d9fcee3f3457a06a81d3d8de45fccaeac9716ab4df502b644617557dbaa6d  docs/images/en/series.webp
+a13a8589d114653792a180fc548d9ab0d365050d54f889848aba8447f8395b0d  docs/images/en/skill-draft.webp
+8927346f153908a3cd4453257554289159eec4a768f1a68fcf9e75437fe31591  docs/images/en/skills.webp
+833ae71ac9eb10437bb8dee7ebc39caa1f13ae241b3b18138a3270a4647106da  docs/images/en/timeline-assemble.webp
+4c16eba85851f12fb584a6c2574d366b4f6685ccdbae1588ae129cbdc25a4802  docs/images/en/timeline-inspector.webp
+578ef003f3425e6ba0e582cf488523ba3bbbcf703f6776727d5065539b4c9eec  docs/images/en/timeline.webp
+11d4e90d1e2222a0d4f7d425fe580fd082a247359d46e6ed5296efbba696dbaf  docs/images/en/turn-view.webp
+1fa5413d40da43fb1e8d8bfae371a6272f3e7704310d96a82e37f5f21f2edd0b  docs/images/en/versions.webp
+1590501ca1b3ce3342624ce8fed4055518b54f4883df1030fec41f8dddf55115  docs/images/en/writing-review.webp
+4c0b6d39f91de797c98d952bdafcd224ad95a8fa654c4614804d8eb7b210ae0b  docs/images/en/writing.webp
+9ee8d94dd5e3d0a9cfd42cee1b1b6e960824429553d1b2ec9660b0e7255205c4  docs/images/zh-CN/board.webp
+5a0d16638e70d083e4d21859b1ac204a753f21582a9955c794dae185ed2c167d  docs/images/zh-CN/cleanup-card.webp
+9cc30314b65f1b44467067a0327c74cc8a1732c3dd53f67973984186ddd913ad  docs/images/zh-CN/context-menu.webp
+f90393fec5c267d5f173852a20ae907c76802a90bc9de4e1df7440ab6787b8db  docs/images/zh-CN/hero.webp
+987015648e66bc944fceb34928031dbd58864cb025e571664d6f8e5b3afdbe57  docs/images/zh-CN/inbox.webp
+85a196fbe113628443a53de53273488e59047bd730271b4160bf6bef55487e13  docs/images/zh-CN/library-media.webp
+70c8798fcf863c1168a8a6ec80fc36027c83b99b225059a0a3b03050023a8c1b  docs/images/zh-CN/library-settings.webp
+2eee01b228319421bd5068bd696c17a28112f03dd419f49abd128869636306d5  docs/images/zh-CN/previz-editor.webp
+2a183067d31f86d38f055bec768cc06ec065bf1b4d6c1fdbd3169f74d672a856  docs/images/zh-CN/previz.webp
+23e170eccebaed267ac37ca3306bfde4f47931edd00c0ce5e54e8d206ea068b6  docs/images/zh-CN/providers.webp
+092810c0e9ad54ad02ebe9ea3a9e56cb987cf802f43b5473f2f32ef0caea469e  docs/images/zh-CN/review.webp
+f65847f2204f1cc9782d8aaff531b2630034748aefc14f63962b43daacaff118  docs/images/zh-CN/scene-editor.webp
+5907fd388312b02f1ba436cd79b8e27f1960d2228580690bd094965deb734b06  docs/images/zh-CN/script-cast.webp
+f010ae339731b84a96571b64067ad16cb9f8374632e6d49aded21ce5c3b65b8c  docs/images/zh-CN/script-prompts.webp
+fd325514ed431fd5b92756b086bf6c43ad5533d66d5c30c4aa343d966f889e91  docs/images/zh-CN/script.webp
+77ef438d3a555de3850fb239ea6e43451d6084df6977705088668b6eb916bdec  docs/images/zh-CN/series.webp
+20fd402dcdc728e377841f1e279c1df663609d0b381e376c63a3c13b3b25b9df  docs/images/zh-CN/skill-draft.webp
+d06ffe1259a0448b766d33e516f777337994e152003c3e73b5040708d8ca5643  docs/images/zh-CN/skills.webp
+ac605814fa1ee8814b30fffa537f0f93d996271d5150c35fe3ee756026b382f8  docs/images/zh-CN/timeline-assemble.webp
+1f5c8e53d472bc927f5d2a4dfc3cc6ba1948c581450adfa159ba170f5a1433ac  docs/images/zh-CN/timeline-inspector.webp
+bd9a1243d198c85d9c406d216e97a570317597f07a05ac97bb6119e6225d3823  docs/images/zh-CN/timeline.webp
+7d352c68fb91b08f3505915907554ab9dc07e6a29d8c8f1750e7fe5b15d454be  docs/images/zh-CN/turn-view.webp
+5b83bd198474924ff6eb35baf3567bf66564a3445cf054f99d5a3c31d6d80fd7  docs/images/zh-CN/versions.webp
+b909937949af69114651dbde1490f0744e4b1a65220379cdbb36e5a9d90c3952  docs/images/zh-CN/writing-review.webp
+992998c5bd3fed04ac050645c986be56795e02da0da771679bdc87833a86fe87  docs/images/zh-CN/writing.webp
+fd60fe584aa5d77ee80a88d0aa4d273c74823d762edad8b276bc4d951bb075bc  docs/rfc/0001-assets/canvas-component-examples.png
+1ab3b12c108921fea70305e74cd0ae8418996fc1c3489b2cf1cf709a53c16e34  docs/rfc/0001-assets/creative-space-architecture.png
+9fdac0433a20b8e8abd3d87529ffc66bbc2216aed8bf898b5bf8e31ad442e8e3  docs/rfc/0001-assets/creative-space-code-architecture-3d.png
+dd3617c59a607f2de759feb81c3df8ffaa0becdc97ae082d8c2f38f7f5517a10  docs/rfc/0001-assets/image.png
+200564b3d74d155e8a991b9fc65fbb13f37b1398e07c782ba826e7107171d762  packages/generation/src/providers/mock/fixtures/sample.mp4

@@ -80,7 +80,7 @@ async function setLanguage(locale: Locale) {
   await page.getByRole('button', { name: current.settings.settingsTitle, exact: true }).click()
   const dialog = page.getByRole('dialog', { name: current.settings.settingsTitle, exact: true })
   const language = current.settings.settingsLanguage
-  await dialog.getByRole('button', { name: language, exact: true }).click()
+  await dialog.getByRole('button', { name: current.settings.settingsGeneral, exact: true }).click()
   await dialog.getByRole('combobox', { name: language, exact: true }).selectOption(locale === 'en' ? 'en' : 'zh-CN')
   await expect.poll(async () => (await page.locator('html').getAttribute('lang'))?.slice(0, 2)).toBe(lang.slice(0, 2))
   await page.getByRole('button', { name: copy(locale).settings.settingsClose, exact: true }).click()

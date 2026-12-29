@@ -142,6 +142,8 @@ describe.skipIf(!ready)('Canvas node preview direct asset tagging', () => {
     await previewTags().press('Enter')
     await expect.poll(async () => (await readAsset(imageAssetId))?.tags, { timeout: 10_000 }).toEqual(['moonlit'])
     await previewTags().fill('')
+    // The admin read can see the first write before the preview receives its save reply.
+    await expect.poll(() => details().getByRole('button', { name: 'Save changes', exact: true }).isEnabled(), { timeout: 10_000 }).toBe(true)
     await previewTags().press('Enter')
     await expect.poll(async () => (await readAsset(imageAssetId))?.tags, { timeout: 10_000 }).toEqual([])
 

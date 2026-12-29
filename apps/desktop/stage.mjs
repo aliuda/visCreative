@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { outputDir, root, stageDir } from './package-paths.mjs'
-import { assertStagedTarget, desktopVersion, visLauncher } from './packaging-helpers.mjs'
+import { assertStagedTarget, desktopVersion, includeStudiodResource, visLauncher } from './packaging-helpers.mjs'
 import { ffmpegSourceOffer, includeFFmpegResource } from './ffmpeg-source-offer.mjs'
 
 const desktop = fileURLToPath(new URL('.', import.meta.url))
@@ -45,7 +45,7 @@ export async function stage(arch, { platform = 'darwin', version } = {}) {
   const metadata = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8'))
   await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'vis-creative-desktop', version: desktopVersion(version ?? metadata.version), description: metadata.description, main: 'dist/main.mjs', type: 'module', author: 'visCreative contributors', dependencies: {} }, null, 2) + '\n')
   await copy(join(desktop, 'dist'), join(app, 'dist'))
-  await copy(join(root, 'services/studiod/dist'), join(resources, 'studiod/dist'))
+  await copy(join(root, 'services/studiod/dist'), join(resources, 'studiod/dist'), { filter: includeStudiodResource })
   await copy(join(root, 'services/studiod/migrations'), join(resources, 'studiod/migrations'))
   await copy(join(root, 'apps/web/dist/client'), join(resources, 'web/client'))
   await copy(join(root, 'apps/cli/dist/vis.mjs'), join(resources, 'cli/vis.mjs'))

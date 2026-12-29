@@ -115,7 +115,7 @@ export function LibraryRunControls({ host, kind, label }: { host: LibraryCoreHos
   }
   return <div className="library-run-controls">
     <div className="library-run-actions">
-      <button className="library-primary" disabled={busy || !!owner?.running} onClick={() => void start()}>{label ?? (kind === 'label' ? m.organize : m.mergeConfirm)}</button>
+      <button className="library-run-start" disabled={busy || !!owner?.running} onClick={() => void start()}>{label ?? (kind === 'label' ? m.organize : m.mergeConfirm)}</button>
       <button className="library-session-button" aria-label={m.chooseSession} title={owner?.title ?? m.chooseSession} disabled={busy} onClick={() => choose(false)}><span>{owner?.title ?? m.chooseSessionShort}</span><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
       {owner ? <button aria-label={m.openSession} title={m.openSession} onClick={() => host.openSession(owner.sessionId)}>↗</button> : null}
     </div>

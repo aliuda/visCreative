@@ -58,7 +58,7 @@ describe('Canvas relationships and positions', () => {
     expect(edges).toHaveLength(2)
     expect(edges[0]).toMatchObject({ id: 'source-source-target', sourceHandle: 'out-right', targetHandle: 'in-left', style: { strokeDasharray: '6 4' } })
     expect(edges[1]!.id).toBe('input-other-target')
-    expect(edges[1]!.style).toEqual({ stroke: 'var(--vis-input-edge)', strokeWidth: 1 })
+    expect(edges[1]!.style).toEqual({ stroke: 'var(--vis-input-edge)', strokeWidth: 'calc(1px / var(--vis-zoom, 1))' })
     expect(edges[1]!.style).not.toHaveProperty('strokeDasharray')
   })
 
@@ -135,10 +135,10 @@ it('Selecting one or more nodes emphasizes only directly connected provenance an
   const selected = inputEdges(nodes, new Set(['a', 'd']))
   expect(selected.map(edge => edge.style?.opacity)).toEqual([1, 0.2, 1])
   expect(selected[0]!.ariaLabel).toContain('来源连线（已高亮）')
-  expect(selected[0]!.style).toMatchObject({ stroke: 'var(--vis-accent)', strokeDasharray: '6 4', strokeWidth: 2.5 })
+  expect(selected[0]!.style).toMatchObject({ stroke: 'var(--vis-accent)', strokeDasharray: '6 4', strokeWidth: 'calc(2.5px / var(--vis-zoom, 1))' })
   expect(selected[1]!.ariaLabel).not.toContain('已高亮')
   expect(inputEdges(nodes, new Set(['b'])).map(edge => edge.style?.opacity)).toEqual([1, 1, 0.2])
-  expect(inputEdges(nodes).every(edge => edge.style?.opacity === undefined && edge.style?.strokeWidth === 1)).toBe(true)
+  expect(inputEdges(nodes).every(edge => edge.style?.opacity === undefined && edge.style?.strokeWidth === 'calc(1px / var(--vis-zoom, 1))')).toBe(true)
 })
 
 it('Edge accessibility labels follow the language without translating node IDs', () => {

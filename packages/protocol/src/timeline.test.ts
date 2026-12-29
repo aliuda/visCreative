@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CanvasOp, NodeView, SlotContent } from './canvas'
-import { BUILTIN_FONT_FAMILIES, BUILTIN_FONTS, CropRect, ExportOf, FULL_CROP, OverlayPlacement, TEXT_PRESETS, TIMELINE_LIMITS, TimelineDoc, TransformEase, clipDurationMs, clipTransformAt, effectiveFades, evaluateAnimated, fontKey, imageMaxMs, isAnimated, isAudioTrack, isMainVideoTrack, isOverlayTrack, overlayOpacityAt, overlayRect, overlayTracks, sourceTimeAt, timelineDurationMs, visibleTextTracks, type Animated } from './timeline'
+import { BUILTIN_FONT_FAMILIES, BUILTIN_FONTS, CropRect, ExportOf, FULL_CROP, OverlayPlacement, TEXT_PRESETS, TIMELINE_LIMITS, TimelineDoc, TransformEase, clipDurationMs, clipTransformAt, effectiveFades, evaluateAnimated, fontKey, imageMaxMs, isAnimated, isAudioTrack, isMainVideoTrack, isOverlayTrack, overlayOpacityAt, overlayRect, overlayTracks, sourceTimeAt, timelineDurationMs, timelineHasPicture, visibleTextTracks, type Animated } from './timeline'
 
 const clip = (id: string, startMs: number, inMs: number, outMs: number, extra: object = {}) =>
   ({ id, source: { nodeId: `n-${id}`, assetVersionId: `av-${id}` }, startMs, inMs, outMs, volume: 1, fadeInMs: 0, fadeOutMs: 0, ...extra })
@@ -415,4 +415,15 @@ describe('Timeline markers (issues #27/#28)', () => {
     const peaks = { kind: 'peaks', durationMs: 1000, binsPerSecond: 50, peaks: [0.5] }
     expect(media.preview.result.parse(peaks)).toEqual(peaks)
   })
+})
+
+it('has a picture only with a clip that an export would draw', () => {
+  const clips = [{ id: 'c', source: { nodeId: 'n', assetVersionId: 'v' }, startMs: 0, inMs: 0, outMs: 1000, volume: 1, fadeInMs: 0, fadeOutMs: 0 }]
+  const track = (kind: 'video' | 'audio', filled = true) => ({ id: kind, kind, muted: false, volume: 1, clips: filled ? clips : [] })
+  const text = (hidden: boolean) => [{ id: 'text', kind: 'text', hidden, clips: [{ id: 't', startMs: 0, durationMs: 1000, text: 'Title', style: TEXT_PRESETS.title }] }]
+  const has = (doc: Record<string, unknown>) => timelineHasPicture(doc as never)
+  expect(has({ tracks: [track('video'), track('audio')] })).toBe(true)
+  expect(has({ tracks: [track('video', false), track('audio')] })).toBe(false)
+  expect(has({ tracks: [track('audio')], textTracks: text(true) })).toBe(false)
+  expect(has({ tracks: [track('audio')], textTracks: text(false) })).toBe(true)
 })

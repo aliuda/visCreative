@@ -2,7 +2,7 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:net'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { isBuiltinProviderType, parseCloudApiBase } from '@vis/protocol'
 import { readJobView, localDate, type ProviderAdapter, type ProviderDefaults, type ProviderType } from '@vis/generation'
@@ -25,6 +25,8 @@ import { syncDirectory } from './transfer-client'
 import { Transfers } from './transfers'
 import { listenCloudUploads } from './cloud-upload-server'
 import { CloudAccount } from './cloud-account'
+import { createTelemetry, type Telemetry, type TelemetryBuild } from './telemetry'
+import { telemetryOptedOut } from '../../../runtime/telemetry-opt-out'
 
 /** studiod exits after this duration with no UI connections or active work (RFC 0004 "Lifecycle"). */
 export const IDLE_EXIT_MS = 10 * 60_000
@@ -33,6 +35,10 @@ export type StudiodOptions = {
   /** Application data directory: contains app.db, spaces/ and run/. */
   dataDir: string
   studiodVersion: string
+  /** Added to the handshake (RFC 0063); absent for embedded and test daemons */
+  runtimeInfo?: import('./runtime-info').RuntimeInfo
+  /** RFC 0063: from the build, never from the environment; without it there is no telemetry at all */
+  telemetry?: TelemetryBuild
   runtimes: AgentRuntimes
   watchdog?: import('@vis/workbench-core').TurnWatchdogOptions
   providers: ProviderAdapter[]
@@ -129,6 +135,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let providers: ProviderManager
   let hosting: HostingManager
   let outbound: OutboundHttp | undefined
+  let telemetry: Telemetry | undefined
   const cloud = new CloudAccount({ apiBase: opts.cloudApiBase, secrets: opts.cloudSecretStore ?? createSystemSecretStore('vis-creative.cloud'), fetch: opts.cloudFetch, now })
   const media = opts.media ?? createFfmpegMedia()
   try {
@@ -138,9 +145,16 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     appDb = openAppDb(join(opts.dataDir, 'app.db'))
     outbound = createOutboundHttp({
       dataDir: opts.dataDir, secrets: opts.proxySecretStore ?? createSystemSecretStore('vis-creative.proxy'),
-      providerExists: providerId => providers?.has(providerId) ?? false, ...(opts.proxyConnect ? { connect: opts.proxyConnect } : {}),
+      providerExists: providerId => providers?.has(providerId) ?? false,
+      providerMatches: (providerId, expected) => providers?.matches(providerId, expected) ?? false,
+      holdProviders: operation => providers ? providers.hold(operation) : operation(), ...(opts.proxyConnect ? { connect: opts.proxyConnect } : {}),
     })
     await outbound.initialize()
+    if (opts.telemetry) telemetry = createTelemetry({
+      appDb, dataDir: opts.dataDir, studiodVersion: opts.studiodVersion, runtimeInfo: opts.runtimeInfo, build: opts.telemetry, now,
+      uncheckedAgents: new Set(Object.entries(opts.runtimes).filter(([, runtime]) => !runtime?.availability).map(([kind]) => kind)),
+      optedOut: telemetryOptedOut(process.env), ffmpegConfigured: isAbsolute(media.paths?.ffmpegPath ?? ''), fetch: outbound.fetchFor({ kind: 'telemetry' }),
+    })
     hosting = createHostingManager({ dataDir: opts.dataDir, secrets: opts.hostingSecretStore ?? createSystemSecretStore('vis-creative.hosting'), fetch: opts.hostingFetch, uploadRequest: opts.hostingUploadRequest, outbound })
     await hosting.initialize()
     providers = createProviderManager({
@@ -169,7 +183,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
         if (space.lastOpenedAt !== null) throw new Error(`Project ${space.name} work item database is missing; executor slots cannot be safely recovered`)
         continue
       }
-      const spaceDb = openSpaceDb(file)
+      const spaceDb = openSpaceDb(file, telemetry?.migrated)
       try {
         for (const item of spaceDb.select().from(spaceSchema.workItems).where(and(eq(spaceSchema.workItems.status, 'in_progress'), isNull(spaceSchema.workItems.archivedAt))).all()) {
           const linked = spaceDb.select().from(spaceSchema.sessions).where(eq(spaceSchema.sessions.workItemId, item.id)).orderBy(asc(spaceSchema.sessions.createdAt), asc(spaceSchema.sessions.id)).all()
@@ -206,6 +220,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       onSubmitError: providers.logSubmitError,
       quotaForSpace: quota.forSpace,
       keepAwake: createKeepAwake,
+      ...(telemetry ? { telemetry } : {}),
       onTransient: (spaceId: string, event: Parameters<Gateway['publishTransient']>[1]) => publishTransient(spaceId, event),
     }
     spaces = createSpaceRegistry({ appDb, dataDir: opts.dataDir, now, host: hostOptions })
@@ -223,6 +238,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     await cloud.close()
     await outbound?.close()
     if (spaces) await spaces.closeAll()
+    telemetry?.close()
     appDb?.$client.close()
     lock.release()
     throw error
@@ -238,6 +254,8 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion) : undefined
   const gateway = createGateway({
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
+    ...(opts.runtimeInfo ? { runtimeInfo: opts.runtimeInfo } : {}),
+    ...(telemetry ? { telemetry } : {}),
     onShutdown: reason => { void stop(reason) },
     media, providers, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now, dataDir: opts.dataDir,
     usage: () => {
@@ -269,6 +287,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     await gateway.close()
     await cloud.close()
     await spaces.closeAll()
+    telemetry?.close()
     await outbound?.close()
     db.$client.close()
     lock.release()
@@ -278,14 +297,24 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   // Write the token after the socket is ready: the main process can connect as soon as it reads the token.
   writeFileSync(tokenPath, uiToken, { mode: 0o600 })
 
+  const idleExitMs = opts.idleExitMs ?? IDLE_EXIT_MS
+  const idleCheckMs = Math.min(60_000, idleExitMs)
   let idleSince: number | undefined
+  let lastCheck = false
   const idleTimer = setInterval(() => {
     const { activeTurns, activeJobs } = gateway.activity()
     const idle = !transfers?.busy && gateway.uiConnections() === 0 && activeTurns === 0 && activeJobs === 0 && spaces.opened().every(host => !hasActiveMediaTasks(host.db) && !host.handOver.active())
-    if (!idle) { idleSince = undefined; return }
+    if (!idle) { idleSince = undefined; lastCheck = false; return }
+    const becameIdle = idleSince === undefined
     idleSince ??= now()
-    if (now() - idleSince >= (opts.idleExitMs ?? IDLE_EXIT_MS)) void stop('idle')
-  }, Math.min(60_000, opts.idleExitMs ?? IDLE_EXIT_MS))
+    const idleFor = now() - idleSince
+    if (idleFor >= idleExitMs) return void stop('idle')
+    // RFC 0063: most sessions are shorter than the timer, so rows leave when the work ends and once more on the last check.
+    // Nobody waits: a request the exit cuts off keeps its rows.
+    const last = !lastCheck && idleFor + idleCheckMs >= idleExitMs
+    if (last) lastCheck = true
+    if (becameIdle || last) void telemetry?.flush()
+  }, idleCheckMs)
   idleTimer.unref()
 
   /**
@@ -305,6 +334,8 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       await cloud.close()
       await serverClosed
       await spaces.closeAll()
+      // After the projects, whose last tasks end as interrupted; the request in flight is cut, not awaited
+      telemetry?.close()
       await Promise.all(opts.providers.map(adapter => adapter.shutdown?.()))
       await outbound?.close()
       db.$client.close()

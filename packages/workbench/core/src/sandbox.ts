@@ -350,7 +350,7 @@ export function buildSandboxPolicy(cwd: string, dataDir: string, home: string, r
     '(allow default)',
     '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent"))',
     // A fixed regex avoids Seatbelt's distinct escaping rules; same-named backups deeper under home are also private.
-    `(deny file-read* ${privatePaths.map(path => `(subpath ${quote(path)})`).join(' ')} (require-all (subpath ${quote(dataDir)}) (regex #"/app[.]db[^/]*$")) (require-all (subpath ${quote(join(dataDir, 'spaces'))}) (regex #"/space[.]db[^/]*$"))${protectedAgent.patterns.map(pattern => ` (require-all (subpath ${quote(pattern.directory)}) (regex #${JSON.stringify(pattern.regex)}))`).join('')})`,
+    `(deny file-read* ${privatePaths.map(path => `(subpath ${quote(path)})`).join(' ')} (require-all (subpath ${quote(dataDir)}) (regex #"/(app|telemetry)[.]db[^/]*$")) (require-all (subpath ${quote(join(dataDir, 'spaces'))}) (regex #"/space[.]db[^/]*$"))${protectedAgent.patterns.map(pattern => ` (require-all (subpath ${quote(pattern.directory)}) (regex #${JSON.stringify(pattern.regex)}))`).join('')})`,
     '(deny file-write*)',
     `(allow file-write* (subpath ${quote(cwd)}) (subpath ${quote(runtimeHome)})${runtime.paths.map(path => ` (literal ${quote(path)})`).join('')}${runtime.patterns.map(pattern => ` (require-all (subpath ${quote(pattern.directory)}) (regex #${JSON.stringify(runtimePattern(pattern))}))`).join('')} (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))`,
     // Before the Keychain and managed-file rules, which must keep the last word on the paths they protect.
@@ -361,7 +361,7 @@ export function buildSandboxPolicy(cwd: string, dataDir: string, home: string, r
 }
 
 // Journals and copies stay private. A migrated project below spaces/<id>/project owns its own same-named files.
-const APP_FILES = '/((providers|hosting|proxy)[.]json|app[.]db|spaces/[^/]+/(space|history-index|media-index)[.]db|series/[^/]+/library[.]db)[^/]*$'
+const APP_FILES = '/((providers|hosting|proxy)[.]json|(app|telemetry)[.]db|spaces/[^/]+/(space|history-index|media-index)[.]db|series/[^/]+/library[.]db)[^/]*$'
 
 /**
  * RFC 0062: the author's own reach, the login Keychain and other sign-ins included, except direct access to the app's own files

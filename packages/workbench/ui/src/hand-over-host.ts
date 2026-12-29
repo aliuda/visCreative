@@ -6,8 +6,8 @@ import type { HandOverLimits, HandOverPlan, HandOverReport, HandOverSummary, Han
  */
 export type HandOverHost = {
   plan(sessionId: string): Promise<HandOverPlan>
-  /** Pass the same requestId when the author retries with unchanged limits */
-  start(sessionId: string, limits: HandOverLimits, requestId: string): Promise<HandOverSummary>
+  /** working: what the plan said. Pass the same requestId when the author retries with nothing changed */
+  start(sessionId: string, limits: HandOverLimits, working: boolean, requestId: string): Promise<HandOverSummary>
   end(handOverId: string, requestId: string): Promise<HandOverSummary>
   report(handOverId: string): Promise<HandOverReport>
   /** Shows a node from the report on the canvas */

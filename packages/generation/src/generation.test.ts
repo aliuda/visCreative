@@ -281,7 +281,9 @@ it.each([1, 2, 3, 4])('drops style refs before cast refs at reference limit %i w
   const { service, provider, submits } = setup()
   provider.referenceImageLimitFor = () => limit
   const { explicit, first, second, style, targets } = await shotSettingsFixture()
-  service.submit(agent, { requestId: 'limited', kind: 'image', prompt: 'Use image 1', inputs: [{ assetVersionId: explicit.assetVersionId }], targets })
+  const receipt = service.submit(agent, { requestId: 'limited', kind: 'image', prompt: 'Use image 1', inputs: [{ assetVersionId: explicit.assetVersionId }], targets })
+  expect(receipt.references?.dropped.map(ref => ref.assetVersionId)).toEqual([explicit, first, second, style].slice(limit).map(ref => ref.assetVersionId))
+  expect(receipt.references?.used.map(ref => ref.number)).toEqual(Array.from({ length: limit }, (_, i) => i + 1))
   await service.pump()
   expect(submits[0]).toMatchObject({ prompt: 'Use image 1\nInk look', inputs: [explicit, first, second, style].slice(0, limit).map(ref => ({ path: assets.blobPath(ref.hash) })) })
 })
@@ -444,19 +446,19 @@ describe('Generation operations and prompt references', () => {
     expect(db.select().from(s.generationJobs).all()).toEqual([])
   })
 
-  it('fills operation defaults without using saved generate parameters even for an explicit slot target', async () => {
+  it.each([undefined, 4])('ignores saved generate parameters on upscale with explicit scale %s', async scale => {
     const { service, submits } = setup()
     const subject = await seedImageSlot('operation-draft')
     await subject.revise('Subject')
     const generation = { provider: 'mock', model: 'mock-image-1', params: { width: 128, height: 64, scale: 4 } }
     db.update(s.nodes).set({ generation }).where(eq(s.nodes.id, subject.nodeId)).run()
     const result = service.submit(agent, {
-      requestId: 'ignore-saved-operation-settings', kind: 'image', operation: 'image.upscale', prompt: '',
+      requestId: 'ignore-saved-operation-settings', kind: 'image', operation: 'image.upscale', prompt: '', ...(scale ? { params: { scale } } : {}),
       inputs: [{ slotId: subject.slotId }], targets: [{ outputIndex: 0, kind: 'slot', slotId: subject.slotId }],
     })
-    expect(job(result.jobId).params).toEqual({ prompt: '', scale: 2 })
+    expect(job(result.jobId).params).toEqual({ prompt: '', scale: scale ?? 2 })
     expect(await runToEnd(service, result.jobId)).toBe('succeeded')
-    expect(submits[0]!.params).toEqual({ scale: 2 })
+    expect(submits[0]!.params).toEqual({ scale: scale ?? 2 })
     expect(db.select().from(s.nodes).where(eq(s.nodes.id, subject.nodeId)).get()!.generation).toEqual(generation)
   })
 
@@ -1177,6 +1179,23 @@ describe('Submission defaults from node generation settings', () => {
     const saved = service.submit(agent, { requestId: 'stale-saved', kind: 'image', prompt: '旧设置', targets })
     expect(job(saved.jobId).params).toMatchObject({ width: 512, height: 1024 })
     expect(() => service.submit(agent, { requestId: 'stale-explicit', kind: 'image', prompt: '显式', targets, params: { width: 9999 } })).toThrow(/Invalid generation parameters/)
+  })
+
+  it.each(['custom', 'missing'] as const)('uses adapter defaults only for unresolved models with %s global defaults', async provider => {
+    const mock = createMockProvider()
+    const custom = { ...mock, id: 'custom', models: ['custom-image'], defaultModels: { image: 'custom-image' } }
+    const service = createGenerationService({ db, assets, delivery: fakeDelivery(), providers: [mock, custom], defaults: { image: { provider, model: 'custom-image' } }, now })
+    const subject = await seedImageSlot('provider-only')
+    const targets = [{ kind: 'slot' as const, slotId: subject.slotId, outputIndex: 0 }]
+    for (const model of [undefined, 'mock-image-1']) {
+      db.update(s.nodes).set({ generation: { provider: 'mock', ...(model ? { model } : {}) } }).where(eq(s.nodes.id, subject.nodeId)).run()
+      const saved = service.submit(agent, { requestId: model ?? 'only', kind: 'image', prompt: 'Draft', targets })
+      expect(job(saved.jobId)).toMatchObject({ provider: 'mock', model: 'mock-image-1' })
+    }
+    const explicit = service.submit(agent, { requestId: 'explicit', kind: 'image', prompt: 'Draft', provider: 'mock', model: 'mock-image-1' })
+    expect(job(explicit.jobId)).toMatchObject({ provider: 'mock', model: 'mock-image-1' })
+    if (provider === 'missing') expect(() => service.submit(agent, { requestId: 'missing', kind: 'image', prompt: 'Draft' }))
+      .toThrow(expect.objectContaining({ details: expect.objectContaining({ reason: 'generation.provider_not_configured' }) }))
   })
 
   it('nodes can override global provider/model while omitted fields retain global defaults; nearNodeId is only a position hint', () => {

@@ -345,6 +345,36 @@ describe('A single turn', () => {
     expect(server.requests('turn/start')[0]!.params.input[0].text).toContain('<selected-skills>')
   })
 
+  describe('Global skills beside the project (RFC 0033 step c)', () => {
+    const global = (index: number) => ({ name: `global ${index} 全局`, description: 'Live', path: join('/data', 'skill-globals', 'gen', `v${index}`, `global ${index} 全局`, 'SKILL.md'), scope: 'global' as const })
+    const local = { name: 'storyboard', description: 'Local', path: '/project/skills/storyboard/SKILL.md' }
+    const context = (count: number) => ({ rootPath: '/project', assetsPath: '/project/assets', skillsPath: '/project/skills', workDir: '/project/workspaces/session', skills: [local, ...Array.from({ length: count }, (_, index) => global(index))] })
+
+    it.each([0, 1, 15, 60])('registers one folder for each of %s active Global skills, after the project', async count => {
+      projectContext = context(count)
+      send(newSession(), 'Go')
+      await sessions.idle()
+      expect(servers[0]!.requests('skills/extraRoots/set')).toHaveLength(1)
+      expect(servers[0]!.requests('skills/extraRoots/set')[0]!.params).toEqual({ extraRoots: ['/project/skills', ...Array.from({ length: count }, (_, index) => join('/data', 'skill-globals', 'gen', `v${index}`))] })
+    })
+
+    it('falls back to the project folder once when Codex refuses the list, before anything is sent, and fails when that is refused too', async () => {
+      projectContext = context(2)
+      handlers['skills/extraRoots/set'] = p => p.extraRoots.length > 1 ? { error: { code: -32602, message: 'Bad root' } } : {}
+      const sent = send(newSession(), 'Go')
+      await sessions.idle()
+      expect(servers[0]!.requests('skills/extraRoots/set').map(request => request.params.extraRoots.length)).toEqual([3, 1])
+      expect(servers[0]!.requests('turn/start')).toHaveLength(1)
+      expect(servers[0]!.requests('turn/start')[0]!.params.input[0].text).toContain(JSON.stringify(global(1)))
+      expect(message(sent.messageId).deliveryState).toBe('delivered')
+      handlers['skills/extraRoots/set'] = () => ({ error: { code: -32602, message: 'Bad root' } })
+      const refused = send(newSession(), 'Go')
+      await sessions.idle()
+      expect(message(refused.messageId).deliveryState).toBe('rejected')
+      expect(servers[1]!.requests('turn/start')).toHaveLength(0)
+    })
+  })
+
   it('Startup arguments: read-only sandbox, explicit approval policy, token and socket injected through MCP', async () => {
     const sid = newSession()
     send(sid, '写一段旁白')
@@ -362,6 +392,7 @@ describe('A single turn', () => {
     })
     const instructions = server.requests('thread/start')[0]!.params.developerInstructions
     expect(instructions).toContain(sandbox.AUTHOR_RULES)
+    expect(instructions).toContain('For an open brief')
     expect(instructions).toContain('You cannot run shell commands or modify files; deliver everything to the canvas.')
     expect(instructions).not.toContain('You may run commands, edit files')
     const workItemId = db.select().from(s.sessions).where(eq(s.sessions.id, sid)).get()!.workItemId

@@ -1,5 +1,5 @@
 // Chooses the CI runner matrix. Pull requests stay on Ubuntu unless they touch code whose behavior differs
-// between operating systems (process trees, executable lookup, media tools, Desktop packaging, runtime paths).
+// between operating systems (process trees, executable lookup, sandbox and path rules, file locks, media tools, Desktop packaging, runtime paths).
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -15,19 +15,28 @@ export const CROSS_OS_PATTERNS = [
   'packages/workbench/core/src/kill-tree*',
   'packages/workbench/core/src/resolve-executable*',
   'packages/workbench/core/src/agent-path*',
+  'packages/workbench/core/src/sandbox*',
+  'packages/workbench/core/src/containment*',
   'packages/workbench/*/src/resolve*',
+  'packages/protocol/src/runtime.ts',
+  'packages/protocol/src/directory-name*',
+  'services/studiod/src/media-search*',
   'apps/desktop/**',
   'apps/web/src/client/*-render.test.ts',
+  'apps/web/src/client/App.hand-over.test.ts',
   'apps/cli/src/cloud-credentials*',
   'apps/cli/src/upload-containment*',
   'runtime/**',
   'scripts/build-ffmpeg-*',
   'scripts/ci-matrix*',
+  'scripts/shift-left*',
+  'scripts/hooks/**',
+  'scripts/testing/git-repo.ts',
   '.github/workflows/ci.yml',
 ]
 
 // `**` crosses directories, `*` stays inside one path segment; everything else is literal.
-const toRegExp = pattern => new RegExp('^' + pattern.split(/(\*\*|\*)/).map(part =>
+export const toRegExp = pattern => new RegExp('^' + pattern.split(/(\*\*|\*)/).map(part =>
   part === '**' ? '.*' : part === '*' ? '[^/]*' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('') + '$')
 const matchers = new Map(CROSS_OS_PATTERNS.map(pattern => [pattern, toRegExp(pattern)]))
 const normalize = path => path.replaceAll('\\', '/').replace(/^\.\//, '')

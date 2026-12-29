@@ -843,6 +843,54 @@ describe('Turn context facts', () => {
     expect(await turn(sid)).toBe(true)
   })
 
+  describe('selected skills by name (RFC 0033 step c)', () => {
+    const global = (name: string, version: string) => ({ name, description: 'Live', path: join(dir, 'globals', version, name, 'SKILL.md'), scope: 'global' as const })
+    const local = (name: string) => ({ name, description: 'Local', path: join(dir, 'skills', name, 'SKILL.md') })
+    const ask = (sessionId: string, names: string[]) => sessions.sendMessage({ requestId: req(), sessionId, text: 'go', refs: [], skills: names })
+    const last = () => conversations.dispatched.at(-1)!
+
+    it('accepts any spelling of an offered name once, and names the ones that are gone', async () => {
+      const sid = sessions.create({ requestId: req(), title: 'Names' }).sessionId
+      skills = [global('Calm-Cut', 'v1')]
+      ask(sid, ['calm-cut', 'Calm-Cut'])
+      await sessions.idle()
+      expect(last().skills).toEqual(['Calm-Cut'])
+      const other = sessions.create({ requestId: req(), title: 'Gone' }).sessionId
+      expect(() => ask(other, ['Calm-Cut', 'gone', 'left'])).toThrowError(expect.objectContaining({ code: 'invalid_params', details: { reason: 'session.skill_not_found', params: { names: 'gone, left' } } }))
+      expect(sessions.getTranscript({ sessionId: other }).items).toEqual([])
+    })
+
+    it.each(['an override', 'an edit', 'turning it off'])('a message that waited through %s goes out with what the project offers then', async change => {
+      const sid = sessions.create({ requestId: req(), title: 'Queue' }).sessionId
+      skills = [global('Calm-Cut', 'v1')]
+      const first = ask(sid, [])
+      await sessions.idle()
+      ask(sid, ['Calm-Cut'])
+      await sessions.idle()
+      expect(conversations.dispatched).toHaveLength(1)
+      skills = change === 'an override' ? [local('calm-cut')] : change === 'an edit' ? [global('Calm-Cut', 'v2')] : []
+      endTurn(sid, first.messageId, 'completed')
+      await sessions.idle()
+      expect(conversations.dispatched).toHaveLength(2)
+      expect(last().skills).toEqual([change === 'an override' ? 'calm-cut' : 'Calm-Cut'])
+      expect(last().projectContext!.skills).toEqual(skills)
+      expect(last().contextUnchanged).toBeUndefined()
+    })
+
+    it('has files put in place for a dispatch only, and an unchanged Global skill is not described twice', async () => {
+      const calls: boolean[] = []
+      sessions = createSessionService({ db, runtime: conversations.port, rootPath: dir, listSkills: options => { calls.push(options?.dispatch === true); return [global('Calm-Cut', 'v1')] }, now: () => ++clock })
+      const sid = sessions.create({ requestId: req(), title: 'Files' }).sessionId
+      const sent = ask(sid, ['Calm-Cut'])
+      expect(calls).toEqual([false])
+      await sessions.idle()
+      expect(calls).toEqual([false, true])
+      endTurn(sid, sent.messageId, 'completed')
+      await sessions.idle()
+      expect(await turn(sid)).toBe(true)
+    })
+  })
+
   it('falls back to the full facts after compaction, a replaced conversation, a failed, cut-off or undelivered turn, and a restart', async () => {
     const sid = sessions.create({ requestId: req(), title: 'Fallbacks' }).sessionId
     expect(await turn(sid)).toBe(false)

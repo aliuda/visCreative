@@ -67,3 +67,53 @@ describe('what only one system does', () => {
     expect(segmentsWithin('/srv/data', '/srv/data/..\\run', posix)).toEqual(['..\\run'])
   })
 })
+
+// One table for both systems: every row is checked in both directions, and against the top of its own file system.
+describe.each([
+  ['POSIX', posix, '/', [
+    ['/srv/data', '/srv/data/a/b', ['a', 'b']],
+    ['/srv/data', '/srv/data//a/./b/', ['a', 'b']],
+    ['/srv/data', '/srv/data/..cache/x', ['..cache', 'x']],
+    ['/srv/data', '/srv/data/...', ['...']],
+    ['/srv/data', '/srv/data/a\\b', ['a\\b']],
+    ['/srv/data', '/srv/data/C:\\run', ['C:\\run']],
+    ['/srv/data', '/srv/database', undefined],
+    ['/srv/data', '/srv/data.old/a', undefined],
+    ['/srv/data', '/srv/data/../other', undefined],
+    ['/srv/data', '/srv/Data/a', undefined],
+    ['/srv/a/b', '/srv/ab', undefined],
+  ]],
+  ['a Windows drive', win32, 'C:\\', [
+    ['C:\\srv\\data', 'c:/SRV/Data/a\\b', ['a', 'b']],
+    ['C:\\srv\\data\\', 'C:\\srv\\data\\\\a\\.\\b\\', ['a', 'b']],
+    ['C:\\srv\\data', 'C:\\srv\\data\\..cache\\x', ['..cache', 'x']],
+    ['C:\\srv\\data', 'C:\\srv\\database', undefined],
+    ['C:\\srv\\data', 'C:/srv/data.old/a', undefined],
+    ['C:\\srv\\data', 'C:\\srv/data\\../other', undefined],
+    ['C:\\srv\\a\\b', 'C:\\srv\\ab', undefined],
+  ]],
+  ['a Windows share', win32, '\\\\host\\share\\', [
+    ['\\\\host\\share\\data', '//HOST/Share/data/a', ['a']],
+    ['\\\\host\\share\\data', '\\\\host\\share\\data\\..cache', ['..cache']],
+    ['\\\\host\\share\\data', '\\\\host\\share\\database', undefined],
+    ['\\\\host\\share\\data', '\\\\host\\share\\data\\..\\other', undefined],
+  ]],
+] as const)('containment table for %s', (_, rules, top, rows) => {
+  it.each(rows.map(([base, path, below]) => ({ base, path, below })))('$base and $path', ({ base, path, below }) => {
+    expect(segmentsWithin(base, path, rules)).toEqual(below)
+    expect(isWithin(path, base, rules)).toBe(false)
+    expect([pathsOverlap(base, path, rules), pathsOverlap(path, base, rules)]).toEqual([below !== undefined, below !== undefined])
+    for (const each of [base, path]) {
+      expect([isWithin(top, each, rules), isWithin(each, top, rules)]).toEqual([true, false])
+      expect([pathsOverlap(top, each, rules), pathsOverlap(each, top, rules)]).toEqual([true, true])
+    }
+  })
+})
+
+it('keeps separate Windows roots apart, whichever comes first', () => {
+  const roots = ['C:\\', 'D:\\', '\\\\host\\share\\', '\\\\host\\share2\\', '\\\\other\\share\\']
+  for (const left of roots) for (const right of roots) {
+    expect(pathsOverlap(left, `${right}data`, win32), `${left} ${right}`).toBe(left === right)
+    expect(pathsOverlap(`${left}data`, `${right}data`, win32), `${left} ${right}`).toBe(left === right)
+  }
+})

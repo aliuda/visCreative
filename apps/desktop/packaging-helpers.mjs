@@ -42,7 +42,14 @@ export function desktopVersion(value) {
   const prerelease = `(?:${numeric}|\\d*[a-zA-Z-][0-9a-zA-Z-]*)`
   const semver = new RegExp(`^${numeric}\\.${numeric}\\.${numeric}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$`)
   if (typeof value !== 'string' || value !== value.trim() || !semver.test(value)) throw new Error('Desktop version must be a valid semantic version')
+  // The limit shared by project package manifests and the telemetry contract (RFC 0063)
+  if (value.length > 64) throw new Error('Desktop version must be at most 64 characters')
   return value
+}
+
+// An interrupted evaluation can leave a private daemon bundle beside the shipping one.
+export function includeStudiodResource(path) {
+  return !/(^|[\\/])eval-[^\\/]*\.mjs$/i.test(path)
 }
 
 export function assertShellAsarContents(files) {

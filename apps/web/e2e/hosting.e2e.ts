@@ -76,7 +76,7 @@ describe.skipIf(!ready)('Media hosting settings with signature-verifying TOS', (
 
   it('saves hosting independently, keeps the secret write-only, and tests upload, signed read and delete', async () => {
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
-    await dialog.getByRole('button', { name: 'Safety and limits', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Defaults and limits', exact: true }).click()
     await dialog.getByLabel('Agent daily audio limit', { exact: true }).fill('17')
     const providersBefore = readFileSync(join(dir, 'providers.json'), 'utf8')
     await dialog.getByRole('button', { name: 'Media hosting', exact: true }).click()
@@ -106,7 +106,7 @@ describe.skipIf(!ready)('Media hosting settings with signature-verifying TOS', (
     expect(tos.rejected).toBe(0)
     await page.screenshot({ path: '/tmp/vis-hosting-settings.png' })
     const hostingBefore = readFileSync(join(dir, 'hosting.json'), 'utf8')
-    await dialog.getByRole('button', { name: 'Safety and limits', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Defaults and limits', exact: true }).click()
     expect(await dialog.getByLabel('Agent daily audio limit', { exact: true }).inputValue()).toBe('17')
     await dialog.getByRole('button', { name: 'Save configuration', exact: true }).click()
     await dialog.getByText('Configuration saved', { exact: true }).waitFor()

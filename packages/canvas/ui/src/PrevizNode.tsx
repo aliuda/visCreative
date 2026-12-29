@@ -10,7 +10,7 @@ import { PromptPanel } from './PromptPanel'
 import { useForgetNodeState, useNodeRef, useNodeState } from './node-state'
 import type { GenerationChoice } from './params'
 import { PrevizLinkDialog, PrevizBatchDialog } from './PrevizDialogs'
-import { newestBlockout, panelShot, previzScripts } from './previz'
+import { newestBlockout, panelDestination, panelShot, previzScripts } from './previz'
 import { previzMessages } from './previz-messages'
 import { useBlockoutPreview } from './useBlockoutPreview'
 import { VideoPlayer } from './VideoPlayer'
@@ -180,8 +180,8 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
   const { locale } = useLocale()
   const linked = panelShot(panel, scripts)
   const kind = panel.use === 'frame' && panel.frameRole !== 'last' ? 'video' : 'image'
-  // The prompt, the models picked and the request id of an unchanged prompt outlive the card leaving the viewport, so a
-  // retry after the card is back still reuses the id; closing the panel forgets them.
+  // The prompt, the models picked and the request ids outlive the panel, whether the author closes it or the card leaves
+  // the viewport: typed text is never lost, and sending the same prompt again from the reopened panel still reuses its id.
   const session = `previz-panel:${panel.id}`
   const [choices, setChoices] = useNodeState<Partial<Record<'image' | 'video', GenerationChoice>>>(`${session}:choices`, NO_CHOICES)
   const view: NodeView = { ...node, kind, generation: choices[kind] ?? node.generation, inputs: [] }
@@ -189,12 +189,12 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
   const [text, setText] = useNodeState(`${session}:text`, panel.note || (kind === 'video' ? linked?.shot.videoPrompt : linked?.shot.framePrompt) || linked?.shot.description || '')
   const [error, setError] = useState<unknown>(null)
   const [settingFrame, setSettingFrame] = useState(false)
-  const request = useNodeRef(`${session}:request`, newPanelRequestId)
+  // One id per destination: a panel linked to another shot, or used as another frame, asks for an output of its own, while
+  // going back to a destination whose job still runs finds that job's id again.
+  const requests = `${session}:request`
+  const destination = panelDestination(panel, linked ? panel.shot : null)
+  const request = useNodeRef(`${requests}:${destination}`, newPanelRequestId)
   const forget = useForgetNodeState()
-  const close = () => {
-    forget(session)
-    onClose()
-  }
   const action = panel.use === 'composition' ? m.generateFrame : m.generateVideo
   // A composition reference can come from the blockout alone; a frame must be the panel's own picture.
   const reference = panel.image ?? (panel.use === 'composition' ? panel.blockout : null)
@@ -216,20 +216,26 @@ function PrevizPanelPrompt({ node, panel, index, nodes, scripts, actions, thumbn
     <div className="vis-previz-uses" role="radiogroup" aria-label={m.use}>{(['composition', 'first', 'last'] as const).map(use => <label key={use}><input type="radio" name={`previz-use-${panel.id}`} aria-label={m[use]} checked={use === 'composition' ? panel.use === 'composition' : panel.use === 'frame' && (panel.frameRole ?? 'first') === use} onChange={() => void update({ use: use === 'composition' ? 'composition' : 'frame', frameRole: use === 'composition' ? null : use }).catch(setError)} />{m[use]}</label>)}</div></fieldset>
     {panel.use === 'frame' ? <div className="vis-previz-frame-action"><button disabled={saving || settingFrame || Boolean(frameHint)} title={frameHint} aria-label={last ? m.setLast : m.setFirst} onClick={() => {
       setSettingFrame(true); setError(null)
-      void actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'set_frame', prompt: '', requestId: `previz-frame-${crypto.randomUUID()}` }).catch(setError).finally(() => setSettingFrame(false))
+      void actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'set_frame', destination, prompt: '', requestId: `previz-frame-${crypto.randomUUID()}` }).catch(setError).finally(() => setSettingFrame(false))
     }}>{settingFrame ? m.settingFrame : last ? m.setLast : m.setFirst}</button>{frameHint ? <span role="status">{frameHint}</span> : null}</div> : null}
     </section>
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
   </div>
   return <PromptPanel view={view} nodes={nodes} text={text} saving={saving} generation={generation} assetUrl={thumbnailUrl} posterUrl={thumbnailUrl}
-    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last || actions.previzGeneration === false }} picking={false} onPick={() => {}} onChange={value => { setText(value); request.current = newPanelRequestId() }} onCommit={async () => true} onReset={close}
+    panel={{ header, generationLabel: m.generation, paidLabel: generation.provider?.needsKey ? m.paid : undefined, action, hint, hideAction: last || actions.previzGeneration === false }} picking={false} onPick={() => {}} onChange={value => { if (value !== text) forget(requests); setText(value) }} onCommit={async () => true} onReset={onClose}
     actions={{ ...actions, onGenerate: async () => {
       setError(null)
       const sent = request.current
       try {
-        await actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'generate', prompt: text, requestId: sent, ...(generation.choice ? { choice: generation.choice } : {}) })
+        await actions.onPrevizPanel?.({ nodeId: node.nodeId, panelId: panel.id, action: 'generate', destination, prompt: text, requestId: sent, ...(generation.choice ? { choice: generation.choice } : {}) })
         request.current = settledRequestId(request.current, sent, newPanelRequestId)
       }
-      catch (cause) { setError(cause); throw cause }
+      catch (cause) {
+        // A job known to have failed is over, so the next Generate is a new one. Any other error keeps the id: the outcome
+        // may be unknown or the output delivered, and a new request could be charged twice.
+        if ((cause as { jobFailed?: boolean } | null)?.jobFailed) request.current = settledRequestId(request.current, sent, newPanelRequestId)
+        setError(cause)
+        throw cause
+      }
     } }} />
 }

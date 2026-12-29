@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +33,9 @@ let page: Page
 let projectId: string
 let workId: string
 const errors: string[] = []
+// Set by a test to answer the page's requests out of turn; `reply` sends to the page
+type Intercept = { request?(request: { id?: number; method?: string }, reply: (message: object | string) => void): boolean; answer?(message: { id?: number; method?: string }, raw: string, reply: (message: object | string) => void): boolean }
+let intercept: Intercept | undefined
 
 const shot = async (name: string) => { if (shotDir) await page.screenshot({ path: join(shotDir, name), animations: 'disabled' }) }
 const switcher = () => page.getByRole('button', { name: 'Switch project', exact: true })
@@ -67,6 +70,16 @@ async function write(lines: readonly string[]) {
   }
 }
 
+/** Restores a file through the Works shelf's own menu item. */
+async function restoreFromShelf(path: string) {
+  await switcher().click()
+  const menu = page.getByRole('menu', { name: 'Project', exact: true })
+  await menu.getByRole('tab', { name: 'Works', exact: true }).click()
+  await chooseFile(() => menu.getByRole('menuitem', { name: 'Restore from backup…', exact: true }).click(), path)
+}
+const backupFile = () => join(backupDir, readdirSync(backupDir).find(name => name.endsWith('.visworkbackup'))!)
+const restoreFailure = () => page.getByText(/^Restore from a backup file failed: /)
+
 async function download(format: 'Markdown' | 'Word document (DOCX)' | 'Printable PDF'): Promise<{ name: string; bytes: Buffer }> {
   await exportDialog().getByRole('radio', { name: format, exact: true }).check()
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), exportDialog().getByRole('button', { name: 'Export', exact: true }).click()]) as [Download, unknown]
@@ -95,8 +108,13 @@ describe.skipIf(!ready)('Writing works, Phase 1 journey', () => {
     // The web host would ask studiod to show a system folder dialog; the test answers it with its own folder
     await page.routeWebSocket(/\/ws(?:\?|$)/, route => {
       const server = route.connectToServer()
+      const reply = (message: object | string) => route.send(typeof message === 'string' ? message : JSON.stringify(message))
+      server.onMessage(message => {
+        if (!intercept?.answer?.(JSON.parse(String(message)), String(message), reply)) route.send(message)
+      })
       route.onMessage(message => {
         const request = JSON.parse(String(message)) as { id?: number; method?: string }
+        if (intercept?.request?.(request, reply)) return
         if (request.method !== 'fs.pickDirectory') { server.send(message); return }
         route.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { path: backupDir, cancelled: false, unsupported: false } }))
       })
@@ -267,12 +285,8 @@ describe.skipIf(!ready)('Writing works, Phase 1 journey', () => {
   }, 90_000)
 
   it('restores a backup from the Works shelf and opens it', async () => {
-    const file = join(backupDir, readdirSync(backupDir).find(name => name.endsWith('.visworkbackup'))!)
     const before = new Set(daemon.spaces.list().map(space => space.spaceId))
-    await switcher().click()
-    const menu = page.getByRole('menu', { name: 'Project', exact: true })
-    await menu.getByRole('tab', { name: 'Works', exact: true }).click()
-    await chooseFile(() => menu.getByRole('menuitem', { name: 'Restore from backup…', exact: true }).click(), file)
+    await restoreFromShelf(backupFile())
     await expect.poll(() => daemon.spaces.list().filter(space => space.kind === 'work' && !before.has(space.spaceId)).length, { timeout: 30_000 }).toBe(1)
     const added = daemon.spaces.list().find(space => space.kind === 'work' && !before.has(space.spaceId))!
     await expect.poll(async () => (await switcher().innerText()).includes(added.name), { timeout: 15_000 }).toBe(true)
@@ -281,4 +295,66 @@ describe.skipIf(!ready)('Writing works, Phase 1 journey', () => {
     await shot('05-shelf-restore.png')
     expect(errors).toEqual([])
   }, 90_000)
+
+  it('opens a restored work when a change notice makes the page read the project list again', async () => {
+    const before = new Set(daemon.spaces.list().map(space => space.spaceId))
+    const reads: number[] = []
+    const answers = new Map<number, string>()
+    intercept = {
+      // The page's read after the restore gets company: a change notice starts a second read before the first answers
+      request: (request, reply) => {
+        if (request.method === 'space.list' && reads.push(request.id!) === 1) reply({ jsonrpc: '2.0', method: 'events.spacesChanged', params: {} })
+        return false
+      },
+      // The daemon's own notice travels apart from the upload's answer, so only the one above decides the order
+      answer: (message, raw, reply) => {
+        if (message.method === 'events.spacesChanged') return true
+        if (!reads.includes(message.id!)) return false
+        answers.set(message.id!, raw)
+        if (answers.size === 2) for (const id of reads) reply(answers.get(id)!)
+        return answers.size <= 2
+      },
+    }
+    try {
+      await restoreFromShelf(backupFile())
+      await expect.poll(() => answers.size, { timeout: 30_000 }).toBe(2)
+      const added = daemon.spaces.list().find(space => space.kind === 'work' && !before.has(space.spaceId))!
+      await page.getByText(`Restored as the new work “${added.name}”.`, { exact: true }).waitFor()
+      await expect.poll(() => new URL(page.url()).searchParams.get('space')).toBe(added.spaceId)
+      await expect.poll(async () => (await switcher().innerText()).includes(added.name)).toBe(true)
+      await page.getByRole('button', { name: 'Open chapter: Chapter 2', exact: true }).waitFor()
+      expect(await restoreFailure().count()).toBe(0)
+      expect(errors).toEqual([])
+    } finally { intercept = undefined }
+  }, 90_000)
+
+  it('says a restored work could not be opened, not that the restore failed', async () => {
+    const before = new Set(daemon.spaces.list().map(space => space.spaceId))
+    intercept = { request: (request, reply) => {
+      if (request.method !== 'events.subscribe') return false
+      reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Connection lost', data: { code: 'unavailable' } } })
+      return true
+    } }
+    try {
+      await restoreFromShelf(backupFile())
+      await page.getByText(/^Switch project failed: /).waitFor({ timeout: 30_000 })
+      const added = daemon.spaces.list().find(space => space.kind === 'work' && !before.has(space.spaceId))!
+      await page.getByText(`Restored as the new work “${added.name}”.`, { exact: true }).waitFor()
+      expect(await restoreFailure().count()).toBe(0)
+    } finally { intercept = undefined }
+  }, 90_000)
+
+  it('says so when a restore really fails', async () => {
+    const count = daemon.spaces.list().length
+    const broken = join(dir, 'broken.visworkbackup')
+    writeFileSync(broken, 'not a backup')
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    // The page takes the focus once its text is there, which closes a menu opened earlier
+    await manuscript().waitFor()
+    await expect.poll(() => manuscript().evaluate(element => element.contains(document.activeElement))).toBe(true)
+    await restoreFromShelf(broken)
+    await restoreFailure().waitFor({ timeout: 30_000 })
+    expect(await page.getByText(/^Restored as the new work /).count()).toBe(0)
+    expect(daemon.spaces.list()).toHaveLength(count)
+  }, 60_000)
 })

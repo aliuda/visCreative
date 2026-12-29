@@ -4,6 +4,8 @@ import { App } from './App'
 import { messages, shellMessages } from './messages'
 import { openSpace, useSpaceView } from './space'
 import { RpcError } from './rpc'
+import { useTelemetryChoice } from './Telemetry'
+import type { MethodResult } from '@vis/protocol'
 
 export function initialLocale(): Locale {
   try {
@@ -34,11 +36,15 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   const [preference, setPreference] = useState<Locale | null>(null)
   const [error, setError] = useState<unknown>(null)
   const revision = useRef(0)
+  const { telemetry, loaded: telemetryLoaded } = useTelemetryChoice(conn.rpc, preference)
   useEffect(() => {
     if (status !== 'open') return
+    // The desktop shell measures its start up to this point (RFC 0063)
+    window.visDesktop?.connected?.()
     let current = true
     const read = revision.current
-    void conn.rpc.call<{ locale: Locale | null }>('preferences.get', {}).then(result => {
+    void conn.rpc.call<MethodResult<'preferences.get'>>('preferences.get', {}).then(result => {
+      if (current) telemetryLoaded(result.telemetry)
       if (!current || revision.current !== read) return
       setPreference(result.locale)
       setLocale(result.locale)
@@ -52,7 +58,7 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
       } else setError(error)
     })
     return () => { current = false }
-  }, [conn, status, setLocale])
+  }, [conn, status, setLocale, telemetryLoaded])
   const saveLocale = async (next: Locale | null) => {
     revision.current++
     const result = await conn.rpc.call<{ locale: Locale | null }>('preferences.set', { locale: next })
@@ -62,6 +68,6 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   }
   return <>
     {error ? <div role="alert">{describeError(error, locale)}</div> : null}
-    <App conn={conn} localePreference={preference} onLocaleChange={saveLocale} />
+    <App conn={conn} localePreference={preference} onLocaleChange={saveLocale} telemetry={telemetry} />
   </>
 }

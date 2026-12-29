@@ -113,6 +113,7 @@
 为此补两处契约：
 
 - `SessionSummary.queuedMessageCount`：该会话排队中（`draft`）的消息数，刷新后也能准确显示 N；旧事件没有该字段，按 0 处理。
+- Note (2026-12): when no draft waits, `queuedMessageCount` is 1 for [work mail that cannot start a turn by itself](0009-work-items-and-board.md#投递). It does not add mail to drafts. While a card is in Done only typed drafts count. `queuedMailOnly` says that only work mail waits. **Clear** then has nothing to withdraw and is left out.
 - ui 专用 `session.clearQueue({ requestId, sessionId })` → `{ withdrawnMessageIds }`：撤回用户排队的消息（状态变为 `withdrawn`），按 `requestId` 幂等。工作项投递的回报批次不撤回，避免回报丢失；它们留在队列里，等「继续」后照常投递。清空不改变暂停状态。输入框里直接发送新消息时，如果队列已暂停，也先提示「队列已暂停」并提供「继续并发送」。
 
 ## 实施拆分
@@ -142,7 +143,7 @@
 
 User messages and Agent replies always display in full, without folding, clipping or an expand control. This supersedes the original long-message folding option.
 
-A retained `draft` whose work item has left `in_progress` (unless waiting for an execution slot), or whose session is archived, is shown as “Not sent: work has ended”. The queue explains the reason and offers **Reopen work and send** or the existing confirmed withdrawal action, including for archived sessions. Nothing silently drops the message. `work.reopen` accepts an optional UI-only `resumeSessionId`: it must identify a linked session with an ordinary unsent user draft, restores that session and reactivates the work through the existing slot queue. Without it, the original done-only transition remains. An active turn keeps running; no interruption is added.
+A retained `draft` whose work item has left `in_progress` (unless waiting for an execution slot), or whose session is archived, is shown as “Not sent: work not in progress”. The queue explains the reason and offers **Reopen work and send** or the existing confirmed withdrawal action, including for archived sessions. Nothing silently drops the message. `work.reopen` accepts an optional UI-only `resumeSessionId`: it must identify a linked session with an ordinary unsent user draft or [mail that waits](0009-work-items-and-board.md#投递), restores that session and reactivates the work through the existing slot queue. Without it, the original done-only transition remains. An active turn keeps running; no interruption is added.
 
 Transcript reads enrich user payloads with their persisted `deliveryState`; the UI prefers newer live state events and falls back to that read value after reload. Older payloads without the field remain readable.
 

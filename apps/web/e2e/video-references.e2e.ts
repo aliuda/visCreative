@@ -275,7 +275,7 @@ describe.skipIf(!ready)('Video references from the model catalog', () => {
     await expect.poll(() => generate().isDisabled()).toBe(true)
     await settingsLink().click()
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
-    await expect.poll(() => settings.getByRole('button', { name: 'Media hosting', exact: true }).getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(() => settings.getByRole('button', { name: 'Media hosting', exact: true }).getAttribute('aria-current')).toBe('page')
     await settings.getByLabel('Hosting region', { exact: true }).fill('cn-beijing')
     await settings.getByLabel('Bucket', { exact: true }).fill('reference-clips')
     await settings.getByLabel('Access key ID', { exact: true }).fill('testAK')

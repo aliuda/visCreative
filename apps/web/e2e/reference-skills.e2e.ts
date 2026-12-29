@@ -27,7 +27,7 @@ let sequence = 0
 const rid = () => `reference-skills-e2e-${++sequence}`
 const settings = () => page.getByRole('dialog', { name: '设置', exact: true })
 const library = () => settings().getByRole('region', { name: '我的 Skill', exact: true })
-const examples = () => library().getByRole('list', { name: '剪辑 Skill 示例', exact: true })
+const examples = () => library().getByRole('list', { name: 'Skill 示例', exact: true })
 const button = (name: string) => library().getByRole('button', { name, exact: true })
 const skills = async (): Promise<LibrarySkill[]> => (await admin.call('skill.libraryList', {})).skills
 const references = async (): Promise<ReferenceSkill[]> => (await admin.call('skill.libraryList', {})).references
@@ -74,21 +74,21 @@ describe.skipIf(!ready)('RFC 0058 2.5 reference editing skills', () => {
     removeTempDir(projects)
   }, 30_000)
 
-  it('previews an example, copies it into the editor, and uses only the author\'s edited copy in a project', async () => {
+  it('previews an example, copies it without leaving the list, and uses only the author\'s edited copy in a project', async () => {
     await page.getByRole('button', { name: '切换项目', exact: true }).click()
     await page.getByRole('menu', { name: '项目', exact: true }).getByRole('menuitem').filter({ has: page.getByText(project.name, { exact: true }) }).click()
     await expect.poll(() => page.getByRole('button', { name: '切换项目', exact: true }).textContent()).toContain(project.name)
     await page.getByRole('button', { name: '设置', exact: true }).click()
     await settings().getByRole('button', { name: '我的 Skill', exact: true }).click()
     await library().waitFor()
-    const summary = library().getByText('剪辑 Skill 示例（4）', { exact: true })
+    const summary = library().getByText('Skill 示例（7）', { exact: true })
     await summary.waitFor()
     // Collapsed until the author asks, and nothing is installed by looking
     expect(await examples().isVisible()).toBe(false)
     await summary.focus()
     await page.keyboard.press('Enter')
     await examples().waitFor()
-    expect(await examples().getByRole('listitem').count()).toBe(4)
+    expect(await examples().getByRole('listitem').count()).toBe(7)
     await shot('examples')
 
     const [beatCut] = await references()
@@ -105,23 +105,33 @@ describe.skipIf(!ready)('RFC 0058 2.5 reference editing skills', () => {
     expect(await skills()).toEqual([])
     expect((await admin.call('skill.list', { spaceId: project.spaceId })).skills).toEqual([])
 
+    // The list stays: the row says it is there now, its button opens the copy, and a notice leads to the saved skill
+    const row = examples().getByRole('listitem').filter({ hasText: '踩点剪辑' })
     await button('复制 踩点剪辑 到我的 Skill').click()
-    await library().getByText('已复制到我的 Skill。可以改成你自己的做法。', { exact: true }).waitFor()
-    await expect.poll(() => library().getByLabel('名称', { exact: true }).inputValue()).toBe('beat-cut')
-    expect(await library().getByLabel('Skill 正文', { exact: true }).inputValue()).toBe(beatCut!.body)
-    await shot('copied-editor')
+    await library().getByText('已将「踩点剪辑」复制到我的 Skill。可以改成你自己的做法。', { exact: true }).waitFor()
+    await row.getByText('已加入我的 Skill', { exact: true }).waitFor()
+    expect(await examples().isVisible()).toBe(true)
+    expect(await library().getByLabel('名称', { exact: true }).count()).toBe(0)
+    expect(await button('复制 踩点剪辑 到我的 Skill').count()).toBe(0)
+    await expect.poll(() => button('打开我的 踩点剪辑').evaluate(element => element === document.activeElement)).toBe(true)
+    await shot('copied-in-place')
+    await button('查看 踩点剪辑').click()
+    await expect.poll(() => button('编辑 beat-cut').evaluate(element => element === document.activeElement)).toBe(true)
     const [copied] = await skills()
     expect(copied).toMatchObject({ name: 'beat-cut', revision: 1, addToNewProjects: false })
     expect(existsSync(join(project.rootPath, 'skills/beat-cut'))).toBe(false)
 
+    await button('打开我的 踩点剪辑').click()
+    await expect.poll(() => library().getByLabel('名称', { exact: true }).inputValue()).toBe('beat-cut')
+    expect(await library().getByLabel('Skill 正文', { exact: true }).inputValue()).toBe(beatCut!.body)
+    expect(await button('重新读取').count()).toBe(0)
     const mine = '# 我的踩点\n\n只在重拍上切，其余留给呼吸。\n'
     await library().getByLabel('Skill 正文', { exact: true }).fill(mine)
     await button('保存到我的 Skill').click()
     await library().getByText('已保存到我的 Skill。', { exact: true }).waitFor()
     await button('返回我的 Skill').click()
     // The section stays open across the editor
-    const row = examples().getByRole('listitem').filter({ hasText: '踩点剪辑' })
-    await row.getByText('你已有自己的版本', { exact: true }).waitFor()
+    await row.getByText('已加入我的 Skill', { exact: true }).waitFor()
     expect(await button('复制 踩点剪辑 到我的 Skill').count()).toBe(0)
     await button('在此项目使用 beat-cut').click()
     await library().getByText(/^已复制到此项目/).waitFor()
@@ -143,15 +153,15 @@ describe.skipIf(!ready)('RFC 0058 2.5 reference editing skills', () => {
       await english.getByRole('button', { name: 'Settings', exact: true }).click()
       const dialog = english.getByRole('dialog', { name: 'Settings', exact: true })
       await dialog.getByRole('button', { name: 'My skills', exact: true }).click()
-      await dialog.getByText('Example editing skills (4)', { exact: true }).click()
-      const row = dialog.getByRole('list', { name: 'Example editing skills', exact: true }).getByRole('listitem').filter({ hasText: 'Cut on the beat' })
-      await row.getByText('You have your own version', { exact: true }).waitFor()
+      await dialog.getByText('Example skills (7)', { exact: true }).click()
+      const row = dialog.getByRole('list', { name: 'Example skills', exact: true }).getByRole('listitem').filter({ hasText: 'Cut on the beat' })
+      await row.getByText('In My skills', { exact: true }).waitFor()
       await row.scrollIntoViewIfNeeded()
       await english.screenshot({ path: join(artifacts, 'shadowed-en.png'), animations: 'disabled' })
       const [mine] = await skills()
       await admin.call('skill.libraryDelete', { skillId: mine!.skillId, expectedRevision: mine!.revision })
       await row.getByRole('button', { name: 'Copy Cut on the beat to My skills', exact: true }).click()
-      await dialog.getByText('Copied to My skills. Change it to suit the way you work.', { exact: true }).waitFor()
+      await dialog.getByText('Copied “Cut on the beat” to My skills. Change it to suit the way you work.', { exact: true }).waitFor()
       const [again, ...others] = await skills()
       expect(others).toEqual([])
       expect(again!.skillId).not.toBe(mine!.skillId)
@@ -188,7 +198,7 @@ describe.skipIf(!ready)('RFC 0058 2.5 reference editing skills', () => {
       await lossy.getByRole('button', { name: '设置', exact: true }).click()
       const dialog = lossy.getByRole('dialog', { name: '设置', exact: true })
       await dialog.getByRole('button', { name: '我的 Skill', exact: true }).click()
-      await dialog.getByText('剪辑 Skill 示例（4）', { exact: true }).click()
+      await dialog.getByText('Skill 示例（7）', { exact: true }).click()
       const named = async (name: string) => (await skills()).filter(skill => skill.name === name).length
 
       lose = 'request'
@@ -201,10 +211,9 @@ describe.skipIf(!ready)('RFC 0058 2.5 reference editing skills', () => {
         if (await copy.isVisible() && await copy.isEnabled()) await copy.click()
         return named('trim-silence')
       }, { timeout: 10_000, interval: 300 }).toBe(1)
-      await dialog.getByText('已复制到我的 Skill。可以改成你自己的做法。', { exact: true }).waitFor()
+      await dialog.getByText('已将「剪掉静音」复制到我的 Skill。可以改成你自己的做法。', { exact: true }).waitFor()
       expect(requests).toHaveLength(2)
       expect(requests[1]).toEqual(requests[0])
-      await dialog.getByRole('button', { name: '返回我的 Skill', exact: true }).click()
 
       lose = 'response'
       await dialog.getByRole('button', { name: '复制 改为竖屏构图 到我的 Skill', exact: true }).click()

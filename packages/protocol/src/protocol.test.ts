@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SKILL_SOURCE_LIMITS } from './runtime'
 import { METHODS, isMethodName } from './methods'
+import { findSkill, projectHoldsSkillName } from './skill-names'
 import { sniffImageMime } from './asset'
 import { WorkMessageKind, WorkMessageFrom, WorkFailure, WorkSessionView } from './work'
 import { NodeView, ORGANIZE_LIMITS, ORGANIZE_PROPOSAL_LIMITS, OrganizeProposalStatus } from './canvas'
@@ -383,7 +384,7 @@ describe('protocol', () => {
 
   it('author skill drafts are Agent-only and library decisions are UI-only (0033)', () => {
     expect(METHODS['skill.proposeDraft'].callers).toEqual(['agent'])
-    for (const method of ['skill.libraryList', 'skill.libraryGet', 'skill.librarySave', 'skill.discardDraft', 'skill.use', 'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts', 'skill.draftState'] as const) expect(METHODS[method].callers).toEqual(['ui'])
+    for (const method of ['skill.libraryList', 'skill.libraryGet', 'skill.librarySave', 'skill.discardDraft', 'skill.use', 'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.setGlobal', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts', 'skill.draftState'] as const) expect(METHODS[method].callers).toEqual(['ui'])
     const content = { name: 'my-method', description: 'My stated method', body: 'Keep my reasons.' }
     expect(METHODS['skill.proposeDraft'].params.safeParse({ requestId: 'r', ...content }).success).toBe(true)
     for (const name of ['../escape', '.hidden', 'a/b', 'a\\b', 'a:b', 'a<b', 'a>b', 'a"b', 'a|b', 'a?b', 'a*b', 'trail.', 'CON', 'nul.md', 'COM1', 'lpt9.txt', 'CONIN$', 'CONOUT$', 'CON .md', '']) expect(METHODS['skill.proposeDraft'].params.safeParse({ requestId: 'r', ...content, name }).success).toBe(false)
@@ -398,6 +399,25 @@ describe('protocol', () => {
     expect(METHODS['skill.librarySave'].params.safeParse({ ...save, draftId: 'd', skillId: 's' }).success).toBe(false)
     expect(METHODS['skill.librarySave'].params.safeParse({ ...save, draftId: 'd' }).success).toBe(true)
     expect(METHODS['skill.librarySave'].params.safeParse({ ...save, skillId: 's', expectedRevision: 0 }).success).toBe(false)
+  })
+
+  it('Global skills are additive: results from daemons before them stay valid, and one key decides what a name means (0033 step c)', () => {
+    const version = 'a'.repeat(64)
+    const saved = { skillId: 's', revision: 1, version, contentHash: version, name: 'calm-cut', description: 'd', createdAt: 1, updatedAt: 1, addToNewProjects: true }
+    expect(METHODS['skill.setGlobal'].result.parse(saved)).toEqual(saved)
+    expect(METHODS['skill.setGlobal'].result.parse({ ...saved, global: true })).toMatchObject({ global: true })
+    expect(METHODS['skill.setGlobal'].params.safeParse({ skillId: 's', enabled: true }).success).toBe(false)
+    const project = { skillsPath: '/p/skills', skills: [], problems: [] }
+    expect(METHODS['skill.list'].result.parse(project)).toEqual(project)
+    expect(METHODS['skill.list'].result.safeParse({ ...project, globals: [{ skillId: 's', version, name: 'calm-cut', description: 'd', state: 'active' }] }).success).toBe(true)
+    const skills = [{ name: 'Calm-Cut', path: 'C:\\p\\skills\\Folder\\SKILL.md' }, { name: 'calm-cut', path: '/p/skills/second/SKILL.md' }]
+    expect(findSkill(skills, 'calm-cut')).toBe(skills[1])
+    expect(findSkill(skills, 'CALM-CUT')).toBe(skills[0])
+    expect(findSkill([{ name: 'caf\u00e9' }], 'CAFE\u0301')).toBeDefined()
+    expect(findSkill(skills, 'calm')).toBeUndefined()
+    const held = { skills, problems: [{ dir: 'Broken' }] }
+    for (const name of ['calm-cut', 'folder', 'SECOND', 'broken']) expect(projectHoldsSkillName(held, name), name).toBe(true)
+    expect(projectHoldsSkillName(held, 'free')).toBe(false)
   })
 
   it('skill import and management are UI-only and staging requires exactly one source (0017)', () => {

@@ -35,7 +35,7 @@ export function HandOverDialog(p: Props) {
   if (!checked) return null
   if ('error' in checked) return <Unavailable onClose={p.onClose} error={checked.error} onRetry={() => { setChecked(null); setAttempt(value => value + 1) }} />
   if (checked.plan.blocked) return <Unavailable onClose={p.onClose} error={{ message: '', data: { reason: `handover.${checked.plan.blocked}` } }} />
-  return <HandOverForm {...p} plan={checked.plan} />
+  return <HandOverForm {...p} plan={checked.plan} onReread={async () => setChecked({ plan: await p.host.plan(p.sessionId) })} />
 }
 
 function Unavailable({ error, onClose, onRetry }: { error: unknown; onClose(): void; onRetry?(): void }) {
@@ -71,7 +71,7 @@ export function useHandOverSubmission(onClose: () => void, focus?: RefObject<HTM
   return { modal, busy, error: error ? describeError(error, locale) : null, reset, submit }
 }
 
-function HandOverForm({ sessionId, host, plan, onClose, taskInput }: Props & { plan: HandOverPlan }) {
+function HandOverForm({ sessionId, host, plan, onReread, onClose, taskInput }: Props & { plan: HandOverPlan; onReread(): Promise<void> }) {
   const m = useMessages(handOverMessages)
   const format = useFormat()
   const [values, setValues] = useState(() => {
@@ -79,13 +79,19 @@ function HandOverForm({ sessionId, host, plan, onClose, taskInput }: Props & { p
     return { image: String(limits.image), video: String(limits.video), audio: String(limits.audio) }
   })
   const [dirty, setDirty] = useState(false)
+  /** Start was refused because the plan no longer held. The one shown now is new, and the numbers are still the author's. */
+  const [changed, setChanged] = useState(false)
   const { busy, error, modal, submit, reset } = useHandOverSubmission(onClose, taskInput, dirty)
   const parsed = HandOverLimits.safeParse(Object.fromEntries(KINDS.map(kind => [kind, /^\d+$/.test(values[kind]) ? Number(values[kind]) : NaN])))
 
   const start = (event: FormEvent) => {
     event.preventDefault()
     if (parsed.success) void submit(async id => {
-      await host.start(sessionId, parsed.data, id)
+      setChanged(false)
+      try { await host.start(sessionId, parsed.data, plan.working, id) } catch (error) {
+        if ((error as { data?: { reason?: unknown } }).data?.reason === 'handover.changed') { await onReread(); setChanged(true); reset() }
+        throw error
+      }
       if (plan.generation) try { localStorage.setItem(REMEMBERED, JSON.stringify(parsed.data)) } catch { /* Start small again next time */ }
     })
   }
@@ -117,7 +123,7 @@ function HandOverForm({ sessionId, host, plan, onClose, taskInput }: Props & { p
           <summary>{m.learnMore}<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></summary>
           <ul>{plan.working ? <><li>{m.moreWaitingDelete}</li>{plan.generation ? <li>{m.moreWaitingBatch}</li> : null}</> : null}{plan.generation ? <><li>{m.moreProtected}</li><li>{m.moreCount}</li></> : <li>{m.moreProtected}</li>}<li>{m.moreRuns}</li></ul>
         </details>
-        {error ? <p role="alert" className="vis-dialog-error">{error}</p> : null}
+        {error ? <p role="alert" className="vis-dialog-error">{changed ? plan.working ? m.changedToWorking : m.changedToIdle : error}</p> : null}
       </div>
       <footer className="vis-dialog-footer">
         <button type="button" data-initial-focus disabled={busy} onClick={onClose}>{m.cancel}</button>

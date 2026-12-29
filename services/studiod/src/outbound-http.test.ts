@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import ProxyAgent from 'undici/lib/dispatcher/proxy-agent.js'
 import Agent from 'undici/lib/dispatcher/agent.js'
 import { builtinProviderTypes, providerTransportError } from '@vis/generation'
+import { createFfmpegMedia } from '@vis/assets'
 import type { HostingConfig } from '@vis/protocol'
 import { createLoopbackTls } from '../../../scripts/testing/loopback-tls'
 import { agentProxySupported, createOutboundHttp, environmentProxyApplies, isLoopbackHost, ProxyUnavailableError, type OutboundHttp } from './outbound-http'
@@ -310,6 +311,26 @@ describe('outbound routing precedence (RFC 0056)', () => {
     expect(originRequests.every(request => request.proxyAuthorization === undefined)).toBe(true)
   })
 
+  it('sends telemetry through the global proxy, else the environment, and never through the rule of a service (RFC 0063)', async () => {
+    const telemetry = outbound.fetchFor({ kind: 'telemetry' })
+    simulateEnvironmentProxy()
+    for (const scope of [ark, { kind: 'hosting' } as const]) await outbound.update({ scope, mode: 'custom', url: `https://${ENCODED}@${secureProxy.url.slice('https://'.length)}` })
+    let before = connects()
+    expect(await text(telemetry)).toBe('pong')
+    expect(delta(before)).toEqual([1, 0, 0])
+    await outbound.update({ scope: { kind: 'global' }, mode: 'custom', url: `http://${ENCODED}@${userProxy.url.slice('http://'.length)}` })
+    before = connects()
+    expect(await text(telemetry)).toBe('pong')
+    expect(delta(before)).toEqual([0, 1, 0])
+    expect(userProxy.auth.at(-1)).toBe(BASIC)
+    // A configured proxy that cannot be used stops the request; going around it is never the fallback
+    await outbound.update({ scope: { kind: 'global' }, mode: 'custom', url: userProxy.url })
+    await outbound.clearSecret({ scope: { kind: 'global' } })
+    before = connects()
+    await expect(text(telemetry)).rejects.toThrow()
+    expect(delta(before)[0]).toBe(0)
+  })
+
   it('keeps loopback destinations and redirects to them off every proxy', async () => {
     simulateEnvironmentProxy()
     await outbound.update({ scope: ark, mode: 'custom', url: `http://${ENCODED}@${userProxy.url.slice('http://'.length)}` })
@@ -538,6 +559,64 @@ describe('credential binding and atomic changes (RFC 0056)', () => {
     expect(await secrets.get(account('provider:ark-main'))).toBe(record(userProxy.url))
     expect(await text(outbound.fetchFor(ark))).toBe('pong')
     expect(userProxy.auth.at(-1)).toBe(BASIC)
+  })
+
+  it('changes the rule of a service only while it is the one the author saw, also when it is replaced during the store write', async () => {
+    let type = 'ark'
+    restart({ providerMatches: (_id, expected) => expected.type === type && expected.baseUrl === 'https://ark.example.test' })
+    const expected = { type: 'ark', baseUrl: 'https://ark.example.test' }
+    const credentials = { username: USER, password: PASSWORD }
+    const changed = { code: 'revision_conflict', details: { reason: 'provider.changed' } }
+    await outbound.update({ scope: ark, mode: 'custom', url: userProxy.url, credentials, expected })
+    const stored = await secrets.get(account('provider:ark-main'))
+    const before = await outbound.get()
+    type = 'other'
+    for (const change of [{ mode: 'direct' as const }, { mode: 'custom' as const, url: secureProxy.url }, { mode: 'custom' as const, url: secureProxy.url, credentials }]) {
+      await expect(outbound.update({ scope: ark, ...change, expected })).rejects.toMatchObject(changed)
+    }
+    await expect(outbound.clearSecret({ scope: ark, expected })).rejects.toMatchObject(changed)
+    type = 'ark'
+    const set = secrets.set
+    vi.spyOn(secrets, 'set').mockImplementationOnce(async (...args) => { await set(...args); type = 'other' })
+    await expect(outbound.update({ scope: ark, mode: 'custom', url: secureProxy.url, credentials: { ...credentials, username: 'other' }, expected })).rejects.toMatchObject(changed)
+    expect(await outbound.get()).toEqual(before)
+    expect(await secrets.get(account('provider:ark-main'))).toBe(stored)
+    // Older windows and the other scopes name no service
+    await outbound.update({ scope: ark, mode: 'direct' })
+    await outbound.update({ scope: { kind: 'global' }, mode: 'custom', url: userProxy.url, expected })
+  })
+
+  it('a service cannot be replaced while its proxy login is being cleared', async () => {
+    const services = createProviderManager({
+      dataDir: dir, builtins: [], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } }, secrets: createMemorySecretStore(),
+      media: createFfmpegMedia(), onChange: () => {},
+    })
+    const configured = (baseUrl: string) => services.update({
+      providers: [{ id: 'ark-main', type: 'volcengine-ark', label: 'Ark', baseUrl, imageModels: [], videoModels: [], audioModels: [] }],
+      defaults: {}, limits: { maxConcurrent: 1, dailyImage: 1, dailyVideo: 1, dailyAudio: 1 },
+    })
+    const expected = { type: 'volcengine-ark', baseUrl: 'https://first.example.test' }
+    await configured(expected.baseUrl)
+    restart({ providerExists: services.has, providerMatches: services.matches, holdProviders: services.hold })
+    const login = { scope: ark, mode: 'custom' as const, url: authenticated(userProxy) }
+    await outbound.update({ ...login, expected })
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const remove = secrets.delete
+    const deleting = vi.spyOn(secrets, 'delete').mockImplementationOnce(async key => { await held; await remove(key) })
+    const cleared = outbound.clearSecret({ scope: ark, expected })
+    await vi.waitFor(() => expect(deleting).toHaveBeenCalledTimes(1))
+    const replaced = configured('https://second.example.test')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(services.matches('ark-main', expected)).toBe(true)
+    release()
+    expect((await cleared).providers['ark-main']!.hasSecret).toBe(false)
+    await replaced
+    expect(services.matches('ark-main', expected)).toBe(false)
+    // For the new service the old window has nothing to say
+    await outbound.update(login)
+    await expect(outbound.clearSecret({ scope: ark, expected })).rejects.toMatchObject({ details: { reason: 'provider.changed' } })
+    expect((await outbound.get()).providers['ark-main']!.hasSecret).toBe(true)
   })
 
   it('puts the previous credential back when the settings cannot be saved', async () => {

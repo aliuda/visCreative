@@ -154,10 +154,17 @@ it('writes nothing on name conflicts without replacement; replacement backs up o
   expect(existsSync(join(root, 'skills/old-dir'))).toBe(false)
   const backup = readdirSync(join(data, 'removed-skills'))[0]!
   expect(readFileSync(join(data, 'removed-skills', backup, 'SKILL.md'), 'utf8')).toContain('旧描述')
-  const removed = service.remove('同名')
+  const removed = service.remove({ name: '同名' })
   expect(readFileSync(join(removed.removedPath, 'SKILL.md'), 'utf8')).toContain('新描述')
   // english-exempt: The message embeds the Chinese skill name supplied as user-content test data.
-  expect(() => service.remove('同名')).toThrow(expect.objectContaining({ code: 'not_found', message: '同名: does not exist or has expired', details: { reason: 'skill.not_found', params: { path: '同名' } } }))
+  expect(() => service.remove({ name: '同名' })).toThrow(expect.objectContaining({ code: 'not_found', message: '同名: does not exist or has expired', details: { reason: 'skill.not_found', params: { path: '同名' } } }))
+})
+
+it('refuses to guess by name when a second folder with it is only listed as a problem', () => {
+  skill(join(root, 'skills/a'), 'same')
+  skill(join(root, 'skills/b'), 'same')
+  expect(() => service.remove({ name: 'same' })).toThrow(expect.objectContaining({ details: { reason: 'skill.remove_ambiguous', params: { name: 'same' } } }))
+  expect(readdirSync(join(root, 'skills')).sort()).toEqual(['a', 'b'])
 })
 
 it('listing reports issues and hides importing while preserving existing selector behavior', () => {
@@ -250,7 +257,7 @@ it('cross-volume removal copies non-ASCII paths with spaces, nested files and fi
   const fileMode = statSync(executable).mode & 0o777
   const directoryMode = statSync(nested).mode & 0o777
   vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error('Cross-volume'), { code: 'EXDEV' }) })
-  const removed = service.remove('示例')
+  const removed = service.remove({ name: '示例' })
   expect(readFileSync(join(removed.removedPath, 'SKILL.md'), 'utf8')).toContain('name: 示例')
   const copied = join(removed.removedPath, '嵌套 folder', 'scripts')
   expect(readFileSync(join(copied, 'run'), 'utf8')).toBe('echo hello')
@@ -268,7 +275,7 @@ it('cross-volume removal rejects an existing target without changing either dire
     writeFileSync(join(target, 'existing'), 'keep')
     throw Object.assign(new Error('Cross-volume'), { code: 'EXDEV' })
   })
-  expect(() => service.remove('示例')).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+  expect(() => service.remove({ name: '示例' })).toThrow(expect.objectContaining({ code: 'EEXIST' }))
   expect(readFileSync(join(source, 'SKILL.md'), 'utf8')).toContain('name: 示例')
   expect(readdirSync(target)).toEqual(['existing'])
   expect(readFileSync(join(target, 'existing'), 'utf8')).toBe('keep')
@@ -289,7 +296,7 @@ it('cross-volume removal cleans partial copies and leaves the complete source af
     expect(statSync(copied).isFile()).toBe(true)
     throw new Error('Simulated copy failure')
   })
-  expect(() => service.remove('示例')).toThrow('Simulated copy failure')
+  expect(() => service.remove({ name: '示例' })).toThrow('Simulated copy failure')
   expect(readFileSync(join(source, 'SKILL.md'), 'utf8')).toContain('name: 示例')
   expect(readFileSync(join(source, 'nested', 'run'), 'utf8')).toBe('echo hello')
   expect(readdirSync(join(data, 'removed-skills'))).toEqual([])
@@ -301,7 +308,7 @@ it('cross-volume removal rejects directory links without following or removing t
   const outside = skill(join(dir, 'outside'), 'outside')
   symlinkSync(outside, join(source, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
   vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error('Cross-volume'), { code: 'EXDEV' }) })
-  expect(() => service.remove('示例')).toThrow(/Symlinks/)
+  expect(() => service.remove({ name: '示例' })).toThrow(/Symlinks/)
   expect(existsSync(join(source, 'link'))).toBe(true)
   expect(readFileSync(join(outside, 'SKILL.md'), 'utf8')).toContain('name: outside')
   expect(readdirSync(join(data, 'removed-skills'))).toEqual([])

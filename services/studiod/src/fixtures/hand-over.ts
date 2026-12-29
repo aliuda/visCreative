@@ -162,7 +162,7 @@ export const picture = (prompt: string, extra: object = {}) => ({ requestId: rid
 export async function handedOver(max = limits(10, 10)) {
   const c = await author()
   const session: SessionSummary = await c.call('session.create', { requestId: rid(), agentKind: 'codex' })
-  const started: HandOverSummary = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: max })
+  const started: HandOverSummary = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: max, working: false })
   await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Make the film', refs: [] })
   const { turn, agent } = await nextTurn(session.sessionId)
   return { c, session, handOverId: started.handOverId, turn, agent, report: (): Promise<HandOverReport> => c.call('handOver.report', { handOverId: started.handOverId }) }

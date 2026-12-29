@@ -1,6 +1,9 @@
 import type { OrganizeProposal } from '@vis/protocol'
-import { messagesFor, formatter } from '@vis/ui-kit'
+import { LocaleProvider, messagesFor, formatter } from '@vis/ui-kit'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { OrganizeProposalBar } from './OrganizeProposalBar'
 import { editOrganizeReview, editableGroupsFromSpecs, sameOrganizeGroups, sanitizeOrganizeGroups, seedOrganizeGroups } from './organize-proposal'
 import { controlMessages, messages, organizeProposalMessages } from './messages'
 
@@ -19,17 +22,54 @@ describe('Organize proposal preview', () => {
     expect(proposal.nodeIds).toEqual(['a', 'b'])
   })
 
-  it('formats the bar count and all three directions in both locales', () => {
+  it('formats the floating island summary for singular and plural counts across all modes in both locales without a project prefix', () => {
     for (const locale of ['en', 'zh-CN'] as const) {
       const m = messagesFor(organizeProposalMessages, locale)
-      const count = formatter(locale).number(1234)
+      const plural = formatter(locale).number(1234)
+      const single = formatter(locale).number(1)
       for (const mode of ['category', 'script', 'inPlace', 'groups'] as const) {
-        const text = m.suggestion('Layout partner', count, m.mode(mode), proposal.reason)
-        expect(text).toContain(count)
+        const text = m.summary(plural, m.mode(mode))
+        expect(text).toContain(plural)
         expect(text).toContain(m.mode(mode))
-        expect(text).toContain(proposal.reason)
+        expect(text).not.toContain('suggests organizing')
+      }
+      if (locale === 'en') {
+        expect(m.summary(single, m.mode('groups'))).toBe('Organize 1 node by groups')
+        expect(m.summary(plural, m.mode('category'))).toBe('Organize 1,234 nodes by category')
+        expect(m.position('1', '2')).toBe('Suggestion 1 of 2')
+      } else {
+        expect(m.summary(single, m.mode('groups'))).toBe('建议按分组整理 1 个节点')
+        expect(m.summary(plural, m.mode('category'))).toBe('建议按类别整理 1,234 个节点')
+        expect(m.position('1', '2')).toBe('第 1 / 2 条建议')
       }
     }
+  })
+
+  it('omits session attribution for a single proposal and shows index and muted source only when multiple proposals exist', () => {
+    const second: OrganizeProposal = { ...proposal, proposalId: 'proposal-2', sessionId: 'session-2' }
+    const titles = new Map([['session', 'Alpha session'], ['session-2', 'Beta session']])
+    const renderBar = (items: OrganizeProposal[], locale: 'en' | 'zh-CN' = 'en') => renderToStaticMarkup(createElement(LocaleProvider, {
+      locale,
+      setLocale() {},
+      children: createElement(OrganizeProposalBar, { proposals: items, sessionTitles: titles, busy: false, onPreview() {}, onDismiss() {} }),
+    }))
+    const singleHtml = renderBar([proposal])
+    expect(singleHtml).toContain('Organize 3 nodes by category')
+    expect(singleHtml).not.toContain('Alpha session')
+    expect(singleHtml).not.toContain('vis-organize-proposal-index')
+    expect(singleHtml).not.toContain('vis-organize-proposal-source')
+
+    const multiHtml = renderBar([second, proposal])
+    expect(multiHtml).toContain('Organize 3 nodes by category')
+    expect(multiHtml).toContain('aria-label="Suggestion 1 of 2"')
+    expect(multiHtml).toContain('>1/2<')
+    expect(multiHtml).toContain('vis-organize-proposal-source')
+    expect(multiHtml).toContain('Beta session')
+    expect(multiHtml).not.toContain('Beta session suggests')
+
+    const multiZhHtml = renderBar([second, proposal], 'zh-CN')
+    expect(multiZhHtml).toContain('建议按类别整理 3 个节点')
+    expect(multiZhHtml).toContain('aria-label="第 1 / 2 条建议"')
   })
 
   it('formats proposal scope, outside-scope counts, in-place hint and open-canvas label in both locales', () => {

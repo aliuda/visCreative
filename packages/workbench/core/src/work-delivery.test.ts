@@ -429,3 +429,29 @@ it('Send now force-ends hung readiness, retains the undelivered work batch, and 
     expect(messages().every(message => message.ackedAt !== null && !message.redelivered)).toBe(true)
   } finally { vi.useRealTimers() }
 })
+
+it('says of a start that hangs after Stop that nothing was delivered, and of a turn that was sent that it was', async () => {
+  vi.useFakeTimers()
+  try {
+    let entered!: () => void
+    const ready = new Promise<void>(resolve => { entered = resolve })
+    runtime.ensureReady = async () => { entered(); await new Promise<void>(() => {}) }
+    runtime.interruptTurn = () => new Promise<void>(() => {})
+    add('Paint the cover')
+    await ready
+    const state = () => db.select().from(s.messages).all().map(message => message.deliveryState)
+    const stop = () => { void service.stop({ requestId: id(), sessionId, turnId: db.select().from(s.turns).all().at(-1)!.id }) }
+    stop()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await service.idle()
+    expect(state()).toEqual(['rejected'])
+    runtime.ensureReady = async () => {}
+    service.sendMessage({ requestId: id(), sessionId, text: 'Add a border', refs: [] })
+    service.resumeQueue({ requestId: id(), sessionId })
+    await service.idle()
+    stop()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await service.idle()
+    expect(state()).toEqual(['rejected', 'delivered'])
+  } finally { vi.useRealTimers() }
+})

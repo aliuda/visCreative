@@ -8,8 +8,8 @@ const reference = { referenceId: 'beat-cut', name: 'beat-cut', description: 'Cut
 const list = METHODS['skill.libraryList'].result
 
 describe('RFC 0058 2.5 reference skill contract', () => {
-  it('ships four examples in a fixed order, each named so it can be a project directory', () => {
-    expect(ReferenceSkillId.options).toEqual(['beat-cut', 'tighten-to-duration', 'vertical-reframe', 'trim-silence'])
+  it('ships seven examples in a fixed order, each named so it can be a project directory', () => {
+    expect(ReferenceSkillId.options).toEqual(['beat-cut', 'tighten-to-duration', 'vertical-reframe', 'trim-silence', 'ground', 'reframe', 'sharpen'])
     for (const id of ReferenceSkillId.options) expect(SkillContent.shape.name.safeParse(id).success, id).toBe(true)
   })
 

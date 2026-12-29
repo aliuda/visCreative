@@ -1,5 +1,6 @@
 import { refreshReviews } from './reviews'
 import { createSkillLibrary, type SkillLibrary } from './skill-library'
+import { createSkillProjection, type RecordedPaths } from './skill-projection'
 import { createWorkingHabits, type WorkingHabits } from './working-habits'
 import { createTextDeletionService } from './text-deletion'
 import { readSeriesTexts } from './series-text'
@@ -42,6 +43,7 @@ import { bindRunTurn, createLibraryService, createMemoryService, dueAutoOrganize
 import { memoryAwareDelivery, packMemoryForTurn } from './memory-context'
 import { createHistorySearch, type HistorySearch } from './history-search'
 import { agentLabel, assertAgent, listAgents } from './agents'
+import type { Telemetry } from './telemetry'
 
 /**
  * Agent runtimes are supplied externally (by each Agent adapter): persistent events reach this space's SessionService via report,
@@ -112,6 +114,8 @@ export type SpaceHostOptions = {
   resolveProvider?: (id: string, configuration: unknown) => ProviderAdapter | undefined
   mapSubmitError?: (providerId: string, error: unknown) => unknown
   onSubmitError?: GenerationServiceDeps['onSubmitError']
+  /** RFC 0063: told about jobs and exports after they are committed */
+  telemetry?: Pick<Telemetry, 'jobCreated' | 'jobChanged' | 'exportCreated' | 'exportEnded'>
   now?: () => number
   watchdog?: import('@vis/workbench-core').TurnWatchdogOptions
   keepAwake?: () => import('./keep-awake').KeepAwake
@@ -125,6 +129,8 @@ export type SpaceHostOptions = {
   detachSeriesPending?: boolean
   /** RFC 0057 Phase 3: the author's Working habits (app.db), joined to this project's local memory block only. */
   workingHabits?: Pick<WorkingHabits, 'enabled' | 'tokens'>
+  /** The author's library: which Global skills this project gets (RFC 0033 step c). Without it a host knows only its own skills. */
+  skillLibrary?: Pick<SkillLibrary, 'effective' | 'projection'>
   /** Test hook for series memory publish: runs between the series commit and the project pin. */
   afterSeriesMemoryWrite?: () => void
   /** Streamed text outlet; Gateway pushes to UI clients subscribed to this space. */
@@ -190,6 +196,10 @@ export function suffixedProjectName(name: string, n: number): string {
   return `${head.trimEnd()}${suffix}`
 }
 
+/** The folder Agents read Global skills from is the app's own; a project or work directory there would make it writable. */
+const projectFolders = (rootPath: string) => [rootPath, ...['assets', 'skills', 'workspaces'].map(folder => join(rootPath, folder))]
+const directoryReserved = (path: string) => VisError.of('invalid_params', 'space.directory_reserved', { path }, 'This folder overlaps the application data that Agents read skills from; choose another folder')
+
 export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptions & { kind: SpaceKind }, rootPath = join(dir, 'project')): SpaceHost {
   const now = opts.now ?? Date.now
   const role: SpaceRole = { spaceKind: opts.kind }
@@ -210,8 +220,11 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   }
   // Sessions of this project may be given these directories to write, so the macOS Keychain exception never admits an
   // executable inside them, even before a session there has run in this process.
-  reserveWritableRoots([rootPath, ...db.select({ workDir: spaceSchema.sessions.workDir }).from(spaceSchema.sessions).all().map(row => row.workDir),
-    ...db.select({ workDir: spaceSchema.workItems.workDir }).from(spaceSchema.workItems).all().map(row => row.workDir)].filter((path): path is string => Boolean(path)))
+  const writableRoots = [rootPath, ...db.select({ workDir: spaceSchema.sessions.workDir }).from(spaceSchema.sessions).all().map(row => row.workDir),
+    ...db.select({ workDir: spaceSchema.workItems.workDir }).from(spaceSchema.workItems).all().map(row => row.workDir)].filter((path): path is string => Boolean(path))
+  reserveWritableRoots(writableRoots)
+  opts.skillLibrary?.projection.reserve([...writableRoots, ...projectFolders(rootPath)])
+  const assertWorkDir = (path: string) => { if (opts.skillLibrary?.projection.overlaps(path)) throw directoryReserved(path) }
   const workDir = (sessionId: string) => {
     const session = db.select().from(spaceSchema.sessions).where(eq(spaceSchema.sessions.id, sessionId)).get()
     if (!session) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
@@ -245,7 +258,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const entities = createEntityService({ db, now, latestSeriesRevisions: seriesEntities.latestRevisions, onEntitiesChanged: entitiesChanged })
   let sessions: SessionService | undefined
   const onDelivered = (assetVersionId: string) => { void mediaPreviews.prepare(assetVersionId) }
-  const mediaTasks = createMediaTaskService({ db, assets, role, onDelivered, exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
+  const mediaTasks = createMediaTaskService({ db, assets, role, onDelivered, ...(opts.telemetry ? { onExportCreated: opts.telemetry.exportCreated, onEnded: opts.telemetry.exportEnded } : {}), exportDir: join(dir, 'cache', 'exports'), now, isTurnStopping: turnId => sessions?.isTurnStopping(turnId) ?? false, onProgress: event => opts.onTransient?.(spaceId, event), ...(opts.media ? { media: opts.media } : {}), ...(opts.media?.paths ? { timeline: opts.media.paths } : {}), ...(opts.mediaTaskTimeoutMs !== undefined ? { timeoutMs: opts.mediaTaskTimeoutMs } : {}) })
   const mediaPreviews = createMediaPreviewService({ db, assets, dir: join(dir, 'cache', 'previews'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const scrubProxies = createScrubProxyService({ db, assets, dir: join(dir, 'cache', 'scrub'), ...(opts.media?.paths ? { paths: opts.media.paths } : {}) })
   const flights = createOwnedFlights()
@@ -259,6 +272,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}),
     ...(opts.mapSubmitError ? { mapSubmitError: opts.mapSubmitError } : {}),
     ...(opts.onSubmitError ? { onSubmitError: opts.onSubmitError } : {}),
+    ...(opts.telemetry ? { onJobCreated: opts.telemetry.jobCreated, onJobChanged: opts.telemetry.jobChanged } : {}),
     ...(opts.pollIntervalMs ? { pollIntervalMs: opts.pollIntervalMs } : {}),
   })
   const scriptBatches = createScriptBatchService({ db, canvas, generation, mediaTasks, providers: opts.providers, defaults: opts.defaults, now })
@@ -284,7 +298,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       return [[kind, instance]]
     }),
   ), opts.agentOptionsCache ?? new Map(), now)
-  sessions = createSessionService({ db, runtime, rootPath, assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: () => listProjectSkills(rootPath), now,
+  sessions = createSessionService({ db, runtime, rootPath, assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: options => opts.skillLibrary?.effective(rootPath, options) ?? listProjectSkills(rootPath), assertWorkDir, now,
     ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
     agentLabel: kind => agentLabel(opts.runtimes, kind),
     assertAgent: kind => assertAgent(opts.runtimes, kind),
@@ -294,6 +308,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     onContextCompacted: (t, sessionId) => forgetMemoryDelivery(t, sessionId),
     onWorkFailure: (t, failure, key) => work.notifySessionFailure(t, failure, key),
     firstBrief: (t, sessionId) => work.firstBrief(t, sessionId),
+    retireBriefs: (t, sessionId) => work.retireBriefs(t, sessionId),
     onTurnFailed: (t, turn) => handOver.turnFailed(t, turn),
     noteJobs: (t, handOverId) => handOver.noteJobs(t, handOverId),
     organizes: isOrganizerMessage,
@@ -305,7 +320,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       return packMemoryForTurn(t, { ...input, habits: opts.workingHabits?.enabled() ?? [] }, at)
     },
   })
-  const work = createWorkService({ db, spaceId, rootPath, sessions, generation, runtime, now,
+  const work = createWorkService({ db, spaceId, rootPath, sessions, generation, runtime, now, assertWorkDir,
     assertAgent: kind => assertAgent(opts.runtimes, kind),
     cancelSessionMedia: sessionId => cancelSessionWork(sessionId),
     onLeft: (t, workItemId) => handOver.left(t, workItemId),
@@ -429,9 +444,30 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const now = deps.now ?? Date.now
   const hosts = new Map<string, SpaceHost>()
   const agentOptionsCache: AgentOptionsCache = new Map()
-  const skillLibrary = createSkillLibrary(appDb, deps.dataDir, now)
-  const workingHabits = createWorkingHabits(appDb, now)
   const a = appSchema
+  /** Every folder a project may own or its Agents may write, deleted projects included, since they can come back. */
+  function recordedPaths(): RecordedPaths {
+    const paths: string[] = []
+    let complete = true
+    for (const row of appDb.select().from(a.spaces).all()) {
+      const dir = resolve(deps.dataDir, row.dir)
+      // Projects from before roots were recorded get this one only below, after earlier files were tidied
+      paths.push(dir, ...projectFolders(row.rootPath || resolve(dir, 'project')))
+      const file = join(dir, 'space.db')
+      if (!existsSync(file)) continue
+      try {
+        const { $client } = openSpaceDbReadOnly(file)
+        try {
+          // Asked of the file itself: a deleted project keeps the tables of the version that last opened it
+          const tables = $client.prepare("SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'work_dir'").pluck().all() as string[]
+          for (const table of tables) paths.push(...($client.prepare(`SELECT DISTINCT work_dir FROM "${table.replaceAll('"', '""')}"`).pluck().all() as (string | null)[]).filter((path): path is string => Boolean(path)))
+        } finally { $client.close() }
+      } catch { complete = false } // Its folders are unknown. Opening the project reports the damage itself.
+    }
+    return { paths, complete }
+  }
+  const skillLibrary = createSkillLibrary(appDb, deps.dataDir, now, createSkillProjection(deps.dataDir, recordedPaths))
+  const workingHabits = createWorkingHabits(appDb, now)
   const projectsDir = resolve(process.env.VIS_PROJECTS_DIR ?? join(homedir(), 'visCreative'))
   const series = createSeriesRegistry({ db: appDb, dataDir: deps.dataDir, now,
     open: spaceId => registry.get(spaceId), opened: spaceId => hosts.get(spaceId) })
@@ -455,7 +491,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!row) return undefined
     if (row.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, kind: row.kind, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits,
+    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, kind: row.kind, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits, skillLibrary,
       seriesLibraries: series.libraries, seriesMembership: () => series.membership(spaceId), detachSeriesPending: row.seriesDetachPending }, row.rootPath)
     hosts.set(spaceId, host)
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()
@@ -520,6 +556,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
           return existing.result as SpaceSummary
         }
         const rootPath = p.rootPath ? resolve(p.rootPath) : defaultRoot(tx, name)
+        if (projectFolders(rootPath).some(skillLibrary.projection.overlaps)) throw directoryReserved(rootPath)
         for (const folder of ['assets', 'skills', 'workspaces']) mkdirSync(join(rootPath, folder), { recursive: true })
         accessSync(rootPath, constants.R_OK | constants.W_OK | constants.X_OK)
         const at = now()
@@ -613,6 +650,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
           const candidate = resolve(projectsRoot, n === 1 ? base : `${base} (${n})`)
           const rel = relative(projectsRoot, candidate)
           if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw packageError({ reason: 'space.package_invalid', check: 'manifest:name' })
+          if (skillLibrary.projection.overlaps(candidate)) throw directoryReserved(candidate)
           try {
             mkdirSync(candidate)
           } catch (error) {

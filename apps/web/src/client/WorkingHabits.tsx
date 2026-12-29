@@ -1,8 +1,9 @@
 import { HABIT_LIMITS, HabitCategory, HabitContent, type HabitDraft, type MethodParams, type MethodResult, type WorkingHabitView } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, Switch, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { habitCategoryMessages } from '@vis/workbench-ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { workingHabitsMessages } from './messages'
+import { SettingsSelect } from './SettingsSelect'
 import { readAllHabits } from './working-habits-loader'
 import './working-habits.css'
 
@@ -138,9 +139,9 @@ export function WorkingHabits({ rpc, active, draftId, onDirtyChange }: { rpc: Rp
     {editor?.kind === 'draft' ? <p className="provider-settings-hint">{m.draftNote}</p> : null}
     <fieldset disabled={busy}>
       <label htmlFor={`${prefix}-category`}>{m.category}</label>
-      <select id={`${prefix}-category`} value={fields.category} aria-describedby={`${prefix}-category-hint`} onChange={event => setFields({ ...fields, category: event.currentTarget.value as HabitCategory })}>
+      <SettingsSelect id={`${prefix}-category`} value={fields.category} aria-describedby={`${prefix}-category-hint`} onChange={event => setFields({ ...fields, category: event.currentTarget.value as HabitCategory })}>
         {CATEGORIES.map(category => <option key={category} value={category}>{categories[category]}</option>)}
-      </select>
+      </SettingsSelect>
       <small id={`${prefix}-category-hint`} className="working-habits-field-hint">{m[`hint_${fields.category}`]}</small>
       <label htmlFor={`${prefix}-text`}>{m.text}</label>
       {/* One line by contract: line breaks become spaces as they are typed or pasted */}
@@ -194,7 +195,7 @@ export function WorkingHabits({ rpc, active, draftId, onDirtyChange }: { rpc: Rp
         </li>)}</ul>
       </> : null}
       <div className="working-habits-saved-head">
-        <h3>{m.saved(format.number(list.habits.length))}</h3>
+        <h3>{m.saved(list.habits.length ? format.number(list.habits.length) : '')}</h3>
         <button type="button" disabled={busy || editor?.kind === 'new'} onClick={() => { if (canLeave()) open({ kind: 'new' }) }}>{m.create}</button>
       </div>
       {editor?.kind === 'new' ? form() : null}
@@ -207,7 +208,7 @@ export function WorkingHabits({ rpc, active, draftId, onDirtyChange }: { rpc: Rp
             {!habit.enabled ? <span className="working-habits-off">{m.disabledBadge}</span> : null}
           </div>
           {confirming?.kind === 'delete' && confirming.id === habit.habitId ? confirmRow(m.deleteAsk, m.deleteConfirm, () => void remove(habit)) : <div className="working-habits-actions">
-            <label className="working-habits-check"><input type="checkbox" disabled={busy} checked={habit.enabled} aria-label={m.enabledName(short(habit.text))} onChange={event => void toggle(habit, event.currentTarget.checked)} />{m.enabled}</label>
+            <label className="working-habits-check"><Switch disabled={busy} checked={habit.enabled} aria-label={m.enabledName(short(habit.text))} onChange={event => void toggle(habit, event.currentTarget.checked)} />{m.enabled}</label>
             <button type="button" disabled={busy} aria-label={m.editName(short(habit.text))} onClick={() => { if (canLeave()) open({ kind: 'edit', habitId: habit.habitId, revision: habit.revision }, { category: habit.category, text: habit.text, enabled: habit.enabled }) }}>{m.edit}</button>
             <button type="button" disabled={busy} aria-label={m.deleteName(short(habit.text))} onClick={() => setConfirming({ kind: 'delete', id: habit.habitId })}>{m.delete}</button>
           </div>}

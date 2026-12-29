@@ -11,7 +11,7 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 /* Inline panels stay small enough to sit beside their card; the hook lowers the height cap on short canvases. The text field gives
    way first, so references, a prompt and the version notice fit together; anything more scrolls under the action row. */
 .vis-prompt-panel.is-inline {
-  width: min(100cqw - 24px, clamp(320px, var(--vis-prompt-width), 480px)); min-width: 0; max-height: var(--vis-prompt-max-height, 360px); gap: 8px; overflow-y: auto;
+  width: min(100cqw - var(--vis-dock-inset, 0px) - 24px, clamp(320px, var(--vis-prompt-width), 480px)); min-width: 0; max-height: var(--vis-prompt-max-height, 360px); gap: 8px; overflow-y: auto;
 }
 .vis-prompt-panel.is-inline > * { flex-shrink: 0; }
 .vis-prompt-panel.is-inline .vis-prompt-ref-field { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 52px; }
@@ -79,7 +79,6 @@ dialog.vis-prompt-shell[open] { width: min(820px, calc(100vw - 32px)); overflow:
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.vis-prompt-shell[open] { animation: none; }
-  .vis-prompt-panel .vis-param-toggle::before { transition: none; }
 }
 
 .vis-prompt-generation { display: contents; }

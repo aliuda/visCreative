@@ -29,7 +29,7 @@ export const sceneDoc = (node?: NodeView): SceneDoc | undefined => {
 }
 
 // A deterministic raster storyboard keeps real image inspection independent of providers and external tools.
-function panelPng(index: number, layer: 'underlay' | 'sketch' | 'image'): Buffer {
+function panelPng(index: number, layer: 'underlay' | 'sketch' | 'image' | 'product' | 'light'): Buffer {
   const width = 640, height = 360
   const pixels = Buffer.alloc((width * 4 + 1) * height)
   const put = (x: number, y: number, color: number[]) => {
@@ -45,7 +45,25 @@ function panelPng(index: number, layer: 'underlay' | 'sketch' | 'image'): Buffer
     for (let step = 0; step <= steps; step++) rect(Math.round(x1 + (x2 - x1) * step / steps), Math.round(y1 + (y2 - y1) * step / steps), 3, 3, color)
   }
   const ink = [45, 54, 65, 255], blue = [70, 105, 155, 255]
-  if (layer !== 'sketch') {
+  if (layer === 'product') {
+    const steel = [161, 166, 166, 255], white = [255, 251, 240, 255]
+    rect(0, 0, width, height, white)
+    rect(221, 32, 198, 285, ink)
+    rect(237, 125, 166, 168, steel)
+    rect(419, 48, 52, 248, [169, 200, 215, 255])
+    rect(238, 50, 164, 55, steel)
+    rect(306, 64, 28, 28, ink)
+    rect(275, 125, 90, 25, ink)
+    rect(310, 150, 20, 16, ink)
+    rect(270, 209, 98, 84, white)
+    rect(368, 219, 22, 40, white)
+    rect(368, 225, 16, 28, steel)
+    rect(208, 293, 224, 26, ink)
+  } else if (layer === 'light') {
+    rect(0, 0, width, height, ink)
+    rect(350, 64, 130, 156, [253, 199, 100, 255])
+    for (let y = 230; y < 360; y += 9) line(350 - (y % 23), y, 475 + (y % 32), y, [191, 144, 80, 255])
+  } else if (layer !== 'sketch') {
     rect(0, 0, width, height, [236, 231, 218, 255])
     rect(0, 245, width, 115, [205, 200, 186, 255])
     rect(475, 65, 100, 205, [133, 143, 150, 255])
@@ -54,7 +72,7 @@ function panelPng(index: number, layer: 'underlay' | 'sketch' | 'image'): Buffer
     line(140, 360, 300, 245, ink)
     line(480, 360, 380, 245, ink)
   }
-  if (layer !== 'underlay') {
+  if (layer === 'image' || layer === 'sketch') {
     const x = [150, 240, 350, 475][index]!
     rect(x - 15, 174, 30, 57, blue)
     for (let y = -16; y <= 16; y++) for (let dx = -16; dx <= 16; dx++) if (dx * dx + y * y <= 256) put(x + dx, 151 + y, ink)
@@ -235,6 +253,21 @@ export async function buildFixture(kind: string, call: Call, rootPath: string, c
     fixture.vars.csvPath = join(rootPath, 'monthly-sales.csv')
     writeFileSync(fixture.vars.csvPath, 'month,sales\n2026-01,12\n2026-02,18\n2026-03,15\n2026-04,24\n2026-05,28\n2026-06,35\n')
   }
+  if (kind === 'script-with-style-and-edited-frame') {
+    const style = await call('entity.create', { requestId: requestId(), kind: 'style', name: 'Ink', description: 'Blue ink on rough paper' })
+    const result = await apply([{ op: 'node.create', tempId: 'script', kind: 'script', title: 'Harbor' }])
+    const scriptNodeId = result.idMap.script!
+    const slot = mainSlot((await nodes()).find(node => node.nodeId === scriptNodeId)!)
+    await apply([{ op: 'script.replace', slotId: slot.slotId, expectedRevision: slot.revision, doc: {
+      styleId: style.id, assets: [], shots: ['Empty pier', 'A sail opens'].map((description, i) => ({
+        tempId: `shot${i}`, durationSec: 5, transition: 'cut', description, framePrompt: 'Author frame ' + i,
+      })),
+    } }])
+    const saved = scriptDoc((await nodes()).find(node => node.nodeId === scriptNodeId))
+    if (saved?.styleId !== style.id || saved.shots[1]?.promptState !== 'edited') throw new Error('Expected a linked style and edited frame')
+    fixture.vars.scriptNodeId = scriptNodeId
+    fixture.nodeIds.push(scriptNodeId)
+  }
   if (kind === 'script') {
     const result = await apply([{ op: 'node.create', tempId: 'script', kind: 'script', title: 'Six-shot commute' }])
     const scriptNodeId = result.idMap.script!
@@ -271,6 +304,22 @@ export async function buildFixture(kind: string, call: Call, rootPath: string, c
       if (Date.now() >= deadline) throw new Error('Fixture generation timed out')
       await pause(100)
     }
+  }
+  if (kind === 'manuscript-excerpt' || kind === 'product-image' || kind === 'ordered-images') {
+    const picture = async (layer: 'product' | 'light') => {
+      const path = join(rootPath, layer + '.png')
+      writeFileSync(path, panelPng(0, layer))
+      const { assetVersionId } = await call('asset.import', { requestId: requestId(), path })
+      const result = await apply([{ op: 'node.create', kind: 'image', tempId: layer, title: layer === 'product' ? 'Coffee machine' : 'Harbor light', content: { assetVersionId } }])
+      const nodeId = result.idMap[layer]!
+      fixture.nodeIds.push(nodeId)
+      return nodeId
+    }
+    fixture.vars.firstImage = await picture(kind === 'manuscript-excerpt' ? 'light' : 'product')
+    const content = mainSlot((await nodes()).find(node => node.nodeId === fixture.vars.firstImage)!).content
+    if (content.type !== 'asset') throw new Error('Expected a pinned image')
+    fixture.vars.anchor = content.assetVersionId
+    if (kind === 'ordered-images') fixture.vars.secondImage = await picture('light')
   }
   if (['image', 'videos'].includes(kind) || timelineKind) {
     for (let i = 0; i < (kind === 'image' ? 1 : 3); i++) await generate(kind === 'image' ? 'image' : 'video', `Fixture shot ${i + 1}`, { width: 128, height: 128 })

@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { HostingConfigSchema, type HostingConfig, type MethodResult } from '@vis/protocol'
 import { useMessages } from '@vis/ui-kit'
 import { settingsMessages } from './messages'
 import { ProxyEditor } from './ProxySettings'
+import { NoticeIcon } from './settings-icons'
 
 type Props = {
   active: boolean
@@ -11,11 +12,13 @@ type Props = {
   /** An unsaved global proxy edit: the test would still use the saved route, so it waits (RFC 0056). */
   globalProxyDirty?: boolean
   onDirtyChange(dirty: boolean): void
+  /** While a hosting secret or proxy credential is typed: how to forget it */
+  onSecret(source: 'hosting' | 'hostingProxy', forget: (() => void) | null): void
   onChanged(): Promise<void>
 }
 const empty: HostingConfig = { type: 'tos', region: '', bucket: '', accessKeyId: '', prefix: 'vis-creative/refs/' }
 
-export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyDirty = false, onDirtyChange, onChanged }: Props) {
+export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyDirty = false, onDirtyChange, onSecret, onChanged }: Props) {
   const m = useMessages(settingsMessages)
   const id = useId()
   const secretInput = useRef<HTMLInputElement>(null)
@@ -56,9 +59,14 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyD
     const unsubscribe = rpc.onProvidersChanged?.(() => { void refresh() })
     return () => { connected = false; unsubscribe?.() }
   }, [active, rpc, loaded])
-  useEffect(() => {
-    if (!active && secretInput.current) { secretInput.current.value = ''; setSecretEntered(false) }
-  }, [active])
+  function forgetSecret() {
+    if (secretInput.current) secretInput.current.value = ''
+    setSecretEntered(false)
+  }
+  useLayoutEffect(() => { if (!active) forgetSecret() }, [active])
+  const report = useRef(onSecret)
+  report.current = onSecret
+  useLayoutEffect(() => { report.current('hosting', secretEntered ? forgetSecret : null) }, [secretEntered])
   useEffect(() => { onDirtyChange(dirty || secretEntered || busy || proxyDirty) }, [dirty, secretEntered, busy, proxyDirty, onDirtyChange])
 
   async function act(operation: () => Promise<void>) {
@@ -92,8 +100,8 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyD
   function changeSecret(clear = false) {
     if (!clear && !base) return
     const secret = secretInput.current?.value.trim() ?? ''
-    if (secretInput.current) secretInput.current.value = ''
-    setSecretEntered(false)
+    // Clearing the stored secret says nothing about one being typed
+    if (!clear) forgetSecret()
     if (!clear && !secret) return
     void act(async () => {
       const result = await rpc.call<MethodResult<'hosting.setSecret'>>(clear ? 'hosting.clearSecret' : 'hosting.setSecret', clear ? {} : { secret })
@@ -102,15 +110,18 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyD
       await refreshCatalog()
     })
   }
+  // The test uses what is stored, so it waits for everything on its way there
+  const untested = dirty || secretEntered || proxyDirty || globalProxyDirty
   const labels = { region: m.hostingRegion, bucket: m.hostingBucket, accessKeyId: m.hostingAccessKeyId, prefix: m.hostingPrefix }
   const steps = { upload: m.hostingStepUpload, read: m.hostingStepRead, delete: m.hostingStepDelete, config: m.hostingStepConfig }
   const statuses = { saved: m.hostingSaved, secretSaved: m.hostingSecretSaved, secretCleared: m.hostingSecretCleared, removed: m.hostingRemoved }
   return <section aria-labelledby={`${id}-title`}>
-    <h2 id={`${id}-title`}>{m.hostingTitle}</h2>
-    <p className="provider-settings-isolation-notice">{m.hostingDisclosure}</p>
+    <header className="settings-pane-head"><h2 id={`${id}-title`}>{m.hostingTitle}</h2></header>
+    <p className="provider-settings-isolation-notice"><NoticeIcon />{m.hostingDisclosure}</p>
     <p className="provider-settings-hint">{m.hostingLifecycle}</p>
-    {agentIsolation === 'none' ? <p className="provider-settings-isolation-notice">{m.settingsNoAgentIsolation}</p> : null}
+    {agentIsolation === 'none' ? <p className="provider-settings-isolation-notice"><NoticeIcon />{m.settingsNoAgentIsolation}</p> : null}
     <fieldset className="provider-settings-fields" disabled={!loaded || busy}>
+      <div className="settings-group">
       {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <div className="provider-settings-field" key={key}>
         <label htmlFor={`${id}-${key}`}>{labels[key]}</label>
         <input id={`${id}-${key}`} value={draft[key]} spellCheck={false} autoComplete="off" aria-invalid={errors.has(key)} aria-describedby={errors.has(key) ? `${id}-invalid` : undefined} onChange={event => {
@@ -123,18 +134,22 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyD
       {attempted && !validation.success ? <p id={`${id}-invalid`} className="provider-settings-error" role="alert">{m.hostingInvalid}</p> : null}
       <div className="provider-settings-hosting-actions">
         <button type="button" disabled={!dirty} onClick={save}>{m.hostingSave}</button>
-        {base ? <button type="button" onClick={() => void act(async () => {
+        {base ? <button type="button" onClick={() => {
+          if (secretEntered && !window.confirm(m.settingsSecretDiscard)) return
+          void act(async () => {
           const result = await rpc.call<MethodResult<'hosting.update'>>('hosting.update', { config: null })
           setBase(null)
           setDraft(empty)
           setHasSecret(result.hasSecret)
-          if (secretInput.current) secretInput.current.value = ''
-          setSecretEntered(false)
+          forgetSecret()
           setAttempted(false)
           setStatus('removed')
           await refreshCatalog()
-        })}>{m.hostingRemove}</button> : null}
+          })
+        }}>{m.hostingRemove}</button> : null}
       </div>
+      </div>
+      <div className="settings-group"><div className="settings-card-body">
       <div className="provider-settings-section-head">
         <h3>{m.hostingSecret}</h3>
         <span className={`provider-settings-key-status${hasSecret ? ' is-configured' : ''}`}>{hasSecret ? m.settingsConfigured : m.settingsNotConfigured}</span>
@@ -145,17 +160,18 @@ export function MediaHostingSettings({ active, rpc, agentIsolation, globalProxyD
         <div className="provider-settings-field">
           <label htmlFor={`${id}-secret`}>{m.hostingSecret}</label>
           <input ref={secretInput} id={`${id}-secret`} type="password" autoComplete="off" spellCheck={false} disabled={!base} aria-describedby={!base ? `${id}-save-first` : undefined} onInput={event => setSecretEntered(Boolean(event.currentTarget.value))} onKeyDown={event => {
-            if (event.key === 'Enter') { event.preventDefault(); changeSecret() }
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); changeSecret() }
           }} />
         </div>
         <button type="button" disabled={!base || !secretEntered} onClick={() => changeSecret()}>{m.hostingSetSecret}</button>
         {hasSecret ? <button type="button" onClick={() => changeSecret(true)}>{m.hostingClearSecret}</button> : null}
       </div>
-      <button type="button" disabled={dirty || secretEntered || proxyDirty || globalProxyDirty} onClick={() => void act(async () => setTest(await rpc.call<MethodResult<'hosting.test'>>('hosting.test')))}>{m.hostingTest}</button>
+      <button type="button" disabled={untested} onClick={() => { if (!untested) void act(async () => setTest(await rpc.call<MethodResult<'hosting.test'>>('hosting.test'))) }}>{m.hostingTest}</button>
       {secretEntered ? <p className="provider-settings-hint">{m.hostingSaveSecretBeforeTest}</p> : dirty || proxyDirty ? <p className="provider-settings-hint">{m.hostingSaveBeforeTest}</p> : globalProxyDirty ? <p className="provider-settings-hint">{m.hostingSaveNetworkBeforeTest}</p> : null}
+      </div></div>
     </fieldset>
     {/* Outside the fieldset: the route can be chosen before hosting is configured, and the Test button above follows it. */}
-    <ProxyEditor rpc={rpc} scope={{ kind: 'hosting' }} active={active} onDirtyChange={setProxyDirty} />
+    <div className="settings-group"><ProxyEditor rpc={rpc} scope={{ kind: 'hosting' }} active={active} collapsible onDirtyChange={setProxyDirty} onSecret={forget => onSecret('hostingProxy', forget)} /></div>
     {failed ? <p role="alert" className="provider-settings-error">{m.hostingOperationFailed}</p> : null}
     <p role="status">{busy ? m.settingsSaving : test ? test.ok ? m.hostingTestPassed : m.hostingTestFailed(steps[test.step], test.reason === 'hosting.not_configured' ? m.hostingNotConfigured : m.hostingTestRetry) : status ? statuses[status] : ''}</p>
   </section>

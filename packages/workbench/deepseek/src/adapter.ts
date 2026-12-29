@@ -47,7 +47,7 @@ export function createDeepseekRuntime(
     label: 'DeepSeek Harness',
     processLabel: 'dsh',
     sandbox: deepseekSandbox,
-    sessionFiles: ({ sessionId, sandbox, skillsPath, work }) => [{ path: overlayPath(sessionId), content: dshOverlay(opts.model, skillsPath, !sandbox.notice, work, sandbox.isolation, sandbox.reach === 'full') }],
+    sessionFiles: ({ sessionId, sandbox, skillRoots, work }) => [{ path: overlayPath(sessionId), content: dshOverlay(opts.model, skillRoots, !sandbox.notice, work, sandbox.isolation, sandbox.reach === 'full') }],
     launch: ({ sessionId, sandbox }) => {
       const executable = resolveDsh({ ...(opts.dshPath ? { dshPath: opts.dshPath } : {}), ...(opts.env ? { env: opts.env } : {}) })
       if (!executable) throw new Error('dsh was not found; run npx @deepseek-ai/dsh once, or set VIS_DSH_PATH')

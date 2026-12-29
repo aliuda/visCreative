@@ -1,4 +1,4 @@
-import { CloudErrorEnvelope } from '@vis/protocol'
+import { CloudErrorEnvelope, type ConnectStage } from '@vis/protocol'
 import type { Locale } from '@vis/ui-kit'
 import { openSpace, type CloudCanvasTarget, type SpaceConnection } from '../client/space'
 import type { ConnectionState } from './bridge'
@@ -16,6 +16,9 @@ export type BrowserSessionOptions = {
   buildCommit?: string | undefined
   onConnection?(state: ConnectionState, reason?: string): void
   onReloadRequired?(): void
+  /** Once per page load: the first connection went live, or ended before it did (RFC 0063) */
+  onFirstConnection?(result: { outcome: 'succeeded' | 'failed'; stage: ConnectStage; durationMs: number; errorCode?: string }): void
+  now?(): number
   fetch?: typeof fetch
   open?: typeof openSpace
   setTimeout?(callback: () => void, ms: number): unknown
@@ -46,6 +49,16 @@ export function createBrowserSession(options: BrowserSessionOptions) {
   let timer: unknown
   let offConn: (() => void) | undefined
   let reloadAsked = false
+  const now = options.now ?? (() => performance.now())
+  let began: number | undefined
+  let stage: ConnectStage = 'ticket'
+  let settled = false
+  // A refusal has no listed code of its own; everything else is a connection that could not be made
+  const settle = (outcome: 'succeeded' | 'failed', errorCode?: 'unavailable' | 'other') => {
+    if (settled || began === undefined) return
+    settled = true
+    options.onFirstConnection?.({ outcome, stage, durationMs: Math.max(0, now() - began), ...(errorCode ? { errorCode } : {}) })
+  }
 
   // A patch that leaves reason out keeps the current one; reason: undefined clears it.
   const set = (next: Partial<Omit<BrowserSessionState, 'reason'>> & { reason?: string | undefined }) => {
@@ -100,6 +113,9 @@ export function createBrowserSession(options: BrowserSessionOptions) {
       const view = conn.getView()
       // Only a refusal ends access. Anything else, a sign-out included, asks for a fresh ticket, which the site refuses
       // when the session is really gone.
+      if (view.cloudEnded) settle('failed', view.cloudEnded === 'access_ended' ? 'other' : 'unavailable')
+      // The handshake announces collaboration either way, and only the snapshot is left after it
+      else if (view.collaboration !== undefined) stage = 'snapshot'
       if (view.cloudEnded === 'access_ended') return end()
       if (view.cloudEnded) {
         offConn?.()
@@ -109,6 +125,8 @@ export function createBrowserSession(options: BrowserSessionOptions) {
       if (!live && view.ready) {
         live = true
         attempt = 0
+        stage = 'snapshot'
+        settle('succeeded')
         set({ connection: 'live', reason: undefined })
       }
       if (!reloadAsked && options.buildCommit && view.productCommit && view.productCommit !== options.buildCommit) {
@@ -129,12 +147,14 @@ export function createBrowserSession(options: BrowserSessionOptions) {
     catch (error) {
       if (current !== generation || disposed) return
       set({ pending: false })
+      settle('failed', error instanceof TicketRefused ? 'other' : 'unavailable')
       return error instanceof TicketRefused ? end() : retry()
     }
     if (current !== generation || disposed) return
     // The previous connection's dimmed snapshot stays until this one replaces it. Only the workspace's open editors and
     // their drafts carry over, and they save through this connection once it is live.
     state.conn?.close?.()
+    if (!settled) stage = 'socket'
     const conn = open('', options.getLocale, target)
     set({ conn, pending: false })
     watch(conn, current)
@@ -146,7 +166,7 @@ export function createBrowserSession(options: BrowserSessionOptions) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    start() { void connect() },
+    start() { began ??= now(); void connect() },
     /** The author asked to reconnect now instead of waiting for the backoff */
     reconnect() {
       if (disposed || state.pending || state.connection === 'ended' || state.connection === 'live' || state.connection === 'connecting') return

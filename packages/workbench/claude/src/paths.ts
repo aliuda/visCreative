@@ -49,3 +49,13 @@ export function insideDirectories(path: string, roots: readonly string[], platfo
     return fromRoot === '' || (fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot))
   })
 }
+
+/** Whether path is one of these files itself. A listed file that leads elsewhere through a link grants nothing. */
+export function isOneOfFiles(path: string, files: readonly string[], platform: NodeJS.Platform): boolean {
+  const fold = (value: string) => platform === 'win32' ? value.toLowerCase() : value
+  const target = canonicalToolPath(path)
+  if (!target) return false
+  return files.some(file => {
+    try { return fold(target) === fold(file) && canonicalToolPath(file) !== undefined && fold(canonicalToolPath(file)!) === fold(file) && statSync(file).isFile() } catch { return false }
+  })
+}

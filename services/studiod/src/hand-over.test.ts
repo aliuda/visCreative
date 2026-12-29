@@ -36,22 +36,22 @@ it('answers every question at once during a hand-over and asks again after it', 
 
 it('lets only the author start or end one, and only for a top-level session whose work is in progress', async () => {
   const h = await handedOver(limits(1))
-  for (const [method, params] of [['handOver.start', { requestId: rid(), sessionId: h.session.sessionId, limits: limits(99) }], ['handOver.end', { requestId: rid(), handOverId: h.handOverId }], ['handOver.report', { handOverId: h.handOverId }]] as const) {
+  for (const [method, params] of [['handOver.start', { requestId: rid(), sessionId: h.session.sessionId, limits: limits(99), working: false }], ['handOver.end', { requestId: rid(), handOverId: h.handOverId }], ['handOver.report', { handOverId: h.handOverId }]] as const) {
     await expect(h.agent.call(method, params), method).rejects.toMatchObject({ code: 'forbidden' })
   }
   expect((await h.report()).limits).toEqual(limits(1))
-  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: h.session.sessionId, limits: limits(99) })).rejects.toMatchObject({ reason: 'handover.already_active' })
+  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: h.session.sessionId, limits: limits(99), working: false })).rejects.toMatchObject({ reason: 'handover.already_active' })
   const kid = await child(h.agent, 'Captions')
   await h.c.call('handOver.end', { requestId: rid(), handOverId: h.handOverId })
-  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: kid.sessionId, limits: limits(9) })).rejects.toMatchObject({ reason: 'handover.not_top_level' })
+  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: kid.sessionId, limits: limits(9), working: false })).rejects.toMatchObject({ reason: 'handover.not_top_level' })
 
   const other: SessionSummary = await h.c.call('session.create', { requestId: rid(), agentKind: 'codex' })
   env.readiness = { ready: false, blocked: 'sandbox_unavailable' }
   expect(await h.c.call('handOver.plan', { sessionId: other.sessionId })).toMatchObject({ blocked: 'sandbox_unavailable', generation: true })
-  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: other.sessionId, limits: limits() })).rejects.toMatchObject({ reason: 'handover.sandbox_unavailable' })
+  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: other.sessionId, limits: limits(), working: false })).rejects.toMatchObject({ reason: 'handover.sandbox_unavailable' })
   env.readiness = { ready: true }
   await h.c.call('work.move', { requestId: rid(), workItemId: other.workItemId, status: 'in_review' })
-  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: other.sessionId, limits: limits() })).rejects.toMatchObject({ reason: 'handover.session_busy' })
+  await expect(h.c.call('handOver.start', { requestId: rid(), sessionId: other.sessionId, limits: limits(), working: false })).rejects.toMatchObject({ reason: 'handover.session_busy' })
 })
 
 it('shares one count between the lead and children that spend at the same moment', async () => {
@@ -290,7 +290,7 @@ it('shows no media for a node it changed and then deleted', async () => {
   await vi.waitFor(async () => expect((await main()).content.type).toBe('asset'), { timeout: 5000 })
   before.turn.end()
   await host().sessions.idle()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3), working: false })
   await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Go on', refs: [] })
   const { agent } = await nextTurn(session.sessionId, 1)
   const { slotId, revision } = await main()
@@ -372,7 +372,7 @@ it('keeps older children out, and does not queue a child behind its own lead', a
   before.turn.end()
   await c.call('session.stop', { requestId: rid(), sessionId: old.sessionId, turnId: old.turn.turnId })
   await host().sessions.idle()
-  await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3) })
+  await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3), working: false })
   await c.call('session.sendMessage', { requestId: rid(), sessionId: session.sessionId, text: 'Now do it', refs: [] })
   const lead = await nextTurn(session.sessionId, 1)
   // The author goes on with the older child themselves
@@ -540,7 +540,7 @@ it('leaves an ordinary session exactly as it was: batches wait and are the autho
 
 it('begins with the author’s first message, not with a report from an older child', async () => {
   const { c, session, old, wake } = await withOlderChild()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(3), working: false })
   await wake()
   await old.agent.call('work.report', { requestId: rid(), kind: 'question', body: 'Old question' })
   await c.call('session.resumeQueue', { requestId: rid(), sessionId: session.sessionId })
@@ -568,7 +568,7 @@ it('begins with the author’s first message, not with a report from an older ch
 
 it('never lets an older child spend for a lead that is still restricted', async () => {
   const { c, session, old } = await withOlderChild()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0), working: false })
   await send(c, session.sessionId, 'The task')
   const lead = await nextTurn(session.sessionId, 1)
   const kid = await child(lead.agent, 'New')
@@ -721,7 +721,7 @@ it('sends a message again as it was when the Agent never got it', async () => {
   const skill = join(host().rootPath, 'skills', 'colour')
   mkdirSync(skill, { recursive: true })
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: colour\ndescription: How I grade\n---\nWarm.\n')
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(3) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(3), working: false })
   env.refuseStart = 1
   await send(c, sessionId, 'Draw a yellow submarine', { refs: [{ nodeId: idMap.n, versionPolicy: 'latest-at-execution' }], skills: ['colour'] })
   const { turn } = await nextTurn(sessionId)
@@ -833,7 +833,7 @@ it('lists memory suggestions, and keeps an old node “updated” whatever the a
   const c = await author()
   const { sessionId }: SessionSummary = await c.call('session.create', { requestId: rid(), agentKind: 'codex' })
   const { idMap } = await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 't', kind: 'text', title: 'Before', content: { text: 'Prose' } }] })
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits() })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(), working: false })
   await send(c, sessionId, 'Rename it')
   const { turn, agent } = await nextTurn(sessionId)
   await agent.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.setMeta', nodeId: idMap.t, title: 'During' }] })
@@ -883,7 +883,7 @@ it('keeps the memory organizer out of the task, and leaves no directory for a re
 
 it('claims nothing that was done before the author gave the task', async () => {
   const { c, session, old, wake } = await withOlderChild()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0), working: false })
   await wake()
   await old.agent.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'n', kind: 'text', title: 'Ordinary work', content: { text: 'x' } }] })
   await c.call('handOver.end', { requestId: rid(), handOverId })
@@ -939,7 +939,7 @@ it('lets a batch go on that the author approved earlier in the same session', as
   await vi.waitFor(() => expect(env.sent).toHaveLength(1))
   ordinary.turn.end()
   await host().sessions.idle()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0) })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0), working: false })
   await send(c, sessionId, 'Another task')
   await nextTurn(sessionId, 1)
   await c.call('handOver.end', { requestId: rid(), handOverId })

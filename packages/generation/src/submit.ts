@@ -27,6 +27,8 @@ export type SubmitContext = {
   reserve?: (jobId: string, kind: MediaKind, byAgent: boolean) => void
   /** Creates new_node result placeholders in this transaction (RFC 0047) */
   delivery?: Pick<CanvasDeliveryPort<SpaceTx>, 'reservePlaceholder'>
+  /** A new job row was written in this transaction; replays and repeated hand-over requests write none */
+  onCreated?: (job: { jobId: string; kind: MediaKind; adapter: ProviderAdapter }) => void
   /** Whether the runner can prove that a job has not gone out, although an attempt exists (RFC 0062) */
   unsent?: (jobId: string) => boolean
   /** Regeneration reuses original service configuration and validated parameters, unaffected by current configuration changes. */
@@ -264,6 +266,7 @@ export function submitJob(
       updatedAt: now,
     })
     .run()
+  ctx.onCreated?.({ jobId, kind: params.kind, adapter })
   for (const input of jobInputs) tx.insert(s.jobInputs).values(input).run()
   const targetedSlots = new Set<string>()
   const bindings: SubmitResult['bindings'] = []

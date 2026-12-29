@@ -1,7 +1,7 @@
 import type { MediaTools } from '@vis/assets'
 import { VisError } from '@vis/domain'
 import { createProviderTypeRegistry, modelDocsFor, operationSpecOf, paramsSchemaOf, type ProviderAdapter, type ProviderDefaults, type ProviderType, type HostedInputs } from '@vis/generation'
-import { BUILTIN_MODELS, endpointOverrideValid, MediaKind, ProviderConfigSchema, type MethodResult, type ProviderConfig } from '@vis/protocol'
+import { BUILTIN_MODELS, endpointOverrideValid, MediaKind, ProviderConfigSchema, type ExpectedProvider, type MethodResult, type ProviderConfig } from '@vis/protocol'
 import { loadProviderConfig, saveProviderConfig } from './provider-config'
 import type { SecretStore } from './secret-store'
 import type { HostingManager } from './hosting'
@@ -192,9 +192,30 @@ export function createProviderManager(opts: {
     return { videoReferences, providerTypes: !includeNotices ? descriptorsWithoutNotices : includeNoticeGuidance ? types.descriptors : descriptorsWithBasicNotices, providers: services, defaults: resultDefaults, ...(unavailableDefaults.length ? { unavailableDefaults } : {}), limits: snapshot.limits, agentIsolation: process.platform === 'darwin' ? 'sandbox' : 'none' }
   }
 
+  /** Whether a service is still the one a credential was entered for; callers that say nothing are not checked. */
+  function matches(providerId: string, expected?: ExpectedProvider) {
+    if (!expected) return true
+    const entry = config.providers.find(entry => entry.id === providerId)
+    return entry !== undefined && entry.type === expected.type && (entry.baseUrl ?? '') === expected.baseUrl
+  }
+  function checkService(providerId: string, expected?: ExpectedProvider) {
+    if (!config.providers.some(p => p.id === providerId)) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
+    if (!matches(providerId, expected)) throw VisError.of('revision_conflict', 'provider.changed', {}, 'This service was changed or replaced since this window loaded it')
+  }
+  // Key writes wait on the system store. Taking turns with configuration saves keeps the service checked for a key in place until it is stored.
+  let pending: Promise<unknown> = Promise.resolve()
+  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = pending.then(operation)
+    pending = result.catch(() => {})
+    return result
+  }
+
   return {
     adapters, defaults, resolve, list, limits: () => config.limits,
     has: (providerId: string) => config.providers.some(entry => entry.id === providerId),
+    matches,
+    /** Services are not saved while the operation runs. It must not wait for a save itself. */
+    hold: serialize,
     /**
      * #44 Part B: the first usable OpenAI service with a stored key, for speech transcription. The key is read only when
      * a request is sent, and requests follow that service's proxy route like its image jobs.
@@ -250,26 +271,28 @@ export function createProviderManager(opts: {
       opts.onChange(adapters(), defaults(), config.limits)
     },
     async update(next: ProviderConfig, listOptions: { includeNotices?: boolean | undefined; includeNoticeGuidance?: boolean | undefined } = {}) {
-      const parsed = ProviderConfigSchema.parse(next)
-      for (const entry of parsed.providers) {
-        // Preserve unavailable entries byte-for-byte in the draft while editing unrelated settings.
-        if (unavailableReason(entry) && config.providers.some(previous => JSON.stringify(previous) === JSON.stringify(entry))) continue
-        validate(entry)
-      }
-      saveProviderConfig(opts.dataDir, parsed)
-      config = parsed
-      opts.onChange(adapters(), defaults(), config.limits)
+      await serialize(async () => {
+        const parsed = ProviderConfigSchema.parse(next)
+        for (const entry of parsed.providers) {
+          // Preserve unavailable entries byte-for-byte in the draft while editing unrelated settings.
+          if (unavailableReason(entry) && config.providers.some(previous => JSON.stringify(previous) === JSON.stringify(entry))) continue
+          validate(entry)
+        }
+        saveProviderConfig(opts.dataDir, parsed)
+        config = parsed
+        opts.onChange(adapters(), defaults(), config.limits)
+      })
       return list(listOptions)
     },
-    async setKey(providerId: string, apiKey: string) {
-      if (!config.providers.some(p => p.id === providerId)) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
+    setKey: (providerId: string, apiKey: string, expected?: ExpectedProvider) => serialize(async () => {
+      checkService(providerId, expected)
       await opts.secrets.set(providerId, apiKey)
       return { providerId, hasKey: true }
-    },
-    async clearKey(providerId: string) {
-      if (!config.providers.some(p => p.id === providerId)) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
+    }),
+    clearKey: (providerId: string, expected?: ExpectedProvider) => serialize(async () => {
+      checkService(providerId, expected)
       await opts.secrets.delete(providerId)
       return { providerId, hasKey: false }
-    },
+    }),
   }
 }

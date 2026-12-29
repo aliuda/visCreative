@@ -1,4 +1,4 @@
-import { useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { Switch, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { useEffect, useRef, useState } from 'react'
 import type { useGenerationChoice } from './ModelPicker'
 import { controlMessages } from './messages'
@@ -33,7 +33,7 @@ export function ModelParameters({ settings }: { settings: Settings }) {
         {segments.map(value => <button key={String(value)} aria-pressed={value === choice.params[name]} onClick={() => update(value)}>{optionLabel(value)}</button>)}
         {field.type === 'string' && field.examples && !field.enum ? <input className="vis-param-custom" aria-label={m.customParameterLabel(label)} value={typeof value === 'string' && !segments.includes(value) ? value : ''} placeholder={m.customParameter} title={parameterDescription(field, locale) ?? m.customSizeHint} onChange={event => update(event.target.value || undefined)} /> : null}
       </div> : field.enum ? <select aria-label={label} value={value === undefined ? '' : String(value)} onChange={event => update(field.enum!.find(value => String(value) === event.target.value))}><option value="">{m.modelDefault}</option>{field.enum.map(value => <option key={String(value)} value={String(value)}>{optionLabel(value)}</option>)}</select>
-        : field.type === 'boolean' ? <button className="vis-param-toggle" aria-label={label} role="switch" aria-checked={value === true} onClick={() => update(value !== true)} />
+        : field.type === 'boolean' ? <Switch aria-label={label} checked={value === true} onChange={event => update(event.target.checked)} />
         : <input aria-label={label} type={field.type === 'string' ? 'text' : 'number'} min={field.minimum} max={field.maximum} step={field.type === 'integer' ? 1 : 'any'} value={value === undefined ? '' : String(value)} placeholder={m.modelDefault} onChange={event => update(event.target.value === '' ? undefined : field.type === 'string' ? event.target.value : Number(event.target.value))} />}
     </div>
   }) : null}</div>

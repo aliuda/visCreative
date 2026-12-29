@@ -12,6 +12,7 @@ export type Options = {
   out: string
   timeoutMs: number
   dryRun: boolean
+  alignment?: 'before' | 'after'
   /** Pins for reproducible runs; absent leaves the Agent on its own default. */
   model?: string
   effort?: string
@@ -38,12 +39,12 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   const flags = new Map<string, string>()
   let dryRun = false
   for (let i = 0; i < args.length; i++) {
-    const flag = args[i]!
+    const flag = args[i] === '--agent' ? '--agents' : args[i]!
     if (flag === '--dry-run') {
       dryRun = true
       continue
     }
-    if (!['--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms', '--model', '--effort'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
+    if (!['--alignment', '--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms', '--model', '--effort'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
     const value = args[++i]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
     if (flags.has(flag)) throw new Error(`Duplicate option: ${flag}`)
@@ -59,6 +60,11 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   if ((model !== undefined || effort !== undefined) && agents.length !== 1) throw new Error('--model and --effort require exactly one Agent in --agents')
   const scenarios = [...new Set((flags.get('--scenarios') ?? ids.join(',')).split(','))]
   if (scenarios.some(id => !ids.includes(id))) throw new Error(`Unknown scenario; choose ${ids.join(',')}`)
+  const alignment = flags.get('--alignment')
+  if (alignment !== undefined && alignment !== 'before' && alignment !== 'after') throw new Error('Expected --alignment before or after')
+  if (alignment && (agents.length !== 1 || agents[0] !== 'codex' || scenarios.some(id => !/^E[1-5]/.test(id)) || (!dryRun && (!model || !effort)))) {
+    throw new Error('Alignment requires Codex, E scenarios only and pinned real model and effort')
+  }
   const timeoutMs = Number(flags.get('--timeout-ms') ?? 20 * 60_000)
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('--timeout-ms must be a positive integer')
   const dataDir = canonical(flags.get('--data-dir')!)
@@ -77,7 +83,7 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   const projectsDir = canonical(`${dataDir}-projects`)
   if ([dataDir, out, ...protectedDirs].some(path => contains(path, projectsDir) || contains(projectsDir, path))) throw new Error('The projects directory must be outside the data, output and real application directories')
   if (existsSync(projectsDir) && (!statSync(projectsDir).isDirectory() || readdirSync(projectsDir).length)) throw new Error(`${projectsDir} must not exist or must be empty`)
-  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun, ...(alignment ? { alignment } : {}), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
 }
 
 export function prepareDirectories(options: Options) {

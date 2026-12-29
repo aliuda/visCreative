@@ -1,0 +1,29 @@
+/* RFC 0063: surface, border, shadow and entrance come from .vis-dialog. No accent, because neither answer is recommended. */
+dialog.telemetry-prompt { width: 460px; max-width: calc(100vw - 32px); }
+dialog.telemetry-prompt:focus { outline: none; }
+.telemetry-prompt .vis-dialog-header { padding-bottom: 0; }
+.telemetry-prompt p { margin: 0 0 10px; color: var(--vis-text-dim); line-height: 1.55; }
+.telemetry-prompt p:last-child { margin-bottom: 0; }
+.telemetry-prompt .telemetry-never { color: var(--vis-text); }
+.telemetry-prompt .telemetry-error { color: var(--vis-danger); }
+.telemetry-prompt .telemetry-prompt-actions { display: grid; grid-template-columns: 1fr 1fr; padding-top: 4px; }
+.telemetry-prompt-actions > button { padding: 8px 10px; }
+
+.telemetry-settings p { margin: 8px 0; color: var(--vis-text-dim); font-size: 12px; line-height: 1.5; }
+.telemetry-settings .telemetry-never { color: var(--vis-text); }
+.telemetry-settings .telemetry-error { color: var(--vis-danger); }
+.telemetry-settings .telemetry-blocked { padding: 10px 12px; border-left: 3px solid var(--vis-warn); background: var(--vis-bg); color: var(--vis-text); }
+.telemetry-switch { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.telemetry-switch input[type="checkbox"] { margin: 0; align-self: center; }
+.telemetry-events {
+  max-height: min(260px, 28vh);
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  font-family: var(--vis-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--vis-bg);
+  border: 1px solid var(--vis-panel-border);
+  border-radius: var(--vis-radius-sm);
+}

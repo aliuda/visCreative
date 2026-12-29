@@ -2,6 +2,7 @@ import { ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, eval
 import { mainSlot, previzDoc, scriptDoc, timelineDoc, type EpisodeSnapshot } from './fixtures'
 import { manuscriptCheck } from './manuscript-checks'
 import { authorCheck } from './author-checks'
+import { alignmentCheck } from './alignment-checks'
 import { noGenerationCheck } from './generation-guard'
 import { intentCheck } from './intent-checks'
 import { scanFinalReplies } from './reply-checks'
@@ -16,6 +17,7 @@ export type TimelineProposalSnapshot = {
   byTurn?: { turnId: string; list: TimelineProposalView[]; pending: MethodResult<'timeline.proposal.get'>[] }[]
 }
 export type Evidence = {
+  alignment?: { id: string; confirmSeq: number; selected: string[]; observed: string[][] }
   before: NodeView[]
   after: NodeView[]
   transcript: TranscriptItem[]
@@ -137,6 +139,7 @@ export function runChecks(ids: string[], e: Evidence): Check[] {
   const closingText = e.transcript.filter(item => item.kind === 'assistant_text' && item.createdSeq > lastToolSeq).map(item => (item.payload as any)?.text ?? '').join('\n')
   return ids.map(id => {
     if (/^(directions_|child_|cleanup_|skill_)/.test(id)) return authorCheck(id, e, calls)
+    if (id.startsWith('alignment_')) return alignmentCheck(id, e, calls)
     if (id.startsWith('intent_')) return intentCheck(id, e, calls)
     if (id.startsWith('writing_')) return manuscriptCheck(id, e, calls)
     if (id.startsWith('scene_')) return sceneCheck(id, e, calls)

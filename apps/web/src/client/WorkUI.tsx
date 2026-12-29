@@ -252,8 +252,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
     async reopenQueue(sessionId: string) {
       const item = currentItems.find(item => item.sessions.some(session => session.sessionId === sessionId))
       if (!item) throw new Error('Work item is unavailable')
+      // Reopening wakes the session. A request of its own to go on could arrive after the author has stopped it again.
       await mutate('reopen', item, { resumeSessionId: sessionId })
-      await conn.rpc.call('session.resumeQueue', { requestId: rid(), sessionId })
     },
     statusDropBar: <WorkStatusDropBar drag={treeDrag} />,
     showCanvas() { setMainView('canvas') },

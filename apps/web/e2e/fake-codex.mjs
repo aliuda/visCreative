@@ -74,7 +74,8 @@ async function workScenario(turnId, text, script) {
     const refused = []
     const attempt = async (tool, args) => { try { return await workTool(tool, args) } catch (error) { refused.push(error.message) } }
     const id = `hand-over-${turnId}`
-    const decision = await new Promise(resolve => {
+    // asks: false leaves the command out, for a turn nobody answers
+    const decision = script.asks === false ? 'accept' : await new Promise(resolve => {
       approvals.set(id, resolve)
       send({ id, method: 'item/commandExecution/requestApproval', params: { threadId: thread, turnId, itemId: 'cmd', command: 'rm -rf /outside/old', cwd: '/', reason: 'Clean up' } })
     })
@@ -366,7 +367,9 @@ async function runTurn(turnId, text) {
   }
   const skillRead = text.match(/^author-skill-read (.+)$/m)
   if (skillRead) {
-    const marker = text.match(/"path":"([^"]+SKILL\.md)"/)
+    // The skill the author chose, not the first one the project lists
+    const selected = text.split('<selected-skills>')[1]?.split('</selected-skills>')[0] ?? ''
+    const marker = selected.match(/"path":"([^"]+SKILL\.md)"/)
     if (!marker) throw new Error('The skill probe needs a selected project skill path')
     const path = JSON.parse(`"${marker[1]}"`)
     const body = readFileSync(path, 'utf8')
@@ -594,6 +597,14 @@ async function runTurn(turnId, text) {
     return replyNow(turnId, 'Library labeling complete')
   }
   const first = text.split('\n')[0]
+  if (text.includes('alignment-catalog')) {
+    const args = { includeNotices: true, includeNoticeGuidance: true }
+    const item = { id: crypto.randomUUID(), type: 'mcpToolCall', server: 'vis', tool: 'providers_list', arguments: args }
+    notify('item/started', { threadId: thread, turnId, item: { ...item, status: 'inProgress' } })
+    const result = await workTool(item.tool, args)
+    notify('item/completed', { threadId: thread, turnId, item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } })
+    return replyNow(turnId, 'Read catalog')
+  }
   if (first.startsWith('turn-block')) {
     for (let index = 0; index < 3; index++) {
       const reasoning = { id: `work-thought-${index}`, type: 'reasoning', summary: [`Inspecting references and preparing option ${index + 1}.`], content: [] }
@@ -911,6 +922,7 @@ async function runTurn(turnId, text) {
   })
 }
 
+let extraRoots
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', chunk => {
   buffer += chunk
@@ -923,8 +935,9 @@ process.stdin.on('data', chunk => {
       continue
     }
     if (msg.id === undefined || !msg.method) continue
+    if (msg.method === 'skills/extraRoots/set') extraRoots = msg.params.extraRoots
     if (['thread/start', 'thread/resume', 'turn/start'].includes(msg.method)) {
-      appendFileSync(join(process.cwd(), '.vis-e2e-agent.jsonl'), `${JSON.stringify({ method: msg.method, cwd: process.cwd(), threadCwd: msg.params.cwd, prompt: msg.params.input?.[0]?.text, developerInstructions: msg.params.developerInstructions, model: msg.params.model, effort: msg.params.effort, serviceTierForTurn: msg.params.serviceTierForTurn })}\n`)
+      appendFileSync(join(process.cwd(), '.vis-e2e-agent.jsonl'), `${JSON.stringify({ method: msg.method, cwd: process.cwd(), threadCwd: msg.params.cwd, prompt: msg.params.input?.[0]?.text, nativeSkills: msg.params.input?.filter(item => item.type === 'skill'), extraRoots, developerInstructions: msg.params.developerInstructions, model: msg.params.model, effort: msg.params.effort, serviceTierForTurn: msg.params.serviceTierForTurn })}\n`)
     }
     switch (msg.method) {
       case 'initialize': send({ id: msg.id, result: { userAgent: 'fake-codex/0' } }); break

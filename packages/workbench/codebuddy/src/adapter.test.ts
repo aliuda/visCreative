@@ -152,7 +152,7 @@ it('launches only ACP with default permissions under the prepared sandbox and is
 })
 
 it('prepends current shared instructions on every prompt, including resume with updated work context', async () => {
-  const turn = { ...input(), workContext: { workItemId: 'child', parentId: 'root', hasChildren: false } }
+  const turn = { ...input(), skills: ['ground'], workContext: { workItemId: 'child', parentId: 'root', hasChildren: false } }
   await runtime.dispatchTurn(turn)
   servers[0]!.settlePrompt()
   await expect.poll(() => events.filter(event => event.type === 'turn_ended').length).toBe(1)
@@ -164,6 +164,7 @@ it('prepends current shared instructions on every prompt, including resume with 
       { type: 'text', text: turnPrompt(value) },
     ])
     expect(servers[index]!.requests('session/prompt')[0]!.params.prompt[0].text).toContain(AUTHOR_RULES)
+    expect(servers[index]!.requests('session/prompt')[0]!.params.prompt[1].text).toContain('{"name":"ground"}\n</selected-skills>')
   }
   expect(servers[1]!.requests('session/resume')[0]!.params).toMatchObject({ sessionId: nativeSession, cwd: servers[1]!.options.cwd })
   expect(servers[1]!.requests('session/new')).toEqual([])

@@ -64,6 +64,8 @@ params: {
 result: { protocolVersion: number; studiodVersion: string; runtimeEpoch: string }
 ```
 
+Later additions to the result are optional and leave the protocol version unchanged: collaboration fields ([RFC 0053](0053-collaboration-contract.md)), and `buildChannel`, `osPlatform`, `osVersionMajor` and `telemetry` ([RFC 0063](0063-telemetry.md)). The parameters gained an optional `client`, with which a UI launcher names its surface, version and telemetry opt-out. Leaving it out keeps telemetry off for everyone on that daemon.
+
 | 凭据 | 来源 | 得到的身份 |
 |---|---|---|
 | `ui` | studiod 启动时生成随机令牌，写入 `run/studiod.token`（权限 0600），Electron 主进程读取 | 用户 |

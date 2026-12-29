@@ -15,13 +15,13 @@ export type MethodScope = { kind: 'global' } | { kind: 'space'; spaceKinds: read
  * itself (space.exportPackage, space.setSeries, cloud transfers, writing.createWork).
  */
 export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
-  'runtime.activity', 'runtime.shutdown', 'preferences.get', 'preferences.set',
+  'runtime.activity', 'runtime.shutdown', 'preferences.get', 'preferences.set', 'telemetry.record', 'telemetry.status',
   'providers.list', 'providers.update', 'providers.setKey', 'providers.clearKey', 'providers.test',
   'hosting.get', 'hosting.update', 'hosting.setSecret', 'hosting.clearSecret', 'hosting.test',
   'proxy.get', 'proxy.update', 'proxy.setSecret', 'proxy.clearSecret',
   'model.list', 'font.list', 'agents.list', 'guide.get', 'capabilities.list', 'capabilities.describe',
   'fs.pickDirectory', 'fs.validateDirectory', 'fs.listSkills', 'fs.reveal',
-  'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts',
+  'skill.copyUpdate', 'skill.copyReset', 'skill.copyPublish', 'skill.setAutoAdd', 'skill.setGlobal', 'skill.libraryDelete', 'skill.export', 'skill.importDrafts',
   'skill.draftState', 'skill.proposeDraft', 'skill.libraryList', 'skill.libraryGet', 'skill.librarySave', 'skill.discardDraft',
   'skill.installReference', 'skill.use', 'skill.list', 'skill.stage', 'skill.import', 'skill.discard', 'skill.remove',
   'habit.list', 'habit.create', 'habit.update', 'habit.delete', 'habit.discardDraft', 'habit.draftState', 'habit.proposeDraft',

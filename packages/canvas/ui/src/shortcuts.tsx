@@ -142,8 +142,19 @@ export function canvasCommands({ tools, locale, visible, zoom, history, selectio
   ]
 }
 
+const KEYCAP = /^(?:[⌘⇧⌥⌃←→↑↓]+|Mod|Ctrl|Shift|Alt|Option|Cmd|Space|Enter|Esc|Escape|Tab|Delete|Backspace|Home|End|F\d{1,2}|[A-Z0-9+\-=?\\[\],.])$/
+
+/** Draws the keys in a shortcut as keycaps and leaves gestures and separators as text, so the wording reads the same either way */
+export function shortcutParts(keys: string): { text: string; key: boolean }[] {
+  return keys.split(/(\s+)/).filter(Boolean).map(text => ({ text, key: KEYCAP.test(text) }))
+}
+
+function ShortcutKeys({ keys }: { keys: string }) {
+  return <kbd>{shortcutParts(keys).map((part, index) => part.key ? <span key={index} className="vis-keycap">{part.text}</span> : part.text)}</kbd>
+}
+
 function ShortcutList({ shortcuts }: { shortcuts: readonly Shortcut[] }) {
-  return <dl className="vis-shortcut-list">{shortcuts.map(shortcut => <div key={shortcut.id}><dt>{shortcut.label}</dt><dd><kbd>{formatShortcut(shortcut.keys)}</kbd></dd></div>)}</dl>
+  return <dl className="vis-shortcut-list">{shortcuts.map(shortcut => <div key={shortcut.id}><dt>{shortcut.label}</dt><dd><ShortcutKeys keys={formatShortcut(shortcut.keys)} /></dd></div>)}</dl>
 }
 
 export function EmptyShortcuts() {

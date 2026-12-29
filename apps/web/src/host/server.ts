@@ -5,7 +5,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import type { AddressInfo } from 'node:net'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { BACKUP_LIMITS, CloudErrorEnvelope, LOCAL_IMAGE_LIMITS, WRITING_LIMITS, RequestId, sniffImageMime, type AssetVersionView, type ErrorData } from '@vis/protocol'
+import { BACKUP_LIMITS, CloudErrorEnvelope, LOCAL_IMAGE_LIMITS, WRITING_LIMITS, RequestId, sniffImageMime, type AssetVersionView, type ClientDeclaration, type ErrorData } from '@vis/protocol'
 import { WebSocketServer } from 'ws'
 import { HOST_ID_PREFIX, LinkError, openStudiodLink, type StudiodLink } from './studiod-link'
 import { builtinFontFile } from './fonts'
@@ -16,6 +16,8 @@ export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 export type WebHostOptions = {
   socketPath: string
   tokenPath: string
+  /** RFC 0063: passed on with every connection this host opens, the page's included */
+  client?: ClientDeclaration | undefined
   /** Browser build output directory */
   staticDir: string
   /** Random port by default */
@@ -61,7 +63,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
   const services = new Map<string, Promise<StudiodLink>>()
   let seriesLink: Promise<StudiodLink> | undefined
   function seriesService() {
-    seriesLink ??= openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, onClose: () => { seriesLink = undefined } })
+    seriesLink ??= openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, client: opts.client, onClose: () => { seriesLink = undefined } })
       .then(link => { sockets.add(link); return link })
     seriesLink.catch(() => { seriesLink = undefined })
     return seriesLink
@@ -69,7 +71,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
   function service(spaceId: string): Promise<StudiodLink> {
     let link = services.get(spaceId)
     if (!link) {
-      link = openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, onClose: () => services.delete(spaceId) })
+      link = openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, client: opts.client, onClose: () => services.delete(spaceId) })
         .then(async l => {
           sockets.add(l)
           try {
@@ -566,6 +568,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     openStudiodLink({
       socketPath: opts.socketPath,
       tokenPath: opts.tokenPath,
+      client: opts.client,
       onMessage: line => { if (ws) ws.send(line); else buffered.push(line) },
       onClose: () => ws?.close(1011, 'studiod_closed'),
     }).then(

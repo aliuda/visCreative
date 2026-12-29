@@ -9,14 +9,16 @@ import { join } from 'node:path'
 import * as appSchema from './schema/app'
 import * as spaceSchema from './schema/space'
 import * as seriesSchema from './schema/series'
+import * as telemetrySchema from './schema/telemetry'
 import { migrateWorkspaces } from './migrate-workspaces'
 
 export type SpaceDb = BetterSQLite3Database<typeof spaceSchema> & { $client: Database.Database }
 export type AppDb = BetterSQLite3Database<typeof appSchema> & { $client: Database.Database }
 export type SeriesDb = BetterSQLite3Database<typeof seriesSchema> & { $client: Database.Database }
+export type TelemetryDb = BetterSQLite3Database<typeof telemetrySchema> & { $client: Database.Database }
 
 // Ship the migrations directory with the package; copy it when bundling into Electron.
-const migrationsDir = (name: 'space' | 'app' | 'series') => fileURLToPath(new URL(`../migrations/${name}`, import.meta.url))
+const migrationsDir = (name: 'space' | 'app' | 'series' | 'telemetry') => fileURLToPath(new URL(`../migrations/${name}`, import.meta.url))
 
 function openClient(file: string): Database.Database {
   const client = new Database(file)
@@ -80,10 +82,22 @@ function reconcilePreMergeCompactMigration(client: Database.Database): void {
   })()
 }
 
-/** Open a space's space.db and run migrations. Only studiod should call this; `:memory:` is for tests. */
-export function openSpaceDb(file: string): SpaceDb {
+/** Whether an existing space.db is older than this build; false for a new file. */
+function hasPendingSpaceMigration(client: Database.Database): boolean {
+  if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get()) return false
+  const applied = client.prepare('SELECT max(created_at) AS at FROM __drizzle_migrations').get() as { at: number | null }
+  return applied.at !== null && Number(applied.at) < readSpaceJournal().entries.at(-1)!.when
+}
+
+/**
+ * Open a space's space.db and run migrations. Only studiod should call this; `:memory:` is for tests. onMigrated runs once
+ * when an existing file had migrations to apply: without an argument after they committed, with the error when they failed.
+ */
+export function openSpaceDb(file: string, onMigrated?: (error?: unknown) => void): SpaceDb {
   const db = drizzle(openClient(file), { schema: spaceSchema })
+  let migrating = false
   try {
+    migrating = onMigrated !== undefined && hasPendingSpaceMigration(db.$client)
     // drizzle table-rebuild migrations run in transactions; SQLite only allows toggling foreign key checks outside transactions.
     db.$client.pragma('foreign_keys = OFF')
     try {
@@ -94,11 +108,13 @@ export function openSpaceDb(file: string): SpaceDb {
     }
     if (db.$client.prepare('PRAGMA foreign_key_check').get()) throw new Error('Space database foreign key validation failed after migration')
     migrateWorkspaces(db)
-    return db
   } catch (error) {
     db.$client.close()
+    if (migrating) onMigrated!(error)
     throw error
   }
+  if (migrating) onMigrated!()
+  return db
 }
 
 /** Open the global app.db and run migrations. */
@@ -124,6 +140,25 @@ export function openSeriesDb(file: string): SeriesDb {
   }
 }
 
+/**
+ * RFC 0063: telemetry.db. Losing its last rows in a power cut is fine, and another process holding it must not make a
+ * product operation wait, so sync is NORMAL and there is no busy wait. Checkpoints sync the disk, so the owner runs them
+ * outside product operations.
+ */
+export function openTelemetryDb(file: string): TelemetryDb {
+  const client = new Database(file, { timeout: 0 })
+  try {
+    client.pragma('journal_mode = WAL')
+    client.pragma('synchronous = NORMAL')
+    client.pragma('wal_autocheckpoint = 0')
+    const db = drizzle(client, { schema: telemetrySchema })
+    migrate(db, { migrationsFolder: migrationsDir('telemetry') })
+    return db
+  } catch (error) {
+    client.close()
+    throw error
+  }
+}
 
 /** Read an episode without migrating it or changing its runtime state. */
 export function openSpaceDbReadOnly(file: string): SpaceDb {

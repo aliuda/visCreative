@@ -8,7 +8,7 @@ import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentSt
 import { buildPrompt } from './prompt'
 import { SYSTEM_PROXY_FEATURE, type SystemProxyProbe } from './system-proxy'
 import { translate } from './translate'
-import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, stopGroupOnExit, prepareSandbox, resolveExecutable } from '@vis/workbench-core'
+import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, stopGroupOnExit, prepareSandbox, resolveExecutable, skillRoots } from '@vis/workbench-core'
 
 /** macOS uses outer Seatbelt protection; Windows has no isolation; other cases without isolation remain read-only. */
 export const SANDBOX = 'read-only'
@@ -434,7 +434,12 @@ export function createCodexRuntime(
       run.peer.notify('initialized')
       if (input.projectContext) {
         try {
-          await step(run.peer.request('skills/extraRoots/set', { extraRoots: [input.projectContext.skillsPath] }))
+          const extraRoots = skillRoots(input.projectContext)
+          await step(run.peer.request('skills/extraRoots/set', { extraRoots }).catch(error => {
+            // A refused Global folder must not cost the project its own skills; the turn text still lists every path.
+            if (!(error instanceof RpcRequestError) || error.code === -32601 || extraRoots.length === 1) throw error
+            return run.peer.request('skills/extraRoots/set', { extraRoots: extraRoots.slice(0, 1) })
+          }))
         } catch (error) {
           // Older versions without the extra-directory API can still read SKILL.md paths in this turn's directory.
           if (!(error instanceof RpcRequestError) || error.code !== -32601) throw error

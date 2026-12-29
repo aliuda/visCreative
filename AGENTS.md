@@ -26,7 +26,7 @@ pnpm monorepo, Node 24+, TypeScript, zod 4, drizzle + better-sqlite3, React 19 +
 | Path | Contents |
 |---|---|
 | `packages/protocol` | **The single contract**: zod schemas for RPC methods, events, error codes and views. `methods.ts` registers each method's callers (`ui` / `agent`) |
-| `packages/domain`, `storage` | Domain ports; SQLite schema and drizzle migrations (one `space.db` per project, one global `app.db`, plus series databases) |
+| `packages/domain`, `storage` | Domain ports; SQLite schema and drizzle migrations (one `space.db` per project, one global `app.db`, plus series databases and the disposable `telemetry.db`) |
 | `packages/canvas/{core,layout,ui}` | Canvas service, shared layout logic and canvas UI |
 | `packages/{timeline,previz,writing}/ui`, `packages/{scene,library}/{core,ui}` | Timeline, shot previz and writing editors; interactive scenes; asset library and settings |
 | `packages/ui-kit` | Shared UI components and i18n helpers |
@@ -43,6 +43,7 @@ Layering is enforced by `scripts/check-boundaries.mjs`: UI packages talk to the 
 
 ```bash
 pnpm install
+pnpm verify:l0                           # fast gate for the current changes, also run by pre-push; prints the L1 command to run before review
 pnpm check                               # agent-literal, boundary, i18n, English and privacy checks + typecheck + all unit tests
 pnpm build                               # required before e2e
 pnpm --filter @vis/web test:e2e          # browser e2e: real studiod + fake Codex, no models or paid services
@@ -53,6 +54,8 @@ pnpm dev:web                             # run in a second terminal
 ```
 
 To prove a change works, follow the `verify` skill in [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md). Every agent uses this one copy: it covers which checks to pick, an isolated live run with screenshots, and cleanup.
+
+Run `pnpm verify:l1` before review and `pnpm verify:l2` before a public snapshot ([RFC 0042 §7](docs/rfc/0042-open-source-practices.md#7-local-gates-and-hosted-runner-capacity-2026-12-27)).
 
 **Definition of done**: `pnpm check` passes, and after `pnpm build` the full e2e suite passes **twice in a row**. Under heavy machine load e2e can hit timing failures; rerun the case alone to confirm. Never weaken an assertion to get green — if it is genuinely a timing issue, wait for the condition (`expect.poll`) and keep the assertion's intent.
 
@@ -83,6 +86,10 @@ To prove a change works, follow the `verify` skill in [`.claude/skills/verify/SK
 - A hand-over's count is read from its jobs inside the transaction that creates the next one, and the runner reads its state again before every send. It limits generation through the app only: never call it a hard limit.
 - Tests and development never call a real vendor API. Any end-to-end run with real generation or real agents needs the maintainer's explicit approval, an isolated data directory, and tightened daily limits in `providers.json`.
 
+**Telemetry (RFC 0063)**
+- Off until the author agrees; consent is written by `ui` callers only. An event may hold only values listed in `packages/protocol/src/telemetry.ts`: never free text, a path, a name, a URL or a local ID. A new event or a wider purpose needs the RFC, both READMEs and, for a purpose, a new `TELEMETRY_NOTICE_VERSION`.
+- Hooks run after the product's own commit, return at once and never throw. The endpoint is compiled in by the packaging job; no environment variable, setting or test may supply one to a real build.
+
 **Data**
 - SQLite is the source of truth. State changes happen in transactions and emit events; clients deduplicate by `seq`.
 - Content edits carry `expectedRevision` (read before write). A work item's `revision` also bumps when derived fields change, so the UI rereads and retries once for state transitions and pin/title edits.
@@ -91,6 +98,7 @@ To prove a change works, follow the `verify` skill in [`.claude/skills/verify/SK
 - Everything written in the repository and on GitHub is public and permanent: code, docs, comments, fixtures, file names, commit messages, issues, pull requests and review comments. Editing text later does not remove it from history.
 - No internal company services, repositories, tools, hosts, people, accounts or project ids. Examples use placeholders (`<project dir>`, `me@example.com`). Machine-specific values live in local config, never in the repository.
 - `pnpm check:privacy` (part of `pnpm check`) must pass; install the hooks with `git config core.hooksPath scripts/hooks`. A public value that trips a rule gets `privacy-allow: <reason>` on its line or the line before.
+- A new or changed image or other binary, and a new exemption, also needs its line in `scripts/privacy-reviewed.txt`: look at it, then copy the line from `node scripts/check-privacy.mjs --list-unreviewed`. CI refuses pull requests without it.
 - The `public` remote only receives snapshots from `scripts/release-public.mjs`, which uses a noreply identity. Never push archive branches there, and never run it with `--push` or change repository visibility without the maintainer's explicit request.
 
 ## Work items and multi-agent (RFC 0009 + 0010 in brief)

@@ -113,7 +113,7 @@ it('skips the update when the permission mode already reports Ask', async () => 
 })
 
 it('prepends shared instructions to every prompt, including resume with fresh work context', async () => {
-  const turn = { ...input(), workContext: { workItemId: 'child', parentId: 'parent', hasChildren: false } }
+  const turn = { ...input(), skills: ['ground'], workContext: { workItemId: 'child', parentId: 'parent', hasChildren: false } }
   await runtime.dispatchTurn(turn)
   servers[0]!.settlePrompt()
   await expect.poll(() => events.filter(event => event.type === 'turn_ended').length).toBe(1)
@@ -125,6 +125,7 @@ it('prepends shared instructions to every prompt, including resume with fresh wo
       { type: 'text', text: turnPrompt(dispatch) },
     ])
     expect(servers[i]!.requests('session/prompt')[0]!.params.prompt[0].text).toContain(AUTHOR_RULES)
+    expect(servers[i]!.requests('session/prompt')[0]!.params.prompt[1].text).toContain('{"name":"ground"}\n</selected-skills>')
   }
   expect(servers[1]!.requests('session/resume')[0]!.params).toEqual({
     sessionId: NATIVE_SESSION, ...servers[0]!.requests('session/new')[0]!.params,

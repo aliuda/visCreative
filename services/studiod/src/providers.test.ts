@@ -113,7 +113,7 @@ beforeEach(async () => {
     dataDir: dir, studiodVersion: 'test', runtimes: { codex: fakeRuntime },
     providers: [createMockProvider({ latencyMs: 0 })],
     defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } },
-    secretStore: createMemorySecretStore(), hostingSecretStore: createMemorySecretStore(), now: () => clock,
+    secretStore: createMemorySecretStore(), hostingSecretStore: createMemorySecretStore(), proxySecretStore: createMemorySecretStore(), now: () => clock,
     media: {
       async process() { throw new Error('Unexpected local processing') },
       async analyzeSilence() { throw new Error('Unexpected silence analysis') },
@@ -589,6 +589,51 @@ describe('Provider Gateway integration', () => {
       expect(await finish(c, jobId)).toMatchObject({ status: 'succeeded' })
     }
     expect(await c.call('generation.usage')).toMatchObject({ image: 2, video: 0, audio: 0, agent: { image: 0, video: 0, audio: 0 } })
+  })
+
+  it('stores, clears and routes a credential only for the service it was entered for', async () => {
+    const c = await client()
+    const first = config()
+    await c.call('providers.update', { config: first })
+    const entry = first.providers.find(provider => provider.id === PROVIDER)!
+    const expected = { type: entry.type, baseUrl: entry.baseUrl }
+    await c.call('providers.setKey', { providerId: PROVIDER, apiKey: SECRET, expected })
+    const changed = { data: { code: 'revision_conflict', reason: 'provider.changed' } }
+    const moved = { ...first, providers: first.providers.map(provider => provider.id === PROVIDER ? { ...provider, baseUrl: `${origin}/moved`, region: undefined } : provider) }
+    // The save that moves the service is already on its way when the key arrives
+    const saving = c.call('providers.update', { config: moved })
+    expect((await c.raw('providers.setKey', { providerId: PROVIDER, apiKey: 'typed-for-the-old-one', expected })).error).toMatchObject(changed)
+    await saving
+    for (const [method, params] of [
+      ['providers.clearKey', { providerId: PROVIDER, expected }],
+      ['providers.setKey', { providerId: PROVIDER, apiKey: 'typed-for-the-old-one', expected: { type: 'another', baseUrl: `${origin}/moved` } }],
+      ['proxy.update', { scope: { kind: 'provider', providerId: PROVIDER }, mode: 'direct', expected }],
+      ['proxy.clearSecret', { scope: { kind: 'provider', providerId: PROVIDER }, expected }],
+    ] as const) expect((await c.raw(method, params)).error, method).toMatchObject(changed)
+    expect(await options.secretStore!.get(PROVIDER)).toBe(SECRET)
+    expect((await c.call('proxy.get')).providers).toEqual({})
+    // An older window names no service and keeps working
+    await c.call('providers.setKey', { providerId: PROVIDER, apiKey: 'newer' })
+    expect(await options.secretStore!.get(PROVIDER)).toBe('newer')
+  })
+
+  it('a configuration save waits for a key that is still being stored', async () => {
+    const c = await client()
+    const other = await client()
+    const first = config()
+    await c.call('providers.update', { config: first })
+    const entry = first.providers.find(provider => provider.id === PROVIDER)!
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const set = vi.spyOn(options.secretStore!, 'set').mockImplementationOnce(() => held)
+    const key = c.call('providers.setKey', { providerId: PROVIDER, apiKey: SECRET, expected: { type: entry.type, baseUrl: entry.baseUrl } })
+    await until(() => set.mock.calls.length === 1)
+    const save = other.call('providers.update', { config: { ...first, providers: first.providers.map(provider => provider.id === PROVIDER ? { ...provider, baseUrl: `${origin}/moved` } : provider) } })
+    const baseUrl = async () => (await other.call('providers.list')).providers.find((provider: { id: string }) => provider.id === PROVIDER).baseUrl
+    expect(await baseUrl()).toBe(entry.baseUrl)
+    release()
+    await Promise.all([key, save])
+    expect(await baseUrl()).toBe(`${origin}/moved`)
   })
 
   it('concurrent configuration updates during key status reads still yield catalog models and defaults from the same snapshot', async () => {

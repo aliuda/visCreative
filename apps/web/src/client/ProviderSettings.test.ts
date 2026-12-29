@@ -26,7 +26,7 @@ const catalog: ProviderCatalog = { videoReferences: 'hosting_required', provider
   limits: { maxConcurrent: 3, dailyImage: 50, dailyVideo: 10, dailyAudio: 20 },
 }
 const render = (value = catalog, initialSection?: 'guardrails') => renderToStaticMarkup(createElement(ProviderSettings, {
-  catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, ...(initialSection ? { initialSection } : {}),
+  catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, ...(initialSection ? { initialSection } : { initialProviderId: value.providers[0]?.id }),
 }))
 
 describe('Audio service settings and agent generation limits', () => {
@@ -65,7 +65,7 @@ describe('Audio service settings and agent generation limits', () => {
     const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
       catalog, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, initialSection: 'guardrails',
     }) }))
-    for (const text of ['General', 'Close settings', 'Safety and limits', 'Agent daily audio limit', 'Default audio model']) expect(html).toContain(text)
+    for (const text of ['General', 'Close settings', 'Defaults and limits', 'Agent daily audio limit', 'Default audio model']) expect(html).toContain(text)
     expect(html).toContain('Mock music')
     expect(html).toContain('Mock sound effects')
     expect(html).not.toContain('Mock 音乐')
@@ -82,6 +82,24 @@ describe('Audio service settings and agent generation limits', () => {
     expect(html).toContain('selected="">Mock 音效</option>')
     expect(html).toContain('音频接入点（未配置密钥）</option>')
     expect(html).toContain('使用内置默认模型（Mock）')
+  })
+
+  it('lists services with their state in words, and repeats the type only when the author chose another name', () => {
+    const type = catalog.providerTypes[0]!
+    const service = (id: string, label: string, extra: object = {}) => ({ id, type: type.type, label, needsKey: true, available: true, hasKey: true, models: [{ id: `${id}-image`, label: 'M', kind: 'image' as const, paramsSchema: {} }], ...extra })
+    const value: ProviderCatalog = { ...catalog, providers: [catalog.providers[0]!, service('same', ' 火山方舟 '), service('named', '工作室账号'), service('keyless', '备用', { hasKey: false }), service('gone', '旧服务', { type: 'community', available: false })] }
+    const html = renderToStaticMarkup(createElement(ProviderSettings, { catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {} }))
+    const row = (id: string) => html.match(new RegExp(`<button[^>]*data-service="${id}"[^>]*>.*?</button>`))![0].replace(/<svg.*?<\/svg>/g, '')
+    expect(row('same')).toContain('<small>图片</small>')
+    expect(row('same').match(/火山方舟/g)).toHaveLength(1)
+    expect(row('named')).toContain('<small>火山方舟</small>')
+    expect(row('same')).toContain('is-configured">已配置')
+    expect(row('keyless')).toContain('is-keyMissing">缺少密钥')
+    expect(row('gone')).toContain('is-unavailable">不可用')
+    // Built-in services need no key, so there is no state to report; a list with nothing to save has no footer
+    expect(row('mock')).not.toContain('settings-service-status')
+    expect(html).not.toContain('type="submit"')
+    expect(html).toContain('>设置</h1>')
   })
 
   it('displays matching display names and model IDs only once; configuration saving uses the shared primary button', () => {
@@ -130,7 +148,7 @@ describe('Quick-pick model notices', () => {
     { id: 'MiniMax-H3-NC', kind: 'video', label: 'MiniMax-H3-NC', notice: international },
   ])], providers: [{ id: 'minimax', type: 'minimax', label: 'MiniMax', baseUrl: 'https://example.invalid', needsKey: true, available: true, hasKey: false, models: [] }] }
   const english = (value: ProviderCatalog) => renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(ProviderSettings, {
-    catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {},
+    catalog: value, localePreference: null, async onLocaleChange() {}, rpc: { call: vi.fn() }, providerCatalog: { list: vi.fn(), update: vi.fn() }, onClose() {}, onUpdated() {}, initialProviderId: value.providers[0]?.id,
   }) }))
   const chip = (html: string, label: string) => html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>.*?</button>`))?.[0]
   // The accessible name stays "Add model …" for selectors; the notice reaches screen readers as the description.

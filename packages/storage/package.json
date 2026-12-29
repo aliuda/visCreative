@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",
-    "db:generate": "drizzle-kit generate --config drizzle.space.config.ts && drizzle-kit generate --config drizzle.app.config.ts && drizzle-kit generate --config drizzle.series.config.ts"
+    "db:generate": "drizzle-kit generate --config drizzle.space.config.ts && drizzle-kit generate --config drizzle.app.config.ts && drizzle-kit generate --config drizzle.series.config.ts && drizzle-kit generate --config drizzle.telemetry.config.ts"
   },
   "dependencies": {
     "@vis/domain": "workspace:*",

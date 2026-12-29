@@ -16,7 +16,7 @@ async function atWork() {
   await send(c, session.sessionId, 'Make the film')
   return { c, session, ...await nextTurn(session.sessionId) }
 }
-const start = (c: Author, sessionId: string, max = limits(5, 5)): Promise<HandOverSummary> => c.call('handOver.start', { requestId: rid(), sessionId, limits: max })
+const start = async (c: Author, sessionId: string, max = limits(5, 5)): Promise<HandOverSummary> => c.call('handOver.start', { requestId: rid(), sessionId, limits: max, working: (await c.call('handOver.plan', { sessionId })).working })
 const reportOf = (c: Author, handOverId: string): Promise<HandOverReport> => c.call('handOver.report', { handOverId })
 const turnsOf = (sessionId: string) => env.turns.filter(turn => turn.sessionId === sessionId)
 const quiet = async () => { await host().sessions.idle(); await host().handOver.watch(); await host().sessions.idle() }
@@ -632,4 +632,50 @@ it('reports only what was changed after Start', async () => {
   await note('After')
   expect((await reportOf(w.c, handOverId)).changes.map(change => change.title)).toEqual(['After'])
   expect((await w.c.call('canvas.get')).nodes.map((node: NodeView) => node.title).sort()).toEqual(['After', 'Before'])
+})
+
+describe('Start does what the dialog said, or nothing', () => {
+  const rows = () => host().db.select().from(s.handOvers).all()
+  const ask = (c: Author, sessionId: string, extra: object) => c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0), ...extra })
+
+  it('refuses when a session that was idle has got a task', async () => {
+    const w = await withOlderChild(), { sessionId } = w.session
+    expect((await w.c.call('handOver.plan', { sessionId })).working).toBe(false)
+    await w.wake()
+    await expect(ask(w.c, sessionId, { working: false })).rejects.toMatchObject({ code: 'busy', reason: 'handover.changed' })
+    expect(rows()).toEqual([])
+    expect((await summary(w.c, sessionId)).handOver).toBeUndefined()
+    // The new plan says so, and the same button then takes the task over
+    expect((await w.c.call('handOver.plan', { sessionId })).working).toBe(true)
+    expect(await ask(w.c, sessionId, { working: true })).toMatchObject({ awaitingTask: false })
+  })
+
+  it('refuses when the task it would have taken over has ended, and starts nothing', async () => {
+    const w = await atWork(), { sessionId } = w.session
+    w.turn.end()
+    await quiet()
+    await expect(ask(w.c, sessionId, { working: true })).rejects.toMatchObject({ code: 'busy', reason: 'handover.changed' })
+    expect(rows()).toEqual([])
+    expect(turnsOf(sessionId)).toHaveLength(1)
+    expect(await ask(w.c, sessionId, { working: false })).toMatchObject({ awaitingTask: true })
+  })
+
+  it('answers the same request again with the hand-over it began, whatever has changed since', async () => {
+    const w = await atWork(), { sessionId } = w.session
+    const params = { requestId: rid(), sessionId, limits: limits(0), working: true }
+    const first = await w.c.call('handOver.start', params)
+    w.turn.end()
+    await quiet()
+    expect(await w.c.call('handOver.start', params)).toMatchObject({ handOverId: first.handOverId })
+    expect(rows()).toHaveLength(1)
+  })
+
+  it('refuses a page from before the app was updated, in words, at work and idle', async () => {
+    const w = await atWork(), { sessionId } = w.session
+    await expect(ask(w.c, sessionId, {})).rejects.toMatchObject({ reason: 'handover.page_outdated', message: expect.stringContaining('Reload') })
+    w.turn.end()
+    await quiet()
+    await expect(ask(w.c, sessionId, {})).rejects.toMatchObject({ reason: 'handover.page_outdated' })
+    expect(rows()).toEqual([])
+  })
 })

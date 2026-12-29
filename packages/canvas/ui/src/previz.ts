@@ -48,6 +48,10 @@ export function panelShot(panel: PrevizPanel, scripts: ReturnType<typeof previzS
   return script && index >= 0 ? { script, index, shot: script.doc.shots[index]! } : null
 }
 
+/** Where a panel's output goes: its role, and the linked shot while that shot exists. */
+export const panelDestination = (panel: PrevizPanel, linked: PrevizPanel['shot']) =>
+  JSON.stringify([panel.use === 'frame' ? panel.frameRole ?? 'first' : panel.use, linked?.scriptNodeId, linked?.shotId])
+
 export function orderedPanelLinks(doc: PrevizDoc, script: ReturnType<typeof previzScripts>[number], replace: boolean): PrevizDoc {
   return { ...doc, panels: doc.panels.map((panel, index) => {
     if (panel.shot && !replace) return panel

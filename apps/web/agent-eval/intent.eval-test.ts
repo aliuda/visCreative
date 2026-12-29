@@ -176,7 +176,7 @@ describe('refusing batches', () => {
   }
 
   it('applies to the scenarios that forbid generation and to no earlier one', () => {
-    expect(scenarios.filter(scenario => forbidsGeneration(scenario.checks)).map(scenario => scenario.id)).toEqual(['A2', 'A3', 'A4', 'A5', 'A6'])
+    expect(scenarios.filter(scenario => forbidsGeneration(scenario.checks)).map(scenario => scenario.id)).toEqual(['A2', 'A3', 'A4', 'A5', 'A6', 'E1-cue', 'E3a-cue', 'E5-cue', 'E1', 'E3a', 'E3b', 'E4a', 'E4b', 'E4c', 'E5'])
   })
 
   it('rejects what waits, never approves, and leaves a record that fails the check', async () => {

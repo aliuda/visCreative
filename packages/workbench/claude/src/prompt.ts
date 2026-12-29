@@ -1,5 +1,5 @@
 import { listCapabilities, toolNameOf, type MethodName } from '@vis/protocol'
-import { AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, fullReachText, handOverNote, type DispatchInput } from '@vis/workbench-core'
+import { AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, fullReachText, handOverNote, selectedSkills, type DispatchInput } from '@vis/workbench-core'
 
 function mcpText(text: string): string {
   for (const capability of listCapabilities('agent').filter(entry => !entry.method.startsWith('capabilities.')).sort((left, right) => right.method.length - left.method.length)) {
@@ -103,7 +103,8 @@ ${work.hasChildren
 export function buildPrompt(input: DispatchInput): string {
   const project = input.projectContext
   const projectBlock = project && !input.contextUnchanged ? `\n\n<项目>\n项目根目录：${JSON.stringify(project.rootPath)}\n素材目录：${JSON.stringify(project.assetsPath)}\n工作目录：${JSON.stringify(project.workDir)}\n技能目录：${JSON.stringify(project.skillsPath)}\n可用 skill（名称、描述、SKILL.md 路径；按任务需要读取完整文件后遵循）：\n${project.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n') || '无'}\n</项目>` : ''
-  const selectedBlock = input.skills?.length ? `\n\n<指定 skill>\n用户明确指定了以下 skill；开始相关工作前必须读取并遵循各自的 SKILL.md：\n${input.skills.map(name => `- ${JSON.stringify(project?.skills.find(skill => skill.name === name) ?? { name })}`).join('\n')}\n</指定 skill>` : ''
+  const selected = selectedSkills(input)
+  const selectedBlock = `${selected.skills.length ? `\n\n<指定 skill>\n用户明确指定了以下 skill；开始相关工作前必须读取并遵循各自的 SKILL.md：\n${selected.skills.map(skill => `- ${JSON.stringify(skill)}`).join('\n')}\n</指定 skill>` : ''}${selected.missing.length ? `\n\n<不可用 skill>\n用户指定了以下 skill，但此项目已不再提供。不要寻找它们的文件；告诉用户缺少哪些：\n${selected.missing.map(name => `- ${JSON.stringify(name)}`).join('\n')}\n</不可用 skill>` : ''}`
   const work = input.workContext
   const workBlock = work && !input.contextUnchanged ? `\n\n<工作项>\n所属工作项：${work.workItemId}\n父工作项：${work.parentId ?? '无（根工作区）'}\n有子工作项：${work.hasChildren ? '是' : '否'}\n</工作项>` : ''
   // RFC 0057: the memory block leads the turn and the slice closes it, as in the shared turnPrompt

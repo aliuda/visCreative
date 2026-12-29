@@ -1,6 +1,8 @@
-.vis-operations-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 3px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow); white-space: nowrap; }
+.vis-operations-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 3px; padding: 5px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); color: var(--vis-text); box-shadow: var(--vis-island-shadow); white-space: nowrap; }
+/* As wide as the canvas in view at most; what does not fit goes to a second line */
+.react-flow__node-toolbar .vis-operations-toolbar { flex-wrap: wrap; max-width: calc(100cqw - var(--vis-dock-inset, 0px) - 16px); }
 .vis-operations-toolbar button { position: relative; display: flex; align-items: center; gap: 5px; padding: 7px 9px; border: 0; background: transparent; color: inherit; font-size: 12px; }
-.vis-operations-toolbar button:hover:enabled, .vis-operations-toolbar button:focus-visible { background: var(--vis-node); }
+.vis-operations-toolbar button:hover:enabled, .vis-operations-toolbar button:focus-visible { background: var(--vis-fill-hover); }
 .vis-operations-toolbar button:focus-visible, .vis-crop-selection:focus-visible { outline: 2px solid var(--vis-accent); outline-offset: 2px; }
 .vis-operation-divider { width: 1px; align-self: stretch; margin: 5px 3px; background: var(--vis-panel-border); }
 .vis-operation-paid { width: 5px; height: 5px; border-radius: 50%; background: var(--vis-accent); align-self: flex-start; }

@@ -37,14 +37,16 @@ function setup(options: { responses?: Array<() => Response>; buildCommit?: strin
   const timers: Array<() => void> = []
   const onConnection = vi.fn()
   const onReloadRequired = vi.fn()
+  const onFirstConnection = vi.fn()
+  const clock = { now: 1000 }
   const session = createBrowserSession({
     projectId: 'project_1', getLocale: () => 'en', buildCommit: options.buildCommit, fetch, open: open as never,
     setTimeout: callback => { timers.push(callback); return timers.length }, clearTimeout: () => {},
-    online: () => true, location: { protocol: 'https:', host: 'site.example' }, onConnection, onReloadRequired,
+    online: () => true, location: { protocol: 'https:', host: 'site.example' }, onConnection, onReloadRequired, onFirstConnection, now: () => clock.now,
   })
   const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
   const runTimers = async () => { for (const timer of timers.splice(0)) timer(); await flush() }
-  return { session, fetch, open, connections, onConnection, onReloadRequired, flush, runTimers }
+  return { session, fetch, open, connections, onConnection, onReloadRequired, onFirstConnection, clock, flush, runTimers }
 }
 
 describe('createBrowserSession', () => {
@@ -169,5 +171,57 @@ describe('createBrowserSession', () => {
     session.dispose()
     expect(connections[0]!.close).toHaveBeenCalled()
     expect(session.getState().conn).toBeNull()
+  })
+
+  describe('first connection of a page load (RFC 0063)', () => {
+    const refused = () => Response.json({ error: { code: 'forbidden', message: 'no' } }, { status: 403 })
+
+    it('is reported once, when the snapshot is there, and reconnects are not', async () => {
+      const { session, connections, onFirstConnection, clock, flush, runTimers } = setup()
+      session.start()
+      await flush()
+      connections[0]!.set({ status: 'open' })
+      clock.now += 1500
+      expect(onFirstConnection).not.toHaveBeenCalled()
+      connections[0]!.set({ ready: true })
+      connections[0]!.ended('disconnected')
+      await runTimers()
+      connections[1]!.ended('disconnected')
+      expect(onFirstConnection.mock.calls).toEqual([[{ outcome: 'succeeded', stage: 'snapshot', durationMs: 1500 }]])
+    })
+
+    it.each([
+      ['a refused ticket', 'ticket', 'other', refused],
+      ['a site that does not answer properly', 'ticket', 'unavailable', () => new Response('', { status: 502 })],
+    ])('names the ticket for %s', async (_name, stage, errorCode, response) => {
+      const { session, onFirstConnection, flush, runTimers } = setup({ responses: [response] })
+      session.start()
+      await flush()
+      await runTimers()
+      expect(onFirstConnection.mock.calls).toEqual([[{ outcome: 'failed', stage, durationMs: 0, errorCode }]])
+    })
+
+    it.each([
+      ['before the handshake', 'socket', 'disconnected', 'unavailable'],
+      ['after the handshake', 'snapshot', 'disconnected', 'unavailable'],
+      ['by a refusal', 'socket', 'access_ended', 'other'],
+    ] as const)('names how far it got when it ends %s, and stays a failure if the next try works', async (_name, stage, reason, errorCode) => {
+      const { session, connections, onFirstConnection, flush, runTimers } = setup()
+      session.start()
+      await flush()
+      if (stage === 'snapshot') connections[0]!.set({ collaboration: false })
+      connections[0]!.ended(reason)
+      await runTimers()
+      connections[1]?.set({ ready: true })
+      expect(onFirstConnection.mock.calls).toEqual([[{ outcome: 'failed', stage, durationMs: 0, errorCode }]])
+    })
+
+    it('says nothing about a page that closes while it connects', async () => {
+      const { session, onFirstConnection, flush } = setup()
+      session.start()
+      await flush()
+      session.dispose()
+      expect(onFirstConnection).not.toHaveBeenCalled()
+    })
   })
 })

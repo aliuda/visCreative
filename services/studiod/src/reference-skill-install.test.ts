@@ -44,7 +44,7 @@ describe('RFC 0058 2.5 reference skill precedence', () => {
     expect(installed.version).toBe(installed.contentHash)
     expect(library.list().skills).toEqual([installed])
     expect(library.get(installed.skillId).body).toBe(REFERENCE_SKILLS[0]!.body)
-    expect(shadows()).toEqual({ 'beat-cut': installed.skillId, 'tighten-to-duration': undefined, 'vertical-reframe': undefined, 'trim-silence': undefined })
+    expect(shadows()).toEqual({ 'beat-cut': installed.skillId, 'tighten-to-duration': undefined, 'vertical-reframe': undefined, 'trim-silence': undefined, ground: undefined, reframe: undefined, sharpen: undefined })
   })
 
   it('S3: returns the same skill for a repeated request, also after a restart', () => {

@@ -2,6 +2,7 @@
 export * as spaceSchema from './schema/space'
 export * as appSchema from './schema/app'
 export * as seriesSchema from './schema/series'
+export * as telemetrySchema from './schema/telemetry'
 export * from './open'
 export { inspectProject } from './inspect-project'
 export * from './events'

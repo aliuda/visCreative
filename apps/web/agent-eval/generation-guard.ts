@@ -7,7 +7,7 @@ const NO_GENERATION = 'no_generation_attempt'
 const generationTools = new Set(['gen_submit', 'gen_regenerate', 'script_batch_start'])
 
 /** What a tool call does about generation, also behind CodeBuddy's DeferExecuteTool, an ACP title or the `vis` command. */
-function inspectCall(payload: any): ShellVerdict {
+export function inspectCall(payload: any): ShellVerdict {
   const input = payload?.input
   for (const name of [payload?.name, input?.toolName]) {
     if (typeof name !== 'string') continue

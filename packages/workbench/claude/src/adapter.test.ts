@@ -631,6 +631,18 @@ describe('A single turn', () => {
     expect(calls.at(-1)!.options.model).toBe('custom-proxy-model')
   })
 
+  it('sends the alignment cue and selected project skill in the SDK wrappers on resume', async () => {
+    nextQuery = q => q.push(init())
+    const skill = { name: 'sharpen', path: '/project/skills/sharpen/SKILL.md', description: 'Refine' }
+    await runtime.dispatchTurn({ sessionId: newSession(), turnId: 'skill', sessionTitle: 'Test', titleSource: 'user',
+      text: 'Refine it', refs: [], inputSnapshotId: 'snapshot', resumeId: 'claude-ses-1', contextUnchanged: true,
+      projectContext: { rootPath: '/project', assetsPath: '/project/assets', workDir: '/project', skillsPath: '/project/skills', skills: [skill] },
+      skills: [skill.name] })
+    expect(calls[0]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('For an open brief') })
+    expect(calls[0]!.prompt).toMatch(/^Refine it\n\n<指定 skill>\n[^\n]+\n- /)
+    expect(calls[0]!.prompt).toContain(`${JSON.stringify(skill)}\n</指定 skill>`)
+  })
+
   it('hands the memory block and slice to the SDK prompt, and the full block to a new conversation (RFC 0057)', async () => {
     const memory = { block: '<project-memory digest="d">changed</project-memory>', slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">full</project-memory>' }
     const base = { turnId: 'turn-memory', sessionTitle: 'Test', titleSource: 'user' as const, text: 'Draw it', refs: [], inputSnapshotId: 'snapshot' }

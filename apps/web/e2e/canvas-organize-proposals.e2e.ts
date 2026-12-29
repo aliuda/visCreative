@@ -46,12 +46,12 @@ async function propose(reason: string, mode: OrganizeMode = 'category', columns:
   await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === targetSession)?.activeTurnId).toBeNull()
   return (await proposals()).find(proposal => proposal.reason === reason)!
 }
-async function proposeGroups(reason: string, groups: { title: string; nodeIds: string[] }[]) {
-  await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId,
+async function proposeGroups(reason: string, groups: { title: string; nodeIds: string[] }[], targetSession = sessionId) {
+  await admin.call('session.sendMessage', { requestId: crypto.randomUUID(), sessionId: targetSession,
     text: `canvas-organize-proposal ${JSON.stringify({ reason, mode: 'groups', columns: 2, groups })}`, refs: [] })
-  await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId })).items.some(item =>
+  await expect.poll(async () => (await admin.call('session.getTranscript', { sessionId: targetSession })).items.some(item =>
     item.kind === 'assistant_text' && item.payload.text === `Completed organize proposal: ${reason}`), { timeout: 15_000 }).toBe(true)
-  await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId).toBeNull()
+  await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === targetSession)?.activeTurnId).toBeNull()
   return (await proposals()).find(proposal => proposal.reason === reason)!
 }
 async function fitCanvas() {
@@ -132,10 +132,12 @@ describe('Author review of organize proposals', () => {
     const reason = 'Keep <b>these results</b> together.'
     const before = layout(await nodes())
     const proposal = await propose(reason)
-    await bar().getByText(`Layout partner suggests organizing ${proposal.changed} nodes by category: ${reason}`, { exact: true }).waitFor()
+    await bar().getByText(`Organize ${proposal.changed} nodes by category`, { exact: true }).waitFor()
+    await bar().getByText(reason, { exact: true }).waitFor()
+    expect(await bar().getByText('Layout partner', { exact: false }).count()).toBe(0)
     await card(reason).getByText('Pending', { exact: true }).waitFor()
     expect(await bar().locator('b').count()).toBe(0)
-    expect(await bar().getByText(reason, { exact: false }).getAttribute('title')).toBe(reason)
+    expect(await bar().getByText(reason, { exact: true }).getAttribute('title')).toBe(reason)
     await screenshot('bar-and-pending-card.png')
     await bar().getByRole('button', { name: 'Preview', exact: true }).click()
     await dialog().getByText(reason, { exact: true }).waitFor()
@@ -251,11 +253,16 @@ describe('Author review of organize proposals', () => {
     const otherSession = (await admin.call('session.create', { requestId: crypto.randomUUID(), title: 'Second partner', agentKind: 'codex' })).sessionId
     await propose('First direction.')
     await propose('Second direction.', 'category', 2, otherSession)
-    await bar().getByText('Second partner suggests organizing', { exact: false }).waitFor()
+    await bar().getByText('Second direction.', { exact: true }).waitFor()
+    await bar().getByLabel('Suggestion 1 of 2', { exact: true }).waitFor()
+    await bar().getByText('Second partner', { exact: true }).waitFor()
     await bar().getByRole('button', { name: '+1 more', exact: true }).click()
-    await bar().getByText('First direction.', { exact: false }).waitFor()
+    await bar().getByText('First direction.', { exact: true }).waitFor()
+    await bar().getByLabel('Suggestion 2 of 2', { exact: true }).waitFor()
+    await bar().getByText('Layout partner', { exact: true }).waitFor()
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await bar().getByText('Second direction.', { exact: false }).waitFor()
+    await bar().getByText('Second direction.', { exact: true }).waitFor()
+    await bar().getByLabel('Suggestion 1 of 2', { exact: true }).waitFor()
     await bar().getByRole('button', { name: '+1 more', exact: true }).waitFor()
   })
 
@@ -304,7 +311,9 @@ describe('Author review of organize proposals', () => {
     const proposal = (await proposals()).find(item => item.reason === reason)!
     expect(proposal.mode).toBe('groups')
 
-    await bar().getByText(`Layout partner suggests organizing ${proposal.changed} nodes by groups: ${reason}`, { exact: true }).waitFor()
+    await bar().getByText(`Organize ${proposal.changed} nodes by groups`, { exact: true }).waitFor()
+    await bar().getByText(reason, { exact: true }).waitFor()
+    expect(await bar().getByText('Layout partner', { exact: false }).count()).toBe(0)
     await bar().getByRole('button', { name: 'Preview', exact: true }).click()
     await dialog().getByText(reason, { exact: true }).waitFor()
     expect(await dialog().getByRole('radio', { name: 'By groups', exact: true }).isChecked()).toBe(true)
@@ -411,5 +420,149 @@ describe('Author review of organize proposals', () => {
     expect((await proposals()).find(value => value.proposalId === proposal.proposalId)?.status).toBe('pending')
     await dialog().getByRole('button', { name: 'Cancel', exact: true }).click()
     await dialog().waitFor({ state: 'hidden' })
+  })
+
+  it('distinguishes equal-copy proposals from different sessions when cycling and dismisses the active target', async () => {
+    const otherSession = (await admin.call('session.create', { requestId: crypto.randomUUID(), title: 'Second partner', agentKind: 'codex' })).sessionId
+    const sharedReason = 'Group matching frames together.'
+    const first = await propose(sharedReason, 'category', 2, sessionId)
+    const second = await propose(sharedReason, 'category', 2, otherSession)
+    expect(first.changed).toBe(second.changed)
+
+    await bar().getByText(`Organize ${second.changed} nodes by category`, { exact: true }).waitFor()
+    await bar().getByLabel('Suggestion 1 of 2', { exact: true }).waitFor()
+    expect(await bar().getByLabel('Suggestion 1 of 2', { exact: true }).textContent()).toBe('1/2')
+    await bar().getByText('Second partner', { exact: true }).waitFor()
+
+    await bar().getByRole('button', { name: '+1 more', exact: true }).click()
+    await bar().getByLabel('Suggestion 2 of 2', { exact: true }).waitFor()
+    expect(await bar().getByLabel('Suggestion 2 of 2', { exact: true }).textContent()).toBe('2/2')
+    await bar().getByText('Layout partner', { exact: true }).waitFor()
+
+    await bar().getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await expect.poll(() => requests.filter(request => request.method === 'canvas.organize.resolve')).toMatchObject([
+      { method: 'canvas.organize.resolve', params: { proposalId: first.proposalId, action: 'dismiss' } },
+    ])
+    await expect.poll(async () => (await proposals()).find(item => item.proposalId === first.proposalId)?.status).toBe('dismissed')
+    expect((await proposals()).find(item => item.proposalId === second.proposalId)?.status).toBe('pending')
+    // Returning to a single pending proposal drops the multi-proposal index and session label.
+    await expect.poll(() => bar().locator('.vis-organize-proposal-index').count()).toBe(0)
+    expect(await bar().locator('.vis-organize-proposal-source').count()).toBe(0)
+  })
+
+  it('renders a centered compact floating island with non-modal pass-through, narrow-viewport safety and locale cohesion', async () => {
+    const zhSession = (await admin.call('session.create', { requestId: crypto.randomUUID(), title: '口播视觉包装', agentKind: 'codex' })).sessionId
+    const longReason = 'Clips are scattered diagonally across the canvas; grouping them surfaces the final cut, timeline, and both motion variants.'
+    const proposal = await proposeGroups(longReason, [{ title: 'Opening', nodeIds: [ids[0]!, ids[1]!] }, { title: 'Finale', nodeIds: [ids[2]!] }], zhSession)
+    await bar().getByText(`Organize ${proposal.changed} nodes by groups`, { exact: true }).waitFor()
+    await bar().getByText(longReason, { exact: true }).waitFor()
+    // Single-proposal view omits session/project name prefix and multi-proposal index badges.
+    expect(await bar().getByText('口播视觉包装', { exact: false }).count()).toBe(0)
+    expect(await bar().locator('.vis-organize-proposal-index').count()).toBe(0)
+    expect(await bar().evaluate(el => getComputedStyle(el).animationName)).toBe('none')
+
+    const previewBtn = bar().getByRole('button', { name: 'Preview', exact: true })
+    const dismissBtn = bar().getByRole('button', { name: 'Dismiss', exact: true })
+    expect(await previewBtn.evaluate(el => el.classList.contains('is-primary'))).toBe(true)
+    expect(await dismissBtn.evaluate(el => el.classList.contains('vis-icon-button'))).toBe(true)
+    expect(await dismissBtn.getAttribute('title')).toBe('Dismiss')
+
+    const wideGeometry = await page.evaluate(() => {
+      const canvas = document.querySelector('.react-flow')!.getBoundingClientRect()
+      const switcher = document.querySelector('.app-view-switch')!.getBoundingClientRect()
+      const history = document.querySelector('.vis-canvas-history')!.getBoundingClientRect()
+      const island = document.querySelector('.vis-organize-proposal-bar')!.getBoundingClientRect()
+      const midY = island.top + island.height / 2
+      const leftHit = document.elementFromPoint(canvas.left + 24, midY)
+      const rightHit = document.elementFromPoint(canvas.right - 24, midY)
+      return {
+        canvasWidth: canvas.width,
+        islandWidth: island.width,
+        centerDelta: Math.abs((island.left + island.right) / 2 - (canvas.left + canvas.right) / 2),
+        belowSwitcher: island.top - switcher.bottom,
+        belowHistory: island.top - history.bottom,
+        leftPassesThrough: !leftHit?.closest('.vis-organize-proposal-bar') && Boolean(leftHit?.closest('.react-flow')),
+        rightPassesThrough: !rightHit?.closest('.vis-organize-proposal-bar') && Boolean(rightHit?.closest('.react-flow')),
+      }
+    })
+    expect(wideGeometry.islandWidth).toBeLessThanOrEqual(640)
+    expect(wideGeometry.islandWidth).toBeLessThan(wideGeometry.canvasWidth - 120)
+    expect(wideGeometry.centerDelta).toBeLessThanOrEqual(2)
+    expect(wideGeometry.belowSwitcher).toBeGreaterThanOrEqual(8)
+    expect(wideGeometry.belowHistory).toBeGreaterThanOrEqual(8)
+    expect(wideGeometry.leftPassesThrough).toBe(true)
+    expect(wideGeometry.rightPassesThrough).toBe(true)
+
+    // Non-modal canvas interaction: dragging a node works uninterrupted while the island is displayed.
+    const dragTarget = page.locator(`.react-flow__node[data-id="${ids[0]}"] .vis-node-label`)
+    await dragTarget.hover()
+    const dragBox = (await dragTarget.boundingBox())!
+    const beforeDrag = (await nodes()).find(node => node.nodeId === ids[0])!
+    await page.mouse.move(dragBox.x + 20, dragBox.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(dragBox.x + 70, dragBox.y + 40, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(async () => (await nodes()).find(node => node.nodeId === ids[0])!.x).not.toBe(beforeDrag.x)
+
+    // Chinese UI cohesion (single proposal): clean localized summary without English boilerplate or session title prefix.
+    const zhContext = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+    try {
+      const zhPage = await zhContext.newPage()
+      const zhUrl = new URL(host.url)
+      zhUrl.searchParams.set('space', new URL(page.url()).searchParams.get('space')!)
+      await zhPage.goto(zhUrl.href, { waitUntil: 'domcontentloaded' })
+      const zhBar = zhPage.getByRole('status', { name: '画布整理建议', exact: true })
+      await zhBar.getByText(`建议按分组整理 ${proposal.changed} 个节点`, { exact: true }).waitFor()
+      expect(await zhBar.getByText('口播视觉包装', { exact: false }).count()).toBe(0)
+      expect(await zhBar.getByText('suggests', { exact: false }).count()).toBe(0)
+      await zhBar.getByRole('button', { name: '预览', exact: true }).waitFor()
+      await zhBar.getByRole('button', { name: '忽略', exact: true }).waitFor()
+    } finally {
+      await zhContext.close()
+    }
+
+    // Add a second session proposal so narrow-viewport safety also covers the multi-proposal index, source, and +1 more button.
+    await propose('First pass.', 'category', 'auto', sessionId)
+    await bar().getByRole('button', { name: '+1 more', exact: true }).waitFor()
+
+    // Narrow viewports: collapse the right dock so the canvas fills the narrow window, and ensure zero button clipping.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+\\' : 'Control+\\')
+    for (const width of [640, 480]) {
+      await page.setViewportSize({ width, height: 680 })
+      await page.waitForTimeout(150)
+      const narrow = await page.evaluate(() => {
+        const canvas = document.querySelector('.react-flow')!.getBoundingClientRect()
+        const islandEl = document.querySelector('.vis-organize-proposal-bar')!
+        const island = islandEl.getBoundingClientRect()
+        const copy = islandEl.querySelector('.vis-organize-proposal-copy')!.getBoundingClientRect()
+        const indexBox = islandEl.querySelector('.vis-organize-proposal-index')!.getBoundingClientRect()
+        const buttons = [...islandEl.querySelectorAll('button')].map(button => {
+          const box = button.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return {
+            label: button.getAttribute('aria-label') ?? button.textContent,
+            left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+            width: box.width, height: box.height,
+            clippedX: button.scrollWidth > button.clientWidth + 1,
+            reachable: Boolean(hit && button.contains(hit)),
+          }
+        })
+        return { canvas, island, copy, indexBox, buttons }
+      })
+      expect(narrow.island.left).toBeGreaterThanOrEqual(narrow.canvas.left + 12)
+      expect(narrow.island.right).toBeLessThanOrEqual(narrow.canvas.right - 12)
+      expect(narrow.indexBox.width).toBeGreaterThan(16)
+      expect(narrow.indexBox.right).toBeLessThanOrEqual(narrow.copy.right + 1)
+      expect(narrow.buttons).toHaveLength(3)
+      for (const button of narrow.buttons) {
+        expect(button.left).toBeGreaterThanOrEqual(narrow.copy.right - 1)
+        expect(button.right).toBeLessThanOrEqual(narrow.island.right + 1)
+        expect(button.top).toBeGreaterThanOrEqual(narrow.island.top - 1)
+        expect(button.bottom).toBeLessThanOrEqual(narrow.island.bottom + 1)
+        expect(button.width).toBeGreaterThan(20)
+        expect(button.clippedX).toBe(false)
+        expect(button.reachable).toBe(true)
+      }
+    }
   })
 })

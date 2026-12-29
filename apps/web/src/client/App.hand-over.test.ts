@@ -3,6 +3,7 @@ import { build } from 'esbuild'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
+import { handOverMessages } from '../../../../packages/workbench/ui/src/hand-over-messages'
 import { createHandOverHost } from './App'
 import type { RpcClient } from './rpc'
 import type { HandOverChange, HandOverEndReason, HandOverMedia, HandOverReport, HandOverSummary, HandOverWaiting } from '@vis/protocol'
@@ -15,13 +16,13 @@ describe('App hand-over host', () => {
     const host = createHandOverHost(rpc, { locate: nodeId => { located.push(nodeId) }, exists: () => true, review: () => undefined, thumbnailUrl: id => id })
     const limits = { image: 2, video: 3, audio: 1 }
     await host.plan('session-1')
-    await host.start('session-1', limits, 'request-1')
+    await host.start('session-1', limits, true, 'request-1')
     await host.end('ho-1', 'request-2')
     await host.report('ho-1')
     host.locate('node-1')
     expect(calls).toEqual([
       ['handOver.plan', { sessionId: 'session-1' }],
-      ['handOver.start', { requestId: 'request-1', sessionId: 'session-1', limits }],
+      ['handOver.start', { requestId: 'request-1', sessionId: 'session-1', limits, working: true }],
       ['handOver.end', { requestId: 'request-2', handOverId: 'ho-1' }],
       ['handOver.report', { handOverId: 'ho-1' }],
     ])
@@ -52,7 +53,7 @@ const calls = []
 let rerender = () => {}
 const host = {
   plan: async sessionId => { calls.push(['plan', sessionId]); if (state.planError) throw state.planError; return state.plan },
-  start: async (sessionId, limits, requestId) => { calls.push(['start', sessionId, limits, requestId]); if (state.startError) throw state.startError; return state.startResult },
+  start: async (sessionId, limits, working, requestId) => { calls.push(['start', sessionId, limits, working, requestId]); if (state.startError) throw state.startError; return state.startResult },
   end: async (handOverId, requestId) => { calls.push(['end', handOverId, requestId]); if (state.endError) throw state.endError; return state.summary },
   report: async handOverId => { calls.push(['report', handOverId]); if (state.reportError) throw state.reportError; return state.report },
   locate: nodeId => { calls.push(['locate', nodeId]) },
@@ -259,8 +260,8 @@ describeChrome('hand-over interface in a real browser', () => {
     await page.getByRole('alert').waitFor()
     let startCalls = (await calls()).filter(call => call[0] === 'start')
     expect(startCalls).toHaveLength(1)
-    expect(startCalls[0]!.slice(0, 3)).toEqual(['start', 'session-1', { image: 2, video: 3, audio: 1 }])
-    const requestId = startCalls[0]![3]
+    expect(startCalls[0]!.slice(0, 4)).toEqual(['start', 'session-1', { image: 2, video: 3, audio: 1 }, false])
+    const requestId = startCalls[0]![4]
     expect(typeof requestId).toBe('string')
 
     await set({ startError: null })
@@ -268,7 +269,7 @@ describeChrome('hand-over interface in a real browser', () => {
     await page.waitForFunction(() => (window as any).__handOver.state().view === 'closed')
     startCalls = (await calls()).filter(call => call[0] === 'start')
     expect(startCalls).toHaveLength(2)
-    expect(startCalls[1]![3]).toBe(requestId)
+    expect(startCalls[1]![4]).toBe(requestId)
   })
 
   it('uses a new request ID if the author changes a limit after a failed start', async () => {
@@ -279,8 +280,27 @@ describeChrome('hand-over interface in a real browser', () => {
     await page.getByRole('spinbutton', { name: 'Pictures' }).fill('2')
     await start.click()
     await page.getByRole('alert').waitFor()
-    const ids = (await calls()).filter(call => call[0] === 'start').map(call => call[3])
+    const ids = (await calls()).filter(call => call[0] === 'start').map(call => call[4])
     expect(new Set(ids).size).toBe(2)
+  })
+
+  it.each([['en', true], ['en', false], ['zh-CN', true], ['zh-CN', false]] as const)('says what changed when Start is refused, keeps the numbers, and sends what it shows now (%s, now at work: %s)', async (locale, working) => {
+    const m = handOverMessages[locale], other = handOverMessages[locale === 'en' ? 'zh-CN' : 'en']
+    await mount({ view: 'dialog', locale, plan: plan({ working: !working }) })
+    await page.getByRole('spinbutton', { name: m.image }).fill('2')
+    await set({ plan: plan({ working }), startError: { data: { reason: 'handover.changed' } } })
+    const start = page.getByRole('button', { name: m.start, exact: true })
+    await start.click()
+    expect(await page.getByRole('alert').textContent()).toBe(working ? m.changedToWorking : m.changedToIdle)
+    expect(await page.getByText(m.takesOver, { exact: true }).count()).toBe(working ? 1 : 0)
+    expect(await page.getByText(other.takesOver, { exact: true }).count()).toBe(0)
+    expect(await page.getByRole('spinbutton', { name: m.image }).inputValue()).toBe('2')
+    await set({ startError: null })
+    await start.click()
+    await page.waitForFunction(() => (window as any).__handOver.state().view === 'closed')
+    const starts = (await calls()).filter(call => call[0] === 'start')
+    expect(starts.map(call => [call[2].image, call[3]])).toEqual([[2, !working], [2, working]])
+    expect(starts[0]![4]).not.toBe(starts[1]![4])
   })
 
   it('closes on an outside click while pristine', async () => {

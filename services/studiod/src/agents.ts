@@ -17,7 +17,8 @@ export function registerAgents(registrations: readonly AgentRegistration[]): Age
     if (Object.hasOwn(runtimes, descriptor.kind)) throw new Error(`Duplicate Agent: ${descriptor.kind}`)
     runtimes[descriptor.kind] = Object.assign(
       ((ctx) => registration.runtime(ctx)) as AgentRuntimeFactory,
-      { descriptor, availability: registration.availability ?? (() => ({ available: true })) },
+      // Without a check of its own an Agent is offered as available; telemetry tells that apart from a found one (RFC 0063)
+      { descriptor, ...(registration.availability ? { availability: registration.availability } : {}) },
     )
   }
   return runtimes

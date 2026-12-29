@@ -13,7 +13,7 @@ import Agent from 'undici/lib/dispatcher/agent.js'
 import ProxyAgent from 'undici/lib/dispatcher/proxy-agent.js'
 import dispatcherApi from 'undici/lib/api/index.js'
 import { VisError } from '@vis/domain'
-import { parseProxyUrl, type MethodParams, type ProxyConfig, type ProxyScope, type ProxyStatus } from '@vis/protocol'
+import { parseProxyUrl, type ExpectedProvider, type MethodParams, type ProxyConfig, type ProxyScope, type ProxyStatus } from '@vis/protocol'
 import { loadProxyConfig, proxyAccount, saveProxyConfig } from './proxy-config'
 import { unsafeNativeDebug } from './native-debug'
 import type { SecretStore } from './secret-store'
@@ -23,7 +23,7 @@ import type { SecretStore } from './secret-store'
 Object.assign(Dispatcher.prototype, dispatcherApi)
 
 /** RFC 0056: the services whose outbound HTTP studiod routes. Agents, the cloud account and local IPC are not among them. */
-export type OutboundTarget = { kind: 'provider'; providerId: string } | { kind: 'hosting' }
+export type OutboundTarget = { kind: 'provider'; providerId: string } | { kind: 'hosting' } | { kind: 'telemetry' }
 type ProxyRoute = { kind: 'proxy'; origin: string; account: string; auth: boolean }
 type Route = { kind: 'environment' } | { kind: 'direct' } | ProxyRoute
 export type OutboundHttp = ReturnType<typeof createOutboundHttp>
@@ -197,6 +197,10 @@ export function createOutboundHttp(opts: {
   dataDir: string
   secrets: SecretStore
   providerExists(providerId: string): boolean
+  /** Whether a service is still the one the author's window showed. Absent in embedders that have no service configuration. */
+  providerMatches?(providerId: string, expected: ExpectedProvider): boolean
+  /** Runs an operation while no service can be saved, so the one it checked stays the one it changes. */
+  holdProviders?<T>(operation: () => Promise<T>): Promise<T>
   /** Test-only TLS and lookup overrides; production uses the system trust store and resolver. */
   connect?: ConnectionOptions
   nodeVersion?: string
@@ -227,14 +231,16 @@ export function createOutboundHttp(opts: {
   let closed = false
   let pending: Promise<unknown> = Promise.resolve()
 
-  function ruleOf(scope: ProxyScope, snapshot = config) {
+  function ruleOf(scope: ProxyScope | OutboundTarget, snapshot = config) {
+    // RFC 0063: no rule of its own, so it follows the global one, then the environment, and never a service's
+    if (scope.kind === 'telemetry') return undefined
     if (scope.kind === 'global') return snapshot.global ? { mode: 'custom' as const, ...snapshot.global } : undefined
     return scope.kind === 'hosting' ? snapshot.hosting : snapshot.providers[scope.providerId]
   }
   function route(target: OutboundTarget, snapshot = config): Route {
     const rule = ruleOf(target, snapshot)
     if (rule?.mode === 'direct') return { kind: 'direct' }
-    if (rule?.mode === 'custom') return { kind: 'proxy', origin: rule.origin, account: vaultAccount(target), auth: rule.auth }
+    if (rule?.mode === 'custom' && target.kind !== 'telemetry') return { kind: 'proxy', origin: rule.origin, account: vaultAccount(target), auth: rule.auth }
     if (snapshot.global) return { kind: 'proxy', origin: snapshot.global.origin, account: vaultAccount({ kind: 'global' }), auth: snapshot.global.auth }
     return { kind: 'environment' }
   }
@@ -339,7 +345,7 @@ export function createOutboundHttp(opts: {
   }
 
   function fetchFor(target: OutboundTarget): typeof fetch {
-    const account = proxyAccount(target)
+    const account = target.kind === 'telemetry' ? 'telemetry' : proxyAccount(target)
     let routed = fetches.get(account)
     if (!routed) {
       const dispatcher = new RoutedDispatcher((options, handler) => dispatchOn(select(target, options.origin), options, handler))
@@ -397,8 +403,11 @@ export function createOutboundHttp(opts: {
   }
 
   const storeFailed = () => VisError.of('unavailable', 'proxy.store_failed', {}, 'Proxy credential operation failed')
-  function checkScope(scope: ProxyScope) {
+  function checkScope(scope: ProxyScope, expected?: ExpectedProvider) {
     if (scope.kind === 'provider' && !opts.providerExists(scope.providerId)) throw VisError.of('not_found', 'provider.not_found', {}, 'Generation provider does not exist')
+    if (scope.kind === 'provider' && expected && opts.providerMatches && !opts.providerMatches(scope.providerId, expected)) {
+      throw VisError.of('revision_conflict', 'provider.changed', {}, 'This service was changed or replaced since this window loaded it')
+    }
   }
   function withRule(scope: ProxyScope, rule: ReturnType<typeof ruleOf>): ProxyConfig {
     if (scope.kind === 'global') return { ...config, global: rule?.mode === 'custom' ? { origin: rule.origin, auth: rule.auth } : null }
@@ -418,15 +427,19 @@ export function createOutboundHttp(opts: {
     retire()
   }
   /** Stores a credential, then the configuration that uses it; if the configuration cannot be saved, the previous entry comes back. */
-  async function storeAndCommit(next: ProxyConfig, account: string, stored: StoredCredential) {
+  async function storeAndCommit(next: ProxyConfig, account: string, stored: StoredCredential, recheck?: () => void) {
     let previous: string | undefined
     try {
       previous = await readStore(account)
       await opts.secrets.set(account, encodeRecord(stored))
     } catch { throw storeFailed() }
-    try { commit(next, account, stored) } catch {
+    try {
+      // Services are saved on another queue, so one can be replaced while the store was writing.
+      recheck?.()
+      commit(next, account, stored)
+    } catch (error) {
       await (previous === undefined ? opts.secrets.delete(account) : opts.secrets.set(account, previous)).catch(() => {})
-      throw storeFailed()
+      throw error instanceof VisError ? error : storeFailed()
     }
   }
   /** Best effort: a leftover entry stays bound to its old proxy host and is never sent anywhere else. */
@@ -452,8 +465,8 @@ export function createOutboundHttp(opts: {
     get: async () => status(),
     update(params: MethodParams<'proxy.update'>) {
       return serialize(async () => {
-        const { scope, mode } = params
-        checkScope(scope)
+        const { scope, mode, expected } = params
+        checkScope(scope, expected)
         const account = vaultAccount(scope)
         const previous = ruleOf(scope)
         const hadSecret = previous?.mode === 'custom' && previous.auth
@@ -467,7 +480,7 @@ export function createOutboundHttp(opts: {
         const supplied = params.credentials ?? (parsed.username || parsed.password ? parsed : undefined)
         if (supplied) {
           const stored = { origin: parsed.origin, credential: encodePair(supplied.username, supplied.password) }
-          await storeAndCommit(withRule(scope, { mode: 'custom', origin: parsed.origin, auth: true }), account, stored)
+          await storeAndCommit(withRule(scope, { mode: 'custom', origin: parsed.origin, auth: true }), account, stored, () => checkScope(scope, expected))
           return status()
         }
         // Credentials belong to one proxy host: a new host without new credentials drops the old ones.
@@ -490,8 +503,8 @@ export function createOutboundHttp(opts: {
       })
     },
     clearSecret(params: MethodParams<'proxy.clearSecret'>) {
-      return serialize(async () => {
-        checkScope(params.scope)
+      const clear = async () => {
+        checkScope(params.scope, params.expected)
         const rule = ruleOf(params.scope)
         const account = vaultAccount(params.scope)
         // The store goes first: if it fails nothing changes, and once it succeeds no request can still send the login.
@@ -499,7 +512,9 @@ export function createOutboundHttp(opts: {
         credentials.set(account, null)
         commit(rule?.mode === 'custom' ? withRule(params.scope, { ...rule, auth: false }) : config, account, null)
         return status()
-      })
+      }
+      // A deleted login cannot be put back safely, so the service is held still instead of checked again
+      return serialize(() => params.expected && opts.holdProviders ? opts.holdProviders(clear) : clear())
     },
     async close() {
       closed = true

@@ -3,6 +3,7 @@
 export * from './i18n'
 export { describeError } from './errors'
 export * from './icons'
+export { Switch } from './Switch'
 export { BatchEstimateDetails, type BatchDetails } from './BatchEstimateDetails'
 export { batchMessages } from './batch-messages'
 export { PeaksWaveform, type PeaksWaveformProps } from './PeaksWaveform'

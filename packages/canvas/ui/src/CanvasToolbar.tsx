@@ -24,6 +24,8 @@ export type CanvasTool = {
 export function CanvasToolbar({ tools, navigation }: { tools: readonly CanvasTool[]; navigation: readonly CanvasTool[] }) {
   const m = useMessages(messages)
   const [open, setOpen] = useState(false)
+  /** The bar shows only More, so the menu also holds the tools that otherwise stay in the bar */
+  const [every, setEvery] = useState(false)
   const more = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -32,7 +34,12 @@ export function CanvasToolbar({ tools, navigation }: { tools: readonly CanvasToo
     const close = (event: PointerEvent) => { if (!(event.target instanceof Node) || !more.current?.contains(event.target)) setOpen(false) }
     // The canvas stops pointer events for panning, so listen before it sees them.
     window.addEventListener('pointerdown', close, true)
-    return () => window.removeEventListener('pointerdown', close, true)
+    // Another layout moves tools between the bar and the menu or takes More away, and a menu left open out of sight still counts as open
+    const bar = more.current?.parentElement
+    const width = bar?.offsetWidth
+    const layout = new ResizeObserver(() => { if (bar?.offsetWidth !== width) setOpen(false) })
+    if (bar) layout.observe(bar)
+    return () => { window.removeEventListener('pointerdown', close, true); layout.disconnect() }
   }, [open])
   const item = (tool: CanvasTool, className?: string) => <button key={tool.id} type="button" className={className}
     role={tool.pressed === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={tool.pressed} disabled={tool.disabled}
@@ -53,11 +60,14 @@ export function CanvasToolbar({ tools, navigation }: { tools: readonly CanvasToo
         const next = toolbarFocusIndex(event.key, items.indexOf(event.target as HTMLButtonElement), items.length)
         if (next !== undefined) { event.preventDefault(); items[next]?.focus() }
       }}>
-      <button ref={trigger} type="button" aria-label={m.moreTools} title={m.moreTools} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={trigger} type="button" aria-label={m.moreTools} title={m.moreTools} aria-haspopup="menu" aria-expanded={open} onClick={() => {
+        setEvery(![...more.current?.parentElement?.children ?? []].some(child => child instanceof HTMLButtonElement && child.offsetParent))
+        setOpen(!open)
+      }}>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
       </button>
       {open ? <div className="vis-toolbar-menu nowheel" role="menu" aria-label={m.moreTools}>
-        {tools.filter(tool => !tool.primary).map(tool => item(tool))}
+        {tools.filter(tool => every || !tool.primary).map(tool => item(tool))}
         {navigation.map(tool => item(tool, 'vis-toolbar-menu-navigation'))}
       </div> : null}
     </div>

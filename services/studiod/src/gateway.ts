@@ -10,7 +10,7 @@ import { assertAgentMediaWrite, assertAgentTimelineWrites, guardWorkOps, readNod
 import { assertRunBudgetLeft, chargeRunRead, isMemoryRunMessage, recordHistorySearch, requireAgentSession, requireAgentWriteSession, settingsSuggestionRun } from '@vis/library-core'
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import { type GenerationTarget,
-  type Caller, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
+  type Caller, type ClientDeclaration, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, isBuiltinProviderType, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
   type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod,
@@ -20,13 +20,15 @@ import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from 
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
 import { resolveAssetPaths } from './asset-paths'
 import { importLocalImage, issueLocalImages, localImage } from './local-images'
-import { createDirectoryPicker, listProjectSkills, reveal, validateDirectory } from './filesystem'
+import { createDirectoryPicker, reveal, validateDirectory } from './filesystem'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { statSync } from 'node:fs'
 import type { ProviderManager } from './providers'
 import type { HostingManager } from './hosting'
 import type { OutboundHttp } from './outbound-http'
+import type { Telemetry } from './telemetry'
+import { consentView, readConsent, writeConsent } from './telemetry-consent'
 import { createTranscriber, type Transcriber } from './transcribe'
 import { createMediaEvidence, type MediaEvidence } from './media-evidence'
 import { shareEvidenceNotice } from './evidence-notice'
@@ -72,6 +74,9 @@ export type GatewayDeps = {
   usage?: () => MethodResult<'generation.usage'>
   uiToken: string
   studiodVersion: string
+  runtimeInfo?: import('./runtime-info').RuntimeInfo
+  /** RFC 0063: opt-in telemetry; absent in embedded and test daemons */
+  telemetry?: Telemetry
   runtimeEpoch: string
   onShutdown(reason: ShutdownReason): void
   /** Local media tools for import and frame extraction */
@@ -109,6 +114,8 @@ type ConnState = {
   skillsSeq?: number
   habitsSeq?: number
   agent?: AgentIdentity
+  /** RFC 0063: how this UI connection introduced itself; an Agent connection never has one */
+  client?: ClientDeclaration
   /** The space currently open in the UI, determined by events.subscribe */
   subscription?: { spaceId: string; cursor: number }
 }
@@ -288,7 +295,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | `telemetry.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -388,8 +395,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     'canvas.apply': (p, ctx) => {
       if (ctx.caller === 'ui') {
-        if (!p.ops.some(op => op.op === 'scene.set')) return ctx.host.canvas.apply({ kind: 'user' }, p)
-        return ctx.host.canvas.apply({ kind: 'user' }, p, tx => stampUserSceneWrites(readNodes(tx), p.ops))
+        const scene = p.ops.some(op => op.op === 'scene.set')
+        // The check inside the transaction runs for new requests only, so a replayed one never counts as another save
+        const save = (applying: () => void) => ctx.host.canvas.apply({ kind: 'user' }, p, tx => {
+          applying()
+          return scene ? stampUserSceneWrites(readNodes(tx), p.ops) : undefined
+        })
+        return deps.telemetry && ctx.conn.client ? deps.telemetry.projectSave(ctx.conn.client, save) : save(() => {})
       }
       agentTurn(ctx)
       if (p.ops.some(op => op.op === 'node.setPrompt')) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method: 'node.setPrompt', caller: ctx.caller }, 'Only the author can create or restore a prompt through node.setPrompt')
@@ -692,7 +704,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'writing.compare': (p, { host }) => pins.compare(host, p),
     'writing.rebind': (p, { host }) => pins.rebind(host, p),
     'writing.adaptations': (p, { host }) => pins.adaptations(host, p),
-    'writing.export': (p, { host }) => needData(writingExports).exportChapters(host, p),
+    'writing.export': (p, { host, conn }) => {
+      const run = () => needData(writingExports).exportChapters(host, p)
+      // Copying the text is not an export
+      return deps.telemetry && p.format !== 'text' ? deps.telemetry.writingExport(conn.client, p.format, run) : run()
+    },
     'writing.printView': (p, { host }) => needData(writingExports).printView(host, p),
     'writing.exportDownload': (p, { host }) => needData(exportRegistry).resolve(host.spaceId, p.exportId, p.consume),
     'writing.backupExport': (p, { host }) => needData(backups).backupExport(host, p),
@@ -825,11 +841,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
     conn.caller = identity.caller
     if (identity.agent) conn.agent = identity.agent
+    if (identity.caller === 'ui') {
+      // RFC 0063: silence counts as no, so this runs for every UI connection, an incompatible one included
+      if (parsed.data.client) conn.client = parsed.data.client
+      deps.telemetry?.declare(conn.client)
+    }
     conn.phase = 'ready'
     recordAgentActivity(conn)
     connectionRevision++
     // RFC 0053: a local project has one author, so there is no people map and no userId; every user write keeps a null actor_user_id.
-    return { protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch, capabilities: { collaboration: false } }
+    return { ...deps.runtimeInfo, protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch, capabilities: { collaboration: false }, ...(deps.telemetry?.available ? { telemetry: true as const } : {}) }
   }
 
   function authenticate(credential: Credential): { caller: Caller; agent?: AgentIdentity } {
@@ -1164,7 +1185,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
       return deps.cloud.call(method, p)
     }
-    if (method === 'agents.list') return { agents: deps.spaces.agents?.() ?? [] }
+    if (method === 'agents.list') {
+      const agents = deps.spaces.agents?.() ?? []
+      deps.telemetry?.noteAgents(agents)
+      return { agents }
+    }
     const agentParams = parsed.data as { agentKind?: string; chat?: { agentKind: string } }
     const requestedKind = agentParams.agentKind ?? agentParams.chat?.agentKind
     if (requestedKind && method !== 'work.move') deps.spaces.assertAgent?.(requestedKind)
@@ -1175,7 +1200,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
     if (method === 'providers.list' || method === 'providers.update' || method === 'providers.setKey' || method === 'providers.clearKey' || method === 'providers.test') {
       if (!deps.providers) throw VisError.of('unavailable', 'provider.config_unavailable', {}, 'Generation provider configuration is unavailable')
-      if (method === 'providers.list') return deps.providers.list(p as MethodParams<'providers.list'>)
+      if (method === 'providers.list') {
+        const catalog = await deps.providers.list(p as MethodParams<'providers.list'>)
+        deps.telemetry?.noteSetup({ vendor_provider: catalog.providers.some(entry => !isBuiltinProviderType(entry.type) && entry.available && (entry.hasKey || !entry.needsKey)) ? 'yes' : 'no' })
+        return catalog
+      }
       if (method === 'providers.test') return deps.providers.test((p as MethodParams<'providers.test'>).providerId)
       let result: unknown
       if (method === 'providers.update') {
@@ -1187,9 +1216,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
         try {
           const key = p as MethodParams<'providers.setKey'>
           result = method === 'providers.setKey'
-            ? await deps.providers.setKey(key.providerId, key.apiKey)
-            : await deps.providers.clearKey(key.providerId)
-        } catch {
+            ? await deps.providers.setKey(key.providerId, key.apiKey, key.expected)
+            : await deps.providers.clearKey(key.providerId, key.expected)
+        } catch (error) {
+          // Nothing was written, and the message is ours: the window has to load the latest services first.
+          if (error instanceof VisError && error.details?.reason === 'provider.changed') throw error
           throw VisError.of('unavailable', 'provider.key_operation_failed', {}, 'Key operation failed: check provider configuration and the system keychain (macOS only)')
         }
       }
@@ -1233,7 +1264,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return await deps.proxy.clearSecret(p as MethodParams<'proxy.clearSecret'>)
       } catch (error) {
         // Parameters can carry proxy credentials; only known, fixed-text errors leave this branch.
-        if (error instanceof VisError && ['provider.not_found', 'proxy.url_invalid', 'proxy.not_configured', 'proxy.origin_changed', 'proxy.store_failed'].includes(String(error.details?.reason))) throw error
+        if (error instanceof VisError && ['provider.not_found', 'proxy.url_invalid', 'proxy.not_configured', 'proxy.origin_changed', 'provider.changed', 'proxy.store_failed'].includes(String(error.details?.reason))) throw error
         throw VisError.of('unavailable', 'proxy.store_failed', {}, 'Proxy settings operation failed')
       } finally {
         for (const peer of conns) {
@@ -1245,7 +1276,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // Checked before opening a project so the answer is the same with or without a subscription.
     if (isCollaborationMethod(method)) throw VisError.of('unavailable', 'collaboration.unavailable', { method }, 'Collaboration is not available in a local project')
     switch (method) {
-      case 'events.subscribe': return subscribe(conn, p)
+      case 'events.subscribe': return deps.telemetry ? deps.telemetry.projectOpen(conn.client, (p as MethodParams<'events.subscribe'>).spaceId, () => subscribe(conn, p)) : subscribe(conn, p)
       case 'space.list': return { spaces: deps.spaces.list(), projectsDir: deps.spaces.projectsDir }
       case 'space.create': {
         const result = deps.spaces.create(p)
@@ -1320,7 +1351,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const before = seriesOf(spaceId)
         try {
           if (method === 'space.delete') return await deps.spaces.delete(p)
-          if (method === 'space.restore') return await deps.spaces.restore(p)
+          if (method === 'space.restore') return await (deps.telemetry ? deps.telemetry.projectRestore(conn.client, replayed => deps.spaces.restore(p, replayed)) : deps.spaces.restore(p))
           return await deps.spaces.purge(p)
         }
         finally { spacesChanged(); seriesChanged(before, seriesOf(spaceId)) }
@@ -1331,7 +1362,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const params = p as MethodParams<'fs.listSkills'>
         const host = params.spaceId ? deps.spaces.get(params.spaceId) : hostFor(conn)
         if (!host) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
-        return { skills: listProjectSkills(host.rootPath) }
+        return { skills: deps.spaces.skillLibrary.effective(host.rootPath) }
       }
       case 'fs.reveal': {
         const params = p as MethodParams<'fs.reveal'>
@@ -1379,6 +1410,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case 'habit.discardDraft': return deps.spaces.workingHabits.discardDraft(p as MethodParams<'habit.discardDraft'>)
       case 'habit.draftState': return deps.spaces.workingHabits.draftState(p as MethodParams<'habit.draftState'>)
       case 'skill.setAutoAdd': return deps.spaces.skillLibrary.setAutoAdd(p)
+      case 'skill.setGlobal': return deps.spaces.skillLibrary.setGlobal(p)
       case 'skill.libraryDelete': return deps.spaces.skillLibrary.delete(p)
       case 'skill.export': return deps.spaces.skillLibrary.export((p as MethodParams<'skill.export'>).skillId)
       case 'skill.importDrafts': return deps.spaces.skillLibrary.importDrafts(p)
@@ -1407,7 +1439,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const host = hostFor(conn, (p as { spaceId?: string }).spaceId)
         if (method === 'skill.list') return deps.spaces.skillLibrary.listProject(host.rootPath)
         if (method === 'skill.import') return host.skills.import(p as MethodParams<'skill.import'>)
-        if (method === 'skill.remove') return host.skills.remove((p as MethodParams<'skill.remove'>).name)
+        if (method === 'skill.remove') return host.skills.remove(p as MethodParams<'skill.remove'>, deps.spaces.skillLibrary.listProject(host.rootPath))
         const params = p as MethodParams<'skill.stage'>
         const source = params.fromSpaceId ? deps.spaces.get(params.fromSpaceId) : undefined
         if (params.fromSpaceId && !source) throw VisError.of('not_found', 'space.source_not_found', {}, 'Source project does not exist')
@@ -1415,17 +1447,25 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
       case 'preferences.get': {
         const value = deps.appDb.select().from(appSchema.settings).where(eq(appSchema.settings.key, 'ui.locale')).get()?.value
-        return { locale: value === 'zh-CN' || value === 'en' ? value : null }
+        return { locale: value === 'zh-CN' || value === 'en' ? value : null, ...(deps.telemetry?.available ? { telemetry: consentView(readConsent(deps.appDb)) } : {}) }
       }
       case 'preferences.set': {
-        const { locale } = p as MethodParams<'preferences.set'>
-        deps.appDb.transaction(tx => {
+        const { locale, telemetry } = p as MethodParams<'preferences.set'>
+        const consent = deps.appDb.transaction(tx => {
           if (locale === null) tx.delete(appSchema.settings).where(eq(appSchema.settings.key, 'ui.locale')).run()
           else tx.insert(appSchema.settings).values({ key: 'ui.locale', value: locale })
             .onConflictDoUpdate({ target: appSchema.settings.key, set: { value: locale } }).run()
+          return telemetry && writeConsent(tx, telemetry)
         }, { behavior: 'immediate' })
-        return { locale }
+        // RFC 0063 order: the choice is durable first, then the request is aborted and the local rows are deleted
+        if (consent) deps.telemetry?.consentChanged(consent)
+        return { locale, ...(consent ? { telemetry: consentView(consent) } : {}) }
       }
+      case 'telemetry.record': {
+        deps.telemetry?.record(conn.client, p as MethodParams<'telemetry.record'>)
+        return { accepted: true }
+      }
+      case 'telemetry.status': return deps.telemetry?.status() ?? { available: false, state: 'off', queued: 0, rows: [] }
       default: {
         if (method === 'work.list' && (p as MethodParams<'work.list'>).scope === 'all') {
           return { items: deps.spaces.list().flatMap(space => deps.spaces.get(space.spaceId)!.work.list(p).items.map(item => ({ ...item, spaceName: space.name }))) }
@@ -1435,7 +1475,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const host = hostFor(conn, caller === 'ui' && crossProject ? (p as { spaceId?: string }).spaceId : undefined)
         seedWorkCards(host)
         // Copies created or deleted by any path are reindexed, and chapter changes announced, before the reply
-        try { return await (handlers[method] as Handler<typeof method>)(p, { conn, caller, host }) }
+        const run = () => (handlers[method] as Handler<typeof method>)(p, { conn, caller, host })
+        try {
+          // RFC 0063: jobs and exports this call starts belong to the surface that asked
+          return await (deps.telemetry && conn.client ? deps.telemetry.from(conn.client, run) : run())
+        }
         catch (error) {
           if (caller === 'agent') host.handOver.refused(conn.agent!.sessionId, method, error)
           throw error

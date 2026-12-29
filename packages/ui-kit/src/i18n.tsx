@@ -52,6 +52,7 @@ export function useMessages<T extends Messages>(dictionary: Dictionary<T>): Tran
 export function formatter(locale: Locale) {
   const number = new Intl.NumberFormat(locale)
   const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  const narrow = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' })
   const units: [Intl.RelativeTimeFormatUnit, number][] = [['year', 31_536_000], ['month', 2_592_000], ['day', 86_400], ['hour', 3_600], ['minute', 60], ['second', 1]]
   return {
     number: (value: number) => number.format(value),
@@ -62,6 +63,12 @@ export function formatter(locale: Locale) {
     },
     dateTime: (at: number, options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' }) => new Intl.DateTimeFormat(locale, options).format(at),
     time: (at: number) => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(at),
+    /** "5m ago" for the end of a list row. Under a minute, or ahead of a clock that has not ticked yet, it is "now" */
+    shortRelativeTime(at: number, now = Date.now()) {
+      const seconds = Math.min(0, Math.round((at - now) / 1000))
+      const [unit, size] = units.slice(0, -1).find(([, size]) => -seconds >= size) ?? ['second', Infinity]
+      return narrow.format(Math.trunc(seconds / size), unit)
+    },
     relativeTime(at: number, now = Date.now()) {
       const seconds = Math.round((at - now) / 1000)
       const [unit, size] = units.find(([, size]) => Math.abs(seconds) >= size) ?? ['second', 1]

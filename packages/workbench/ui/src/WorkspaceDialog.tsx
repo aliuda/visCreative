@@ -11,7 +11,13 @@ import { DirectoryPickerButton } from './DirectoryPickerButton'
 
 /** kind is absent only on a cloud project, which is a canvas project */
 export type ProjectOption = { spaceId: string; name: string; rootPath: string; series?: SpaceSeries | undefined; kind?: 'project' | 'work' | undefined }
-export type SkillOption = { name: string; description: string; path: string }
+export type SkillOption = {
+  name: string; description: string; path: string
+  /** From the author's library, live in every project; a project's own skill has no scope */
+  scope?: 'global' | undefined
+  /** Chosen earlier, but the project no longer offers it */
+  missing?: boolean
+}
 export type WorkspaceInput = { spaceId: string; title?: string; workDir?: string; agentKind: AgentKind }
 export type DirectoryPicker = (defaultPath?: string) => Promise<string | undefined>
 

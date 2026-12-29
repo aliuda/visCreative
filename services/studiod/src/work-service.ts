@@ -7,7 +7,7 @@ import type { GenerationService } from '@vis/generation'
 import { METHODS } from '@vis/protocol'
 import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure } from '@vis/protocol'
 import { ackReviewedWorkReport, activeHandOver, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, sessionHandOver, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
-import { goesOn, queued, readAgentOptions, readSessionSummary, releaseHold, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
+import { goesOn, hasMail, mailMustWait, queued, readAgentOptions, readSessionSummary, releaseHold, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
 
 export type WorkServiceActor = { sessionId: string; workItemId: string }
 type WorkActorSource = () => WorkServiceActor | undefined
@@ -34,6 +34,7 @@ export type WorkService = {
   notifySessionFailure(t: SpaceTx, failure: WorkFailure, key: string): void
   /** The brief this session has to read before anything else, or undefined once an Agent has had one */
   firstBrief(t: SpaceTx, sessionId: string): MessageRow | undefined
+  retireBriefs(t: SpaceTx, sessionId: string): void
   recoverRecalls(): Promise<void>
 }
 
@@ -82,6 +83,8 @@ export function nodeLabel(node: NodeView | undefined) {
 
 export function createWorkService(deps: {
   db: SpaceDb; spaceId: string; rootPath: string
+  /** Throws when Agents must not be given this directory to write. */
+  assertWorkDir?(path: string): void
   sessions: Pick<SessionService, 'stop'> & Partial<Pick<SessionService, 'notifyWorkActivated'>>; generation: Pick<GenerationService, 'cancel'> & Partial<Pick<GenerationService, 'closeHandOver'>>; slots: WorkSlots; now?: () => number
   assertAgent?: (kind: string) => void
   runtime?: Pick<AgentRuntimePort, 'agentOptions'>
@@ -296,6 +299,11 @@ export function createWorkService(deps: {
         t.update(s.workMessages).set({ from: { ...notice.from, failure: { ...notice.from.failure, detail: JSON.stringify({ ...detail, warningCleared: true }) } } }).where(eq(s.workMessages.id, notice.id)).run()
       }
     }
+    // A move can leave mail behind that waited to start by itself, and a card shows less of what waits while it is finished
+    for (const session of t.select({ id: s.sessions.id }).from(s.sessions).where(eq(s.sessions.workItemId, id)).all()) {
+      const draft = t.select({ id: s.messages.id }).from(s.messages).where(and(eq(s.messages.sessionId, session.id), eq(s.messages.deliveryState, 'draft'))).get()
+      showWaiting(t, session.id, stored.status !== 'in_progress' && !!draft)
+    }
     const item = view(t, id)
     appendEvent(t, { type: 'work.itemChanged', entityType: 'work', entityId: id, payload: item }, now())
     return item
@@ -308,10 +316,10 @@ export function createWorkService(deps: {
     return message
   }
 
-  /** RFC 0062: mail starts no turn in a session on hold, so its summary is what says that something waits there. */
-  function showWaiting(t: SpaceTx, sessionId: string | null) {
+  /** Where mail starts no turn by itself, the session's summary is what says that something waits there. taken: also when nothing does any more. */
+  function showWaiting(t: SpaceTx, sessionId: string | null, taken = false) {
     const session = sessionId ? t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get() : undefined
-    if (session?.held) appendEvent(t, { type: 'session.updated', entityType: 'session', entityId: session.id, payload: readSessionSummary(t, session.id) }, now())
+    if (session && (taken || mailMustWait(t, session) && hasMail(t, session))) appendEvent(t, { type: 'session.updated', entityType: 'session', entityId: session.id, payload: readSessionSummary(t, session.id) }, now())
   }
 
   function from(actor?: WorkServiceActor): WorkMessageFrom {
@@ -357,11 +365,14 @@ export function createWorkService(deps: {
       let valid = false
       try { valid = isAbsolute(explicit) && statSync(explicit).isDirectory(); if (valid) accessSync(explicit, constants.R_OK | constants.W_OK | constants.X_OK) } catch { valid = false }
       if (!valid) throw VisError.of('invalid_params', 'work.directory_invalid', {}, 'Working directory must be an existing absolute directory path')
+      deps.assertWorkDir?.(explicit)
       return explicit
     }
     const slug = title.toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[-.]+|[-.]+$/g, '') || id
     let path = join(parent?.workDir || rootPath, 'workspaces', slug)
     if (existsSync(path)) path += `-${id.slice(-8)}`
+    // The workspaces folder, or a parent's directory, can be a link to somewhere else
+    deps.assertWorkDir?.(path)
     return path
   }
 
@@ -471,7 +482,9 @@ export function createWorkService(deps: {
    */
   function wanted(t: SpaceTx, workItemId: string) {
     const session = mainSession(t, workItemId)
-    if (session) releaseHold(t, session.id)
+    if (!session) return
+    releaseHold(t, session.id)
+    if (session.held) showWaiting(t, session.id, true)
   }
 
   /** RFC 0062: an Agent that belongs to a hand-over, also an ended one, may only start or message children of the same one: others would spend outside the count. */
@@ -509,10 +522,41 @@ export function createWorkService(deps: {
   }
 
   const addBrief = (t: SpaceTx, item: WorkRow, sessionId: string) => addMessage(t, { workItemId: item.id, kind: 'brief', from: { kind: 'system' }, to: 'child', targetSessionId: sessionId, body: item.brief })
+  /**
+   * Whether a turn of this work may have reached an Agent. Two things prove that one did not: its message was refused, or it
+   * has no start time, which every turn gets just before it is sent, and was not delivered either. All else counts as
+   * reached, so what is unclear never goes out twice.
+   */
+  const mayHaveReached = (t: SpaceTx, workItemId: string, after = 0) => !!t.select({ id: s.turns.id }).from(s.turns).innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).innerJoin(s.sessions, eq(s.sessions.id, s.turns.sessionId))
+    .where(and(eq(s.sessions.workItemId, workItemId), isNull(s.messages.command), sql`${s.turns}.rowid > ${after}`, ne(s.messages.deliveryState, 'rejected'), sql`(${s.turns.startedAt} is not null or ${s.messages.deliveryState} = 'delivered')`)).get()
+
+  /** The copies of a brief that were not retired, oldest first. waits: it still goes out by itself. stopped: every start with it was stopped or refused. unsent: provably never sent. */
   function briefs(t: SpaceTx, workItemId: string) {
-    const rows = t.select().from(s.workMessages).where(and(eq(s.workMessages.workItemId, workItemId), eq(s.workMessages.kind, 'brief'))).all()
-    const carried = (brief: MessageRow, state: 'draft' | 'delivered') => brief.deliveryId !== null && !!t.select({ id: s.messages.id }).from(s.messages).where(and(eq(s.messages.workDeliveryId, brief.deliveryId), eq(s.messages.deliveryState, state))).get()
-    return { rows, had: rows.some(brief => brief.ackedAt !== null || carried(brief, 'delivered')), waiting: rows.find(brief => brief.ackedAt === null && (brief.deliveryId === null || carried(brief, 'draft'))) }
+    const rows = t.select().from(s.workMessages).where(and(eq(s.workMessages.workItemId, workItemId), eq(s.workMessages.kind, 'brief'))).orderBy(sql`${s.workMessages}.rowid`).all()
+    return rows.filter(brief => brief.ackedAt === null || brief.deliveredAt !== null).map(brief => {
+      const open = brief.ackedAt === null
+      const attempts = brief.deliveryId === null ? [] : t.select({ state: s.messages.deliveryState, startedAt: s.turns.startedAt, turn: sql<number | null>`${s.turns}.rowid` }).from(s.messages)
+        .leftJoin(s.turns, eq(s.turns.messageId, s.messages.id)).where(eq(s.messages.workDeliveryId, brief.deliveryId)).all()
+      return {
+        brief, newest: brief === rows.at(-1), stopped: attempts.length > 0 && attempts.every(attempt => attempt.state === 'rejected' || attempt.state === 'withdrawn'), waits: open && (brief.deliveryId === null || attempts.some(attempt => attempt.state === 'draft')), lastTurn: Math.max(0, ...attempts.map(attempt => attempt.turn ?? 0)),
+        unsent: open && (brief.deliveryId === null || attempts.length > 0 && attempts.every(attempt => attempt.state === 'rejected' || attempt.startedAt === null && attempt.state !== 'delivered')),
+      }
+    })
+  }
+
+  /** Takes copies out for good, a restart included. What came in the same batch stays as it is. */
+  function retire(t: SpaceTx, copies: ReturnType<typeof briefs>) {
+    for (const { brief, waits } of copies) {
+      t.update(s.workMessages).set({ deliveryId: null, deliveredAt: null, ackedAt: now() }).where(eq(s.workMessages.id, brief.id)).run()
+      const draft = brief.deliveryId && !t.select({ id: s.workMessages.id }).from(s.workMessages).where(eq(s.workMessages.deliveryId, brief.deliveryId)).get()
+        ? t.select({ id: s.messages.id }).from(s.messages).where(and(eq(s.messages.workDeliveryId, brief.deliveryId), eq(s.messages.deliveryState, 'draft'))).get() : undefined
+      if (draft) {
+        t.update(s.messages).set({ deliveryState: 'withdrawn' }).where(eq(s.messages.id, draft.id)).run()
+        appendEvent(t, { type: 'message.stateChanged', entityType: 'message', entityId: draft.id, payload: { messageId: draft.id, deliveryState: 'withdrawn' } }, now())
+      }
+      // It counted as waiting, and no turn may follow that says it does not any more
+      if (waits && brief.targetSessionId) appendEvent(t, { type: 'session.updated', entityType: 'session', entityId: brief.targetSessionId, payload: readSessionSummary(t, brief.targetSessionId) }, now())
+    }
   }
 
   function start(t: SpaceTx, item: WorkRow, reserved: string[], agentKind?: WorkRow['agentKind'], keepBaseline = false) {
@@ -530,9 +574,11 @@ export function createWorkService(deps: {
       statusChangedAt: item.status === (acquired ? 'in_progress' : 'todo') ? item.statusChangedAt : now(), archivedAt: null,
     }).where(eq(s.workItems.id, item.id)).run()
     if (acquired) {
-      if (!keepBaseline && item.brief && (item.parentId === null || !briefs(t, item.id).waiting)) addBrief(t, item, sessionId)
+      if (!keepBaseline && item.brief && (item.parentId === null || !briefs(t, item.id).some(copy => copy.waits))) addBrief(t, item, sessionId)
       t.update(s.workMessages).set({ targetSessionId: sessionId }).where(and(eq(s.workMessages.workItemId, item.id), eq(s.workMessages.to, 'child'), isNull(s.workMessages.targetSessionId))).run()
     }
+    // What waits here goes on by itself once a slot is free. No turn says so now, so the page is told to take its button away.
+    if (!acquired) showWaiting(t, sessionId, true)
     return { item: emit(t, item.id), queued: !acquired }
   }
 
@@ -685,17 +731,30 @@ export function createWorkService(deps: {
       emit(t, item.id)
       if (target) queueMicrotask(() => sessions.notifyWorkActivated?.(target))
     },
-    // Asked where every turn starts, so no path to the first one of a child can leave its brief out. The author of top-level
-    // work writes to it themselves, and what they typed may be the task of a hand-over: that goes first.
+    // Asked where every turn starts, and the only place that says whether a first brief is due, so no path to the first turn of a
+    // child can leave it out or send an old one. The brief is the one on the item now. The author of top-level work writes to it
+    // themselves, and what they typed may be the task of a hand-over: that goes first.
     firstBrief(t, sessionId) {
       const workItemId = t.select({ id: s.sessions.workItemId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id
       const item = workItemId ? t.select().from(s.workItems).where(eq(s.workItems.id, workItemId)).get() : undefined
-      if (!item?.brief || item.parentId === null) return undefined
-      const { rows, had, waiting } = briefs(t, item.id)
-      // A description the author adds to work that has long begun is no first brief
-      const begun = () => !!t.select({ id: s.turns.id }).from(s.turns).innerJoin(s.sessions, eq(s.sessions.id, s.turns.sessionId)).where(eq(s.sessions.workItemId, item.id)).get()
-      if (!rows.length) return begun() ? undefined : addBrief(t, item, sessionId)
-      return !had && waiting?.targetSessionId === sessionId ? waiting : undefined
+      if (!item || item.parentId === null || mayHaveReached(t, item.id)) return undefined
+      const copies = briefs(t, item.id)
+      if (copies.some(copy => !copy.unsent)) return undefined
+      const due = item.brief ? copies.findLast(copy => copy.waits) : undefined
+      retire(t, copies.filter(copy => copy !== due))
+      if (!item.brief) return undefined
+      if (!due) return addBrief(t, item, sessionId)
+      if (due.brief.targetSessionId !== sessionId) return undefined
+      // A message that carries it already takes its text from here when it is sent
+      if (due.brief.body !== item.brief) t.update(s.workMessages).set({ body: item.brief }).where(eq(s.workMessages.id, due.brief.id)).run()
+      return due.brief
+    },
+    // Before a restart sends again what was never acknowledged. A copy that provably never went out is overtaken by a newer one,
+    // by a later turn that may have reached the Agent, or, once its start was stopped or refused, by a change of the text on the
+    // card. Any other is still good: a repeat from the board, or a start that only the end of the app cut off.
+    retireBriefs(t, sessionId) {
+      const workItemId = t.select({ id: s.sessions.workItemId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id
+      if (workItemId) retire(t, briefs(t, workItemId).filter(copy => copy.unsent && !copy.waits && (!copy.newest || mayHaveReached(t, workItemId, copy.lastTurn) || copy.stopped && copy.brief.body !== row(t, workItemId, true).brief)))
     },
     isDeleting,
     deletePlan(params, actor) {
@@ -852,7 +911,7 @@ export function createWorkService(deps: {
             appendEvent(t, { type: 'message.stateChanged', entityType: 'message', entityId: message.id, payload: { messageId: message.id, deliveryState: 'withdrawn' } }, now())
           }
         }
-        for (const sessionId of receivers) showWaiting(t, sessionId)
+        for (const sessionId of receivers) showWaiting(t, sessionId, true)
         for (const parentId of [oldParentId, params.parentId]) {
           if (!parentId) continue
           const parent = row(t, parentId)
@@ -983,12 +1042,12 @@ export function createWorkService(deps: {
         let item = row(t, params.workItemId); revision(item, params.expectedRevision)
         resetUnreportedWakes(t, item.id)
         item = leave(t, item)
-        // A session on hold goes on with what waits there. The brief goes with it only if the Agent never had one; see firstBrief.
+        // A session with mail goes on with what waits there. The brief goes with it only if the Agent never had one; see firstBrief.
         let goingOn = false
         if (params.resumeSessionId) {
           const session = t.select().from(s.sessions).where(and(eq(s.sessions.id, params.resumeSessionId), eq(s.sessions.workItemId, item.id))).get()
           const draft = session && t.select().from(s.messages).where(and(eq(s.messages.sessionId, session.id), eq(s.messages.deliveryState, 'draft'), isNull(s.messages.workDeliveryId))).get()
-          goingOn = !!session?.held && queued(t, session.id)
+          goingOn = !!session && (session.held || !draft) && queued(t, session.id)
           if (!session || !draft && !goingOn) throw VisError.of('invalid_params', 'work.queued_message_required', {}, 'The session must belong to this work item and have an unsent user message')
           t.update(s.sessions).set({ archivedAt: null, queuePaused: false }).where(eq(s.sessions.id, session.id)).run()
           releaseHold(t, session.id)

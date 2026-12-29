@@ -7,14 +7,17 @@ import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell, type OpenDialogOptions } from 'electron'
 import { PROTOCOL_VERSION } from '@vis/protocol'
+import { APP_VERSION, BUILD_CHANNEL, TELEMETRY_ENDPOINT } from '../../../runtime/build-info'
 import { mergePath, readLoginShellPath } from '../../../runtime/login-shell-path'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { createWebHost, type WebHost } from '../../web/src/host/server'
 import { openStudiodLink, type StudiodLink } from '../../web/src/host/studiod-link'
 import { startOnStablePort } from './host-port'
+import { adoptSecondInstance, launcherDeclaration, secondInstanceData } from './launcher'
 import { appLayout } from './layout'
 import { describeStudiodStartError, desktopMessages } from './messages'
 import { navigationTarget, permissionAllowed } from './navigation'
+import { createStartupReport } from './startup-report'
 import { ensureStudiod, startStudiodProcess, studiodLogPath, type StudiodProbe } from './studiod-process'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -39,6 +42,14 @@ if (layout.studiodEnv.VIS_FONTS_DIR) process.env.VIS_FONTS_DIR = layout.studiodE
 
 const socketPath = studiodEndpoint(layout.dataDir)
 const tokenPath = join(layout.dataDir, 'run', 'studiod.token')
+// RFC 0063: every connection of this app says what it is and whether it opted out. studiod may serve other launchers too, and
+// one that declares nothing turns telemetry off for all of them.
+const client = launcherDeclaration({ platform: process.platform, appVersion: APP_VERSION, buildChannel: BUILD_CHANNEL, endpoint: TELEMETRY_ENDPOINT, env: process.env })
+const startup = createStartupReport({ async record(event) {
+  const link = await openStudiodLink({ socketPath, tokenPath, client })
+  // An older daemon, or a build that cannot collect, is not asked
+  try { if (link.server.telemetry) await link.call('telemetry.record', event) } finally { link.close() }
+} })
 let host: WebHost | undefined
 let appOrigin = ''
 let mainWindow: BrowserWindow | undefined
@@ -49,7 +60,7 @@ let recovering = false
 
 const probe: StudiodProbe = async () => {
   try {
-    const link = await openStudiodLink({ socketPath, tokenPath })
+    const link = await openStudiodLink({ socketPath, tokenPath, client })
     link.close()
     return link.server
   } catch {
@@ -58,9 +69,12 @@ const probe: StudiodProbe = async () => {
 }
 
 async function attachStudiod() {
-  const { server } = await ensureStudiod({ probe, start: () => startStudiodProcess(layout, process.env, studiodPath) })
+  const { server, state } = await ensureStudiod({ probe, start: () => startStudiodProcess(layout, { ...process.env, VIS_OS_VERSION: process.getSystemVersion() }, studiodPath) })
   // RFC 0004: an incompatible studiod only accepts runtime.shutdown. Handing over to the new version arrives with updates (step d1).
   if (server.protocolVersion !== PROTOCOL_VERSION) throw new IncompatibleStudiodError(server.studiodVersion)
+  startup.attached(state === 'started' ? 'started' : 'reused')
+  // studiod outlives the app, so after an update an older one can still be running.
+  if (server.studiodVersion !== APP_VERSION) console.warn(`[desktop] App ${APP_VERSION} (${BUILD_CHANNEL}) is using studiod ${server.studiodVersion}`)
 }
 
 class IncompatibleStudiodError extends Error {
@@ -91,7 +105,7 @@ async function watchStudiod() {
     void attachStudiod().then(watchStudiod).catch(fail).finally(() => { recovering = false })
   }
   try {
-    watch = await openStudiodLink({ socketPath, tokenPath, onClose: recover })
+    watch = await openStudiodLink({ socketPath, tokenPath, client, onClose: recover })
   } catch {
     recover()
   }
@@ -115,13 +129,16 @@ function createWindow() {
   // The web page titles itself generically for browser tabs; the app window, taskbar and Alt+Tab keep the product name
   win.on('page-title-updated', event => event.preventDefault())
   win.once('ready-to-show', () => win.show())
+  win.webContents.once('did-finish-load', () => startup.reached('hello'))
   win.on('closed', () => {
+    startup.dismiss()
     mainWindow = undefined
     watch?.close()
     watch = undefined
   })
   void watchStudiod()
-  void win.loadURL(host.url)
+  startup.reached('ui_load')
+  void win.loadURL(host.url).catch(() => startup.failed())
 }
 
 function lockNavigation() {
@@ -173,16 +190,17 @@ async function start() {
   const loginPath = await readLoginShellPath({ platform: process.platform, shell: process.env.SHELL })
   if (loginPath) studiodPath = mergePath(loginPath, process.env.PATH, delimiter)
   await attachStudiod()
-  host = await startOnStablePort(join(app.getPath('userData'), 'host-port'), port => createWebHost({ socketPath, tokenPath, staticDir: layout.staticDir, ...(port ? { port } : {}) }))
+  host = await startOnStablePort(join(app.getPath('userData'), 'host-port'), port => createWebHost({ socketPath, tokenPath, client, staticDir: layout.staticDir, ...(port ? { port } : {}) }))
   appOrigin = new URL(host.url).origin
   lockPermissions()
   createWindow()
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock(secondInstanceData(client))) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, _argv, _directory, data) => {
+    adoptSecondInstance(client, data, async () => { (await openStudiodLink({ socketPath, tokenPath, client })).close() })
     if (!mainWindow) return createWindow()
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
@@ -198,5 +216,10 @@ if (!app.requestSingleInstanceLock()) {
   })
   lockNavigation()
   registerFolderPicker()
-  void app.whenReady().then(start).catch(fail)
+  ipcMain.once('vis:page-connected', () => { void startup.ready() })
+  void app.whenReady().then(start).catch(async error => {
+    // The app cannot start anyway; the report gets a moment and never holds up the explanation
+    await Promise.race([startup.failed(), new Promise(resolve => setTimeout(resolve, 300))])
+    fail(error)
+  })
 }

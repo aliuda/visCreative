@@ -20,7 +20,7 @@ import {
 import { flushSync } from 'react-dom'
 import { ORGANIZE_LIMITS, type BatchView, type CanvasOp, type FrameColor, type GenerationOperation, type JobView, type MediaKind, type MediaTaskView, type MethodParams, type MethodResult, type NodeKind, type NodeView, type OrganizeMode, type OrganizeColumns, type OrganizeProposal, type SlotView, type SlotVersionView } from '@vis/protocol'
 import type { ScriptActions, ScriptAgentState } from './script-ui'
-import { createContext, memo, type CSSProperties, type DependencyList, type DragEvent, type MouseEvent, type ReactNode, type SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, memo, type CSSProperties, type DependencyList, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
@@ -40,12 +40,14 @@ import { extensionPosition, freePosition, inputEdges, nodeSize, FRAME_COLORS, FR
 import { useNodeVersions, VersionMedia } from './VersionStrip'
 import { WRITING_LIMITS, writingWordCount, LocalOperation } from '@vis/protocol'
 import { OPERATION_PANELS } from './operations-ui'
+import { FloatingNodeToolbar } from './FloatingNodeToolbar'
 import { NodeOperationsToolbar } from './NodeOperationsToolbar'
 import { SelectionToolbar, SnapGuides } from './SelectionToolbar'
 import { alignTargets, buildSnapCandidates, distributeTargets, matchingSnapLines, querySnap, sameSnapLines, selectionBounds, type Align, type LayoutTarget, type SnapCandidates, type SnapLines } from './selectionLayout'
 import { NodeLabel } from './NodeLabel'
+import type { ZoomScaleRef } from './zoom-scale'
 import { toolbarMessages } from './toolbar-messages'
-import type { ToolbarEntry } from './toolbar'
+import { toolbarFocusIndex, type ToolbarEntry } from './toolbar'
 import { ScriptNodeContent } from './ScriptNode'
 import { TimelineNodeContent } from './TimelineNode'
 import { canCreateTimeline, timelineReadingOrder } from './timeline-card'
@@ -63,11 +65,12 @@ import { numberedReferences } from './prompt-references'
 import { moveFlowNodes, selectFlowNodes, toFlowNode, type VisNode, type VisNodeData } from './flow-nodes'
 import { shallowEqual, usePublishedStore, useShallowValue, useStableCallback, useStoreSelector, type SnapshotStore } from './render-state'
 import { nodeTitleNumbers } from './node-title'
-import { CanvasDetailProvider, useCanvasDetail, zoomSelector } from './canvas-detail'
+import { CanvasDetailProvider, useCanvasDetail, useZoomTrackers, zoomSelector } from './canvas-detail'
 import { FrameHeader } from './FrameHeader'
 import { TextDisplay } from './TextDisplay'
 import { markdownOpening } from './text-detail'
 import { zoomedViewport } from './viewport'
+import { visibleArea } from './visible-area'
 import { frameRunningStates } from './frame-running'
 import { historySelection, type CanvasHistorySource } from './history-state'
 import type { PreviewLoader } from './peaks'
@@ -94,7 +97,9 @@ export type CanvasActions = ScriptActions & {
   onPreview?: PreviewLoader | undefined
   onOpenPreviz?(nodeId: string, panelId?: string): void
   onOpenScene?(nodeId: string): void
-  onPrevizPanel?(request: { nodeId: string; panelId: string; action: 'set_frame' | 'generate'; prompt: string; requestId: string; choice?: GenerationChoice }): Promise<void>
+  /** `destination` is the panelDestination the author saw; the host does nothing if the panel has another one by now.
+   *  Rejects with `jobFailed: true` only when the generation job is known to have failed, so that asking again may start a new one. */
+  onPrevizPanel?(request: { nodeId: string; panelId: string; action: 'set_frame' | 'generate'; destination: string; prompt: string; requestId: string; choice?: GenerationChoice }): Promise<void>
   onPrevizDraft?(nodeId: string, text: string): void
   onPrevizExtract?(nodeId: string, assetVersionId: string, fillDurations?: boolean): Promise<void>
   onOpenWriting?(nodeId: string, quote?: string): void
@@ -461,6 +466,9 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   const detail = useCanvasDetail()
   const flowStore = useStoreApi<VisNode>()
   const wrapper = useRef<HTMLDivElement>(null)
+  // React Flow owns the edge layer and scales it with CSS, which `non-scaling-stroke` does not see
+  const trackEdges = detail.trackers.label
+  useLayoutEffect(() => trackEdges(wrapper.current?.querySelector<HTMLElement>('.react-flow__edges') ?? null), [trackEdges])
   // Cards outside the viewport are not rendered; what the author was typing in one waits here until it is back, and goes
   // with the card when it is deleted.
   const [nodeStates] = useState(createNodeStateStore)
@@ -720,9 +728,11 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   // Anchored above the toolbar's Organize button, or centered over the toolbar when the button sits in its overflow menu.
   useLayoutEffect(() => {
     if (!pipelineOpen) return
+    const flowElement = wrapper.current?.querySelector('.react-flow')
+    if (!flowElement) return
+    const visible = visibleArea(flowElement)
     const place = () => {
-      const area = wrapper.current?.getBoundingClientRect()
-      if (!area) return
+      const area = visible.getBoundingClientRect()
       const width = Math.min(400, area.width - 32)
       const button = organizeButton()?.getBoundingClientRect()
       const toolbar = wrapper.current?.querySelector('.vis-canvas-toolbar')?.getBoundingClientRect()
@@ -732,7 +742,9 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    const observer = new ResizeObserver(place)
+    observer.observe(visible)
+    return () => { window.removeEventListener('resize', place); observer.disconnect() }
   }, [pipelineOpen])
   useEffect(() => {
     if (!pipelineOpen) return
@@ -1502,14 +1514,14 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     { id: 'previz', label: pv.create, icon: 'previz', disabled: !actions.onCreatePreviz, run: () => createAtCenter('previz') },
     { id: 'scene', label: sc.create, icon: 'scene', disabled: !actions.onCreateScene, run: () => createAtCenter('scene') },
     { id: 'timeline', label: tl.timeline, icon: 'timeline', disabled: !actions.onCreateTimeline, run: () => createAtCenter('timeline') },
-    { id: 'image', label: m.generateImage, icon: 'image', primary: true, run: () => createAtCenter('image') },
+    { id: 'image', label: m.generateImage, icon: 'image', primary: true, divided: true, run: () => createAtCenter('image') },
     { id: 'audio', label: m.generateAudio, icon: 'audio', run: () => createAtCenter('audio') },
     { id: 'video', label: m.generateVideo, icon: 'video', primary: true, run: () => createAtCenter('video') },
     // Always the whole canvas, whatever is selected: the selection has Tidy in its own toolbar.
     // A read-only viewer has neither, so the entry is left out rather than offered and refused.
-    ...(actions.onPipelinePreview || actions.onOrganize ? [{ id: 'organize', label: m.organize, ...(actions.onPipelinePreview ? { title: pm.scope } : {}), icon: 'organize' as const, expanded: pipelineOpen,
+    ...(actions.onPipelinePreview || actions.onOrganize ? [{ id: 'organize', label: m.organize, ...(actions.onPipelinePreview ? { title: pm.scope } : {}), icon: 'organize' as const, divided: true, expanded: pipelineOpen,
       disabled: !nodes.length, run: () => { if (pipelineOpen) closePipeline(); else openPipeline() } }] : []),
-    { id: 'working', label: m.showWorking, icon: 'document', pressed: showWorking, run: () => {
+    { id: 'working', label: m.showWorking, icon: 'document', divided: !actions.onPipelinePreview && !actions.onOrganize, pressed: showWorking, run: () => {
       setShowWorking(!showWorking)
       try { localStorage.setItem('vis.canvas.working', !showWorking ? 'shown' : 'hidden') } catch {}
     } },
@@ -1536,7 +1548,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     <Ctx.Provider value={canvasStore}>
       <CanvasDetailProvider detail={detail}>
       <NodeStateContext.Provider value={nodeStates}>
-      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${detail.className ? ` ${detail.className}` : ''}`} onKeyDownCapture={event => {
+      <div ref={wrapper} tabIndex={-1} className={`vis-canvas-wrap${pickingId ? ' is-picking-reference' : ''}${dragging ? ' is-dragging' : ''}${detail.className ? ` ${detail.className}` : ''}`} onKeyDownCapture={event => {
         if (suspended) { event.stopPropagation(); return }
         const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
         if (!direction || isEditing(event.target) || !(event.target instanceof Element) || !event.target.matches('.react-flow__node')) return
@@ -1617,16 +1629,17 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--vis-canvas-dot)" />
           {showMinimap ? <CanvasMiniMap /> : null}
           <Panel position="bottom-right" className="vis-canvas-navigation" data-canvas-obstacle="bottom">
-            <button className="is-secondary" aria-label={m.shortcuts} title={m.shortcutsHint} onClick={() => setHelp(true)}>?</button>
+            <button className="is-secondary" aria-label={m.shortcuts} title={m.shortcutsHint} onClick={() => setHelp(true)}><Icon kind="help" /></button>
             <button className="is-secondary" aria-label={showMinimap ? m.hideMinimap : m.showMinimap} title={showMinimap ? m.hideMinimap : m.showMinimap} onClick={toggleMinimap}><Icon kind="map" /></button>
-            <button className="is-secondary" aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}>−</button>
+            <button className="is-secondary" aria-label={m.zoomOutCanvas} title={m.zoomOut} onClick={() => zoomCanvas('out')}><Icon kind="minus" /></button>
             <ZoomValue label={m.resetZoom} title={m.resetZoomHint} onReset={resetZoom} />
-            <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}>{m.plus}</button>
+            <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}><Icon kind="plus" /></button>
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={() => fitCanvas()}><Icon kind="fit" /></button>
           </Panel>
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
           {collaboration && !hidden ? <CollaborationLayer {...collaboration} placing={collaboration.placing && !suspended} /> : null}
         </ReactFlow>
+        <div className="vis-canvas-visible" aria-hidden="true" />
         {!suspended && !hidden && organizeProposals?.length ? <OrganizeProposalBar proposals={organizeProposals} sessionTitles={organizeSessionTitles}
           busy={operationBusy || !actions.onResolveOrganize} onPreview={openOrganizeProposal} onDismiss={proposal => void dismissOrganizeProposal(proposal)} /> : null}
         {pipeline ? <PipelineOverview ref={pipelinePanel} state={pipeline.state} stale={pipeline.stale} busy={operationBusy} error={pipelineError} notice={pipelineNotice}
@@ -1859,8 +1872,7 @@ const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versio
   const mainAsset = assetOf(view.slots.find(slot => slot.slotKey === 'main'))
   const mediaTask = deco?.mediaTask
   const processing = mediaTask?.status === 'queued' || mediaTask?.status === 'running'
-  const [showExtend, setShowExtend] = useState(false)
-  useEffect(() => { if (!singleSelected) setShowExtend(false) }, [singleSelected])
+  const { label: trackHandle } = useZoomTrackers()
   return (
     <>
       <RelationHandles nodeId={id} />
@@ -1908,6 +1920,7 @@ const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versio
       </div>
       {singleSelected ? <>
         {hasPrompt ? <button
+          ref={trackHandle}
           className="vis-node-extend vis-node-extend-left nodrag nopan"
           aria-label={m.addTextInput} title={m.addTextInput}
           disabled={extending}
@@ -1915,19 +1928,65 @@ const NodeFrame = memo(function NodeFrame({ id, data, selected, children, versio
           onKeyDown={event => event.stopPropagation()}
           onClick={() => extend(view, 'text')}
         ><Icon kind="plus" /></button> : null}
-        <div className="vis-node-extension nodrag nopan" onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-          <button className="vis-node-extend" aria-label={m.extendNode} title={m.extendNode} aria-expanded={showExtend} disabled={extending} onClick={() => setShowExtend(!showExtend)}><Icon kind="plus" /></button>
-          {showExtend ? <div className="vis-node-extend-menu">
-            <button aria-label={m.extendImage} onClick={() => { setShowExtend(false); extend(view, 'image') }}><Icon kind="image" />{m.generateImage}</button>
-            <button aria-label={m.extendAudio} onClick={() => { setShowExtend(false); extend(view, 'audio') }}><Icon kind="audio" />{m.generateAudio}</button>
-            <button aria-label={m.extendVideo} onClick={() => { setShowExtend(false); extend(view, 'video') }}><Icon kind="video" />{m.generateVideo}</button>
-          </div> : null}
-        </div>
+        <ExtendControl nodeId={id} disabled={extending} track={trackHandle} onExtend={kind => extend(view, kind)} />
       </> : null}
     </>
   )
 })
 
+/**
+ * The + beside a card and its menu. The menu renders in the toolbar layer, because inside its own card the next card in the document
+ * would paint over it. That puts it elsewhere in the Tab order, so focus moves into it and back to the + by hand.
+ */
+function ExtendControl({ nodeId, disabled, track, onExtend }: { nodeId: string; disabled: boolean; track: ZoomScaleRef; onExtend(kind: MediaKind): void }) {
+  const m = useMessages(messages)
+  const zoom = useStore(zoomSelector)
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const items = () => [...menu.current?.querySelectorAll('button') ?? []]
+  const close = () => { trigger.current?.focus({ preventScroll: true }); setOpen(false) }
+  useEffect(() => {
+    if (!open) return
+    items()[0]?.focus({ preventScroll: true })
+    const outside = (event: Event) => {
+      if (event.target instanceof Element && !menu.current?.contains(event.target) && !trigger.current?.contains(event.target)) setOpen(false)
+    }
+    // Capture: the canvas and the dock keep some of these events to themselves
+    window.addEventListener('pointerdown', outside, true)
+    window.addEventListener('focusin', outside, true)
+    return () => { window.removeEventListener('pointerdown', outside, true); window.removeEventListener('focusin', outside, true) }
+  }, [open])
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    event.stopPropagation()
+    if (!open) return
+    if (event.key === 'Escape') { event.preventDefault(); close(); return }
+    const buttons = items()
+    const index = buttons.indexOf(event.target as HTMLButtonElement)
+    if (event.key === 'Tab') {
+      if (event.shiftKey ? index > 0 : index >= 0 && index < buttons.length - 1) return
+      if (index < 0 && !event.shiftKey) { event.preventDefault(); buttons[0]?.focus({ preventScroll: true }); return }
+      // Past either end the menu closes: back to the +, or on from it to whatever follows
+      if (event.shiftKey && index === 0) event.preventDefault()
+      close()
+      return
+    }
+    const next = index < 0 ? undefined : toolbarFocusIndex(event.key, index, buttons.length)
+    if (next !== undefined) { event.preventDefault(); buttons[next]?.focus({ preventScroll: true }) }
+  }
+  const choose = (kind: MediaKind) => { close(); onExtend(kind) }
+  return <div ref={track} className="vis-node-extension nodrag nopan" onPointerDown={event => event.stopPropagation()} onKeyDown={onKeyDown}>
+    <button ref={trigger} className="vis-node-extend" aria-label={m.extendNode} title={m.extendNode} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}><Icon kind="plus" /></button>
+    {/* Past the handle: 16px off the card and 22px wide, which scale with the canvas only below 100% */}
+    {open ? <FloatingNodeToolbar nodeId={nodeId} isVisible position={Position.Right} offset={38 * Math.min(1, zoom) + 8} beside={trigger}>
+      <div ref={menu} role="group" aria-label={m.extendNode} tabIndex={-1} className="vis-node-extend-menu nodrag nopan">
+        <button aria-label={m.extendImage} onClick={() => choose('image')}><Icon kind="image" />{m.generateImage}</button>
+        <button aria-label={m.extendAudio} onClick={() => choose('audio')}><Icon kind="audio" />{m.generateAudio}</button>
+        <button aria-label={m.extendVideo} onClick={() => choose('video')}><Icon kind="video" />{m.generateVideo}</button>
+      </div>
+    </FloatingNodeToolbar> : null}
+  </div>
+}
 
 function Empty({ kind }: { kind: 'image' | 'video' | 'audio' }) {
   return <div className="vis-node-empty"><Icon kind={kind} /><span className="vis-empty-plus">+</span></div>

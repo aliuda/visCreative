@@ -21,7 +21,10 @@
     "dev:desktop": "pnpm build && pnpm --filter @vis/desktop build && pnpm --filter @vis/desktop start",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:english": "node scripts/check-english.mjs",
-    "check:privacy": "node scripts/check-privacy.mjs"
+    "check:privacy": "node scripts/check-privacy.mjs",
+    "verify:l0": "node scripts/shift-left.mjs l0",
+    "verify:l1": "node scripts/shift-left.mjs l1",
+    "verify:l2": "node scripts/shift-left.mjs l2"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

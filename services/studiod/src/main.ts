@@ -15,8 +15,13 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 //   VIS_FFMPEG_PATH  Optional ffmpeg (RFC 0046: the desktop app's bundled build); defaults to ffmpeg on PATH
 //   VIS_FFPROBE_PATH Optional ffprobe; defaults to the one beside VIS_FFMPEG_PATH, else ffprobe on PATH
 //   VIS_FONTS_DIR    Optional built-in caption fonts directory; defaults to the repository copy
+//   VIS_OS_VERSION   Optional system version from the desktop app (Electron's process.getSystemVersion()); reported as a major version only
+//   VIS_TELEMETRY_DISABLED, DO_NOT_TRACK  Set either to 1 to keep telemetry off whatever Settings says (RFC 0063)
 //   VIS_STUDIOD_LOG  Optional log file that receives console output (RFC 0046: the desktop app starts studiod without a terminal)
+import { release } from 'node:os'
 import { dirname, join } from 'node:path'
+import { APP_VERSION, BUILD_CHANNEL, TELEMETRY_ENDPOINT } from '../../../runtime/build-info'
+import { osVersionMajor, systemVersion } from '../../../runtime/os-version'
 import { codexDescriptor, codexAvailability, codexSandbox } from '@vis/agent-codex'
 import { deepseekDescriptor, deepseekSandbox, resolveDsh } from '@vis/agent-deepseek'
 import { codebuddyDescriptor, codebuddyAvailability, codebuddySandbox } from '@vis/agent-codebuddy'
@@ -39,8 +44,7 @@ import { agyRuntime } from './agy'
 import { startStudiod, StudiodRunningError } from './studiod'
 import { prepareAgentCli } from './agent-cli'
 import { logToFile } from './log-file'
-
-const STUDIOD_VERSION = '0.0.0'
+import { runtimeInfo } from './runtime-info'
 
 // RFC 0046: the desktop app starts studiod through its own binary with this set. Children that need it get it from
 // nodeChildEnv; anything else started from here (Agents, ffmpeg, Chrome) must not inherit it.
@@ -75,7 +79,10 @@ const studiod = await startStudiod({
   dataDir,
   ...(writeLog ? { reportProviderDiagnostic: line => writeLog(undefined, line) } : {}),
   cloudApiBase,
-  studiodVersion: STUDIOD_VERSION,
+  studiodVersion: APP_VERSION,
+  // RFC 0063: compiled in by the packaging job. The environment cannot supply or change the address, only opt out.
+  telemetry: { endpoint: TELEMETRY_ENDPOINT, buildChannel: BUILD_CHANNEL },
+  runtimeInfo: runtimeInfo({ buildChannel: BUILD_CHANNEL, platform: process.platform, osVersionMajor: osVersionMajor(process.platform, systemVersion(process.platform, process.env, release)) }),
   media: createFfmpegMedia(binaries),
   runtimes: registerAgents([
     { descriptor: codexDescriptor, availability: () => codexAvailability(process.env.VIS_CODEX_PATH, agentCli.env), runtime: codexRuntime({

@@ -52,6 +52,10 @@ The `generation` guide gains a "Model documentation" section: before the first p
 
 Agents fetch pages with their own browsing ability. A session without network (the read-only isolation fallback) cannot, and the guide covers that case.
 
+### Resolving a target (2026-12-28)
+
+Refresh the primary output node and request both notice flags when the target or settings change. Resolve provider and model independently from the request, saved generation settings, then the matching default. Saved parameters apply only to generate. A broken default matters only if the target is unresolved. The server can use adapter defaults that the catalog does not expose. Explain a missing target and use generic advice without guessing. Match notices and first-use documents by provider type, media kind and model ID. Keep the selected model and settings. A replacement is an option for the author.
+
 ### Contributors
 
 `docs/contributing/adding-a-provider.md` asks for `docs` on every known model, checked by hand on the vendor's own domain, and for `modelDocs` only with family-wide pages. A unit test fails when a built-in known model has no link.

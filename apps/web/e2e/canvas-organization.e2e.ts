@@ -279,20 +279,21 @@ describe.skipIf(!ready)('Canvas organization and content purpose', () => {
     const settings = page.getByRole('dialog', { name: '设置', exact: true })
     const color = await backdrop()
     expect(color).toBe('rgba(0, 0, 0, 0.55)')
-    const navigation = settings.getByRole('navigation', { name: '生成服务', exact: true })
-    for (const group of ['通用', '生成服务', '数据']) {
+    const navigation = settings.getByRole('navigation', { name: '设置分区', exact: true })
+    for (const group of ['应用', '生成', '数据']) {
       expect(await navigation.getByRole('heading', { name: group, exact: true }).count()).toBe(1)
     }
-    // Safety and quotas has only one item; merge it into General instead of a separate group
-    expect(await navigation.getByRole('heading', { name: '安全与额度', exact: true }).count()).toBe(0)
+    // Limits live on one page with the default models
+    expect(await navigation.getByRole('button', { name: '安全与额度', exact: true }).count()).toBe(0)
+    expect(await settings.getByRole('heading', { level: 1 }).textContent()).toBe('设置')
     await page.screenshot({ path: `${shots}/settings-providers.png`, animations: 'disabled' })
-    for (const [section, shot] of [['语言', 'language'], ['外观', 'appearance'], ['安全与额度', 'limits'], ['最近删除', 'deleted']]) {
+    for (const [section, shot] of [['通用', 'general'], ['默认模型与额度', 'limits'], ['最近删除', 'deleted']]) {
       await navigation.getByRole('button', { name: section, exact: true }).click()
-      if (section === '外观') await settings.getByText('亮色主题以后提供', { exact: true }).waitFor()
-      if (section === '安全与额度') await settings.getByLabel('最大并发任务数', { exact: true }).waitFor()
+      if (section === '通用') await settings.getByText('亮色主题以后提供', { exact: true }).waitFor()
+      if (section === '默认模型与额度') await settings.getByLabel('最大并发任务数', { exact: true }).waitFor()
       await page.screenshot({ path: `${shots}/settings-${shot}.png`, animations: 'disabled' })
     }
-    await navigation.getByRole('button', { name: '安全与额度', exact: true }).click()
+    await navigation.getByRole('button', { name: '默认模型与额度', exact: true }).click()
     await settings.getByLabel('最大并发任务数', { exact: true }).fill('4')
     await page.mouse.click(4, 4)
     expect(await settings.isVisible()).toBe(true)

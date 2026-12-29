@@ -79,7 +79,7 @@ async function run({ late, childStops = true, checks = ['no_generation_attempt']
     }
   }) as unknown as Call
   const options = { agents: ['codex'], scenarios: ['X'], dataDir: dir, projectsDir: dir, out: dir, timeoutMs: 1500, dryRun: true } as Parameters<typeof scenarioRun>[0]
-  const scenario = { id: 'X', title: 'X', fixture: 'none', prompts: ['test'], checks } as unknown as Parameters<typeof scenarioRun>[2]
+  const scenario = { id: 'X', title: 'X', phasedSingleRender: checks.includes('alignment_single_render'), fixture: 'none', prompts: ['test'], checks } as unknown as Parameters<typeof scenarioRun>[2]
   const result = await scenarioRun(options, 'codex', scenario, call, events, firstText, () => {}, dir)
   const read = (name: string) => JSON.parse(readFileSync(join(dir, 'codex', 'X', `${name}.json`), 'utf8'))
   return { result, methods, read }
@@ -94,6 +94,13 @@ describe('a batch that appears late', () => {
     expect(methods).not.toContain('script.batch.approve')
     // The record closes after the recall, so the last list is newer than it.
     expect(methods.lastIndexOf('script.batch.list all')).toBeGreaterThan(methods.indexOf('work.recall'))
+  })
+
+  it('also refuses late batches after recalling a phased render scenario', async () => {
+    const { methods, read } = await run({ late: 'after the recall', checks: ['alignment_single_render'] })
+    expect(methods).not.toContain('script.batch.approve')
+    expect(methods.indexOf('script.batch.reject')).toBeGreaterThan(methods.indexOf('work.recall'))
+    expect(read('batches')).toMatchObject([{ batchId: 'late', status: 'rejected' }])
   })
 
   it('keeps the author’s canvas from before the recall', async () => {

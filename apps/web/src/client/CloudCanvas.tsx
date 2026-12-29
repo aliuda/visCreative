@@ -1,7 +1,7 @@
 import { CanvasView, GenerationSettingsContext, releaseAudioPeaks, type CanvasActions } from '@vis/canvas-ui'
 import { LibraryPanel, PreviewAssetMetadata, libraryShellMessages, type LibraryHost } from '@vis/library-ui'
 import { PrevizEditor } from '@vis/previz-ui'
-import type { AssetVersionView, MediaKind, NodeView } from '@vis/protocol'
+import { timelineDurationMs, timelineHasPicture, type AssetVersionView, type MediaKind, type NodeView } from '@vis/protocol'
 import { TimelineEditor } from '@vis/timeline-ui'
 import { WritingEditor } from '@vis/writing-ui'
 import { CommandPaletteProvider, messagesFor, useLocale, useMessages } from '@vis/ui-kit'
@@ -112,6 +112,22 @@ export function createCloudImport(rpc: Pick<SpaceConnection['rpc'], 'call'>, opt
   }
 }
 
+export type CloudExportResult = { outcome: 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'; durationMs: number; errorCode?: string; errorReason?: string }
+/** What was exported, read before it starts: the author can edit or delete the timeline meanwhile. */
+export type CloudExportSource = { format: 'mp4' | 'm4a'; lengthMs: number }
+
+/** How a failed export call ended, or undefined when the host refused the request and nothing ran. */
+export function exportFailure(error: unknown, started: boolean): Omit<CloudExportResult, 'durationMs'> | undefined {
+  const code = error instanceof RpcError ? error.code : undefined
+  const reason = (error as { data?: { reason?: unknown } } | null)?.data?.reason
+  // The connection ended first; the host goes on rendering, and this page will not learn the result
+  if (code === 'unavailable' && reason === undefined) return { outcome: 'unknown', errorCode: code }
+  if (!started) return undefined
+  if (code === 'media.cancelled') return { outcome: 'cancelled' }
+  if (code === 'media.interrupted') return { outcome: 'interrupted' }
+  return { outcome: 'failed', ...(code ? { errorCode: code } : {}), ...(typeof reason === 'string' && reason !== code ? { errorReason: reason } : {}) }
+}
+
 /**
  * Agents, generation and local files never run on a cloud project, and the host refuses them; required actions say so
  * in the author's language instead. Uploads, downloads and timeline export follow the capability matrix (§6.6).
@@ -124,6 +140,8 @@ export function cloudCanvasActions(callbacks: CanvasActions, caps: CloudCapabili
   readOnly(): Error
   /** A timeline export finished: the team's storage grew */
   exported?(): void
+  /** RFC 0063: called before an export, and its answer once with how the export ended; a refused request started none */
+  watchExport?(request: Parameters<NonNullable<CanvasActions['onMediaProcess']>>[0]): ((result: CloudExportResult) => void) | undefined
 }): CanvasActions {
   const { unsupported } = options
   const refuse = async (): Promise<never> => { unsupported(); throw options.unsupportedError() }
@@ -149,7 +167,17 @@ export function cloudCanvasActions(callbacks: CanvasActions, caps: CloudCapabili
     ...(caps.timelineExport && process ? {
       onMediaProcess: async (request, onStarted) => {
         if (request.operation !== 'timeline.export') return refuse()
-        const task = await process(request, onStarted)
+        const ended = options.watchExport?.(request)
+        const began = performance.now()
+        let started = false
+        let task: Awaited<ReturnType<typeof process>>
+        try { task = await process(request, view => { started = true; onStarted?.(view) }) }
+        catch (error) {
+          const result = exportFailure(error, started)
+          if (result) ended?.({ ...result, durationMs: performance.now() - began })
+          throw error
+        }
+        ended?.({ outcome: 'succeeded', durationMs: performance.now() - began })
         // Only a finished export stored a new file; a cancelled one changed nothing.
         if (task.status === 'succeeded') options.exported?.()
         return task
@@ -174,7 +202,7 @@ export function cloudCanvasActions(callbacks: CanvasActions, caps: CloudCapabili
  * connection keeps serving the header, the Work inbox and the Team inbox meanwhile. W4 adds what the host's
  * capabilities allow (§6.6): uploads through the host's UploadClient, previews, downloads and timeline export.
  */
-export function CloudCanvasWorkspace({ conn, host: hostFlags, uploadClient, notify, nodeLabel, onReconnect, reconnecting = false, onReturnLocal, signedIn = true, onSignIn, signIn, target, onTargetChange, onUsageChanged, onOpenTeams }: {
+export function CloudCanvasWorkspace({ conn, host: hostFlags, uploadClient, notify, nodeLabel, onReconnect, reconnecting = false, onReturnLocal, signedIn = true, onSignIn, signIn, target, onTargetChange, onUsageChanged, onExportEnded, onOpenTeams }: {
   conn: SpaceConnection
   /** What the surrounding host offers beyond the socket (website child or Desktop) */
   host: CloudHostFlags
@@ -197,6 +225,8 @@ export function CloudCanvasWorkspace({ conn, host: hostFlags, uploadClient, noti
   signIn?: ReactNode
   /** Something this workspace did changed the team's storage usage (a finished timeline export) */
   onUsageChanged?: (() => void) | undefined
+  /** Website only (RFC 0063 Phase 1b); Desktop reports nothing about cloud projects yet */
+  onExportEnded?: ((result: CloudExportResult & CloudExportSource) => void) | undefined
   /** Website only: the access-ended card leads to the author's teams on the embedding page */
   onOpenTeams?: (() => void) | undefined
 }) {
@@ -281,14 +311,22 @@ export function CloudCanvasWorkspace({ conn, host: hostFlags, uploadClient, noti
   }, [notify, m.readOnly])
   const usageChanged = useRef(onUsageChanged)
   usageChanged.current = onUsageChanged
+  const exportEnded = useRef(onExportEnded)
+  exportEnded.current = onExportEnded
   const [libraryOpen, setLibraryOpen] = useState(false)
   const toggleLibrary = useCallback(() => setLibraryOpen(open => !open), [])
   const actions = useMemo(() => ({
     ...cloudCanvasActions(callbacks, caps, {
       uploads: uploadsAllowed, unsupported, unsupportedError: () => new Error(m.unsupported), readOnly, exported: () => usageChanged.current?.(),
+      watchExport: request => {
+        const content = conn.getView().state.nodes.get(request.nodeId)?.slots.find(slot => slot.slotId === request.slotId)?.content
+        if (content?.type !== 'timeline') return undefined
+        const source: CloudExportSource = { format: timelineHasPicture(content.doc) ? 'mp4' : 'm4a', lengthMs: timelineDurationMs(content.doc) }
+        return result => exportEnded.current?.({ ...result, ...source })
+      },
     }),
     library: { open: libraryOpen, label: libraryCopy.library, toggle: toggleLibrary },
-  }), [callbacks, caps, uploadsAllowed, unsupported, m.unsupported, readOnly, libraryOpen, libraryCopy.library, toggleLibrary])
+  }), [conn, callbacks, caps, uploadsAllowed, unsupported, m.unsupported, readOnly, libraryOpen, libraryCopy.library, toggleLibrary])
   const closeTimeline = useCallback(() => setTimelineId(null), [])
   const closePreviz = useCallback(() => setPrevizRequest(null), [])
   const timelineNode = timelineId && editable ? view.state.nodes.get(timelineId) : undefined

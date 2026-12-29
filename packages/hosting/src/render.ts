@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { captureTool, detectVideoEncoder, type ToolSpawner, readAssFontFamily, renderTimeline, type AssetStore, type MediaRunOptions, type ProcessedMedia, type TimelineSource, type VideoEncoder, type CaptionFonts } from '@vis/assets'
 import { VisError } from '@vis/domain'
-import { type BuiltinFontId, TEXT_PRESETS, TimelineExportRange, fontKey, isMediaKind, overlayTracks, timelineExportOptions, visibleTextTracks, TimelineDoc } from '@vis/protocol'
+import { type BuiltinFontId, TEXT_PRESETS, TimelineExportRange, fontKey, isMediaKind, timelineExportOptions, timelineHasPicture, visibleTextTracks, TimelineDoc } from '@vis/protocol'
 import { and, eq, spaceSchema as s, type SpaceTx } from '@vis/storage'
 
 export type TimelineExportTools = {
@@ -95,7 +95,7 @@ export async function exportTimeline(tx: SpaceTx, assets: AssetStore, task: { sl
   // The encoder probe spawns ffmpeg, so a cancel during font loading stops here rather than after it.
   opts.signal?.throwIfAborted()
   // Audio-only documents never reach the video encoder, so a machine without H.264 can still export them.
-  const hasVideo = !audioOnly && (parsed.data.tracks.some(track => track.kind === 'video' && track.clips.length > 0) || overlayTracks(parsed.data).length > 0 || visibleTextTracks(parsed.data).length > 0)
+  const hasVideo = !audioOnly && timelineHasPicture(parsed.data)
   const encoder = hasVideo ? await (tools.detectEncoder ?? detectVideoEncoder)(paths) : AUDIO_ONLY_ENCODER
   opts.signal?.throwIfAborted()
   // The renderer probes the resolved blobs, plans copy/encode, and owns its temporary files.

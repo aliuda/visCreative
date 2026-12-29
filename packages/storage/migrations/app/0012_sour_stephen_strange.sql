@@ -1,0 +1,1 @@
+ALTER TABLE `author_skills` ADD `global` integer DEFAULT false NOT NULL;

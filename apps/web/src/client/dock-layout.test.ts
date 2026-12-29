@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeDock, dockMetrics, openDock, PAGE_MIN_WIDTH, readDockLayout, startDock, writeDockLayout, type DockLayout } from './dock-layout'
+import { canvasUnderDock, changeDock, dockMetrics, openDock, PAGE_MIN_WIDTH, readDockLayout, startDock, writeDockLayout, type DockLayout } from './dock-layout'
 import { dockShortcut } from './RightDock'
 
 const auto: DockLayout = { open: true, tab: 'sessions', width: null, split: false }
@@ -142,5 +142,18 @@ describe('dock shortcuts', () => {
     expect(press({ key: 'ł', code: 'KeyL', ctrlKey: true, altKey: true, altGraph: true })).toBeNull()
     // Another letter sits on the L position in other layouts
     expect(press({ key: 'n', code: 'KeyL', ctrlKey: true, altKey: true })).toBeNull()
+  })
+})
+
+describe('canvas under a floating dock', () => {
+  it('counts only what the dock covers past the Team inbox', () => {
+    expect(canvasUnderDock(360, 1020)).toEqual({ inset: 316, room: 'compact' })
+    // The dock lies over the inbox here and does not reach the canvas
+    expect(canvasUnderDock(360, 1020, 340)).toEqual({ inset: 0, room: 'compact' })
+    expect(canvasUnderDock(560, 1020, 340)).toEqual({ inset: 176, room: 'compact tight' })
+  })
+  it('steps down with the width in view', () => {
+    expect([[360, 800], [560, 800], [360, 560], [516, 560]].map(([total, viewport]) => canvasUnderDock(total!, viewport!).room))
+      .toEqual(['compact tight', 'compact tight slim', 'compact tight slim minimal', 'compact tight slim minimal none'])
   })
 })

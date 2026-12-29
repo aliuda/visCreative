@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { LocaleProvider } from '@vis/ui-kit'
 import { ModelRetirementNotice, type useGenerationChoice } from './ModelPicker'
-import { findModelRetirement, retirementStatus } from './model-retirement'
+import { findKnownModelNotice, findModelRetirement, retirementStatus } from './model-retirement'
 import type { ProviderCatalog } from './params'
 
 const catalog: ProviderCatalog = {
@@ -109,6 +109,17 @@ describe('Retiring and retired model guidance', () => {
       retiresOn: '2026-12-03',
       replacements: [{ id: 'gemini-omni-1.2-flash', label: 'gemini-omni-1.2-flash', configured: false }],
     })
+  })
+
+  it('joins duplicate model ids on provider type and media kind even with an unavailable default', () => {
+    const copy = structuredClone(catalog)
+    copy.unavailableDefaults = ['image']
+    const model = copy.providerTypes[0]!.knownModels[0]!
+    copy.providerTypes[0]!.knownModels.unshift({ id: model.id, label: 'Other kind', kind: 'video' })
+    copy.providerTypes[1]!.knownModels.unshift({ id: model.id, label: 'Other provider', kind: 'image' })
+    expect(findKnownModelNotice(copy, 'openai', 'image', model.id)).toEqual(model.notice)
+    expect(findKnownModelNotice(copy, 'gemini', 'image', model.id)).toBeUndefined()
+    expect(findKnownModelNotice(copy, 'openai', 'video', model.id)).toBeUndefined()
   })
 
   it('renders switch actions for configured replacements and Manage services fallback in both locales', () => {

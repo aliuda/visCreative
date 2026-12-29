@@ -90,7 +90,7 @@ async function expectEnglishUI(surface: string) {
 async function openGeneral(chinese = false) {
   await page.getByRole('button', { name: chinese ? '设置' : 'Settings', exact: true }).click()
   const settings = page.getByRole('dialog', { name: chinese ? '设置' : 'Settings', exact: true })
-  await settings.getByRole('button', { name: chinese ? '语言' : 'Language', exact: true }).click()
+  await settings.getByRole('button', { name: chinese ? '通用' : 'General', exact: true }).click()
   return settings
 }
 
@@ -201,7 +201,7 @@ describe.skipIf(!ready)('RFC 0018 UI language', () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
     await expectEnglishUI('生成服务设置')
-    for (const section of ['Language', 'Safety and limits', 'Recently deleted']) {
+    for (const section of ['General', 'Generation services', 'Defaults and limits', 'Media hosting', 'Network proxy', 'Recently deleted']) {
       await settings.getByRole('button', { name: section, exact: true }).click()
       await expectEnglishUI(`${section} 设置`)
     }
@@ -333,7 +333,7 @@ describe.skipIf(!ready)('RFC 0018 UI language', () => {
       await en.press('Escape')
       await localized.getByRole('button', { name: 'Settings', exact: true }).click()
       const settings = localized.getByRole('dialog', { name: 'Settings', exact: true })
-      await settings.getByRole('button', { name: 'Language', exact: true }).click()
+      await settings.getByRole('button', { name: 'General', exact: true }).click()
       await settings.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
       await expect.poll(() => localized.locator('html').getAttribute('lang')).toBe('zh-CN')
       await localized.getByRole('button', { name: '关闭设置', exact: true }).click()

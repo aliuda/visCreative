@@ -1,6 +1,6 @@
 import { ChevronRightIcon, useMessages } from '@vis/ui-kit'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { DOCK_MIN_WIDTH, DOCK_RAIL_WIDTH, dockMetrics, splitFits, useViewportWidth, type DockLayout, type DockTab } from './dock-layout'
+import { canvasUnderDock, DOCK_MIN_WIDTH, DOCK_RAIL_WIDTH, dockMetrics, splitFits, useViewportWidth, type DockLayout, type DockTab } from './dock-layout'
 import { messages } from './messages'
 import './right-dock.css'
 
@@ -80,6 +80,17 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
     drag.current = null
     setDragWidth(null)
   }, [owner, open])
+
+  // The canvas keeps its full width under a floating dock, so its controls need to know how much of it is covered. It is written on
+  // the parent, not passed through the host, for the same reason a drag stays in here: resizing must not re-render the app.
+  const { inset, room } = open && overlay ? canvasUnderDock(total, viewport, reserved) : { inset: 0, room: '' }
+  useLayoutEffect(() => {
+    const host = dock.current?.parentElement
+    if (!host || !room) return
+    host.style.setProperty('--vis-dock-inset', `${inset}px`)
+    host.dataset.canvasRoom = room
+    return () => { host.style.removeProperty('--vis-dock-inset'); delete host.dataset.canvasRoom }
+  }, [inset, room])
 
   // Collapsing hides the pressed button and opening from the rail hides the rail, so focus moves to the counterpart
   const pendingFocus = useRef<'toggle' | 'tab' | 'search' | null>(null)
@@ -185,7 +196,6 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
               : <span className="right-dock-title"><SessionsIcon />{labels.sessions}</span>}
             <div className="right-dock-actions">
               {hasLibrary ? <button type="button" className="right-dock-icon" aria-label={splitLabel} title={splitLabel} aria-pressed={split} aria-disabled={canSplit ? undefined : true} onClick={() => { if (canSplit) onLayoutChange({ split: !split }) }}><SplitIcon /></button> : null}
-              <kbd aria-hidden="true">{DOCK_SHORTCUT}</kbd>
               <button type="button" className="right-dock-icon right-dock-collapse" aria-label={m.dockCollapse} title={`${m.dockCollapse} (${DOCK_SHORTCUT})`} aria-expanded={true} onClick={toggle}><ChevronRightIcon /></button>
             </div>
           </header>

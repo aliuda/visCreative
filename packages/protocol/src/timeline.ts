@@ -368,6 +368,11 @@ export function overlayTracks(doc: Pick<TimelineDoc, 'tracks'>): TimelineTrack[]
   return doc.tracks.filter(track => isOverlayTrack(track) && !track.hidden && track.clips.length > 0)
 }
 
+/** Whether an export of this timeline has a picture (MP4); one with sound only is written as M4A. */
+export function timelineHasPicture(doc: Pick<TimelineDoc, 'tracks' | 'textTracks'>): boolean {
+  return doc.tracks.some(track => track.kind === 'video' && track.clips.length > 0) || overlayTracks(doc).length > 0 || visibleTextTracks(doc).length > 0
+}
+
 /**
  * Picture opacity times its linear fades; 0 outside the clip. A caller that already sampled placement
  * can reuse that value, or pass 1 to obtain the fade factor without evaluating the opacity curve.

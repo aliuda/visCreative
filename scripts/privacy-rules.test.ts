@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { formatFinding, identityFindings, parseWords, personalTerms, PUBLIC_AGENT_EMAILS, scanText } from './privacy-rules.mjs'
+import { exemptions, formatFinding, identityFindings, parseReviewed, parseWords, personalTerms, PUBLIC_AGENT_EMAILS, redact, scanText, selfTestProblem } from './privacy-rules.mjs'
 
 // Samples are assembled at runtime so this file never holds a literal that looks private.
 const at = '@'
@@ -59,6 +59,56 @@ describe('personal terms', () => {
 it('requires noreply identities for commits that reach the public repository', () => {
   expect(identityFindings([{ role: 'author', email: `123+me${at}users.noreply.github.com` }, { role: 'committer', email: `noreply${at}github.com` }])).toEqual([])
   expect(identityFindings([{ role: 'author', email: `jane${at}corp-mail.com` }])).toEqual([{ rule: 'author identity is not a noreply address', source: 'public rule' }])
+})
+
+it('reports a private display name behind a noreply address, by role and without the name', () => {
+  const email = `me${at}users.noreply.github.com`
+  const terms = personalTerms({ wordsText: 'Jane Falcon\n' })
+  expect(identityFindings([{ role: 'author', name: 'Dr. Jane Falcon', email }, { role: 'committer', name: 'GitHub', email }], terms)).toEqual([{ rule: 'personal term in the author name', source: 'private-words.txt' }])
+  expect(identityFindings([{ role: 'committer', name: `jane${at}corp-mail.com`, email }])).toEqual([{ rule: 'email address in the committer name', source: 'generic rule' }])
+})
+
+it('lists marker lines, and lines under a marker only when it hides something', () => {
+  const marker = `// ${'privacy-'}allow: published contact`
+  expect(exemptions(`a\n  ${marker}\n  jane${at}corp-mail.com\nb`)).toEqual([{ line: 2, text: marker }, { line: 3, text: `${marker}\njane${at}corp-mail.com` }])
+  expect(exemptions(`${marker}\nplain`)).toEqual([{ line: 1, text: marker }])
+})
+
+it('self-test needs the canary from the words file and a quiet control', () => {
+  const terms = personalTerms({ wordsText: 'canary-7f3a\n', automatic: [['machine-name', 'home directory name']] })
+  expect(selfTestProblem(terms, 'Canary-7F3A')).toBeNull()
+  expect(selfTestProblem(terms, undefined)).toBeNull()
+  expect(selfTestProblem(terms, 'missing-term')).toContain('canary was not found')
+  expect(selfTestProblem(terms, 'machine-name')).toContain('canary was not found')
+  expect(selfTestProblem(personalTerms({ wordsText: 'clean\n' }), undefined)).toContain('too general')
+})
+
+it('self-test accepts only an exact, active term, never a match of something else', () => {
+  const address = [10, 2, 3, 4].join('.')
+  const home = `${'/Users/'}jdoe/work`
+  const words = personalTerms({ wordsText: `falcon\n${address}\ntaken-back\n!taken-back\n` })
+  // A generic rule finds these without any words file
+  for (const canary of [address, home, `${'sk-'}${'a'.repeat(24)}`]) expect(selfTestProblem(personalTerms(), canary), canary).toContain('canary was not found')
+  expect(selfTestProblem(words, address)).toContain('also matches another rule')
+  // A shorter term matches inside this one, and this one was taken back
+  expect(selfTestProblem(words, 'project-falcon')).toContain('canary was not found')
+  expect(selfTestProblem(words, 'taken-back')).toContain('canary was not found')
+  expect(selfTestProblem(words, 'falcon')).toBeNull()
+})
+
+it('redacts every match of any rule and control characters, and leaves other text alone', () => {
+  const terms = personalTerms({ wordsText: 'falcon\ncon-east\n' })
+  expect(redact(`docs/Falcon/FALCON-east/jane${at}corp-mail.com/${[10, 2, 3, 4].join('.')}.md`, terms)).toBe('docs/[redacted]/[redacted]/[redacted]/[redacted].md')
+  expect(redact(`${'ghp_'}${'x'.repeat(36)} ${'ghp_'}${'y'.repeat(36)}`)).toBe('[redacted] [redacted]')
+  expect(redact('docs/plain.md\n::error::x\r::y', terms)).toBe('docs/plain.md\n::error::x?::y')
+  expect(redact('\u0130 falcon', terms)).toBe('[redacted]')
+  expect(formatFinding('docs/falcon.md', { rule: 'personal term', source: 'private-words.txt', line: 3 }, terms)).toBe('docs/[redacted].md:3  [personal term] (private-words.txt)')
+})
+
+it('reads a reviewed list as shasum prints it and refuses other lines', () => {
+  const hash = 'a'.repeat(64)
+  expect(parseReviewed(`# images\n\n${hash}  docs/a b.png\n`)).toEqual(new Set([hash]))
+  for (const bad of [hash, `${hash} a.png`, `${hash.slice(1)}  a.png`, 'docs/a.png']) expect(() => parseReviewed(bad)).toThrow('line 1')
 })
 
 it('allows every snapshot agent email in both text and public commit identities', () => {

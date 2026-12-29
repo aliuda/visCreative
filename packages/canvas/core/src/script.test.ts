@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createEntityService } from '@vis/library-core'
+import { markScriptEntitiesChanged } from './script-entities'
 import { VisError } from '@vis/domain'
 import { ASSET_REF_PATTERN, EMPTY_SCRIPT, SCRIPT_LIMITS, type ScriptDoc, type ScriptOp, type ShotFields } from '@vis/protocol'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
@@ -217,6 +219,55 @@ it('deletes asset references and marks affected prompts stale while preserving b
   ], agent)
   patch([{ kind: 'asset.delete', assetId: idMap.hero!, rev: 1 }, { kind: 'asset.delete', assetId: idMap.scene!, rev: 1 }, { kind: 'asset.delete', assetId: idMap.key!, rev: 1 }])
   expect(doc().shots[0]).toMatchObject({ rev: 4, characterIds: [], sceneId: null, propIds: [], promptState: 'stale', description: `{{asset:${idMap.hero}}}` })
+})
+
+it('shows why existing-row advice stays in chat even when one prompt cell was confirmed', () => {
+  insertShots()
+  update({ framePrompt: 'Keep this exact frame' })
+  const before = doc().shots[0]!
+  expect(before.promptState).toBe('edited')
+  update({ videoPrompt: 'Move slowly' }, agent)
+  expect(doc().shots[0]).toMatchObject({ framePrompt: before.framePrompt, promptState: 'agent' })
+})
+
+it('distinguishes stale slot replacements from independent row and document revisions', () => {
+  insertShots()
+  const slot = canvas.get({}).nodes[0]!.slots[0]!
+  const [first, second] = doc().shots
+  const conflict = expect.objectContaining({ code: 'revision_conflict' })
+  update({ description: 'Changed' })
+  expect(() => canvas.apply(agent, { requestId: rid(), ops: [{ op: 'script.replace', slotId, expectedRevision: slot.revision, doc: { shots: [], assets: [] } }] })).toThrow(conflict)
+  expect(() => patch([{ kind: 'shot.update', shotId: first!.id, rev: first!.rev, fields: { description: 'Lost' } }])).toThrow(conflict)
+  patch([{ kind: 'shot.update', shotId: second!.id, rev: second!.rev, fields: { description: 'Independent' } }, { kind: 'doc.set', rev: 0, fields: { style: 'Ink' } }])
+  expect(() => patch([{ kind: 'doc.set', rev: 0, fields: { style: 'Old' } }])).toThrow(conflict)
+  expect(doc().shots.slice(0, 2).map(shot => shot.description)).toEqual(['Changed', 'Independent'])
+})
+
+it('doc.set stales one script while entity.update stales all shots across shared scripts', () => {
+  const entities = createEntityService({ db, onEntitiesChanged: (tx, ids) => markScriptEntitiesChanged(tx, { spaceKind: 'project' }, ids) })
+  const style = entities.create({ requestId: rid(), kind: 'style', name: 'Ink', description: 'Thin strokes' })
+  canvas.apply(user, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'other', kind: 'script' }] })
+  const states = () => canvas.get({}).nodes.map(node => {
+    const content = node.slots[0]!.content
+    if (content.type !== 'script') throw new Error('Expected script')
+    return content.doc.shots.map(shot => shot.promptState)
+  })
+  for (const node of canvas.get({}).nodes) {
+    const slotId = node.slots[0]!.slotId
+    canvas.apply(user, { requestId: rid(), ops: [{ op: 'script.patch', slotId, ops: [
+      { kind: 'doc.set', rev: 0, fields: { styleId: style.id } },
+      { kind: 'shot.insert', tempId: 'a', afterShotId: null, shot: { description: 'A', framePrompt: 'A' } },
+      { kind: 'shot.insert', tempId: 'b', afterShotId: 'a', shot: { description: 'B', framePrompt: 'B' } },
+    ] }] })
+  }
+  expect(entities.get({ entityId: style.id }).usage.scriptNodeIds).toHaveLength(2)
+  expect(states()).toEqual([['edited', 'edited'], ['edited', 'edited']])
+  entities.update({ entityId: style.id, expectedRevision: style.revision, description: 'Broad strokes' })
+  expect(states()).toEqual([['stale', 'stale'], ['stale', 'stale']])
+  update({ framePrompt: 'Fresh' })
+  patch([{ kind: 'doc.set', rev: doc().rev, fields: { styleId: null } }])
+  expect(doc().shots[0]!.promptState).toBe('stale')
+  expect(entities.get({ entityId: style.id }).usage.scriptNodeIds).toHaveLength(1)
 })
 
 it('sets prompt ownership, marks source changes stale, and clears state with the last prompt', () => {

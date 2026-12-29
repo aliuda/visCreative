@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { VisError } from '@vis/domain'
-import { SKILL_SOURCE_LIMITS, type MethodParams, type MethodResult, type SkillCandidate, type SkillProblem, type SkillView } from '@vis/protocol'
+import { SKILL_SOURCE_LIMITS, skillFolder, type MethodParams, type MethodResult, type SkillCandidate, type SkillProblem, type SkillView } from '@vis/protocol'
 import { parseSkillMetadata } from './filesystem'
 import { readSkillZip } from './zip'
 
@@ -254,11 +254,28 @@ export function createSkillService(rootPath: string, dataDir: string, now = Date
       discard(params.stagingId)
       return { imported, replaced }
     },
-    remove(name: string): MethodResult<'skill.remove'> {
+    /** listed: what the author sees, which also names damaged copies that only their origin can still identify (0033). */
+    remove({ name, dir, expectedHash, origin }: Omit<MethodParams<'skill.remove'>, 'spaceId'>, listed: Pick<MethodResult<'skill.list'>, 'skills' | 'problems'> = listSkills(rootPath)): MethodResult<'skill.remove'> {
       assertSkillsDirectory()
-      const skill = listSkills(rootPath).skills.find(s => s.name === name)
-      if (!skill) missing(name)
-      return { ok: true, removedPath: archive(dirname(skill.path)) }
+      const named = listed.skills.filter(s => s.name === name)
+      if (dir === undefined) {
+        // Older windows send only a name. Two folders can carry it, and guessing would take the other one away.
+        if (named.length > 1 || listed.problems.some(p => p.reason === 'skill.duplicate_name' && p.params?.name === name)) {
+          throw VisError.of('invalid_params', 'skill.remove_ambiguous', { name }, 'More than one folder in this project has this skill name. Reload the page, then remove the one you mean')
+        }
+        const skill = named[0]
+        if (!skill) missing(name)
+        return { ok: true, removedPath: archive(dirname(skill.path)) }
+      }
+      const changed = () => VisError.of('revision_conflict', 'skill.remove_changed', { name }, 'This skill changed after it was listed, so nothing was removed. Refresh the list and try again')
+      const skill = named.find(s => skillFolder(s) === dir)
+      if (!skill || skill.path !== join(skillsPath, dir, 'SKILL.md')) throw changed()
+      // The text alone does not say which library skill the folder is a copy of
+      if (skill.copy?.skillId !== origin?.skillId || skill.copy?.version !== origin?.version) throw changed()
+      try {
+        if (!lstatSync(join(skillsPath, dir)).isDirectory() || createHash('sha256').update(readFileSync(skill.path)).digest('hex') !== expectedHash) throw changed()
+      } catch { throw changed() }
+      return { ok: true, removedPath: archive(join(skillsPath, dir)) }
     },
   }
 }

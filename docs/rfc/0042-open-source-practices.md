@@ -22,7 +22,7 @@ What is missing falls into three areas.
 
 | Remote | Repository | Contents |
 | --- | --- | --- |
-| `origin` | `visCreative-archive` | Full development history |
+| `origin` | `<private-archive-repo>` | Full development history |
 | `public` | `visCreative` | One squashed snapshot, "Initial public release of visCreative" (2026-11-07), 147 files behind `main` as of this RFC |
 
 A scan of `main` on 2026-11-09 found nothing private in the tree: a vendor's name appears only in its public product names (an npm package scope and a speech API domain, each marked `privacy-allow`), the only home path is a placeholder in a test, and no internal hosts, private addresses, personal emails or key-shaped strings were found. The history is another matter. Commit authors include a work email, a personal email and a GitHub noreply address, and branch names carry a personal name. The snapshot avoided all of this by being squashed and committed with the noreply identity, but that was done by hand, and the local `user.email` of the main checkout is the work address: a commit made there and pushed straight to `public` would publish it. Nothing checks for any of this.
@@ -67,8 +67,17 @@ A hit reports what kind of value matched, where (file and line, or commit), and 
 Where it runs:
 
 - `pnpm check:privacy`, part of `pnpm check`, over tracked files with the generic rules. CI therefore runs it on every pull request.
-- Opt-in hooks under `scripts/hooks/` (`git config core.hooksPath scripts/hooks`): `pre-commit` checks staged changes, and `pre-push` checks the pushed range when the target is the `public` remote, including both layers and commit identities.
+- Opt-in hooks under `scripts/hooks/` (`git config core.hooksPath scripts/hooks`): `pre-commit` checks staged changes, and `pre-push` checks the pushed range when the target is the `public` remote, including both layers and commit identities. Every push then runs the fast local gate (§7).
 - The release script (§2) runs it with both layers before every publish.
+- A CI job on pull requests (2026-12-29) runs the strict check below, with the generic rules, over the merged tree and over every commit of the pull request.
+
+**Strict checks for releases and audits (2026-12-29).** `--repo <path>` checks another checkout with the rules of this one and executes nothing in it, so a pinned, trusted copy can judge a candidate that changed the script itself. `--strict` closes the gaps an ordinary check accepts:
+
+- **Binaries and exemptions need a review.** The check cannot read a binary, and an exemption turns it off for a line. Each one is a finding until its SHA-256 is in `scripts/privacy-reviewed.txt`, a list in the format of `shasum`. Another value under a reviewed marker is a new exemption. The output counts both kinds and names the line of every exemption. After looking at the place, add its line from `--list-unreviewed`. A release controller can keep its own list and pass it with `--reviewed`.
+- **The commit itself.** `--git-ref <ref>` reads the commit's Git objects instead of the working tree, and its message. Any file mode other than `100644` and `100755` is a finding, and the files that hold the rules are scanned too.
+- **The personal words work.** `--require-words-file` fails when they are missing or empty, also in CI. `--canary <term>` must itself be a term of the file and be found as one, not through a generic rule, while clean text gives no finding. `--expected-words-sha256` pins the file.
+
+`--range` checks every file version and message its commits introduce, because a value that a later commit removes is still published with the history. `--public` adds the author and committer of each commit, and of the commit named by `--git-ref`: noreply addresses, and names without personal terms. Matched values are also removed from paths and error messages in the output.
 
 ### 2. Publishing to `public`
 
@@ -146,6 +155,38 @@ Seeded from recent work, for example:
 ### 6. Issue-first workflow, deferred
 
 Once a second regular contributor joins: every change starts from an issue, the contributor comments to claim it, works on a branch named after it (`fix/123-short-name`), and opens one pull request that links it (`Fixes #123`). Until then, issues are welcome but not required, and the pull request template only asks for a link when one exists. A workflow that closes unlinked pull requests is not added until the workflow itself is adopted.
+
+### 7. Local gates and hosted runner capacity (2026-12-27)
+
+A study of 40 public CI runs found that about three quarters of the red attempts could have been caught on the author's machine, while the rest only waited for a hosted macOS runner. The checks therefore run in three local tiers, and runner capacity has its own rule. `scripts/shift-left.mjs` runs the tiers `scripts/shift-left-select.mjs` holds the map from paths to tests, and `scripts/shift-left-skips.mjs` names the skips that are accepted.
+
+| Gate | When | What runs |
+| --- | --- | --- |
+| `pnpm verify:l0` | While working, and from `pre-push` for the pushed commits | The five hygiene checks, the raw Node import of `apps/web/e2e/platform.ts`, the executable modes Git records for scripts that are started directly, and the mapped headless unit tests. Budget: about 10 seconds |
+| `pnpm verify:l1` | Before review | A build, then the mapped browser, render and slow unit files in fresh processes, two files at a time. `--files` names them, `--repeat <n>` repeats the whole run |
+| `pnpm verify:l2` | Before a public snapshot, on a clean commit | `pnpm check`, build, render assets, the built CLI test, the offline agent-eval suite, two full browser passes in the shards CI uses, and the release dry run |
+
+- **The map is explicit.** Vitest's `--changed` took minutes for edits the map covers in seconds, and it missed tests that bundle their subject with esbuild. A test checks that every entry names existing paths and tests, and that no browser test enters L0.
+- **Gaps are visible.** A path without a mapping, a deleted file, an unknown base, a manifest or lockfile change and shared protocol code all widen to package tests and L2, also when a specific entry matches the path. A pushed branch is compared with the commit it replaces, so a rewind or a force-push counts as a change. L0 prints the exact L1 command, and the reasons for L2, after every run.
+- **Skips are named.** L1 runs, and in L2 the built CLI test, the agent-eval suite and the browser passes, fail on an empty selection, a selected file that did not run, a todo and any skip that is not listed. The list holds tests written for another operating system and opt-in measurements, never a missing browser, ffmpeg, font or native build. Two places only report: L0 warns about unlisted skips, and L2 lists those of the unit suite inside `pnpm check`, whose result is the one `pnpm check` gives.
+- **The hook stays fast.** It never starts a browser or L2. It reads executable modes from the pushed commit; the other checks see the working tree, and the hook says so when the two differ.
+- **L2 certifies only what ran.** It exits 0 only for a certified commit. With `--skip-e2e`, with `--e2e-passes 1`, or when the dry run finds the mirror unchanged and so scans no snapshot, it names the gap and exits 2 even if every step passed. A failed step exits 1.
+
+**When hosted macOS is unavailable.** GitHub fails a job that gets no runner within 900 seconds, before any step starts. Retry the failed job once. If it still gets no runner, hold the release; that is the default. The maintainer may make an exception for one release only when all three hold:
+
+1. The check annotation proves that the runner was never acquired and no step started. A failed step or assertion never qualifies, also when a later attempt gets no runner.
+2. Every other required job is green on the same SHA.
+3. A follow-up macOS run is scheduled and tracked against that public SHA until it passes.
+
+### 8. One release description and a prepared draft (2026-12-29)
+
+Development moves to pull requests on the public repository, so a release no longer depends on a snapshot of the archive. §2 stays available until that move is complete.
+
+**One description.** `docs/releases/v<version>.json` holds the version, date, headline, summary and changes in Chinese and English, and `withdrawn` when a version should no longer be installed. A change may be `added`, `improved` or `fixed`; without a category it counts as improved. `scripts/release-manifest.mjs` validates it and renders the GitHub release notes, the marked block in both READMEs and the website's entry. The canonical version is the one in `apps/desktop/package.json`. The READMEs may name an older one while the next release is a draft: run `readme <version>` after publishing.
+
+**A draft, never a release.** `.github/workflows/desktop-preview.yml` keeps its manual runs and adds two inputs. `expected_sha` refuses any other commit, and a version that is not the canonical one. `create_draft` needs both platforms and the manifest, and is refused before the builds when either is missing. Every build uploads an evidence file with the name, size and SHA-256 of its installer and FFmpeg sources, and the smoke test's result. The draft job compares all four files with it, writes `SHA256SUMS`, creates the draft and checks the digests GitHub reports. It refuses a version that already has a release, draft or published, or a tag, and never deletes one: a release that was a draft when it was listed may be published by the time it is deleted. An abandoned draft is removed by hand. Publishing stays the maintainer's action, after checking the digests and CI for that commit.
+
+**FFmpeg freshness.** A Windows build refuses a stored FFmpeg bundle with less than 14 days before it expires, or one whose recipe (`scripts/build-ffmpeg-windows.mjs`, `scripts/ffmpeg/`) differs from the commit being built. Naming a run in `windows_ffmpeg_run_id` is an explicit choice and turns both into warnings.
 
 ## Steps
 

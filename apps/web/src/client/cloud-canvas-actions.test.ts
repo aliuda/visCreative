@@ -2,9 +2,10 @@ import type { CanvasActions } from '@vis/canvas-ui'
 import { describe, expect, it, vi } from 'vitest'
 import { canvasActions } from './actions'
 import { defaultImport } from './canvas-callbacks'
-import { cloudCanvasActions, createCloudImport, readOnlyActions } from './CloudCanvas'
+import { cloudCanvasActions, createCloudImport, exportFailure, readOnlyActions } from './CloudCanvas'
 import { deriveCloudCapabilities, WEBSITE_HOST } from './cloud-capabilities'
 import { hostedPrevizMedia } from './previz-editor'
+import { RpcError } from './rpc'
 
 // W4 §6.4/§6.6: what a cloud canvas offers follows the capability matrix; the host enforces it independently.
 
@@ -89,6 +90,39 @@ describe('cloudCanvasActions', () => {
     expect(exported).toHaveBeenCalledTimes(1)
   })
 
+  it('tells once how an export ended, and nothing about a request the host refused (RFC 0063)', async () => {
+    const base = callbacks()
+    const process = base.onMediaProcess as ReturnType<typeof vi.fn>
+    const ended = vi.fn()
+    const watchExport = vi.fn(() => ended)
+    const request = (operation: string) => ({ operation, nodeId: 'n', slotId: 's', expectedRevision: 1 }) as never
+    const actions = cloudCanvasActions(base, caps('owner', true), { ...options(), watchExport })
+    await actions.onMediaProcess!(request('video.trim')).catch(() => {})
+    expect(watchExport).not.toHaveBeenCalled()
+    const onStarted = vi.fn()
+    process.mockImplementationOnce(async (_request, started) => { started({ taskId: 't' }); return { taskId: 't', status: 'succeeded' } })
+    await actions.onMediaProcess!(request('timeline.export'), onStarted)
+    expect(onStarted).toHaveBeenCalledExactlyOnceWith({ taskId: 't' })
+    expect(ended.mock.calls).toEqual([[{ outcome: 'succeeded', durationMs: expect.any(Number) }]])
+    process.mockRejectedValueOnce(new RpcError('revision_conflict', 'Changed'))
+    await expect(actions.onMediaProcess!(request('timeline.export'))).rejects.toThrow('Changed')
+    expect(ended).toHaveBeenCalledTimes(1)
+    process.mockImplementationOnce(async (_request, started) => { started({ taskId: 't' }); throw new RpcError('media.timeout', 'My film took too long') })
+    await expect(actions.onMediaProcess!(request('timeline.export'))).rejects.toThrow('too long')
+    expect(ended).toHaveBeenLastCalledWith({ outcome: 'failed', errorCode: 'media.timeout', durationMs: expect.any(Number) })
+  })
+
+  it('reads the end of an export from its code, never from its message', () => {
+    const error = (code: string, data?: unknown) => new RpcError(code, 'My film', data)
+    expect(exportFailure(error('media.cancelled'), true)).toEqual({ outcome: 'cancelled' })
+    expect(exportFailure(error('media.interrupted'), true)).toEqual({ outcome: 'interrupted' })
+    expect(exportFailure(error('invalid_params', { reason: 'timeline.font_missing' }), true)).toEqual({ outcome: 'failed', errorCode: 'invalid_params', errorReason: 'timeline.font_missing' })
+    expect(exportFailure(new Error('My film'), true)).toEqual({ outcome: 'failed' })
+    expect(exportFailure(error('forbidden'), false)).toBeUndefined()
+    // The socket went away: the host may still finish the export
+    for (const started of [true, false]) expect(exportFailure(error('unavailable'), started)).toEqual({ outcome: 'unknown', errorCode: 'unavailable' })
+  })
+
   it.each(['reviewer', 'viewer'] as const)('lets a %s read, preview and download but refuses every write', async role => {
     const base = callbacks()
     const opts = options()
@@ -140,7 +174,7 @@ describe('hosted script, previz and download actions', () => {
     const actions = cloudCanvasActions(base as unknown as CanvasActions, caps('owner', true), opts)
     for (const key of Object.keys(batch())) expect((actions as Record<string, unknown>)[key], key).toBeUndefined()
     expect(actions.previzGeneration).toBe(false)
-    const request = (action: 'set_frame' | 'generate') => ({ nodeId: 'p', panelId: 'panel', action, prompt: '', requestId: 'r' })
+    const request = (action: 'set_frame' | 'generate') => ({ nodeId: 'p', panelId: 'panel', action, destination: '', prompt: '', requestId: 'r' })
     await expect(actions.onPrevizPanel!(request('generate'))).rejects.toThrow('unsupported')
     await actions.onPrevizPanel!(request('set_frame'))
     expect(base.onPrevizPanel).toHaveBeenCalledExactlyOnceWith(request('set_frame'))

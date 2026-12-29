@@ -220,10 +220,11 @@ export function createSpaceLifecycle(deps: {
       const [dataBytes, projectDirBytes] = await Promise.all([bytes(resolve(deps.dataDir, project.dir)), bytes(project.rootPath)])
       return { dataBytes: dataBytes ?? 0, projectDirBytes }
     },
-    restore(params: MethodParams<'space.restore'>): Promise<MethodResult<'space.restore'>> {
+    /** onReplay: this request was answered from the record of an earlier one, and nothing was restored now. */
+    restore(params: MethodParams<'space.restore'>, onReplay?: () => void): Promise<MethodResult<'space.restore'>> {
       return serial(async () => {
         const known = replay('space.restore', params)
-        if (known) return known as MethodResult<'space.restore'>
+        if (known) { onReplay?.(); return known as MethodResult<'space.restore'> }
         await finishPendingDelete(params.spaceId)
         const project = deleted(params.spaceId)
         if (project.purgeError) throw VisError.of('invalid_transition', 'space.partial_purge', {}, 'Project has been partially permanently deleted and cannot be restored; retry permanent deletion')

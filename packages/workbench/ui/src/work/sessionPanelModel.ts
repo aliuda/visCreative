@@ -27,9 +27,11 @@ function rank(item: WorkItemView) {
   return item.waitingOn ? 0 : isRunning(item) ? 1 : item.status === 'in_review' ? 2 : item.waitingSlotSince !== null ? 3 : item.status === 'in_progress' ? 4 : 5
 }
 
+/** When something last happened in a work item: a status change or a session's own activity */
+export const lastActivityAt = (item: WorkItemView) => Math.max(item.statusChangedAt, ...item.sessions.map(session => session.lastActivityAt ?? 0))
+
 export function childPreview(items: readonly WorkItemView[]) {
-  const recent = (item: WorkItemView) => Math.max(item.statusChangedAt, ...item.sessions.map(session => session.lastActivityAt ?? 0))
-  return items.filter(item => item.status !== 'done').sort((a, b) => rank(a) - rank(b) || recent(b) - recent(a)).slice(0, 3)
+  return items.filter(item => item.status !== 'done').sort((a, b) => rank(a) - rank(b) || lastActivityAt(b) - lastActivityAt(a)).slice(0, 3)
 }
 
 export function shortStatus(item: WorkItemView, queuePosition?: number, locale: Locale = 'zh-CN') {

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { Id, RequestId, SpaceKind } from './common'
 import { Episode, SeriesTarget, SpaceSeries } from './series'
 import { HelloCapabilities, People, UserId } from './collaboration'
+import { ClientDeclaration, TelemetryConsent } from './telemetry'
 
 /** Protocol major version; increment only for incompatible changes. Handshake mismatches are incompatible (RFC 0004 "Version compatibility"). */
 export const PROTOCOL_VERSION = 1
@@ -19,9 +20,19 @@ export const CapabilitySummary = z.object({
 })
 export type CapabilitySummary = z.infer<typeof CapabilitySummary>
 
+/** How a build was made (RFC 0063): dev from source, preview for a prerelease version, release otherwise. */
+export const BuildChannel = z.enum(['dev', 'preview', 'release'])
+export type BuildChannel = z.infer<typeof BuildChannel>
+export const OsPlatform = z.enum(['darwin', 'win32', 'linux'])
+export type OsPlatform = z.infer<typeof OsPlatform>
+
 export const runtime = {
   hello: {
-    params: z.object({ protocolVersion: z.int().positive(), credential: Credential }),
+    params: z.object({
+      protocolVersion: z.int().positive(), credential: Credential,
+      // RFC 0063: how a UI launcher names itself. A value this daemon does not know reads as silence, which turns telemetry off.
+      client: ClientDeclaration.optional().catch(undefined),
+    }),
     result: z.object({
       protocolVersion: z.int().positive(), studiodVersion: z.string(), runtimeEpoch: Id,
       // RFC 0053: absent from older hosts, which means collaboration: false. people and userId come only from multi-user hosts.
@@ -32,6 +43,14 @@ export const runtime = {
       }).optional(),
       people: People.optional(),
       userId: UserId.optional(),
+      // RFC 0063: facts about the daemon's build and system, absent from older daemons and cloud hosts. A value this client
+      // does not know reads as absent, because descriptive metadata must never fail a handshake.
+      buildChannel: BuildChannel.optional().catch(undefined),
+      osPlatform: OsPlatform.optional().catch(undefined),
+      // 15 for macOS 15, 11 for Windows 11; absent when unknown
+      osVersionMajor: z.int().positive().optional().catch(undefined),
+      // Present only where the daemon can collect telemetry with consent; older daemons and builds without an endpoint leave it out
+      telemetry: z.literal(true).optional().catch(undefined),
     }),
   },
   activity: {
@@ -44,6 +63,17 @@ export const runtime = {
   },
 } as const
 export type HelloResult = z.infer<typeof runtime.hello.result>
+
+const HelloMetadata = runtime.hello.result.pick({ buildChannel: true, osPlatform: true, osVersionMajor: true, telemetry: true })
+/**
+ * Applies the schema to the descriptive fields only (RFC 0063) and drops what it does not know. The rest is returned as it
+ * came: a client that reads the reply of an incompatible daemon must still learn its version (RFC 0004).
+ */
+export function normalizeHelloMetadata(hello: HelloResult): HelloResult {
+  const { buildChannel: _channel, osPlatform: _platform, osVersionMajor: _version, telemetry: _telemetry, ...rest } = hello
+  const known = Object.entries(HelloMetadata.parse(hello)).filter(([, value]) => value !== undefined)
+  return { ...rest, ...Object.fromEntries(known) }
+}
 
 export const capabilities = {
   list: {
@@ -89,21 +119,26 @@ export const PROJECT_NAME_MAX = 200
  * the New project dialog, which shows the folder before it exists.
  */
 export function safeDirectoryName(name: string): string {
-  let safe = ''
-  let bytes = 0
+  // Half of a surrogate pair is no character: file systems refuse it or store something else
+  const usable = name.replace(/[\\/:*?"<>|\x00-\x1f\x7f]|\p{Surrogate}/gu, '-').replace(/^[.\s]+/, '')
   // By whole characters, so the cut never leaves half of one. File systems allow 255 bytes for a name on macOS and Linux, and
   // one Chinese character takes three; the rest is room for a " (2)" and the endings of packages and backups.
-  for (const char of name.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').replace(/^[.\s]+/, '')) {
-    const code = char.codePointAt(0)!
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
-    if (safe.length + char.length > 120 || bytes > 200) break
-    safe += char
+  const cut = (maxUnits: number, maxBytes: number) => {
+    let safe = ''
+    let bytes = 0
+    for (const char of usable) {
+      const code = char.codePointAt(0)!
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+      if (safe.length + char.length > maxUnits || bytes > maxBytes) break
+      safe += char
+    }
+    return safe.replace(/[.\s]+$/, '')
   }
-  // Both checks look at what the cut left, which can end in a dot or be a reserved name only now
-  safe = safe.replace(/[.\s]+$/, '')
+  // Checked after the cut, which can end in a dot or be a reserved name only now. The mark takes its place within the limits.
   // Windows also reserves the superscript digits, the console names, and any of these before spaces and an extension
-  if (/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\xB9\xB2\xB3]|LPT[1-9\xB9\xB2\xB3])(?:\s*\.|$)/i.test(safe)) safe = `_${safe}`
-  return safe || 'project'
+  const safe = cut(120, 200)
+  const reserved = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\xB9\xB2\xB3]|LPT[1-9\xB9\xB2\xB3])(?:\s*\.|$)/i.test(safe)
+  return reserved ? `_${cut(119, 199)}` : safe || 'project'
 }
 
 export const SpaceSummary = z.object({ spaceId: Id, name: z.string(), rootPath: z.string(), createdAt: z.int(), kind: SpaceKind, series: SpaceSeries.optional(), skippedSkills: z.array(z.string()).optional() })
@@ -151,8 +186,26 @@ export type SpaceCreateInput = z.input<typeof space.create.params>
 export const SkillOrigin = z.object({ skillId: Id, version: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/) })
 export const SkillCopyState = SkillOrigin.extend({ currentHash: z.string().regex(/^[a-f0-9]{64}$/), edited: z.boolean(), newer: z.boolean(), missing: z.boolean() })
 export type SkillCopyState = z.infer<typeof SkillCopyState>
-export const SkillView = z.object({ name: z.string(), description: z.string(), path: z.string(), copy: SkillCopyState.optional() })
+export const SkillView = z.object({
+  name: z.string(), description: z.string(), path: z.string(), copy: SkillCopyState.optional(),
+  /** SHA-256 of the project's SKILL.md as listed, so an action on this row can refuse a folder that changed since. */
+  hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** Present only on a Global skill from the author's library; project skills carry nothing (0033 step c) */
+  scope: z.literal('global').optional(),
+})
 export type SkillView = z.infer<typeof SkillView>
+/** A Global skill as one project sees it (0033 step c). The reason is absent while the skill is active. */
+export const GlobalSkillView = z.object({
+  skillId: Id, version: z.string().regex(/^[a-f0-9]{64}$/), name: z.string(), description: z.string(),
+  state: z.enum(['active', 'overridden', 'unavailable']),
+  /**
+   * overridden: project (a readable skill of this name), projectProblem (a damaged one), projectFile (one only some Agents
+   * would find), global (an older Global skill of this name). unavailable: projectUnreadable (the skills folder cannot be
+   * checked), skillUnreadable (the saved version), storage (the app cannot prepare the file Agents read).
+   */
+  reason: z.enum(['project', 'projectProblem', 'projectFile', 'global', 'projectUnreadable', 'skillUnreadable', 'storage']).optional(),
+})
+export type GlobalSkillView = z.infer<typeof GlobalSkillView>
 
 export const fs = {
   pickDirectory: {
@@ -217,11 +270,15 @@ export const SkillContent = z.object({
 })
 export const LibrarySkill = z.object({
   skillId: Id, revision: z.int().positive(), version: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/),
-  name: z.string(), description: z.string(), createdAt: z.int(), updatedAt: z.int(), addToNewProjects: z.boolean().default(false),
+  name: z.string(), description: z.string(), createdAt: z.int(), updatedAt: z.int(),
+  /** Copies a pinned version into each new project. Kept for skills marked before Global existed; Global supersedes it. */
+  addToNewProjects: z.boolean().default(false),
+  /** Offered live in every project without a skill of the same name. Absent from daemons that do not know Global skills. */
+  global: z.boolean().optional(),
 })
 export type LibrarySkill = z.infer<typeof LibrarySkill>
-/** RFC 0058 2.5: example editing skills shipped with the app. Optional, and outranked by the author's own skills. */
-export const ReferenceSkillId = z.enum(['beat-cut', 'tighten-to-duration', 'vertical-reframe', 'trim-silence'])
+/** RFC 0058 2.5: example skills shipped with the app. Optional, and outranked by the author's own skills. */
+export const ReferenceSkillId = z.enum(['beat-cut', 'tighten-to-duration', 'vertical-reframe', 'trim-silence', 'ground', 'reframe', 'sharpen'])
 export type ReferenceSkillId = z.infer<typeof ReferenceSkillId>
 export const ReferenceSkill = SkillContent.extend({
   referenceId: ReferenceSkillId,
@@ -235,15 +292,23 @@ export type SkillDraft = z.infer<typeof SkillDraft>
 export const SkillDraftReceipt = SkillDraft.omit({ body: true })
 export type SkillDraftReceipt = z.infer<typeof SkillDraftReceipt>
 
+/**
+ * The caller shows which skills are Global and what a change to one reaches. Windows from before Global skills cannot say
+ * this, so the daemon refuses their edits, publishing and deletion of a Global skill and asks for a reload (0033 step c).
+ */
+const globalAware = z.literal(true).optional()
+/** The pin a listed copy showed. The same text at the same path can belong to another library skill by the time a change arrives. */
+const CopyPin = SkillOrigin.pick({ skillId: true, version: true })
 const CopyMutation = z.object({ requestId: RequestId, spaceId: Id, path: z.string().min(1), expectedHash: z.string().regex(/^[a-f0-9]{64}$/) })
 
 /** Project imports (0017) and the author library (0033); only draft proposals are Agent-callable. */
 export const skill = {
   copyUpdate: { params: CopyMutation, result: SkillView },
   copyReset: { params: CopyMutation, result: SkillView },
-  copyPublish: { params: CopyMutation.extend({ expectedRevision: z.int().positive() }), result: LibrarySkill },
+  copyPublish: { params: CopyMutation.extend({ expectedRevision: z.int().positive(), origin: CopyPin.optional(), globalAware }), result: LibrarySkill },
   setAutoAdd: { params: z.object({ skillId: Id, expectedRevision: z.int().positive(), enabled: z.boolean() }), result: LibrarySkill },
-  libraryDelete: { params: z.object({ skillId: Id, expectedRevision: z.int().positive() }), result: z.object({ ok: z.literal(true) }) },
+  setGlobal: { params: z.object({ skillId: Id, expectedRevision: z.int().positive(), enabled: z.boolean() }), result: LibrarySkill },
+  libraryDelete: { params: z.object({ skillId: Id, expectedRevision: z.int().positive(), globalAware }), result: z.object({ ok: z.literal(true) }) },
   export: { params: z.object({ skillId: Id }), result: z.object({ filename: z.literal('SKILL.md'), content: z.string() }) },
   // source 'memory' (RFC 0057 Phase 3): the file was composed from project memory entries, which may include confirmed
   // imported text that never passed the memory write checks; it is scanned for keys and tokens before anything is stored
@@ -267,7 +332,7 @@ export const skill = {
     result: LibrarySkill.extend({ body: z.string() }),
   },
   librarySave: {
-    params: SkillContent.extend({ requestId: RequestId, draftId: Id.optional(), skillId: Id.optional(), expectedRevision: z.int().positive() })
+    params: SkillContent.extend({ requestId: RequestId, draftId: Id.optional(), skillId: Id.optional(), expectedRevision: z.int().positive(), globalAware })
       .refine(p => Number(Boolean(p.draftId)) + Number(Boolean(p.skillId)) === 1, 'Specify exactly one draft or skill'),
     result: LibrarySkill,
   },
@@ -283,7 +348,8 @@ export const skill = {
   },
   list: {
     params: z.object({ spaceId: Id.optional() }),
-    result: z.object({ skillsPath: z.string(), skills: z.array(SkillView), problems: z.array(SkillProblem) }),
+    // skills holds only the project's own; globals is absent from older daemons
+    result: z.object({ skillsPath: z.string(), skills: z.array(SkillView), problems: z.array(SkillProblem), globals: z.array(GlobalSkillView).optional() }),
   },
   stage: {
     params: z.object({
@@ -303,7 +369,10 @@ export const skill = {
     result: z.object({ ok: z.literal(true) }),
   },
   remove: {
-    params: z.object({ spaceId: Id.optional(), name: z.string().min(1) }),
+    // dir, expectedHash and origin name the row the author chose; origin is null for a skill without a pin. Two rows can share a
+    // name, so a name alone works only when it is unique.
+    params: z.object({ spaceId: Id.optional(), name: z.string().min(1), dir: z.string().min(1).max(255).optional(), expectedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), origin: CopyPin.nullable().optional() })
+      .refine(p => new Set([p.dir, p.expectedHash, p.origin].map(value => value === undefined)).size === 1, 'Specify dir, expectedHash and origin together'),
     result: z.object({ ok: z.literal(true), removedPath: z.string().describe('旧目录移到的位置，可从这里找回') }),
   },
 } as const
@@ -316,10 +385,12 @@ export type Locale = z.infer<typeof Locale>
 export const preferences = {
   get: {
     params: z.object({}),
-    result: z.object({ locale: Locale.nullable() }),
+    // telemetry (RFC 0063) is absent when this daemon can never collect, so there is nothing to ask
+    result: z.object({ locale: Locale.nullable(), telemetry: TelemetryConsent.optional() }),
   },
   set: {
-    params: z.object({ locale: Locale.nullable() }),
-    result: z.object({ locale: Locale.nullable() }),
+    // Without telemetry the stored consent stays as it is. generation belongs to the daemon and cannot be sent.
+    params: z.object({ locale: Locale.nullable(), telemetry: z.strictObject({ choice: z.boolean(), noticeVersion: z.int().positive() }).optional() }),
+    result: z.object({ locale: Locale.nullable(), telemetry: TelemetryConsent.optional() }),
   },
 } as const

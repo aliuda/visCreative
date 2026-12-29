@@ -99,6 +99,28 @@ it('primary and send buttons use the readable fills', () => {
   }
 })
 
+it('a blocked primary button stays readable, and one that is working keeps its own look', () => {
+  const rule = (selector: string) => css.split(`${selector} {`)[1]?.split('}')[0] ?? ''
+  const blocked = rule('button.is-primary:disabled')
+  for (const declaration of ['background: var(--vis-surface-hud);', 'color: var(--vis-text-faint);', 'opacity: 1;']) expect(blocked).toContain(declaration)
+  // Dialogs map the HUD level to the modal one, so both fills count
+  for (const fill of ['surface-hud', 'surface-modal']) expect(contrast(token('text-faint'), token(fill))).toBeGreaterThanOrEqual(4.5)
+  const working = rule('button.is-primary[aria-busy="true"]:disabled')
+  for (const declaration of ['background: var(--vis-accent-fill);', 'color: var(--vis-on-accent);', 'opacity: 1;']) expect(working).toContain(declaration)
+  expect(css.indexOf('button.is-primary[aria-busy="true"]:disabled')).toBeGreaterThan(css.indexOf('button.is-primary:disabled {'))
+  expect(css.indexOf('button.is-primary:disabled {')).toBeGreaterThan(css.indexOf('button:disabled {'))
+})
+
+it.each(['surface-chrome', 'surface-card', 'surface-hud', 'surface-modal'])('a switch shows its outline, thumb and state on --vis-%s', surface => {
+  const rule = (selector: string) => css.split(`${selector} {`)[1]?.split('}')[0] ?? ''
+  expect(rule('input.vis-switch')).toMatch(/border: 1px solid var\(--vis-text-faint\);[\s\S]*color: var\(--vis-text-dim\);/)
+  expect(rule('input.vis-switch:checked')).toMatch(/background: var\(--vis-accent-fill\);[\s\S]*color: var\(--vis-on-accent\);/)
+  expect(rule('input.vis-switch::after')).toContain('background: currentColor;')
+  // WCAG 1.4.11: 3:1 for the parts of a control that carry its state
+  for (const part of ['text-faint', 'text-dim', 'accent-fill']) expect(contrast(token(part), token(surface))).toBeGreaterThanOrEqual(3)
+  expect(contrast(token('on-accent'), token('accent-fill'))).toBeGreaterThanOrEqual(3)
+})
+
 it('dim and faint text stay distinct tiers', () => {
   expect(luminance(token('text'))).toBeGreaterThan(luminance(token('text-dim')))
   expect(contrast(token('text-dim'), token('text-faint'))).toBeGreaterThanOrEqual(1.3)

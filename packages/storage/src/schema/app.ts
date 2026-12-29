@@ -60,6 +60,8 @@ export const workSlots = sqliteTable('work_slots', {
 // Author skills keep stable identities; versions are immutable content-addressed files (0033).
 export const authorSkills = sqliteTable('author_skills', {
   addToNewProjects: integer('add_to_new_projects', { mode: 'boolean' }).notNull().default(false),
+  // Its own column: "add to new projects" never meant existing ones, so an old choice must not become Global on upgrade
+  global: integer('global', { mode: 'boolean' }).notNull().default(false),
   deletedAt: integer('deleted_at'),
   id: text('id').primaryKey(),
   revision: integer('revision').notNull(),

@@ -12,7 +12,7 @@ import { renderProjectTimeline } from '@vis/hosting'
 import type { MediaTaskProgress, TimelineClip, TimelineDoc, TimelineTrack } from '@vis/protocol'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { createMediaTaskService, MediaScheduler, readActiveMediaTasks } from './media-tasks'
-import { exportTimeline, type TimelineExportTools } from './timeline-export'
+import { exportTimeline, measureExport, type TimelineExportTools } from './timeline-export'
 
 const exec = promisify(execFile)
 const encoder: VideoEncoder = { name: 'libx264', hardware: false, args: ['-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p'] }
@@ -31,7 +31,20 @@ const track = (clips: TimelineClip[], overrides: Partial<TimelineTrack> = {}): T
 })
 const document = (...tracks: TimelineTrack[]): TimelineDoc => ({ version: 1, tracks })
 
-async function fixture(options: { timeline?: TimelineExportTools; timeoutMs?: number; now?: () => number; onProgress?: (event: MediaTaskProgress) => void } = {}) {
+/** The rendered file is a placeholder, and measuring it would start the real ffmpeg several times for nothing. */
+const measured: typeof measureExport = async (_db, _assets, task) => ({
+  version: 1, timelineRevision: task.expectedRevision, durationMs: 1000, settings: { blackMinMs: 100, freezeMinMs: 500, gapMaxMs: 1000, safeWidthPct: 90 },
+  audio: null, video: null, captions: null, gaps: { items: [], total: 0 }, unavailable: ['audio', 'black', 'frozen'],
+})
+/** The task once it has ended, however long that takes: the service wakes this, and only the limit of the test stops it. */
+async function settled(f: { service: Pick<ReturnType<typeof createMediaTaskService>, 'get'> }, { taskId }: { taskId: string }) {
+  for (;;) {
+    const task = await f.service.get({ taskId, waitMs: 30_000 })
+    if (task.status === 'succeeded' || task.status === 'failed') return task
+  }
+}
+
+async function fixture(options: { timeline?: TimelineExportTools; measureExport?: typeof measureExport; timeoutMs?: number; now?: () => number; onProgress?: (event: MediaTaskProgress) => void } & Pick<Parameters<typeof createMediaTaskService>[0], 'onExportCreated' | 'onEnded'> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vis-export-task-'))
   const db = openSpaceDb(':memory:')
   const assets = createAssetStore({ blobsDir: join(dir, 'blobs') })
@@ -57,7 +70,7 @@ async function fixture(options: { timeline?: TimelineExportTools; timeoutMs?: nu
     })
   }))
   const detectEncoder = vi.fn(async () => encoder)
-  const service = createMediaTaskService({ db, assets, role: { spaceKind: 'project' }, scheduler: new MediaScheduler(), ...options, timeline: { render, detectEncoder, ...options.timeline } })
+  const service = createMediaTaskService({ db, assets, role: { spaceKind: 'project' }, scheduler: new MediaScheduler(), measureExport: measured, ...options, timeline: { render, detectEncoder, ...options.timeline } })
   const params = { requestId: 'export', operation: 'timeline.export' as const, params: {}, nodeId: node.nodeId, slotId: node.slotId, expectedRevision: 1 }
   cleanups.push(async () => {
     await service.stop()
@@ -90,7 +103,7 @@ it('deduplicates exports, records a null single source, publishes progress, and 
   expect((await f.service.get({ taskId: task.taskId })).progress).toBe(0.7)
   expect(f.db.select().from(s.mediaTasks).get()!.progress).toBeNull()
   f.pending[0]!.complete()
-  const result = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const result = await settled(f, task)
   expect(result).toMatchObject({ status: 'succeeded', nodeIds: [expect.any(String)], operationId: expect.any(String) })
   const output = f.canvas.get({ nodeIds: result.nodeIds! }).nodes[0]!
   expect(output).toMatchObject({ kind: 'video', title: 'Rough cut \u00b7 r1', inputs: [f.node.nodeId], exportOf: { timelineNodeId: f.node.nodeId, timelineRevision: 1 } })
@@ -121,7 +134,7 @@ it('issue #35 I1/I3: renders {} as the whole timeline and hands a stored In/Out 
   await expect.poll(() => f.pending.length).toBe(1)
   expect(vi.mocked(f.render).mock.calls[0]![2]).not.toHaveProperty('range')
   f.pending[0]!.complete()
-  expect(await f.service.get({ taskId: full.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+  expect(await settled(f, full)).toMatchObject({ status: 'succeeded' })
   const ranged = await f.service.process(user, { ...f.params, requestId: 'range', params: { range: { startMs: 200, endMs: 800 } } })
   await expect.poll(() => f.pending.length).toBe(2)
   expect(vi.mocked(f.render).mock.calls[1]![2]).toMatchObject({ range: { startMs: 200, endMs: 800 } })
@@ -129,7 +142,7 @@ it('issue #35 I1/I3: renders {} as the whole timeline and hands a stored In/Out 
   expect(await f.service.get({ taskId: ranged.taskId })).toMatchObject({ range: { startMs: 200, endMs: 800 } })
   expect(await f.service.get({ taskId: full.taskId })).not.toHaveProperty('range')
   f.pending[1]!.complete()
-  const done = await f.service.get({ taskId: ranged.taskId, waitMs: 1000 })
+  const done = await settled(f, ranged)
   expect(done).toMatchObject({ status: 'succeeded', range: { startMs: 200, endMs: 800 } })
   // Issue #35: the excerpt records its window; the full export's exportOf stays exactly as before
   const [fullNode] = f.canvas.get({ nodeIds: (await f.service.get({ taskId: full.taskId })).nodeIds! }).nodes
@@ -146,7 +159,7 @@ it('issue #35: an explicit [0, duration] range is a full export, not an excerpt'
   await expect.poll(() => f.pending.length).toBe(1)
   expect(vi.mocked(f.render).mock.calls[0]![2]).not.toHaveProperty('range')
   f.pending[0]!.complete()
-  const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const done = await settled(f, task)
   expect(f.canvas.get({ nodeIds: done.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
 })
 
@@ -162,7 +175,7 @@ it('keeps audio-only and quality options for an explicit full range', async () =
   expect(rendered).toMatchObject(options)
   expect(rendered).not.toHaveProperty('range')
   f.pending[0]!.complete()
-  const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const done = await settled(f, task)
   expect(f.canvas.get({ nodeIds: done.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
   expect((await f.service.process(user, request)).taskId).toBe(task.taskId)
   expect(f.render).toHaveBeenCalledTimes(1)
@@ -185,7 +198,7 @@ it.each(['version', 'blob'] as const)('rejects a missing source %s in the projec
     f.revise(f.doc)
   } else unlinkSync(f.assets.blobPath(f.assets.getVersion(f.db, f.source.assetVersionId)!.blobHash))
   const task = await f.service.process(user, { ...f.params, expectedRevision: missing === 'version' ? 2 : 1 })
-  expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'timeline.source_missing' } })
+  expect(await settled(f, task)).toMatchObject({ status: 'failed', error: { code: 'timeline.source_missing' } })
   expect(f.render).not.toHaveBeenCalled()
 })
 
@@ -205,15 +218,16 @@ it.each(['running', 'queued', 'staging'] as const)('exports the submitted revisi
     vi.spyOn(f.assets, 'stageFile').mockImplementation(async path => { const blob = await stage(path); edit(); return blob })
   } else edit()
   if (phase === 'queued') {
+    // Either of the two may have reached the renderer first. Whichever ends makes room for the third.
     f.pending[0]!.complete()
-    await f.service.get({ taskId: tasks[0]!.taskId, waitMs: 1000 })
-    await expect.poll(() => f.pending.length).toBe(3)
+    // Storing the first comes before it, so only the limit of the test ends this wait
+    await expect.poll(() => f.pending.length, { timeout: 30_000 }).toBe(3)
     f.pending[1]!.complete()
   }
   const pending = f.pending.at(-1)!
   expect(pending.doc).toEqual(f.doc)
   pending.complete()
-  const result = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const result = await settled(f, task)
   expect(result.status).toBe('succeeded')
   expect(f.canvas.get({ nodeIds: result.nodeIds! }).nodes[0]!.exportOf).toEqual({ timelineNodeId: f.node.nodeId, timelineRevision: 1 })
 })
@@ -228,7 +242,7 @@ it.each(['running', 'staging'] as const)('creates an output without inputs when 
     vi.spyOn(f.assets, 'stageFile').mockImplementation(async path => { const blob = await stage(path); remove(); return blob })
   } else remove()
   f.pending[0]!.complete()
-  const result = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const result = await settled(f, task)
   expect(result.status).toBe('succeeded')
   const output = f.canvas.get({ nodeIds: result.nodeIds! }).nodes[0]!
   expect(output.inputs ?? []).toEqual([])
@@ -242,21 +256,21 @@ it('leaves untitled exports without a title', async () => {
   const task = await f.service.process(user, f.params)
   await expect.poll(() => f.pending.length).toBe(1)
   f.pending[0]!.complete()
-  const result = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  const result = await settled(f, task)
   expect(f.canvas.get({ nodeIds: result.nodeIds! }).nodes[0]!.title).toBeNull()
 })
 
 it('maps a failed encoder detection without calling the renderer', async () => {
   const f = await fixture({ timeline: { detectEncoder: async () => { throw VisError.of('unavailable', 'media.encoder_missing', {}, 'No usable H.264 encoder was found') } } })
   const task = await f.service.process(user, f.params)
-  expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'media.encoder_missing' } })
+  expect(await settled(f, task)).toMatchObject({ status: 'failed', error: { code: 'media.encoder_missing' } })
   expect(f.render).not.toHaveBeenCalled()
 })
 
 it('times out and aborts the timeline renderer without registering output assets', async () => {
   const f = await fixture({ timeoutMs: 100 })
   const task = await f.service.process(user, f.params)
-  expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'media.timeout' } })
+  expect(await settled(f, task)).toMatchObject({ status: 'failed', error: { code: 'media.timeout' } })
   expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
   expect(await f.assets.findOrphanBlobs(f.db)).toEqual([])
 })
@@ -270,7 +284,7 @@ it('cancels queued and running exports when their agent session stops', async ()
   const tasks = await Promise.all(['first', 'second', 'third'].map(requestId => f.service.process({ kind: 'agent', sessionId: 'agent' }, { ...f.params, requestId })))
   await expect.poll(() => f.pending.length).toBe(2)
   f.service.cancelSession('agent')
-  for (const task of tasks) expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+  for (const task of tasks) expect(await settled(f, task)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
   expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
   expect(readActiveMediaTasks(f.db)).toEqual([])
 })
@@ -302,7 +316,7 @@ describe('timeline export options', () => {
     expect(opts).not.toHaveProperty('quality')
     expect(f.db.select().from(s.mediaTasks).get()!.params).toEqual({})
     f.pending[0]!.complete()
-    expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+    expect(await settled(f, task)).toMatchObject({ status: 'succeeded' })
   })
   it('passes audioOnly without detecting a video encoder, and quality to the renderer', async () => {
     const f = await fixture()
@@ -354,7 +368,7 @@ describe('timeline export cancellation (I2)', () => {
     const again = await f.service.process(user, { ...f.params, requestId: 'export-again' })
     await expect.poll(() => f.pending.length).toBe(2)
     f.pending[1]!.complete()
-    expect(await f.service.get({ taskId: again.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded', nodeIds: [expect.any(String)] })
+    expect(await settled(f, again)).toMatchObject({ status: 'succeeded', nodeIds: [expect.any(String)] })
   })
   it('exits before probing the encoder when the task is already cancelled', async () => {
     const f = await fixture()
@@ -369,6 +383,25 @@ describe('timeline export cancellation (I2)', () => {
     expect(f.detectEncoder).not.toHaveBeenCalled()
     expect(f.render).not.toHaveBeenCalled()
   })
+  it('announces each export once after its commit, and its end at least once, a stop included (RFC 0063)', async () => {
+    const created: unknown[] = []
+    const ended: { taskId: string; succeeded: boolean; error?: { code: string } }[] = []
+    const f = await fixture({ onExportCreated: task => { created.push(task) }, onEnded: task => { ended.push(task) } })
+    const first = await f.service.process(user, f.params)
+    await f.service.process(user, f.params)
+    const range = await f.service.process(user, { ...f.params, requestId: 'range', params: { audioOnly: true, range: { startMs: 0, endMs: 400 } } })
+    const announced = [{ taskId: first.taskId, format: 'mp4', lengthMs: 1000 }, { taskId: range.taskId, format: 'm4a', lengthMs: 400 }]
+    expect(created).toEqual(announced)
+    await expect.poll(() => f.pending.length).toBe(2)
+    // Sound needs no encoder, so either of the two may have reached the renderer first
+    f.pending[vi.mocked(f.render).mock.calls.findIndex(([, , options]) => !options.audioOnly)]!.complete()
+    await settled(f, first)
+    expect(ended).toHaveLength(1)
+    await f.service.stop()
+    expect(created).toEqual(announced)
+    // The aborted run reports the same end again; telemetry keeps the first
+    expect([...new Set(ended.map(task => `${task.taskId} ${task.succeeded} ${task.error?.code}`))]).toEqual([`${first.taskId} true undefined`, `${range.taskId} false media.interrupted`])
+  })
   it('cancels a queued export before it ever renders', async () => {
     const f = await fixture()
     // Two slots: fill them so the third export waits in the queue
@@ -377,7 +410,7 @@ describe('timeline export cancellation (I2)', () => {
     expect(f.service.cancel(tasks[2]!.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
     f.pending[0]!.complete()
     f.pending[1]!.complete()
-    for (const task of tasks.slice(0, 2)) expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'succeeded' })
+    for (const task of tasks.slice(0, 2)) expect(await settled(f, task)).toMatchObject({ status: 'succeeded' })
     expect(f.render).toHaveBeenCalledTimes(2)
     expect(await f.service.get({ taskId: tasks[2]!.taskId })).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
   })
@@ -386,14 +419,14 @@ describe('timeline export cancellation (I2)', () => {
     const task = await f.service.process(user, f.params)
     await expect.poll(() => f.pending.length).toBe(1)
     f.pending[0]!.complete()
-    const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+    const done = await settled(f, task)
     expect(done).toMatchObject({ status: 'succeeded' })
     expect(f.service.cancel(task.taskId)).toEqual(done)
     expect(f.canvas.get({}).nodes).toHaveLength(2)
     // A failed task stays failed with its own error
     const failing = await fixture({ timeline: { detectEncoder: async () => { throw VisError.of('unavailable', 'media.encoder_missing', {}, 'No usable H.264 encoder was found') } } })
     const failed = await failing.service.process(user, failing.params)
-    await failing.service.get({ taskId: failed.taskId, waitMs: 1000 })
+    await settled(failing, failed)
     expect(failing.service.cancel(failed.taskId)).toMatchObject({ status: 'failed', error: { code: 'media.encoder_missing' } })
   })
   it('lets the cancel win when the render finishes in the same tick, without an output node or orphan blob (F2)', async () => {
@@ -402,7 +435,7 @@ describe('timeline export cancellation (I2)', () => {
     await expect.poll(() => f.pending.length).toBe(1)
     f.pending[0]!.complete()
     f.service.cancel(task.taskId)
-    expect(await f.service.get({ taskId: task.taskId, waitMs: 1000 })).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
+    expect(await settled(f, task)).toMatchObject({ status: 'failed', error: { code: 'media.cancelled' } })
     await expect.poll(() => f.pending[0]!.disposed.mock.calls.length).toBe(1)
     expect(f.canvas.get({}).nodes).toHaveLength(1)
     expect(f.db.select().from(s.assetVersions).all()).toHaveLength(1)
@@ -441,7 +474,7 @@ describe.skipIf(!available)('Timeline media tasks with real ffmpeg', () => {
 
   async function realFixture(detectEncoder: typeof detectVideoEncoder = detectVideoEncoder) {
     const render = vi.fn(renderTimeline)
-    const f = await fixture({ timeline: { render, detectEncoder } })
+    const f = await fixture({ timeline: { render, detectEncoder }, measureExport })
     async function register(path: string, kind: 'video' | 'audio', durationMs: number) {
       return f.assets.registerVersion(f.db, { staged: await f.assets.stageFile(path), kind, mime: kind === 'video' ? 'video/mp4' : 'audio/wav', origin: 'import', durationMs }).assetVersionId
     }
@@ -449,7 +482,7 @@ describe.skipIf(!available)('Timeline media tasks with real ffmpeg', () => {
     async function exportDoc(doc: TimelineDoc) {
       f.revise(doc)
       const task = await f.service.process(user, { ...f.params, expectedRevision: 2 })
-      const result = await f.service.get({ taskId: task.taskId, waitMs: 30_000 })
+      const result = await settled(f, task)
       expect(result, JSON.stringify(result.error)).toMatchObject({ status: 'succeeded' })
       const output = f.canvas.get({ nodeIds: result.nodeIds! }).nodes[0]!
       const version = f.assets.getVersion(f.db, result.assetVersionIds![0]!)!
@@ -532,7 +565,7 @@ it('retains the found ffmpeg version and requirement when a background export fa
   const f = await fixture({ timeline: { render: async () => {
     throw VisError.of('unavailable', 'media.ffmpeg_version_unsupported', { version: '6.1.2', required: 7 }, 'Found ffmpeg 6.1.2. Timeline export requires ffmpeg 7 or newer. Update ffmpeg and restart visCreative to export.')
   } } })
-  const task = await f.service.process(user, { ...f.params, waitMs: 1000 })
+  const task = await settled(f, await f.service.process(user, f.params))
   expect(task).toMatchObject({ status: 'failed', error: { code: 'media.ffmpeg_version_unsupported', message: 'Found ffmpeg 6.1.2. Timeline export requires ffmpeg 7 or newer. Update ffmpeg and restart visCreative to export.' } })
   expect(f.canvas.get({}).nodes).toHaveLength(1)
 })

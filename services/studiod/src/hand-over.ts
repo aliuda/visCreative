@@ -261,9 +261,12 @@ export function createHandOverService(deps: {
         // Everything is read again here: the session may have changed since the dialog opened
         const blocked = blockOf(t, params.sessionId) ?? (readiness.ready ? null : readiness.blocked)
         if (blocked) throw blockedError(blocked)
+        const task = runningTask(t, params.sessionId)
+        // The author agreed to what the dialog said: the task that runs goes on, or their next message is the task
+        if (params.working === undefined) throw VisError.of('unavailable', 'handover.page_outdated', {}, 'This page is older than the app. Reload it, then hand over again')
+        if (params.working !== !!task) throw VisError.of('busy', 'handover.changed', {}, 'The session changed since the dialog was opened, so nothing was handed over. Check again')
         const at = now()
         const id = `ho_${newId('job', at).slice(4)}`
-        const task = runningTask(t, params.sessionId)
         const sessionIds = [params.sessionId, ...task?.children ?? []]
         t.insert(s.handOvers).values({ id, leadSessionId: params.sessionId, sessionIds, status: task ? 'active' : 'prepared', limits: params.limits, knownJobs: openJobs(t, params.sessionId), startSeq: currentSeq(t), startedAt: at }).run()
         if (task) takeOver(t, required(t, id), task.turn)

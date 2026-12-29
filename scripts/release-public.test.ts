@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PUBLIC_AGENT_EMAILS, scanText } from './privacy-rules.mjs'
 import { PUBLIC_AGENT_NAME, SNAPSHOT_SOURCE_REF, snapshotCoauthors, snapshotMessage, snapshotSince } from './release-public.mjs'
+import { repoEnv } from './testing/git-repo'
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -21,7 +22,7 @@ const unknown = `Co-Authored-By: Unknown Agent <noreply${'@'}unknown-agent.com>`
 function archive() {
   const dir = mkdtempSync(join(tmpdir(), 'vis-release-'))
   dirs.push(dir)
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'me@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'me@example.com' }
+  const env = repoEnv({ GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'me@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'me@example.com' })
   const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: dir, env, input, encoding: 'utf8', stdio: 'pipe' }).trim()
   git(['init', '--quiet', '--initial-branch=main'])
   git(['config', 'core.hooksPath', ''])
@@ -204,7 +205,7 @@ function releaseFixture() {
   repo.git(['config', 'remote.public.fetch', '+refs/heads/published:refs/remotes/public/main'])
   const run = (...args: string[]) => spawnSync(process.execPath, [join(scripts, 'release-public.mjs'), '--message', message, ...args], {
     cwd: repo.dir,
-    env: { ...process.env, HOME: home, USERPROFILE: home, VIS_PRIVACY_WORDS: words, VIS_PUBLIC_REMOTE: 'public' },
+    env: repoEnv({ HOME: home, USERPROFILE: home, VIS_PRIVACY_WORDS: words, VIS_PUBLIC_REMOTE: 'public' }),
     encoding: 'utf8',
   })
   return { ...repo, run, message, words }
@@ -239,6 +240,16 @@ describe('release-public command', () => {
     expect(git(['rev-parse', SNAPSHOT_SOURCE_REF])).toBe(previous)
     expect(git(['show', '-s', '--format=%B', snapshot])).not.toContain(source)
   })
+
+  it('refuses an untracked file that status.showUntrackedFiles hides', () => {
+    const { dir, git, base, run } = releaseFixture()
+    git(['config', 'status.showUntrackedFiles', 'no'])
+    writeFileSync(join(dir, 'untracked.txt'), '')
+    expect(git(['status', '--porcelain'])).toBe('')
+    const result = run('--since', base)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('the working tree has uncommitted changes')
+  }, 30_000)
 
   it('never prints a name from an archive trailer, and checks the final message for private ones', () => {
     const { commit, base, git, run, words, message } = releaseFixture()

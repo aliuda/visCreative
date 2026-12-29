@@ -60,8 +60,9 @@ providers.list({}) => {
 }
 
 providers.update({ config: ProviderConfig }) => /* 同 providers.list */
-providers.setKey({ providerId: string, apiKey: string }) => { providerId: string; hasKey: boolean }
-providers.clearKey({ providerId: string }) => { providerId: string; hasKey: boolean }
+// expected (2026-12-29): the service the key was entered for; see RFC 0056
+providers.setKey({ providerId: string, apiKey: string, expected?: { type: string, baseUrl: string } }) => { providerId: string; hasKey: boolean }
+providers.clearKey({ providerId: string, expected?: { type: string, baseUrl: string } }) => { providerId: string; hasKey: boolean }
 ```
 
 成功变更配置或 Key 后，向已连接界面推送 `events.providersChanged`，参数 `{}`。这是瞬时通知，不占空间事件 `seq`、不落库、不进入 `afterSeq` 重放。客户端收到或重连后重新调用 `providers.list`，不依赖通知恢复事实状态。现有 `events.transient` 流式文本形状不变。

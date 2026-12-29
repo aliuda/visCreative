@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { run, stage } from './stage.mjs'
 import { buildIcons } from './icons.mjs'
 import { desktopVersion, packageManagerInvocation } from './packaging-helpers.mjs'
+import { packagingEnv } from '../../scripts/build-info.mjs'
 
 const platform = process.argv.includes('--win') ? 'win32' : 'darwin'
 const arch = platform === 'win32' || process.argv.includes('--x64') ? 'x64' : 'arm64'
@@ -13,8 +14,10 @@ if (!process.env.npm_execpath) throw new Error('Run this script through pnpm --f
 const versionIndex = process.argv.indexOf('--version')
 const version = versionIndex >= 0 ? desktopVersion(process.argv[versionIndex + 1]) : process.env.VIS_DESKTOP_VERSION === undefined ? undefined : desktopVersion(process.env.VIS_DESKTOP_VERSION)
 const packageManager = packageManagerInvocation(process.env.npm_execpath, ['--dir', root, 'build'])
-await run(packageManager.command, packageManager.args)
-await run(process.execPath, [fileURLToPath(new URL('build.mjs', import.meta.url))], { cwd: fileURLToPath(new URL('.', import.meta.url)) })
+// Only an explicit version makes a preview or release build; a package made without one stays on the dev channel (RFC 0063).
+const env = packagingEnv(process.env, version)
+await run(packageManager.command, packageManager.args, { env })
+await run(process.execPath, [fileURLToPath(new URL('build.mjs', import.meta.url))], { cwd: fileURLToPath(new URL('.', import.meta.url)), env })
 await run(process.execPath, [fileURLToPath(new URL('../../scripts/fetch-fonts.mjs', import.meta.url))])
 await stage(arch, { platform, version })
 await buildIcons()

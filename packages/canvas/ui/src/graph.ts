@@ -24,7 +24,8 @@ export function inputEdges(nodes: NodeView[], selected: ReadonlySet<string> = ne
         const id = `${provenance ? 'source' : 'input'}-${source}-${node.nodeId}`
         const sides = edgeSides(byId.get(source)!, node)
         const ariaLabel = m.edgeLabel(provenance, highlighted, source, node.nodeId)
-        const strokeWidth = highlighted ? 2.5 : 1
+        // On-screen px: the canvas keeps --vis-zoom on the edge layer, or a 1px line would be a quarter of a pixel at 25%
+        const strokeWidth = `calc(${highlighted ? 2.5 : 1}px / var(--vis-zoom, 1))`
         const strokeDasharray = provenance ? '6 4' : undefined
         const opacity = selected.size ? highlighted ? 1 : 0.2 : undefined
         const old = oldEdges.get(id)

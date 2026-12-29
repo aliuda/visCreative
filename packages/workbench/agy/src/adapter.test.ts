@@ -209,7 +209,7 @@ it('reuses the local agy sign-in by default with the strict profile and no other
   await runtime.dispose()
   // A blank key and inactive ADC variables must not reach the CLI or select a mode.
   runtime = fakeRuntime({ ...options, env: { HOME: dir, PATH: '', ...adcEnv, AGY_ADC_AUTH: 'false', GEMINI_API_KEY: '   ' } })
-  await runtime.dispatchTurn(input())
+  await runtime.dispatchTurn({ ...input(), skills: ['ground'] })
   const profileDir = join(dataDir, 'agents', agyDescriptor.kind)
   expect(spawn).toHaveBeenCalledExactlyOnceWith(options.agyPath, ['acp', '--gemini-dir', profileDir, '--include-default-customizations=false', '--disable-telemetry', '--log-file', devNull], {
     cwd: options.workDir(sessionId), env: { HOME: dir, PATH: '' },
@@ -221,6 +221,7 @@ it('reuses the local agy sign-in by default with the strict profile and no other
   expect(peer.requests.map(message => message.method)).toEqual(['initialize', 'session/new', 'session/prompt'])
   expect(peer.requests[0]!.params.clientInfo).toEqual({ name: 'vis-creative', version: '0.0.0' })
   expect(peer.requests[2]!.params.prompt[0].text).toContain(AUTHOR_RULES)
+  expect(peer.requests[2]!.params.prompt[1].text).toContain('{"name":"ground"}\n</selected-skills>')
   peer.send({ ...permission('edit_file') })
   await expect.poll(() => peer.outcomes.get(permission('edit_file').id)).toEqual(outcome('deny'))
   expect(approval).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file_write' }))

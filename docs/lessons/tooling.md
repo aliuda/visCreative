@@ -1,5 +1,15 @@
 # Tooling lessons
 
+## Private evaluation bundles can outlive a run
+
+A killed evaluation can leave a daemon containing local fixture paths in the distribution directory. The [evaluation build](../../apps/web/agent-eval/alignment-build.mjs) needs the daemon’s runtime assets beside it. Share [the bundle settings](../../services/studiod/build-options.mjs) for version and channel metadata and [exclude evaluation bundles during staging](../../apps/desktop/stage.mjs) even when cleanup never ran.
+
+Desktop tests resolve [the packaging helper declarations](../../apps/desktop/packaging-helpers.d.mts) before the JavaScript implementation. Keep both exports in sync to avoid a missing-export error during typechecking even when the bundle builds.
+
+## A committed tag edit can still be pending in the preview
+
+In the [preview tags test](../../apps/web/e2e/canvas-preview-tags.e2e.ts), clearing the last tag sometimes left it in storage. The admin connection saw the first write before the preview received its reply. The [metadata form](../../packages/library/ui/src/media/AssetMetadataForm.tsx) accepts edits while saving, but disables submission. After filling the next draft, wait for **Save changes** to become enabled before pressing Enter.
+
 ## Memory browser tests need both a rendered result and their own fixtures
 
 On Ubuntu CI, a linked card received focus before React committed its highlight. Both conflict cards also still matched the Reject locator after the database had applied the winning proposal. Early assertions left the link in the project and interrupted the proposal edit, so later revert and export cases failed on data they inherited. See the [memory browser tests](../../apps/web/e2e/project-memory.e2e.ts), [link and revert cases](../../apps/web/e2e/project-memory-phase2.e2e.ts), and [public CI run](https://github.com/aliuda/visCreative/actions/runs/47599820753).
@@ -598,3 +608,31 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** every finished request, also one that only read, rebuilt all work cards from the database. A page sends dozens as it opens, so the daemon's event loop stood still for up to six seconds.
 - **Instead:** measure event loop lag per test and take a CPU profile before extending a timeout. The gateway now rebuilds cards only after a write, on another day or when a held-back card is due.
 - **Found in:** `flush` in `services/studiod/src/gateway.ts`, `gateway-poll.test.ts`, 2026-12-27.
+
+## Tests started from a Git hook can write into the real repository
+
+- **Symptom:** a hook that runs Vitest passes `GIT_DIR` on to tests that create their own repositories, so their `git init`, `git config` and `git commit` act on the checkout that is being pushed.
+- **Cause:** Git exports `GIT_DIR` to hooks, at least when the push comes from a linked worktree, and it outranks the `cwd` a test passes to `git`.
+- **Instead:** remove every name that `git rev-parse --local-env-vars` lists before a hook starts tests, as `withoutGitEnv` in `scripts/shift-left-select.mjs` does, and also in the helper that creates test repositories, because `pnpm test` can run inside a hook without the gate. Print the environment from a throwaway hook in a linked worktree to check.
+- **Found in:** [RFC 0042 §7](../rfc/0042-open-source-practices.md#7-local-gates-and-hosted-runner-capacity-2026-12-27), `scripts/hooks/pre-push`, 2026-12-27.
+
+## `os.release()` is not the system version
+
+- **Symptom:** a daemon that reports the major part of `os.release()` calls macOS 15 "24", and Windows 11 "10".
+- **Cause:** on macOS Node returns the Darwin kernel's version. Windows 11 still identifies as 10.0 and differs only in its build number, from 22000 up. Electron's `process.getSystemVersion()` has the right macOS version, but studiod is a separate process that can also run on plain Node.
+- **Instead:** let the desktop app pass Electron's answer in `VIS_OS_VERSION`, normalize it with `osVersionMajor` from `runtime/os-version.ts`, and report nothing when the version is unknown.
+- **Found in:** [RFC 0063](../rfc/0063-telemetry.md#phase-0-as-built), 2026-12-28.
+
+## A disposable SQLite file still waits five seconds for a lock
+
+- **Symptom:** a write to a locked `telemetry.db` would hold the daemon's event loop for five seconds, although nothing asked it to wait.
+- **Cause:** better-sqlite3 sets a 5,000 ms busy timeout when it opens a file. A `busy_timeout = 0` pragma comes too late for `journal_mode = WAL`, which already needs the lock.
+- **Instead:** open with `{ timeout: 0 }`. A checkpoint also syncs the disk, by default inside whichever write crosses 1,000 pages, so set `wal_autocheckpoint = 0` and checkpoint outside product operations.
+- **Found in:** `openTelemetryDb` in `packages/storage/src/open.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-28.
+
+## A short fixed wait can measure the machine instead of the product
+
+- **Symptom:** the codesign test and the timeline export tests failed in up to a third of their runs, also alone on an idle Mac.
+- **Cause:** the time went into work the tests did not mean to time. macOS can take over half a second to start a script it has not seen before, and only milliseconds the next time. A fake render still had its placeholder file measured by the real ffmpeg, started up to five times.
+- **Instead:** time the steps before raising a limit. Let a stand-in hang until the test releases it, supply the results of slow steps that have tests of their own, and wait for the end state. Do not assume which of two parallel jobs starts first. Count launches where the code makes them, not in the script that may never start. Then break the guarded behavior to see the test still fail, also for a moment only: a retry hides a refusal that is cached for less time than it keeps trying.
+- **Found in:** `packages/workbench/agy/src/keychain.test.ts`, `services/studiod/src/timeline-export.test.ts`, 2026-12-28.

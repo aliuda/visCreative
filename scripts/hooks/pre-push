@@ -1,20 +1,33 @@
 #!/bin/sh
-# Privacy check of pushes to the public mirror (RFC 0042): changed files, messages and noreply commit identities.
-# The mirror is the remote named in VIS_PUBLIC_REMOTE, `public` by default. Archive pushes are not checked here:
+# Two checks. Every push runs the fast local gate, L0, over the pushed commits (RFC 0042 §7).
+# Pushes to the public mirror first get a privacy check (RFC 0042 §1): changed files, messages and noreply commit identities.
+# The mirror is the remote named in VIS_PUBLIC_REMOTE, `public` by default. Archive pushes skip that range check:
 # their merge messages name branches, and pre-commit already checks every committed file.
 remote="$1"
-[ "$remote" = "${VIS_PUBLIC_REMOTE:-public}" ] || exit 0
-script="$(git rev-parse --show-toplevel)/scripts/check-privacy.mjs"
+scripts="$(git rev-parse --show-toplevel)/scripts"
+script="$scripts/check-privacy.mjs"
 zero=0000000000000000000000000000000000000000
-while read -r local_ref local_sha remote_ref remote_sha; do
-  [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" = "$zero" ]; then
-    # A new remote branch: check the commits this push introduces to the remote.
-    base=$(git rev-list "$local_sha" --not --remotes="$remote" | tail -n 1)
-    [ -z "$base" ] && continue
-    if git rev-parse -q --verify "$base^" >/dev/null; then range="$base^..$local_sha"; else range="$(git hash-object -t tree /dev/null)..$local_sha"; fi
-  else
-    range="$remote_sha..$local_sha"
-  fi
-  node "$script" --range "$range" --public || exit 1
-done
+# Both checks read the pushed refs, and stdin can be read only once. Empty input is fine, a failed read is not.
+refs="$(cat)" || { echo 'pre-push: cannot read the pushed refs' >&2; exit 1; }
+
+if [ "$remote" = "${VIS_PUBLIC_REMOTE:-public}" ]; then
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "$local_sha" ] && continue
+    [ "$local_sha" = "$zero" ] && continue
+    if [ "$remote_sha" = "$zero" ]; then
+      # A new remote branch: check the commits this push introduces to the remote.
+      # Not one pipeline: it would report the status of tail, and a failed walk would look like nothing to check.
+      commits=$(git rev-list "$local_sha" --not --remotes="$remote") || { echo "pre-push: cannot list the commits of $local_ref" >&2; exit 1; }
+      [ -z "$commits" ] && continue
+      base=$(printf '%s\n' "$commits" | tail -n 1) && [ -n "$base" ] || { echo "pre-push: cannot find the first new commit of $local_ref" >&2; exit 1; }
+      if git rev-parse -q --verify "$base^" >/dev/null; then range="$base^..$local_sha"; else empty=$(git hash-object -t tree /dev/null) || exit 1; range="$empty..$local_sha"; fi
+    else
+      range="$remote_sha..$local_sha"
+    fi
+    node "$script" --range "$range" --public || exit 1
+  done <<REFS
+$refs
+REFS
+fi
+
+printf '%s\n' "$refs" | node "$scripts/shift-left.mjs" l0 --pre-push "$remote"

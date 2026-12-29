@@ -1,5 +1,5 @@
 // Task management: SessionService (messages, queues, turns, snapshots, transcripts) and the AgentRuntime contract. See docs/rfc/0001, 0003, and 0004.
-export { createSessionService, readSessionSummary, type MemoryTurnContext, type SessionService, type TurnWatchdogOptions } from './session-service'
+export { createSessionService, hasMail, mailMustWait, readSessionSummary, type MemoryTurnContext, type SessionService, type TurnWatchdogOptions } from './session-service'
 export { readAgentOptions, validateAgentConfig } from './agent-config'
 export * from './runtime-port'
 export { exitInstance, markInstanceReady, startTurnInstance } from './agent-instances'
@@ -19,6 +19,8 @@ export { truncateReasoning } from './reasoning'
 export type { AgentDescriptor } from './agent-descriptor'
 
 export { skillReceipt } from './skill-receipt'
+export { globalSkillFiles, selectedSkills, skillRoots } from './skill-roots'
+export { isWithin, pathsOverlap } from './containment'
 
 export { ACP_PROTOCOL_VERSION, createAcpRuntime, MCP_SERVER, type AcpRuntimeOptions } from './acp/runtime'
 export type { AcpAgentProfile, AcpKeychainClient, AcpPreparedTurn, AcpToolCall, AcpToolClassification, PreparedSandbox } from './acp/profile'

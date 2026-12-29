@@ -26,7 +26,7 @@ type World = Awaited<ReturnType<typeof running>>
 async function running(max = limits(5)) {
   // A child from before the hand-over is no part of it; what it writes waits for the lead meanwhile
   const { c, session, old, wake } = await withOlderChild()
-  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: max })
+  const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: max, working: false })
   await send(c, session.sessionId, 'The task')
   const lead = await nextTurn(session.sessionId, 1)
   await wake()
@@ -306,7 +306,7 @@ describe('a hand-over that waits for its task', () => {
     const w = await withOlderChild()
     await before?.(w)
     const turns = turnsOf(w.session.sessionId)
-    const { handOverId, awaitingTask } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0) })
+    const { handOverId, awaitingTask } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0), working: false })
     expect(awaitingTask).toBe(true)
     if (asks) {
       await w.wake()
@@ -405,10 +405,9 @@ describe('a brief of top-level work that waits when it is handed over', () => {
     await c.call('session.stop', { requestId: rid(), sessionId, turnId: first.turn.turnId })
     await quiet()
     if (how.startsWith('stopped')) { c = await crash(imageNow()); recordTurns(); await quiet() }
-    // The board variant shows no message that waits, so the dialog has to say it
-    expect((await summary(c, sessionId)).queuedMessageCount).toBe(how.startsWith('stopped') ? 1 : 0)
+    expect(await summary(c, sessionId)).toMatchObject({ queuedMessageCount: 1, queuedMailOnly: true })
     expect((await c.call('handOver.plan', { sessionId })).working).toBe(true)
-    const { handOverId, awaitingTask } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0) })
+    const { handOverId, awaitingTask } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0), working: true })
     expect(awaitingTask).toBe(false)
     const { turn, agent } = await nextTurn(sessionId, 1)
     expect(turn).toMatchObject({ text: expect.stringContaining('Paint eight illustrations'), handOver: { role: 'lead' } })
@@ -477,7 +476,7 @@ describe('what lifts it', () => {
     await (who === 'lead' ? lead : kid)[how]!({ ...w, c })
     await vi.waitFor(() => expect(turnsOf(target)).toBe(turns + 1), { timeout: 5000 })
     await host().sessions.idle()
-    const params = { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0) }
+    const params = { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0), working: true }
     const { handOverId } = await w.c.call('handOver.start', params)
     await host().sessions.idle()
     await send(w.c, w.session.sessionId, 'Waits')
@@ -655,7 +654,7 @@ describe('the first brief', () => {
     await send(c, session.sessionId, 'Plan')
     const lead = await nextTurn(session.sessionId)
     const params = { requestId: rid(), title: 'Cover', brief: 'Only the original photo', agentKind: 'codex' }
-    const start = async () => (await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0) })).handOverId
+    const start = async () => (await c.call('handOver.start', { requestId: rid(), sessionId: session.sessionId, limits: limits(0), working: true })).handOverId
     let handOverId = when === 'during it' ? await start() : ''
     if (when === 'while no slot was free') await c.call('work.setSlotLimit', { spaceId: env.spaceId, limit: 1 })
     const { item, queued } = await (when === 'while no slot was free' ? c.call('work.dispatch', { ...params, parentId: session.workItemId }) : lead.agent.call('work.dispatch', { ...params, activate: false }))
@@ -741,7 +740,7 @@ describe('the first brief', () => {
     const leads = texts(w.session.sessionId).length
     await send(w.c, w.session.sessionId, 'Next')
     await nextTurn(w.session.sessionId, leads)
-    const { handOverId } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0) })
+    const { handOverId } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0), working: true })
     await w.c.call('handOver.end', { requestId: rid(), handOverId })
     await move(w, item.workItemId, 'todo')
     expect(isHeld(sessionId)).toBe(true)
@@ -794,7 +793,7 @@ describe('the first brief', () => {
   const ROOTS = ['moved back from review', 'a child until then', 'described before its first turn']
   it.each(ROOTS)('does not go before the task of top-level work that is handed over (%s)', async how => {
     const { c, sessionId } = await untouchedRoot(how)
-    const { handOverId, awaitingTask } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0) })
+    const { handOverId, awaitingTask } = await c.call('handOver.start', { requestId: rid(), sessionId, limits: limits(0), working: false })
     expect(awaitingTask).toBe(true)
     await send(c, sessionId, 'Use a blue border')
     const { turn, agent } = await nextTurn(sessionId)
@@ -942,7 +941,7 @@ describe('other Agents and other sessions', () => {
     await w.c.call('session.stop', { requestId: rid(), sessionId: w.old.sessionId, turnId: w.old.turn.turnId })
     await host().sessions.idle()
 
-    const { handOverId } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(1) })
+    const { handOverId } = await w.c.call('handOver.start', { requestId: rid(), sessionId: w.session.sessionId, limits: limits(1), working: false })
     await send(w.c, w.session.sessionId, 'Another task')
     const lead = await nextTurn(w.session.sessionId, 3)
     await expect(lead.agent.call('work.reply', { requestId: rid(), workItemId: w.kid.workItemId, body: 'Go on' })).rejects.toMatchObject({ reason: 'handover.held' })
@@ -1014,7 +1013,7 @@ describe('other Agents and other sessions', () => {
     await c.call('work.reparent', { requestId: rid(), workItemId: h.session.workItemId, parentId: parent.workItemId })
     await send(c, h.session.sessionId, 'Now for them')
     const { turn } = await nextTurn(h.session.sessionId, 1)
-    const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: parent.sessionId, limits: limits(0) })
+    const { handOverId } = await c.call('handOver.start', { requestId: rid(), sessionId: parent.sessionId, limits: limits(0), working: true })
     expect((await summary(c, h.session.sessionId)).handOver).toMatchObject({ handOverId, leadSessionId: parent.sessionId, status: 'active' })
     expect(await h.report()).toMatchObject({ handOverId: h.handOverId, endReason: 'finished' })
     turn.end()

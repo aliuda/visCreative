@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id } from './common'
+import { ExpectedProvider } from './providers'
 
 /** RFC 0056: outbound HTTP(S) proxy settings for remote generation services and media hosting. UI-only; never in providers.list. */
 
@@ -76,7 +77,7 @@ export const proxy = {
   update: {
     // Credentials arrive either as user:password@ in url or as `credentials`, never both. studiod moves them to the system
     // credential store bound to this origin and keeps only the origin; one call means no second request can pair them differently.
-    params: z.strictObject({ scope: ProxyScope, mode: ProxyMode, url: z.string().max(2048).optional(), credentials: ProxyCredentials.optional() }).superRefine((value, ctx) => {
+    params: z.strictObject({ scope: ProxyScope, mode: ProxyMode, url: z.string().max(2048).optional(), credentials: ProxyCredentials.optional(), expected: ExpectedProvider.optional() }).superRefine((value, ctx) => {
       if (value.scope.kind === 'global' && value.mode === 'direct') ctx.addIssue({ code: 'custom', path: ['mode'], message: 'The global proxy is either inherited from the environment or custom' })
       const parsed = value.url === undefined ? undefined : parseProxyUrl(value.url)
       if (value.mode === 'custom' ? !parsed : value.url !== undefined) ctx.addIssue({ code: 'custom', path: ['url'], message: PROXY_URL_MESSAGE })
@@ -89,5 +90,5 @@ export const proxy = {
     params: z.strictObject({ scope: ProxyScope, origin: ProxyOrigin, username: Credential.pipe(z.string().min(1)), password: Credential }),
     result: ProxyStatus,
   },
-  clearSecret: { params: z.strictObject({ scope: ProxyScope }), result: ProxyStatus },
+  clearSecret: { params: z.strictObject({ scope: ProxyScope, expected: ExpectedProvider.optional() }), result: ProxyStatus },
 } as const

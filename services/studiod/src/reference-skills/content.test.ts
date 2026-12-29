@@ -7,13 +7,15 @@ import {
   containsSecretLike,
 } from '@vis/protocol'
 import { parseSkillMetadata } from '../filesystem'
+import { AUTHOR_RULES } from '@vis/workbench-core'
+import { REFERENCE_SKILLS } from './index'
 import { beatCut } from './beat-cut'
 import { tightenToDuration } from './tighten-to-duration'
 import { trimSilence } from './trim-silence'
 import type { ReferenceSkillSource } from './types'
 import { verticalReframe } from './vertical-reframe'
 
-const SKILLS: readonly ReferenceSkillSource[] = [
+const editing: readonly ReferenceSkillSource[] = [
   beatCut,
   tightenToDuration,
   verticalReframe,
@@ -28,13 +30,13 @@ function renderSkillMarkdown(skill: ReferenceSkillSource): string {
 
 describe('reference editing skill templates', () => {
   it('covers every ReferenceSkillId in enum order with matching name', () => {
-    expect(SKILLS.map(s => s.referenceId)).toEqual(ReferenceSkillId.options)
-    for (const skill of SKILLS) {
+    expect(REFERENCE_SKILLS.map(s => s.referenceId)).toEqual(ReferenceSkillId.options)
+    for (const skill of REFERENCE_SKILLS) {
       expect(skill.name).toBe(skill.referenceId)
     }
   })
 
-  for (const skill of SKILLS) {
+  for (const skill of REFERENCE_SKILLS) {
     describe(skill.referenceId, () => {
       const rendered = renderSkillMarkdown(skill)
 
@@ -89,7 +91,7 @@ describe('reference editing skill templates', () => {
         }
       })
 
-      it('includes required workflow safety and time-mapping instructions', () => {
+      if (editing.includes(skill)) it('includes required workflow safety and time-mapping instructions', () => {
         expect(skill.body).toContain('`canvas_get`')
         expect(skill.body).toContain('revision')
         expect(skill.body).toContain('`timeline_validate`')
@@ -104,6 +106,13 @@ describe('reference editing skill templates', () => {
       })
     })
   }
+
+  it('keeps the shared cue and alignment skills free of genre recipes', () => {
+    const recipes = /short[- ]?drama|picture book|anime|product promo|(?:3|three|15|fifteen)[ -]*(?:s|seconds?)[ -]*(?:hook|twist)|短剧|黄金三秒|钩子|反转/i
+    for (const text of [AUTHOR_RULES, ...REFERENCE_SKILLS.filter(skill => !editing.includes(skill)).map(renderSkillMarkdown)]) {
+      expect(text).not.toMatch(recipes)
+    }
+  })
 
   it('documents 3-decimal CropRect precision and keyframe aspect tolerance in vertical-reframe', () => {
     expect(verticalReframe.body).toContain('0.316')

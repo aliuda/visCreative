@@ -14,6 +14,7 @@ import { createMemorySecretStore } from '../../../services/studiod/src/secret-st
 import { startStudiod, type Studiod } from '../../../services/studiod/src/studiod'
 import { createWebHost, type WebHost } from '../src/host/server'
 import { openStudiodLink, type StudiodLink } from '../src/host/studiod-link'
+import { openService } from './settings-pages'
 import { createIsolatedHttpServer } from '../../../scripts/testing/isolated-http'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -145,23 +146,26 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
   it('configures models, saves keys separately and selects defaults; refresh reads settings without echoing keys', async () => {
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-    await dialog.getByRole('button', { name: '+ 添加服务', exact: true }).click()
-    // Any other settings page closes the chooser instead of leaving it on top.
-    await dialog.getByRole('button', { name: '语言', exact: true }).click()
-    await dialog.getByRole('dialog', { name: '选择生成服务' }).waitFor({ state: 'detached' })
-    // The chooser covers a longer page without letting it scroll into view.
+    // While the chooser is open the page and the sections around it take neither clicks nor focus, and cannot scroll it away.
     const viewport = page.viewportSize()!
-    await page.setViewportSize({ width: viewport.width, height: 600 })
-    await dialog.getByRole('button', { name: '默认模型与额度', exact: true }).click()
+    await page.setViewportSize({ width: viewport.width, height: 420 })
     await dialog.getByRole('button', { name: '+ 添加服务', exact: true }).click()
     const chooser = dialog.getByRole('dialog', { name: '选择生成服务' })
     const chooserTop = (await chooser.boundingBox())!.y
     const pageBelow = page.locator('.provider-settings-content')
+    expect(await pageBelow.evaluate(content => Boolean(content.closest('[inert]')) && Boolean(document.querySelector('.provider-settings-list')!.closest('[inert]')))).toBe(true)
     expect(await pageBelow.evaluate(content => content.scrollHeight > content.clientHeight)).toBe(true)
     await pageBelow.evaluate(content => { content.scrollTop = content.scrollHeight })
     expect((await chooser.boundingBox())!.y).toBe(chooserTop)
-    expect(await dialog.getByRole('heading', { name: '默认模型', exact: true }).isVisible()).toBe(false)
+    const section = (await dialog.locator('.provider-settings-list button').first().boundingBox())!
+    await page.mouse.click(section.x + 10, section.y + 10)
+    expect(await chooser.isVisible()).toBe(true)
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab')
+    expect(await chooser.evaluate(element => element.contains(document.activeElement))).toBe(true)
+    // One Escape closes the chooser alone and returns to the button that opened it.
     await page.keyboard.press('Escape')
+    await chooser.waitFor({ state: 'detached' })
+    await expect.poll(() => dialog.getByRole('button', { name: '+ 添加服务', exact: true }).evaluate(button => button === document.activeElement)).toBe(true)
     await page.setViewportSize(viewport)
     await dialog.getByRole('button', { name: '+ 添加服务', exact: true }).click()
     await dialog.getByRole('dialog', { name: '选择生成服务' }).getByRole('button', { name: /火山方舟/ }).click()
@@ -171,9 +175,9 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     if (process.platform === 'win32') expect(catalog.agentIsolation).toBe('none')
     if (catalog.agentIsolation === 'none') {
       expect(await isolationNotice.filter({ visible: true }).count()).toBe(1)
-      await dialog.getByRole('button', { name: '安全与额度', exact: true }).click()
+      await dialog.getByRole('button', { name: '默认模型与额度', exact: true }).click()
       expect(await isolationNotice.filter({ visible: true }).count()).toBe(1)
-      await dialog.getByRole('button', { name: /^本机测试方舟/ }).click()
+      await openService(dialog, /^本机测试方舟/)
       expect(await isolationNotice.filter({ visible: true }).count()).toBe(1)
     } else {
       expect(await isolationNotice.count()).toBe(0)
@@ -223,7 +227,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     await dialog.getByRole('button', { name: '取消', exact: true }).click()
     await page.reload()
     await page.getByRole('button', { name: '设置', exact: true }).click()
-    await dialog.getByRole('button', { name: /^本机测试方舟/ }).click()
+    await openService(dialog, /^本机测试方舟/)
     expect(await key.inputValue()).toBe('')
     expect(await dialog.getByLabel('Base URL', { exact: true }).inputValue()).toBe(`${origin}/api/v3`)
     expect(await dialog.getByLabel('图片生成', { exact: true }).inputValue()).toBe('/images/generations')
@@ -253,7 +257,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     expect(await count.getByRole('button').allTextContents()).toEqual(['1', '2', '3', '4'])
     const watermark = popup.getByRole('switch', { name: '水印', exact: true })
     await watermark.click()
-    expect(await watermark.getAttribute('aria-checked')).toBe('true')
+    expect(await watermark.isChecked()).toBe(true)
     await watermark.click()
     const modelRow = popup.getByRole('button', { name: /E2E 图片模型/ })
     expect(await modelRow.evaluate(row => ({ height: row.getBoundingClientRect().height, border: getComputedStyle(row).borderTopWidth }))).toEqual({ height: 30, border: '0px' })
@@ -319,7 +323,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     expect(requests.find(request => request.path === '/api/v3/contents/generations/tasks')).toMatchObject({ authenticated: true, body: { model: VIDEO_MODEL } })
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-    await dialog.getByRole('button', { name: /^本机测试方舟/ }).click()
+    await openService(dialog, /^本机测试方舟/)
     page.once('dialog', dialog => dialog.accept())
     await dialog.getByRole('button', { name: '清除密钥', exact: true }).click()
     await expect.poll(async () => (await admin.call('providers.list')).providers.find((p: any) => p.id === providerId)?.hasKey).toBe(false)
@@ -340,14 +344,14 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
   it('updates from another window preserve the current draft; confirmation loads the latest configuration', async () => {
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-    await dialog.getByRole('button', { name: /^本机测试方舟/ }).click()
+    await openService(dialog, /^本机测试方舟/)
     await dialog.getByLabel('名称', { exact: true }).fill('当前窗口未保存的草稿')
     const other = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 } })
     try {
       await other.goto(host.url)
       await other.getByRole('button', { name: '设置', exact: true }).click()
       const otherDialog = other.getByRole('dialog', { name: '设置', exact: true })
-      await otherDialog.getByRole('button', { name: /^本机测试方舟/ }).click()
+      await openService(otherDialog, /^本机测试方舟/)
       await otherDialog.getByLabel('名称', { exact: true }).fill('其他窗口已保存的配置')
       await otherDialog.getByRole('button', { name: '保存配置', exact: true }).click()
       await dialog.getByText('服务配置已在其他地方更新，当前草稿已保留。', { exact: true }).waitFor()
@@ -403,7 +407,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
         expect(await picker.getByRole('button', { name: /E2E 备用图片模型/ }).getAttribute('aria-pressed')).toBe('true')
         expect(await picker.getByRole('button', { name: '1K', exact: true }).getAttribute('aria-pressed')).toBe('true')
         expect(await picker.getByRole('group', { name: '数量', exact: true }).getByRole('button', { name: '3', exact: true }).getAttribute('aria-pressed')).toBe('true')
-        expect(await picker.getByRole('switch', { name: '水印', exact: true }).getAttribute('aria-checked')).toBe('true')
+        expect(await picker.getByRole('switch', { name: '水印', exact: true }).isChecked()).toBe(true)
         expect(await current.evaluate(key => localStorage.getItem(key), `vis.gen.${spaceId}.${imageNodeId}`)).toBeNull()
         expect(await saved()).toEqual(generation)
         if (current === page) {
@@ -507,7 +511,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
     const jobs = (await admin.call('generation.usage')).jobs.length
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-    const provider = dialog.getByRole('button', { name: /^OpenAI connection fixture/ })
+    const provider = { click: () => openService(dialog, /^OpenAI connection fixture/) }
     await provider.click()
     const test = dialog.getByRole('button', { name: '测试连接', exact: true })
     const key = dialog.getByLabel('API Key', { exact: true })
@@ -600,14 +604,14 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
       for (const locale of ['zh', 'en'] as const) {
         const zh = locale === 'zh'
         if (!zh) {
-          await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '语言', exact: true }).click()
+          await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '通用', exact: true }).click()
           preference = await language.inputValue()
           await language.selectOption('en')
         }
         const dialog = page.getByRole('dialog', { name: zh ? '设置' : 'Settings', exact: true })
         const badge = (kind: 'deprecated' | 'region') => kind === 'deprecated' ? (zh ? '已弃用' : 'Deprecated') : (zh ? '地区限制' : 'Region limited')
         for (const service of services) {
-          await dialog.getByRole('button', { name: new RegExp(`^${service.label}`) }).click()
+          await openService(dialog, new RegExp(`^${service.label}`), zh ? '生成服务' : 'Generation services')
           for (const model of noticed.filter(model => model.type === service.type)) {
             const text = model.notice.text[locale]
             if (model === saved) {
@@ -627,7 +631,7 @@ describe.skipIf(!ready)('Generation service settings and model parameters', () =
       expect(readFileSync(path, 'utf8')).toBe(bytes)
     } finally {
       if (preference !== undefined) {
-        await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Language', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'General', exact: true }).click()
         await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(preference)
       }
       await page.getByRole('button', { name: '关闭设置', exact: true }).click()
@@ -783,16 +787,17 @@ it.skipIf(!ready)('registers Example without UI changes, preserves legacy Ark, g
     await view.getByRole('button', { name: '设置', exact: true }).click()
     const settings = view.getByRole('dialog', { name: '设置', exact: true })
     expect(readFileSync(join(dataDir, 'providers.json'), 'utf8')).toBe(legacyBytes)
-    await settings.getByRole('button', { name: /^Retired service/ }).click()
+    await openService(settings, /^Retired service/)
     expect(await settings.getByLabel('名称', { exact: true }).isDisabled()).toBe(true)
     expect(await settings.getByText(/此服务不可用，仅可删除/).isVisible()).toBe(true)
     expect(await settings.getByRole('button', { name: '删除服务', exact: true }).isEnabled()).toBe(true)
-    await settings.getByRole('button', { name: /^Legacy Ark/ }).click()
+    await openService(settings, /^Legacy Ark/)
     await settings.getByLabel('名称', { exact: true }).fill('Legacy Ark edited')
     await settings.getByRole('button', { name: '保存配置', exact: true }).click()
     await expect.poll(async () => (await link.call('providers.list')).providers.find((p: any) => p.id === 'legacy-ark')?.label).toBe('Legacy Ark edited')
     expect(JSON.parse(readFileSync(join(dataDir, 'providers.json'), 'utf8')).providers[0]).toEqual({ ...legacy.providers[0], label: 'Legacy Ark edited' })
 
+    await settings.getByRole('button', { name: '返回生成服务', exact: true }).click()
     await settings.getByRole('button', { name: '+ 添加服务', exact: true }).click()
     const chooser = settings.getByRole('dialog', { name: '选择生成服务' })
     expect(await chooser.getByRole('button', { name: /火山方舟/ }).isVisible()).toBe(true)
@@ -847,21 +852,22 @@ it.skipIf(!ready)('registers Example without UI changes, preserves legacy Ark, g
     await view.getByRole('button', { name: '设置', exact: true }).click()
     for (const locale of ['zh', 'en'] as const) {
       if (locale === 'en') {
-        await settings.getByRole('button', { name: '语言', exact: true }).click()
+        await settings.getByRole('button', { name: '通用', exact: true }).click()
         await settings.getByLabel('语言', { exact: true }).selectOption('en')
       }
       const dialog = view.getByRole('dialog', { name: locale === 'zh' ? '设置' : 'Settings', exact: true })
-      await dialog.getByRole('button', { name: /^Mock/ }).click()
+      const list = locale === 'zh' ? '生成服务' : 'Generation services'
+      await dialog.getByRole('navigation').getByRole('button', { name: list, exact: true }).click()
       await view.evaluate(() => document.fonts.ready)
       await view.screenshot({ animations: 'disabled', path: join(screenshots, `services-list-${locale}.png`) })
       const add = dialog.getByRole('button', { name: locale === 'zh' ? '+ 添加服务' : '+ Add service', exact: true })
       await add.click()
       await view.screenshot({ animations: 'disabled', path: join(screenshots, `services-chooser-${locale}.png`) })
       await view.keyboard.press('Escape')
-      expect(await add.evaluate(element => element === document.activeElement)).toBe(true)
-      await dialog.getByRole('button', { name: /^Example service/ }).click()
+      await expect.poll(() => add.evaluate(element => element === document.activeElement)).toBe(true)
+      await openService(dialog, /^Example service/, list)
       await view.screenshot({ animations: 'disabled', path: join(screenshots, `services-example-${locale}.png`) })
-      await dialog.getByRole('button', { name: /^Retired service/ }).click()
+      await openService(dialog, /^Retired service/, list)
       await view.screenshot({ animations: 'disabled', path: join(screenshots, `services-unavailable-${locale}.png`) })
     }
   } finally {

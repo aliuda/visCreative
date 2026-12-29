@@ -26,8 +26,8 @@ export const nextSummary = (previous: boolean, zoom: number) => zoom < (previous
 export const zoomStep = (zoom: number) => 2 ** (Math.floor(Math.log2(Math.max(zoom, SCALE_FLOOR)) * 8 + 1e-9) / 8)
 /** Holds a 14 px frame title at 12 px or a little more on screen */
 export const frameHeaderScale = (zoom: number) => zoom < FRAME_TITLE_ZOOM ? FRAME_TITLE_ZOOM / zoomStep(zoom) : 1
-/** Holds an 11 px card title at 11 px or a little more on screen */
-export const nodeLabelScale = (zoom: number) => zoom < 1 ? 1 / zoomStep(zoom) : 1
+/** Holds an 11 px card title at 11 px or a little more on screen, zoomed in as well as out */
+export const nodeLabelScale = (zoom: number) => 1 / zoomStep(zoom)
 
 /** What the canvas shows at a zoom level. A new object only when an answer changes. */
 export type DetailLevel = {
@@ -40,6 +40,7 @@ export type DetailLevel = {
 /** Refs that follow the zoom without rendering React. Their identity never changes, so reading them costs no render. */
 export type ZoomTrackers = {
   readonly frame: ZoomScaleRef
+  /** Card labels, the handles beside a card and the edge layer: everything that keeps its size on screen at any zoom */
   readonly label: ZoomScaleRef
   readonly metadata: WidthGate['track']
 }
@@ -62,7 +63,7 @@ export function createCanvasZoom(initial: number) {
     const scaled = zoomStep(zoom)
     text.set(summary ? scaled : undefined)
     frame.set(zoom < FRAME_TITLE_ZOOM ? scaled : undefined)
-    label.set(zoom < 1 ? scaled : undefined)
+    label.set(scaled === 1 ? undefined : scaled)
     metadata.set(zoom)
     if (summary === level.summary && low === level.low) return
     level = { summary, low }

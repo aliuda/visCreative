@@ -1,6 +1,7 @@
 name: Desktop preview
 
-# Builds, verifies and uploads unsigned preview installers. Publishing a release stays a manual maintainer action.
+# Builds, verifies and uploads unsigned preview installers, and prepares a draft release from them on request.
+# Publishing stays a manual maintainer action: nothing here publishes a release or creates a tag (RFC 0042 §8).
 on:
   workflow_dispatch:
     inputs:
@@ -18,6 +19,15 @@ on:
         type: string
         required: false
         default: ''
+      expected_sha:
+        description: Full commit SHA this run must build; also requires the version in apps/desktop/package.json
+        type: string
+        required: false
+        default: ''
+      create_draft:
+        description: Create the draft release (needs both platforms and docs/releases/v<version>.json, and no release of this version yet)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,6 +45,11 @@ jobs:
     outputs:
       version: ${{ steps.validate.outputs.version }}
     steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
       # Inputs reach scripts only through env. Later jobs read the validated output, never the raw version.
       - name: Validate the version and FFmpeg run ID
         id: validate
@@ -56,6 +71,36 @@ jobs:
             exit 1
           fi
           printf 'version=%s\n' "$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+
+      # A plain manual run may still build any version from any commit.
+      - name: Require the expected commit and the canonical version
+        if: inputs.expected_sha != '' || inputs.create_draft
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          if [ -n "$EXPECTED_SHA" ] && [ "$EXPECTED_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::This run is for $GITHUB_SHA, which is not expected_sha"
+            exit 1
+          fi
+          package_version=$(node -p "require('./apps/desktop/package.json').version")
+          if [ "$VERSION" != "$package_version" ]; then
+            echo "::error::version is $VERSION, but apps/desktop/package.json has $package_version"
+            exit 1
+          fi
+
+      # Here, so a draft that cannot be made fails before the builds.
+      - name: Require everything a draft release needs
+        if: inputs.create_draft
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          if [ "$PLATFORM" != all ]; then
+            echo '::error::create_draft needs platform "all"'
+            exit 1
+          fi
+          node scripts/release-manifest.mjs validate "$VERSION" --no-pr-refs
 
   build-windows:
     name: Windows x64 installer
@@ -107,11 +152,15 @@ jobs:
             echo "::error::Run $run_id is not a successful ffmpeg-windows.yml run on main in $GITHUB_REPOSITORY"
             exit 1
           fi
-          available=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" -f name=ffmpeg-win32-x64-release --jq '[.artifacts[] | select(.expired | not)] | length')
-          if [ "$available" = 0 ]; then
+          expires=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" -f name=ffmpeg-win32-x64-release --jq '[.artifacts[] | select(.expired | not)] | max_by(.created_at) | .expires_at // empty')
+          if [ -z "$expires" ]; then
             echo "::error::Run $run_id has no unexpired ffmpeg-win32-x64-release artifact; run ffmpeg-windows.yml again"
             exit 1
           fi
+          # The stored build must come from the recipe in this checkout and outlast the release work. A run named in the
+          # inputs only gets a warning. The API lists the recipe's Git objects, so no history is needed.
+          gh api "repos/$GITHUB_REPOSITORY/contents/scripts?ref=$sha" --jq '.[] | "\(.path) \(.sha)"' > "$RUNNER_TEMP/ffmpeg-recipe.txt"
+          node scripts/release-assets.mjs ffmpeg-freshness --expires-at "$expires" --recipe "$RUNNER_TEMP/ffmpeg-recipe.txt" ${INPUT_RUN_ID:+--override}
           printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
           printf 'Windows FFmpeg: run %s, commit %s\n' "$run_id" "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -200,6 +249,21 @@ jobs:
           }
           [IO.File]::WriteAllText("$assets/SHA256SUMS-win-x64.txt", ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
           $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      # A small file of its own, so a release can be checked without downloading the installers.
+      - name: Record the Windows release evidence
+        run: |
+          node scripts/release-assets.mjs evidence --platform win-x64 --version "$VIS_RELEASE_VERSION" --commit "$GITHUB_SHA" \
+            --assets "$RUNNER_TEMP/release-assets" --smoke "$RUNNER_TEMP/desktop-logs/smoke-report.json" --out "$RUNNER_TEMP/evidence-win-x64.json"
+
+      - name: Upload the Windows release evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-evidence-win-x64-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/evidence-win-x64.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
       - name: Upload the Windows release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -349,6 +413,21 @@ jobs:
           shasum -a 256 "$dmg" "$source" > SHA256SUMS-mac-arm64.txt
           tee -a "$GITHUB_STEP_SUMMARY" < SHA256SUMS-mac-arm64.txt
 
+      # A small file of its own, so a release can be checked without downloading the installers.
+      - name: Record the macOS release evidence
+        run: |
+          node scripts/release-assets.mjs evidence --platform mac-arm64 --version "$VIS_RELEASE_VERSION" --commit "$GITHUB_SHA" \
+            --assets "$RUNNER_TEMP/release-assets" --smoke "$RUNNER_TEMP/desktop-logs/smoke-report.json" --out "$RUNNER_TEMP/evidence-mac-arm64.json"
+
+      - name: Upload the macOS release evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-evidence-mac-arm64-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/evidence-mac-arm64.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
       - name: Upload the macOS release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -368,3 +447,94 @@ jobs:
           path: ${{ runner.temp }}/desktop-logs/
           if-no-files-found: ignore
           retention-days: 7
+
+  draft:
+    name: Draft release
+    needs: [prepare, build-windows, build-macos]
+    if: inputs.create_draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One draft per version, whatever branch or platform choice started the run.
+    concurrency:
+      group: desktop-draft-${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      release-id: ${{ steps.draft.outputs.release-id }}
+    env:
+      VIS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Download the files and evidence of both builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+
+      - name: Verify every file against its evidence and write SHA256SUMS
+        run: |
+          node scripts/release-assets.mjs verify --version "$VIS_RELEASE_VERSION" --commit "$GITHUB_SHA" \
+            --assets "$RUNNER_TEMP/release" --evidence "$RUNNER_TEMP/release"
+          node scripts/release-manifest.mjs notes "$VIS_RELEASE_VERSION" --no-pr-refs --commit "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+
+      # Nothing here deletes a release: one that is a draft in the list may be published a moment later.
+      - name: Create the draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.prepare.outputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          list_releases() { gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"'; }
+          releases=$(list_releases)
+          if [ -n "$releases" ]; then
+            while read -r id draft; do
+              if [ "$draft" = true ]; then state='a draft'; else state=published; fi
+              echo "::error::A release for $TAG already exists: ID $id, $state"
+            done <<< "$releases"
+            echo '::error::Nothing was changed. If it is an abandoned draft, check it on GitHub and delete it there, then run this job again'
+            exit 1
+          fi
+          # Publishing would use an existing tag and ignore the commit this draft targets.
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')
+          if [ -n "$tags" ]; then
+            echo "::error::The tag $TAG exists without a published release; remove it or choose another version"
+            exit 1
+          fi
+          files=()
+          while read -r _ name; do files+=("$name"); done < SHA256SUMS
+          gh release create "$TAG" "${files[@]}" SHA256SUMS --draft --prerelease --target "$GITHUB_SHA" \
+            --title "visCreative $VIS_RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+          # A new draft can take a moment to appear in the list.
+          for attempt in 1 2 3 4 5; do
+            id=$(list_releases | cut -d' ' -f1)
+            [ -z "$id" ] || break
+            sleep 3
+          done
+          if [[ ! "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Expected exactly one release for $TAG after creating the draft; check them on GitHub"
+            exit 1
+          fi
+          # GitHub hashes what it received: exactly these five files, for this commit, still unpublished.
+          { cat SHA256SUMS; sha256sum SHA256SUMS; } | sort > "$RUNNER_TEMP/expected.txt"
+          gh api "repos/$GH_REPO/releases/$id" > "$RUNNER_TEMP/draft.json"
+          jq -r '.assets[] | "\(.digest // "" | ltrimstr("sha256:"))  \(.name)"' "$RUNNER_TEMP/draft.json" | sort | diff "$RUNNER_TEMP/expected.txt" -
+          jq -e '.draft and .prerelease and .target_commitish == env.GITHUB_SHA' "$RUNNER_TEMP/draft.json" > /dev/null
+
+          printf 'release-id=%s\n' "$id" >> "$GITHUB_OUTPUT"
+          {
+            printf '### Draft release %s\n\n' "$TAG"
+            printf -- '- Release ID: `%s`\n- Commit: `%s`\n- %s\n\n' "$id" "$GITHUB_SHA" "$(jq -r .html_url "$RUNNER_TEMP/draft.json")"
+            printf 'Not published. Compare the digests and check CI for this commit first.\n\n```\n%s\n```\n' "$(cat SHA256SUMS)"
+          } >> "$GITHUB_STEP_SUMMARY"

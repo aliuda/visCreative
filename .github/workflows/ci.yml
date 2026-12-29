@@ -42,6 +42,29 @@ jobs:
           INPUT_OS: ${{ inputs.os }}
         run: node scripts/ci-matrix.mjs
 
+  privacy:
+    name: Privacy of pull request commits
+    # `pnpm check` covers the text files. This adds file modes, binaries and exemptions that scripts/privacy-reviewed.txt does
+    # not list, and everything the pull request's commits introduce, with their messages and identities. The log names each exemption.
+    # Generic rules only, because personal terms never leave the maintainer's machine. A release is checked with those terms
+    # from a trusted checkout (`--repo`, RFC 0042 §1), since a pull request can change the script that runs here.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source with its history
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # HEAD is GitHub's test merge commit: its first parent is the base branch, its second the pull request.
+      - name: Check the merged tree and the pull request's commits
+        run: |
+          node scripts/check-privacy.mjs --strict --git-ref HEAD
+          base=$(git merge-base HEAD^1 HEAD^2)
+          node scripts/check-privacy.mjs --strict --range "$base..HEAD^2" --public
+
   verify:
     name: Check and build (${{ matrix.os }})
     needs: matrix

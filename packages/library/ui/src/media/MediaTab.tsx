@@ -31,6 +31,9 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
     })
   }, [])
   const tags = useMemo(() => [...new Set(Object.values(facets).flatMap(value => value?.tags.map(tag => tag.name) ?? []))].sort((a, b) => a.localeCompare(b)), [facets])
+  // Said once for the whole library: each empty kind already shows its zero
+  const nothing = !query && !host.entityId && !filters.unused && !filters.unlabeled && !filters.archived && !filters.tag
+    && (['audio', 'image', 'video'] as const).every(kind => facets[kind]?.categories.every(category => !category.count))
   const params = useMemo(() => ({ ...filters, query, entityId: host.entityId }), [filters, query, host.entityId])
   const ids = useMemo(() => new Set(selected.keys()), [selected])
   useEffect(() => {
@@ -68,6 +71,7 @@ export function MediaTab({ host, query = '', renderGroupIntoSetting }: {
     </div>
     {selected.size ? <div className="library-selection-bar"><span>{m.selected(format.number(selected.size))}</span>{host.labels !== false ? <button onClick={() => setBulk(true)}>{m.bulk}</button> : null}{renderGroupIntoSetting ? <button onClick={() => setGroup(true)}>{m.group}</button> : null}<button onClick={() => setSelected(new Map())}>{m.clear}</button></div> : null}
     {error ? <p role="alert">{describeError(error, locale)}</p> : null}
+    {nothing ? <p className="library-media-empty">{m.empty}</p> : null}
     <div className="library-media-sections">{(['audio', 'image', 'video'] as const).map(kind => <MediaSection key={kind} kind={kind} host={host} filters={params} selected={ids} entities={entities} onSelect={select} onOpen={open} onFacets={onFacets} onItems={onItems} />)}</div>
     {/* Read-only hosts (cloud viewers, reviewers) have no Import button and ignore drops, so the hint would point nowhere. */}
     {host.importFiles ? <p className="library-empty-hint">{m.emptyHint}</p> : null}

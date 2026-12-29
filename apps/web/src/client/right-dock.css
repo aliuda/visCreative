@@ -4,24 +4,46 @@
 .right-dock.is-resizing { transition: none; user-select: none; }
 /* Too narrow for the content's minimum beside a dock: only the rail keeps its place and the open dock floats above */
 .right-dock.is-overlay:not(.is-collapsed) > .right-dock-surface { z-index: 12; box-shadow: var(--vis-shadow); }
+/* Under a floating dock the canvas keeps its full width, so its container queries cannot see what is left of it. RightDock writes the
+   covered width to --vis-dock-inset and names the steps that apply in data-canvas-room (canvasUnderDock in dock-layout.ts).
+   compact: the bar keeps its main tools and a More menu. */
+.app-main[data-canvas-room~=compact] .react-flow__panel.vis-canvas-toolbar.bottom.center { left: 0; gap: 4px; transform: none; }
+.app-main[data-canvas-room~=compact] .vis-canvas-toolbar > :is(.is-secondary, .vis-toolbar-divider) { display: none; }
+.app-main[data-canvas-room~=compact] .vis-canvas-toolbar > .vis-toolbar-more { display: block; }
+/* The menu ends where the bar ends, so it opens over the canvas and not under the dock */
+.app-main[data-canvas-room~=compact] .vis-toolbar-menu { right: -7px; left: auto; width: min(200px, 100cqw - var(--vis-dock-inset, 0px) - 30px); }
+/* tight: the zoom bar shares the bottom edge only with its main controls */
+.app-main[data-canvas-room~=tight] .vis-canvas-navigation > .is-secondary { display: none; }
+.app-main[data-canvas-room~=tight] .vis-canvas-toolbar .vis-toolbar-menu .vis-toolbar-menu-navigation { display: flex; }
+/* slim: too narrow for two groups side by side, so they stack along the left edge */
+.app-main[data-canvas-room~=slim] .react-flow__panel.vis-canvas-navigation { right: auto; bottom: 54px; left: 0; }
+.app-main[data-canvas-room~=slim] .react-flow__panel.vis-canvas-history { top: 45px; }
+.app-main[data-canvas-room~=slim] .vis-organize-proposal-bar { top: 108px; flex-wrap: wrap; }
+.app-main[data-canvas-room~=slim] .vis-organize-proposal-copy { flex-basis: 100%; }
+.app-main[data-canvas-room~=slim] :is(.vis-minimap-slot, .vis-organize-proposal-icon, .vis-empty-shortcuts .vis-shortcut-list) { display: none; }
+/* minimal: More holds every tool. It takes its place at the left, so its menu opens to the right */
+.app-main[data-canvas-room~=minimal] .vis-canvas-toolbar > button { display: none; }
+.app-main[data-canvas-room~=minimal] .vis-toolbar-menu { right: auto; left: -7px; }
+/* none: a sliver of canvas, with nothing to work on until the dock closes. Hidden controls also leave the Tab order */
+.app-main[data-canvas-room~=none] :is(.react-flow__panel, .app-view-switch, .vis-organize-proposal-bar, .vis-empty-shortcuts) { visibility: hidden; }
 
 .right-dock-body { position: relative; display: flex; flex-direction: column; height: 100%; max-width: none; }
 .right-dock.is-collapsed > .right-dock-surface { overflow: hidden; }
 .right-dock.is-collapsed .right-dock-body { position: absolute; top: 0; left: 0; visibility: hidden; }
 
-.right-dock-header { flex: none; display: flex; align-items: center; height: 50px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); }
-.right-dock-tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--vis-border-chrome, var(--vis-panel-border)); border-radius: 8px; background: var(--vis-canvas); }
-.right-dock-tabs > [role=tab] { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-color: transparent; background: transparent; color: var(--vis-text-dim); font-weight: 500; white-space: nowrap; }
-.right-dock-tabs > [role=tab]:hover { color: var(--vis-text); }
-.right-dock-tabs > [role=tab][aria-selected=true] { border-color: var(--vis-node-border); background: var(--vis-node); color: var(--vis-text); }
+.right-dock-header { flex: none; display: flex; align-items: center; height: 50px; padding: 0 12px 0 16px; }
+.right-dock-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--vis-track); box-shadow: var(--vis-track-shadow), 0 1px 0 rgba(255, 255, 255, 0.05); }
+.right-dock-tabs > [role=tab] { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--vis-text-dim); font-weight: 500; white-space: nowrap; }
+.right-dock-tabs > [role=tab]:not([aria-selected=true]):hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.right-dock-tabs > [role=tab]:not([aria-selected=true]):active { background: var(--vis-key-pressed); box-shadow: var(--vis-key-pressed-shadow); }
+.right-dock-tabs > [role=tab][aria-selected=true] { background: var(--vis-thumb); color: var(--vis-text); box-shadow: var(--vis-thumb-shadow); }
 .right-dock-title { display: inline-flex; flex: none; align-items: center; gap: 6px; font-weight: 600; }
-.right-dock-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.right-dock-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 /* Side by side, each title stands over its own pane and the controls float at the end of the second one */
 .right-dock.is-split .right-dock-header { position: relative; }
 .right-dock.is-split .right-dock-actions { position: absolute; right: 12px; }
-.right-dock-actions kbd { color: var(--vis-text-faint); font: 11px/16px var(--vis-font); white-space: nowrap; }
 .right-dock-icon { display: inline-grid; flex: none; place-items: center; width: 30px; height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
-.right-dock-icon:hover:not([aria-disabled=true]) { background: var(--vis-node); color: var(--vis-text); }
+.right-dock-icon:hover:not([aria-disabled=true]) { background: var(--vis-fill-hover); color: var(--vis-text); }
 .right-dock-icon[aria-pressed=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
 .right-dock-icon[aria-disabled=true] { opacity: .5; cursor: default; }
 .right-dock-icon[aria-disabled=true]:hover { border-color: transparent; }

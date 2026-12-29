@@ -1,9 +1,15 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { agyKeychainClient, agyRuntimeCustomizations, resetAgyCustomizations, signatureVerifier } from './keychain'
+
+// The real one, counted: a launch counts here before the system has started anything
+vi.mock('node:child_process', async load => {
+  const actual = await load<typeof import('node:child_process')>()
+  return { ...actual, execFile: vi.fn(actual.execFile) }
+})
 
 let dir: string
 const machO = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
@@ -140,12 +146,19 @@ it.runIf(posix)('runs codesign off the event loop, once for concurrent checks, a
 })
 
 it.runIf(posix)('fails closed when codesign times out or cannot start, and checks again next time', async () => {
-  const { script, runs } = fakeCodesign(2)
+  // It hangs as long as this file is there, and would accept the target
+  const hanging = file('hanging', '')
+  const script = file('bin/codesign', `#!/bin/sh\nfor last; do :; done\nwhile [ -e '${hanging}' ]; do sleep 0.05; done\nexit "$(cat "$last")"\n`)
   const target = file('agy', '0')
-  const slow = signatureVerifier(script, 500)
-  expect(await slow(target)).toBe(false)
-  expect(await slow(target)).toBe(false)
-  expect(runs()).toHaveLength(2)
+  const verify = signatureVerifier(script, 300)
+  const launches = () => vi.mocked(execFile).mock.calls.filter(([command]) => command === script).length
+  expect(await verify(target)).toBe(false)
+  expect(launches()).toBe(1)
+  expect(await verify(target)).toBe(false)
+  expect(launches()).toBe(2)
+  // macOS can be slow to start a script it has not seen before, so the released one may need another try
+  rmSync(hanging)
+  await vi.waitFor(async () => expect(await verify(target)).toBe(true), 3_000)
   expect(await signatureVerifier(join(dir, 'no-codesign'))(target)).toBe(false)
 })
 

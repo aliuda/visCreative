@@ -1,15 +1,17 @@
 import { defineMessages } from '@vis/ui-kit'
 
 export const organizeProposalMessages = defineMessages({
-  bar: '画布整理建议', agent: 'Agent', preview: '预览', dismiss: '忽略',
+  bar: '画布整理建议', preview: '预览', dismiss: '忽略',
   mode: (mode: 'category' | 'script' | 'inPlace' | 'groups') => ({ category: '按类别', script: '按脚本', inPlace: '原地', groups: '按分组' })[mode],
-  suggestion: (session: string, count: string, mode: string, reason: string) => `${session} 建议${mode}整理 ${count} 个节点：${reason}`,
+  summary: (count: string, mode: string) => `建议${mode}整理 ${count} 个节点`,
+  position: (current: string, total: string) => `第 ${current} / ${total} 条建议`,
   more: (count: string) => `另有 ${count} 条`,
   empty: '没有剩余内容需要整理。', closed: '这条整理建议已结束，请关闭预览。', checking: '正在确认这条整理建议的状态…',
 }, {
-  bar: 'Canvas organize suggestion', agent: 'Agent', preview: 'Preview', dismiss: 'Dismiss',
+  bar: 'Canvas organize suggestion', preview: 'Preview', dismiss: 'Dismiss',
   mode: (mode: 'category' | 'script' | 'inPlace' | 'groups') => ({ category: 'by category', script: 'by script', inPlace: 'in place', groups: 'by groups' })[mode],
-  suggestion: (session: string, count: string, mode: string, reason: string) => `${session} suggests organizing ${count} nodes ${mode}: ${reason}`,
+  summary: (count: string, mode: string) => `Organize ${count} ${count === '1' ? 'node' : 'nodes'} ${mode}`,
+  position: (current: string, total: string) => `Suggestion ${current} of ${total}`,
   more: (count: string) => `+${count} more`,
   empty: 'There is nothing left to organize.', closed: 'This organize suggestion is closed. Close the preview to continue.', checking: 'Checking whether this organize suggestion is still open…',
 })

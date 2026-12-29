@@ -6,7 +6,11 @@ type PickResult = MethodResult<'fs.pickDirectory'>
 declare global {
   interface Window {
     /** Present only inside the desktop app (RFC 0046), injected by its preload script */
-    visDesktop?: { pickDirectory(defaultPath?: string): Promise<{ path?: string; cancelled: boolean }> }
+    visDesktop?: {
+      pickDirectory(defaultPath?: string): Promise<{ path?: string; cancelled: boolean }>
+      /** Tells the shell that this page reached the daemon; absent in older apps */
+      connected?(): void
+    }
   }
 }
 

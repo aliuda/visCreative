@@ -537,7 +537,8 @@ describe.skipIf(!ready)('Viewport culling and canvas gesture invariants', () => 
     await expect.poll(() => shadowSignature(card.nodeId)).toBe(selectedShadow)
 
     await panBy(-80, -45, true)
-    await centerFlowPoint(card.x + card.w / 2, card.y + card.h / 2)
+    // The title keeps its size at this zoom, so centering the card would leave it small, in the corner and under Undo
+    await centerFlowPoint(card.x + 40, card.y)
     await dragTitle(card.title!, 45, 25)
     await expect.poll(() => page.locator('.react-flow__node.dragging').count()).toBe(0)
     await toolbar().waitFor({ state: 'visible' })

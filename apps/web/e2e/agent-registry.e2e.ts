@@ -216,7 +216,7 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     const language = async (chinese: boolean, value: string) => {
       await page.getByRole('button', { name: chinese ? '设置' : 'Settings', exact: true }).click()
       const settings = page.getByRole('dialog', { name: chinese ? '设置' : 'Settings', exact: true })
-      await settings.getByRole('button', { name: chinese ? '语言' : 'Language', exact: true }).click()
+      await settings.getByRole('button', { name: chinese ? '通用' : 'General', exact: true }).click()
       await settings.getByRole('combobox', { name: chinese ? '语言' : 'Language', exact: true }).selectOption(value)
       const next = value === 'zh-CN'
       await expect.poll(() => page.locator('html').getAttribute('lang')).toBe(next ? 'zh-CN' : 'en')

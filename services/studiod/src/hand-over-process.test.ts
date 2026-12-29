@@ -45,7 +45,7 @@ it.runIf(process.platform === 'darwin').each(['End', 'Stop lead', 'Stop'])('%s s
   try {
     const { sessionId } = host.sessions.create({ requestId: 'create', agentKind: 'codex' })
     const current = () => host.sessions.list({}).sessions[0]!
-    const handed = action !== 'Stop' && await host.handOver.start({ requestId: 'start', sessionId, limits: { image: 0, video: 0, audio: 0 } })
+    const handed = action !== 'Stop' && await host.handOver.start({ requestId: 'start', sessionId, limits: { image: 0, video: 0, audio: 0 }, working: false })
     host.sessions.sendMessage({ requestId: 'send', sessionId, text: 'Start', refs: [] })
     await host.sessions.idle()
     await expect.poll(() => tool?.destroyed, { timeout: 3000 }).toBe(false)

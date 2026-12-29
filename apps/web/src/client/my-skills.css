@@ -1,25 +1,48 @@
 .my-skills { min-width: 0; }
-.my-skills header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.my-skills header h2 { margin: 0; }
-.my-skills > h3 { margin-top: 24px; }
-.my-skills ul { list-style: none; margin: 0 0 20px; padding: 0; }
-.my-skills li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--vis-panel-border); }
-.my-skills li > button:not(.my-skills-open) { flex: none; }
-.my-skills .my-skills-open { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; padding: 6px; background: transparent; border-color: transparent; text-align: left; overflow-wrap: anywhere; }
+.my-skills > .settings-pane-head { margin-bottom: 4px; }
+.my-skills-rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 8px 14px; }
+.my-skills .my-skills-open { display: flex; min-width: 0; flex-direction: column; gap: 4px; margin-left: -8px; padding: 4px 8px; background: transparent; border-color: transparent; text-align: left; overflow-wrap: anywhere; }
+.my-skills button.my-skills-open:hover:not(:disabled) { background: var(--vis-surface-hud); }
+/* The name is what a row is about; while something else is saving it must not flicker away */
+.my-skills button.my-skills-open:disabled { opacity: 1; }
+.my-skills-open strong { font-weight: 600; }
 .my-skills-open span { color: var(--vis-text-dim); font-size: 12px; line-height: 1.5; }
-.my-skills-open small { margin-left: 8px; padding: 2px 6px; color: var(--vis-accent-text); background: var(--vis-accent-soft); border-radius: var(--vis-radius-sm); font-weight: 400; }
-.my-skills-empty { padding: 24px 0; color: var(--vis-text-dim); }
-.my-skills-editor fieldset { border: 0; padding: 0; margin: 16px 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.my-skills-editor label { font-size: 12px; font-weight: 600; }
+.my-skills-open small { display: inline-block; margin-left: 8px; padding: 1px 6px; color: var(--vis-accent-text); background: var(--vis-accent-soft); border-radius: var(--vis-radius-sm); font-weight: 400; white-space: nowrap; }
+.my-skills-global { grid-column: 3; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vis-text-dim); }
+.my-skills-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.my-skills-state { flex: 1 1 180px; min-width: 0; color: var(--vis-text-dim); font-size: 12px; line-height: 1.5; }
+.my-skills-state .vis-skill-global-state { margin: 0; }
+.my-skills-state > button { padding: 1px 6px; font-size: 12px; }
+.my-skills-quiet { display: flex; flex-wrap: wrap; gap: 2px; margin-right: -8px; margin-left: auto; }
+.my-skills-quiet > button { padding: 3px 8px; background: transparent; border-color: transparent; color: var(--vis-text-dim); font-size: 12px; }
+.my-skills-quiet > button:hover:not(:disabled) { background: var(--vis-surface-hud); color: var(--vis-text); }
+.my-skills-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.my-skills > .my-skills-empty { margin-top: 16px; padding: 16px 14px; color: var(--vis-text-dim); }
+.my-skills > .my-skills-empty > * + * { border: 0; }
+.my-skills > .my-skills-empty > p { margin: 0 0 12px; }
+.my-skills-status { min-height: 18px; color: var(--vis-text-dim); font-size: 12px; }
+.my-skills-status:empty { min-height: 0; margin: 0; }
+.my-skills-problem { margin: 8px 0 16px; }
+.my-skills-editor { padding: 0; }
+.my-skills-field { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 14px; }
 .my-skills-editor textarea { resize: vertical; width: 100%; padding: 8px; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-input-edge); border-radius: var(--vis-radius-sm); font: inherit; line-height: 1.6; }
 .my-skills-editor .my-skills-body { font-family: var(--vis-mono); font-size: 12px; min-height: 200px; }
-.my-skills-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.my-skills li { flex-wrap: wrap; }
-.my-skills li > .my-skills-open { flex-basis: 180px; }
-.my-skills-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--vis-text-dim); }
-.my-skills-examples { margin: 16px 0 20px; }
-.my-skills-examples > summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 600; }
-.my-skills-examples > ul { margin-bottom: 0; }
+.my-skills-examples { margin: 20px 0; }
+.my-skills-examples > summary { width: fit-content; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--vis-text-dim); }
 .my-skills-examples code { margin: 0 8px; color: var(--vis-text-dim); font-weight: 400; }
-.my-skills-examples small { display: inline-block; margin-left: 0; white-space: nowrap; }
-.my-skills-preview { flex: 1 0 100%; box-sizing: border-box; min-width: 0; max-height: 280px; margin: 0; padding: 10px 12px; overflow: auto; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font-family: var(--vis-mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.my-skills-preview { grid-column: 1 / -1; box-sizing: border-box; min-width: 0; max-height: 280px; margin: 4px 0; padding: 10px 12px; overflow: auto; color: var(--vis-text); background: var(--vis-bg); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); font-family: var(--vis-mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* What just happened, near the bottom edge of the page while it applies (the page's own padding counts for sticky). It takes its own space at the end, so no row stays covered */
+.my-skills-notice > p { margin: 0; flex: 1 1 200px; }
+.my-skills-notice > p:empty { display: contents; }
+.my-skills-notice.is-shown { position: sticky; bottom: -12px; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 16px; padding: 8px 8px 8px 14px; background: var(--vis-surface-hud); border: 1px solid var(--vis-border-hud); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow-hud); }
+.provider-settings-content:has(.my-skills:not([hidden]) > .my-skills-notice.is-shown) { scroll-padding-bottom: 80px; }
+.my-skills-rows > li.is-shown { animation: my-skills-shown 2.4s ease-out; }
+@keyframes my-skills-shown { from { background: var(--vis-accent-soft); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .my-skills-rows > li.is-shown { animation-timing-function: steps(1, end); } }
+@media (max-width: 640px) {
+  .my-skills-rows > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .my-skills-global { grid-column: 2; }
+  .my-skills-notice.is-shown { bottom: -6px; }
+  .my-skills-rows > li[data-example] > .my-skills-open, .my-skills-rows > li > .my-skills-actions { grid-column: 1 / -1; }
+}

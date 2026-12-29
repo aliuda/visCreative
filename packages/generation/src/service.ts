@@ -1,6 +1,6 @@
 import type { AssetStore } from '@vis/assets'
 import { type CanvasDeliveryPort, VisError } from '@vis/domain'
-import { GENERATION_MAX_WAIT_MS, type GenerationLimits, type GenerationTarget, type MethodParams, type MethodResult } from '@vis/protocol'
+import { GENERATION_MAX_WAIT_MS, type GenerationLimits, type GenerationTarget, type JobStatus, type MediaKind, type MethodParams, type MethodResult } from '@vis/protocol'
 import { and, eq, inArray, isNull, runIdempotent, spaceSchema as s, type SpaceDb, type SpaceTx } from '@vis/storage'
 import type { ProviderAdapter } from './providers/types'
 import { DEFAULT_GENERATION_LIMITS, localDate, paidJobCount, type GenerationQuota } from './quota'
@@ -17,6 +17,10 @@ export type GenerationServiceDeps = {
   mapSubmitError?: (providerId: string, error: unknown) => unknown
   onSubmitError?: RunnerDeps['onSubmitError']
   onDelivered?: RunnerDeps['onDelivered']
+  /** After the commit, once per new job. Must return at once and never throw. */
+  onJobCreated?: (job: CreatedJob) => void
+  /** After each committed change of a job, a repeated one included. Must return at once and never throw. */
+  onJobChanged?: (job: { jobId: string; status: JobStatus; error?: unknown }) => void
   defaults: ProviderDefaults
   now?: () => number
   pollIntervalMs?: number
@@ -25,6 +29,8 @@ export type GenerationServiceDeps = {
   limits?: GenerationLimits
   quota?: GenerationQuota
 }
+
+export type CreatedJob = { jobId: string; kind: MediaKind; providerType: string | undefined; baseUrl: string | undefined; regenerate: boolean }
 
 export interface GenerationService {
   configure(providers: ProviderAdapter[], defaults: ProviderDefaults, limits?: GenerationLimits): void
@@ -65,6 +71,10 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
   let started = false
 
   const notify = (jobId: string) => {
+    if (deps.onJobChanged) {
+      const job = db.select({ status: s.generationJobs.status, error: s.generationJobs.error }).from(s.generationJobs).where(eq(s.generationJobs.id, jobId)).get()
+      if (job) deps.onJobChanged({ jobId, ...job })
+    }
     const set = waiters.get(jobId)
     if (!set) return
     waiters.delete(jobId)
@@ -165,10 +175,14 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
   function submitIdempotent(request: { requestId: string; method: string; params: unknown }, build: (tx: SpaceTx, ctx: SubmitContext) => MethodResult<'generation.submit'>) {
     let reservedJobId: string | undefined
     let selectedProvider: string | undefined
+    let created: CreatedJob | undefined
     let result: MethodResult<'generation.submit'>
     try {
       result = runIdempotent(db, request, tx => build(tx, {
         providers, defaults, now: now(), limits, delivery: deps.delivery, unsent: jobId => runner.unsent(jobId, tx),
+        ...(deps.onJobCreated ? { onCreated: ({ jobId, kind, adapter }) => {
+          created = { jobId, kind, providerType: adapter.type ?? adapter.configuration?.type, baseUrl: adapter.configuration?.baseUrl, regenerate: request.method === 'generation.regenerate' }
+        } } : {}),
         ...(request.method === 'generation.submit' && deps.mapSubmitError ? { onProviderSelected: id => { selectedProvider = id } } : {}),
         ...(deps.quota ? { reserve: (jobId, kind, byAgent) => {
           deps.quota!.reserve({ jobId, kind, now: now(), byAgent })
@@ -180,6 +194,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
       if (selectedProvider !== undefined && deps.mapSubmitError) throw deps.mapSubmitError(selectedProvider, error)
       throw error
     }
+    if (created) deps.onJobCreated!(created)
     if (!schedules.has(result.jobId) && readJobView(db, result.jobId)?.status === 'queued') {
       schedule(result.jobId, 0)
       wake()
