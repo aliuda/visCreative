@@ -458,18 +458,23 @@ describe('fixture 3: a telemetry.db that cannot be used', () => {
   })
   it('full', async () => {
     agree()
-    const started = await daemon({}, { openDb: file => {
+    // One flush sends until the queue is empty, so an answered request may be followed by another while the file still has room
+    server.state.reply = () => 'hang'
+    const started = await daemon({}, { periodicMs: 50, openDb: file => {
       const db = openTelemetryDb(file)
       db.$client.pragma(`max_page_count = ${db.$client.pragma('page_count', { simple: true })}`)
       return db
     } })
     const page = await ui(started, APP)
     await open(page)
-    // The pages already allocated take a few rows first
+    // The pages already allocated take a few rows first, and the first of them is on its way when the file is full
+    await page.call('telemetry.record', { event: 'day_active' })
+    await expect.poll(() => server.requests.length).toBe(1)
     for (let index = 0; index < 60 && (await status(page)).state === 'on'; index++) await page.call('telemetry.record', { event: 'startup_finished', outcome: 'failed', stage: 'hello', attach: 'reused', durationMs: index }).then(() => generate(page, 'works', 'vendor'))
     expect((await status(page)).state).toBe('failed')
     expect((await generate(page, 'works')).status).toBe('succeeded')
-    expect(server.requests.length).toBeLessThanOrEqual(1)
+    await quiet()
+    expect(server.requests).toHaveLength(1)
   }, 60_000)
   it('corrupt: off for this run, and a new file next time', async () => {
     agree()

@@ -664,3 +664,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** `vi.waitFor` reports the last failed assertion. Without one, its first async call was still pending after the default second, so the status it waited for was never read.
 - **Instead:** where the action has already been awaited, read the state once without a deadline. This is also stricter: a wait of some seconds would accept an end that only the one-second watch timer brought. Give waits for what comes by itself five seconds.
 - **Found in:** `services/studiod/src/hand-over-hold.test.ts`, [RFC 0062](../rfc/0062-hand-over.md), 2026-12-29.
+
+## One telemetry flush can send more than one request
+
+- **Symptom:** the test of a full `telemetry.db` failed once on `ubuntu-24.04` with `expected 2 to be less than or equal to 1` requests.
+- **Cause:** a flush sends batch after batch until the queue is empty. A row that is queued while the first request waits for its answer goes out in a second one, which is right as long as the file has room. The test counted all requests, not those after the failure.
+- **Instead:** let the fake server hang on the first request, so that exactly one is in flight when the file is full. Then keep the periodic flush short and wait a few of its turns, to see that nothing more is sent.
+- **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
