@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { desktopVersion } from '../apps/desktop/packaging-helpers.mjs'
 
-const REPO_URL = 'https://github.com/aliuda/visCreative'
+export const REPO_URL = 'https://github.com/aliuda/visCreative'
 export const CATEGORIES = ['added', 'improved', 'fixed']
 export const READMES = { 'README.md': 'en', 'README.zh-CN.md': 'zh' }
 const BEGIN = '<!-- release:begin -->'

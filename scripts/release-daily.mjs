@@ -1,0 +1,452 @@
+#!/usr/bin/env node
+// One release from the public repository, step by step (RFC 0042 §9). Each command checks its own preconditions again, so a
+// stopped release continues with the next command. Builds and the draft stay with .github/workflows/desktop-preview.yml.
+//
+//   node scripts/release-daily.mjs status [--json]                          what changed since the last release, read-only
+//   node scripts/release-daily.mjs dry-run [--manifest <path>] [--canary <term>] [--words-sha256 <hex>] [--ack-risk] [--json]
+//                                                                           status, privacy and manifest; exits 1 with blockers
+//   node scripts/release-daily.mjs prepare --version <v> --manifest <path> [--ack-risk]      write the release files, uncommitted
+//   node scripts/release-daily.mjs publish --version <v> --run-id <id> [--ack-risk]          tag and publish the run's draft
+//   node scripts/release-daily.mjs sync-site --version <v> --site-repo <path> [--deploy]     update the website's release data
+//
+// Migrations, telemetry and any version but the next preview need --ack-risk, which only the maintainer decides to pass.
+// `publish` and `sync-site --deploy` change what users see: Agents run them only on the maintainer's explicit request.
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { desktopVersion } from '../apps/desktop/packaging-helpers.mjs'
+import { ALL_OS } from './ci-matrix.mjs'
+import { evidenceName, FFMPEG_RECIPE, ffmpegProblems, PLATFORMS } from './release-assets.mjs'
+import { assetNames, manifestProblems, READMES, readManifest, renderReadmeBlock, REPO_URL, siteEntry, updateReadme } from './release-manifest.mjs'
+import { withoutGitEnv } from './shift-left-select.mjs'
+
+const REPO = new URL(REPO_URL).pathname.slice(1)
+const SITE_URL = 'https://everythingviscreative.com'
+const PACKAGE = 'apps/desktop/package.json'
+const SITE_DATA = 'src/data/releases.json'
+const SITE_CANVAS = 'vendor/viscreative'
+const PROBE_ATTEMPTS = 5
+
+// ---- Pure rules ----
+
+/** Semantic version precedence: numbers compare as numbers, and a preview comes before the release it leads up to. */
+export function compareVersions(a, b) {
+  const [x, y] = [a, b].map(version => {
+    const [, core, pre] = /^([^-+]+)(?:-([^+]+))?/.exec(version)
+    return { core: core.split('.'), pre: pre?.split('.') }
+  })
+  const compare = (p, q) => {
+    for (let i = 0; i < Math.max(p.length, q.length); i++) {
+      if (p[i] === undefined || q[i] === undefined) return p[i] === undefined ? -1 : 1
+      if (p[i] === q[i]) continue
+      const [m, n] = [p[i], q[i]].map(part => /^\d+$/.test(part))
+      if (m && n) return Number(p[i]) - Number(q[i])
+      return m !== n ? (m ? -1 : 1) : p[i] < q[i] ? -1 : 1
+    }
+    return 0
+  }
+  return compare(x.core, y.core) || (x.pre && y.pre ? compare(x.pre, y.pre) : Number(!x.pre) - Number(!y.pre))
+}
+
+/** The only version a release may take without --ack-risk; null after a version that is not a numbered preview. */
+export function nextPreview(version) {
+  const [, base, number] = /^(\d+\.\d+\.\d+-preview)\.(\d+)$/.exec(version) ?? []
+  return base ? `${base}.${Number(number) + 1}` : null
+}
+
+const TESTS = [/(^|\/)(e2e|testing|__snapshots__|agent-eval|perf)\//, /\.(test|e2e|eval-test|perf)\.[cm]?[jt]sx?$/, /(^|\/)vitest\.([\w-]+\.)*config\.ts$/]
+const PROSE = [/^docs\//, /^README[^/]*\.md$/, /^(AGENTS|CLAUDE|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY)\.md$/]
+// Gates and release tools that no package is built from. Every other script counts, the FFmpeg recipe and build-info.mjs included.
+const TOOLING = [/^\.(github|claude)\//, /^scripts\/hooks\//, /^scripts\/((check|shift-left|release|privacy)-[\w-]+|ci-matrix|e2e-shards|dev-studiod)\.(mjs|txt)$/]
+const matches = (patterns, path) => patterns.some(pattern => pattern.test(path))
+
+/** Whether a changed path can reach what users install. A path nobody listed does, so a new directory is never overlooked. */
+export const isReleasable = path => !matches([...TESTS, ...PROSE, ...TOOLING], path)
+
+/** Changes that a person must accept. `endpointPaths` are files whose changed lines name a telemetry build variable. */
+export function riskyChanges(paths, endpointPaths = []) {
+  const live = path => !matches([...TESTS, ...PROSE], path)
+  const telemetry = path => /telemetry/i.test(path) || ['runtime/build-info.ts', 'scripts/build-info.mjs'].includes(path) || endpointPaths.includes(path)
+  return [
+    { kind: 'migration', paths: paths.filter(path => path.startsWith('packages/storage/migrations/')) },
+    { kind: 'telemetry', paths: paths.filter(path => live(path) && telemetry(path)) },
+  ].filter(risk => risk.paths.length)
+}
+
+/** The five files of a release. */
+const releaseFiles = version => [...Object.values(assetNames(version)), 'SHA256SUMS']
+
+/** What the draft must hold, from the evidence both build jobs wrote: name → size and SHA-256, with SHA256SUMS itself. */
+export function expectedAssets(records, { version, commit }) {
+  const expected = new Map()
+  let sums = ''
+  for (const [platform, keys] of Object.entries(PLATFORMS)) {
+    const record = records[platform]
+    for (const [key, value] of Object.entries({ platform, version, commit, smoke: 'passed' })) if (record?.[key] !== value) throw new Error(`the ${platform} evidence of this run has another ${key}`)
+    for (const [i, file] of [record.installer, record.ffmpegSource].entries()) {
+      const name = assetNames(version)[keys[i]]
+      if (file?.name !== name || !Number.isSafeInteger(file.size) || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new Error(`the ${platform} evidence does not describe ${name}`)
+      expected.set(name, { size: file.size, sha256: file.sha256 })
+      sums += `${file.sha256}  ${name}\n`
+    }
+  }
+  return expected.set('SHA256SUMS', { size: Buffer.byteLength(sums), sha256: createHash('sha256').update(sums).digest('hex') })
+}
+
+/** Why a GitHub release is not the one its run built. */
+export function releaseProblems(release, { version, commit, draft, expected }) {
+  const problems = []
+  for (const [key, value] of Object.entries({ tag_name: `v${version}`, draft, prerelease: true, target_commitish: commit })) if (release[key] !== value) problems.push(`${key} is ${release[key]}, not ${value}`)
+  for (const { name } of release.assets) if (!expected.has(name)) problems.push(`${name} does not belong to this release`)
+  for (const [name, { size, sha256 }] of expected) {
+    const found = release.assets.filter(asset => asset.name === name)
+    if (found.length !== 1 || found[0].state !== 'uploaded') problems.push(`${name} is not uploaded`)
+    else if (found[0].size !== size || found[0].digest !== `sha256:${sha256}`) problems.push(`${name} differs from what the run built`)
+  }
+  return problems
+}
+
+/** Put a release into the website's list, newest first. The captures the website adds to an entry stay. */
+export function upsertSiteEntry(entries, entry) {
+  const known = entries.findIndex(({ version }) => version === entry.version)
+  if (known >= 0) return entries.with(known, { ...entry, ...(entries[known].media ? { media: entries[known].media } : {}) })
+  const older = entries.findIndex(({ version }) => compareVersions(version, entry.version) < 0)
+  return entries.toSpliced(older < 0 ? entries.length : older, 0, entry)
+}
+
+// ---- Reading Git, GitHub and the website ----
+
+const git = (ctx, ...args) => ctx.run('git', args, { cwd: ctx.root })
+const api = (ctx, path, ...args) => JSON.parse(ctx.run('gh', ['api', ...args, `repos/${REPO}/${path}`], { cwd: ctx.root }))
+const pages = (ctx, path) => api(ctx, path, '--paginate', '--slurp').flat()
+const list = (title, lines) => `${title}\n${lines.map(line => `  - ${line}`).join('\n')}`
+const listReleases = ctx => pages(ctx, 'releases?per_page=100')
+/** The commit a tag stands for, also when the tag is annotated. */
+const peel = (ctx, tag) => api(ctx, `commits/tags/${tag}`).sha
+
+function versionOf(tag) {
+  try { return tag.startsWith('v') ? desktopVersion(tag.slice(1)) : null } catch { return null }
+}
+
+/**
+ * The last release still on offer, and everything between it and `commit`. `version` is the one about to be released;
+ * without it the version in the desktop package is judged. Tags count as used, so a withdrawn or deleted release never
+ * gives its number away.
+ */
+function assess(ctx, { commit, version }) {
+  const releases = listReleases(ctx)
+  const published = releases.filter(({ draft, tag_name: tag }) => !draft && versionOf(tag)).map(({ tag_name: tag }) => versionOf(tag)).sort(compareVersions).reverse()
+  const tags = pages(ctx, 'git/matching-refs/tags/v').map(({ ref }) => versionOf(ref.slice('refs/tags/'.length))).filter(Boolean)
+  const described = new Set(git(ctx, 'ls-tree', '-z', '--name-only', commit, 'docs/releases/').split('\0'))
+  const withdrawn = name => described.has(`docs/releases/v${name}.json`) && JSON.parse(git(ctx, 'show', `${commit}:docs/releases/v${name}.json`)).withdrawn === true
+  const latest = published.find(name => !withdrawn(name))
+  if (!latest) throw new Error('there is no published release to compare with')
+
+  const used = [...new Set([...published, ...tags])]
+  // Its own tag may already exist when an interrupted publish runs again
+  const consumed = used.filter(name => name !== version).sort(compareVersions).at(-1)
+  const next = nextPreview(consumed)
+  const since = peel(ctx, `v${latest}`)
+  try { git(ctx, 'cat-file', '-e', `${since}^{commit}`) }
+  catch { throw new Error(`the commit of v${latest} is not in this clone; fetch the public repository first`) }
+
+  const diff = (...args) => git(ctx, 'diff', '--name-only', '--no-renames', '-z', ...args, since, commit).split('\0').filter(Boolean)
+  const paths = diff()
+  const risks = riskyChanges(paths, diff('-GVIS_(HOSTED_)?TELEMETRY|TELEMETRY_ENDPOINT'))
+  const planned = version ?? JSON.parse(git(ctx, 'show', `${commit}:${PACKAGE}`)).version
+  // The package keeps the last prepared version until the next `prepare`
+  if (planned !== next && (version || !used.includes(planned))) risks.push({ kind: 'version', paths: [`${planned} instead of ${next ?? `a preview after ${consumed}`}`] })
+  const releasablePaths = paths.filter(isReleasable)
+  return { commit, latest: { version: latest, commit: since }, used, consumed, next, releasable: releasablePaths.length > 0, releasablePaths, skippedPaths: paths.filter(path => !isReleasable(path)), risks, drafts: releases.filter(({ draft }) => draft).map(({ tag_name: tag }) => tag) }
+}
+
+const riskLines = risks => risks.map(({ kind, paths }) => `${kind}: ${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`)
+const takenProblem = ({ used, consumed }, version) => used.includes(version) ? `v${version} is already used by a release or a tag`
+  : compareVersions(version, consumed) < 0 ? `v${version} is older than v${consumed}` : null
+
+function requireAck(ctx, risks, acknowledged) {
+  if (!risks.length) return
+  if (!acknowledged) throw new Error(list('the maintainer has to accept these changes with --ack-risk:', riskLines(risks)))
+  ctx.log(list('Accepted with --ack-risk:', riskLines(risks)))
+}
+
+/** The Windows FFmpeg build the release workflow would package, judged by the workflow's own rules. */
+function ffmpegState(ctx, commit) {
+  const [run] = api(ctx, 'actions/workflows/ffmpeg-windows.yml/runs?branch=main&status=success&per_page=1').workflow_runs
+  if (!run) return { problems: ['no successful ffmpeg-windows.yml run on main'] }
+  const expiresAt = api(ctx, `actions/runs/${run.id}/artifacts?name=ffmpeg-win32-x64-release`).artifacts
+    .filter(({ expired }) => !expired).sort((a, b) => a.created_at < b.created_at ? 1 : -1)[0]?.expires_at
+  const built = Object.fromEntries(api(ctx, `contents/scripts?ref=${run.head_sha}`).map(({ path, sha }) => [path, sha]))
+  const current = Object.fromEntries(git(ctx, 'ls-tree', '-z', commit, ...FFMPEG_RECIPE).split('\0').filter(Boolean).map(line => {
+    const [, id, path] = /^\d+ \w+ (\w+)\t(.+)$/.exec(line)
+    return [path, id]
+  }))
+  return { runId: run.id, expiresAt, problems: ffmpegProblems({ expiresAt, now: ctx.now(), built, current }) }
+}
+
+async function siteState(ctx, latest) {
+  try {
+    const response = await ctx.fetch(`${SITE_URL}/release.json`, { cache: 'no-store' })
+    if (response.status !== 200) return { problem: `the website answers ${response.status} for /release.json` }
+    const { version, tag } = await response.json()
+    return { version, ...(version === latest && tag === `v${latest}` ? {} : { problem: `the website offers ${version}, but the latest release is ${latest}` }) }
+  } catch (error) { return { problem: `cannot read the website's /release.json: ${error.message}` } }
+}
+
+/** Anonymous downloads, as a user gets them: every file answers 200 with its exact size. A new release may take a moment. */
+async function probeAssets(ctx, version, assets) {
+  const problems = []
+  for (const name of releaseFiles(version)) {
+    const size = assets.find(asset => asset.name === name)?.size
+    if (size === undefined) { problems.push(`${name} is not in the release`); continue }
+    let problem
+    for (let attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
+      if (attempt > 1) await ctx.sleep(3000)
+      try {
+        const { status, headers } = await ctx.fetch(`${REPO_URL}/releases/download/v${version}/${name}`, { method: 'HEAD', redirect: 'follow', headers: { 'accept-encoding': 'identity' } })
+        problem = status !== 200 ? `${name} answers ${status}` : Number(headers.get('content-length')) !== size ? `${name} has ${headers.get('content-length')} bytes, not ${size}` : null
+      } catch (error) { problem = `${name}: ${error.message}` }
+      if (!problem) break
+    }
+    if (problem) problems.push(problem)
+  }
+  if (problems.length) throw new Error(list(`the downloads of v${version} are not ready:`, problems))
+}
+
+// ---- Commands ----
+
+const headOf = ctx => git(ctx, 'rev-parse', 'HEAD').trim()
+const staleProblem = (ctx, commit) => {
+  const main = api(ctx, 'commits/heads/main').sha
+  return main === commit ? null : `HEAD is ${commit.slice(0, 8)}, but main of ${REPO} is ${main.slice(0, 8)}`
+}
+
+export async function status(ctx, { version, acknowledged = false } = {}) {
+  const commit = headOf(ctx)
+  const state = assess(ctx, { commit, version })
+  const ffmpeg = ffmpegState(ctx, commit)
+  const site = await siteState(ctx, state.latest.version)
+  const planned = version ?? state.next
+  const blockers = [
+    staleProblem(ctx, commit),
+    planned ? takenProblem(state, planned) : `no preview number follows ${state.consumed}; choose the version`,
+    planned && state.drafts.includes(`v${planned}`) ? `a draft of v${planned} already exists` : null,
+    ...(acknowledged ? [] : riskLines(state.risks).map(line => `needs --ack-risk, ${line}`)),
+    ...ffmpeg.problems.map(problem => `Windows FFmpeg: ${problem}`),
+    site.problem,
+  ].filter(Boolean)
+  return { ...state, ffmpeg, site, blockers }
+}
+
+function readCandidate(path) {
+  let manifest
+  try { manifest = JSON.parse(readFileSync(path, 'utf8')) }
+  catch (error) { throw new Error(`cannot read the candidate manifest: ${error.message}`) }
+  const problems = manifestProblems(manifest, { noPrRefs: true })
+  if (manifest?.withdrawn) problems.push('a new release cannot be withdrawn')
+  if (problems.length) throw new Error(list('the candidate manifest is not valid:', problems))
+  return manifest
+}
+
+export async function dryRun(ctx, { manifest: path, canary, 'words-sha256': words, 'ack-risk': acknowledged }) {
+  const problems = []
+  let candidate
+  if (path) try { candidate = readCandidate(path) } catch (error) { problems.push(error.message) }
+  const report = await status(ctx, { version: candidate?.version, acknowledged })
+  // Without a canary the check itself demands a term of the words file that is in effect
+  const args = ['scripts/check-privacy.mjs', '--strict', '--require-words-file', ...(canary ? ['--canary', canary] : []), ...(words ? ['--expected-words-sha256', words] : []), '--public', '--git-ref', 'HEAD']
+  try { ctx.run(process.execPath, args, { cwd: ctx.root }) }
+  catch (error) { problems.push(`privacy: ${error.message}`) }
+  return { ...report, candidate: candidate?.version ?? report.next, blockers: [...report.blockers, ...problems] }
+}
+
+export function prepare(ctx, { version, manifest: path, 'ack-risk': acknowledged }) {
+  const manifest = readCandidate(path)
+  if (manifest.version !== version) throw new Error(`the manifest describes ${manifest.version}, not ${version}`)
+  if (git(ctx, 'status', '--porcelain', '--untracked-files=all')) throw new Error('the working tree has uncommitted changes')
+  const commit = headOf(ctx)
+  // Risks that reached main after this checkout would go unnoticed
+  const stale = staleProblem(ctx, commit)
+  if (stale) throw new Error(stale)
+  const state = assess(ctx, { commit, version })
+  const taken = takenProblem(state, version)
+  if (taken) throw new Error(taken)
+  requireAck(ctx, state.risks, acknowledged)
+
+  const read = name => readFileSync(join(ctx.root, name), 'utf8')
+  const desktop = read(PACKAGE).replace(/^(\s*"version":\s*")[^"]*/m, (_, before) => before + version)
+  if (JSON.parse(desktop).version !== version) throw new Error(`cannot set the version in ${PACKAGE}`)
+  // Everything is rendered before the first write, so an error leaves the tree as it was
+  const files = {
+    [PACKAGE]: desktop,
+    [`docs/releases/v${version}.json`]: `${JSON.stringify(manifest, null, 2)}\n`,
+    ...Object.fromEntries(Object.entries(READMES).map(([name, locale]) => [name, updateReadme(read(name), renderReadmeBlock(manifest, locale))])),
+  }
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(ctx.root, name), text)
+  ctx.log(list(`Prepared v${version}, not committed:`, Object.keys(files)))
+  ctx.log('Merge these files through a pull request and wait for CI on main. Then run the Desktop preview workflow there with this version, expected_sha and create_draft.')
+}
+
+/** The newest full CI run of a commit on main. A pull request run proves nothing here: it tests another commit on fewer systems. */
+function requireGreenCi(ctx, commit) {
+  const [run] = api(ctx, `actions/workflows/ci.yml/runs?head_sha=${commit}&branch=main&per_page=100`).workflow_runs
+    .filter(({ event, head_sha: sha }) => ['push', 'workflow_dispatch'].includes(event) && sha === commit).sort((a, b) => a.created_at < b.created_at ? 1 : -1)
+  if (!run) throw new Error(`CI has not run on main for ${commit.slice(0, 8)}`)
+  if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error(`CI run ${run.id} is ${run.conclusion ?? run.status}, not success`)
+  const { jobs } = api(ctx, `actions/runs/${run.id}/jobs?per_page=100`)
+  const missing = [...ALL_OS.map(os => `Check and build (${os})`), 'Browser e2e'].filter(name => !jobs.some(job => job.name === name && job.conclusion === 'success'))
+  if (missing.length) throw new Error(list(`CI run ${run.id} did not pass every job:`, missing))
+}
+
+function readEvidence(ctx, runId, version) {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-release-'))
+  try {
+    return Object.fromEntries(Object.keys(PLATFORMS).map(platform => {
+      ctx.run('gh', ['run', 'download', runId, '--repo', REPO, '--name', `desktop-evidence-${platform}-${version}`, '--dir', join(dir, platform)], { cwd: ctx.root })
+      return [platform, JSON.parse(readFileSync(join(dir, platform, evidenceName(platform)), 'utf8'))]
+    }))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+export async function publish(ctx, { version, 'run-id': runId, 'ack-risk': acknowledged }) {
+  if (!/^\d+$/.test(runId)) throw new Error('--run-id must be the number of a Desktop preview run')
+  const tag = `v${version}`
+  const run = api(ctx, `actions/runs/${runId}`)
+  const commit = run.head_sha
+  const facts = { workflow: [run.path.split('@')[0], '.github/workflows/desktop-preview.yml'], repository: [run.head_repository?.full_name, REPO], branch: [run.head_branch, 'main'], status: [run.status, 'completed'], conclusion: [run.conclusion, 'success'] }
+  for (const [name, [actual, wanted]] of Object.entries(facts)) if (actual !== wanted) throw new Error(`the ${name} of run ${runId} is ${actual}, not ${wanted}`)
+  requireGreenCi(ctx, commit)
+
+  try { git(ctx, 'cat-file', '-e', `${commit}^{commit}`) }
+  catch { throw new Error(`the commit of run ${runId} is not in this clone; fetch the public repository first`) }
+  // Judged again for the commit that ships: other pull requests may have merged since `prepare`
+  const state = assess(ctx, { commit, version })
+  if (compareVersions(version, state.consumed) < 0) throw new Error(`${tag} is older than v${state.consumed}`)
+  requireAck(ctx, state.risks, acknowledged)
+
+  const releases = listReleases(ctx).filter(release => release.tag_name === tag)
+  if (releases.length !== 1) throw new Error(`expected one release for ${tag}, found ${releases.length}`)
+  const [{ id, draft }] = releases
+  if (!draft) throw new Error(`${tag} is already published; continue with sync-site, which checks its downloads`)
+  // The artifact names and their content tie the run to this version; the API does not list a run's inputs
+  const expected = expectedAssets(readEvidence(ctx, runId, version), { version, commit })
+  const verify = (release, wantDraft) => {
+    const problems = releaseProblems(release, { version, commit, draft: wantDraft, expected })
+    if (problems.length) throw new Error(list(`release ${id} is not the one run ${runId} built:`, problems))
+  }
+  verify(api(ctx, `releases/${id}`), true)
+
+  const tagged = () => pages(ctx, `git/matching-refs/tags/${tag}`).some(({ ref }) => ref === `refs/tags/${tag}`) ? peel(ctx, tag) : null
+  const existing = tagged()
+  if (existing && existing !== commit) throw new Error(`the tag ${tag} already points to ${existing.slice(0, 8)}, not ${commit.slice(0, 8)}; nothing was published`)
+  // Creating a ref fails when it exists, so this can never move a tag
+  if (!existing) api(ctx, 'git/refs', '-X', 'POST', '-f', `ref=refs/tags/${tag}`, '-f', `sha=${commit}`)
+  const created = tagged()
+  if (created !== commit) throw new Error(`the tag ${tag} does not point to ${commit.slice(0, 8)}; nothing was published`)
+  ctx.log(`Tag ${tag} points to ${commit}`)
+
+  api(ctx, `releases/${id}`, '-X', 'PATCH', '-F', 'draft=false', '-F', 'prerelease=true')
+  const published = api(ctx, `releases/${id}`)
+  verify(published, false)
+  ctx.log(`Published ${published.html_url}`)
+  await probeAssets(ctx, version, published.assets)
+  ctx.log('All five downloads answer with their exact size. Next: sync-site.')
+}
+
+export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
+  const site = resolve(path)
+  const siteGit = (...args) => ctx.run('git', args, { cwd: site })
+  // `-z` keeps odd names intact, and submodules are included, so a moved Canvas checkout shows as well
+  const changed = () => siteGit('status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none').split('\0').filter(Boolean).map(entry => entry.slice(3))
+  const gitlink = ref => siteGit('rev-parse', `${ref}:${SITE_CANVAS}`).trim()
+  const requireOnlyData = () => {
+    const others = changed().filter(name => name !== SITE_DATA)
+    if (others.length) throw new Error(list('the website checkout has other changes:', others))
+    // An empty ref means the index. A move that is already committed on this branch counts too
+    if (new Set(['', 'HEAD', 'origin/main'].map(gitlink)).size !== 1) throw new Error(`${SITE_CANVAS} differs from origin/main; the Canvas is updated separately`)
+  }
+
+  const manifest = readManifest(ctx.root, version, { noPrRefs: true })
+  await probeAssets(ctx, version, api(ctx, `releases/tags/v${version}`).assets)
+  requireOnlyData()
+
+  const file = join(site, SITE_DATA)
+  const before = readFileSync(file, 'utf8')
+  const after = `${JSON.stringify(upsertSiteEntry(JSON.parse(before), siteEntry(manifest)), null, 2)}\n`
+  if (after !== before) writeFileSync(file, after)
+  ctx.run('pnpm', ['test'], { cwd: site, inherit: true })
+  requireOnlyData()
+
+  const pending = changed().length > 0
+  ctx.log(pending ? `${SITE_DATA} describes v${version}, not committed` : `${SITE_DATA} already describes v${version}`)
+  if (!deploy) return
+  // deploy-site.sh builds a clean origin/main and nothing else
+  if (pending) throw new Error(`merge ${SITE_DATA} into the website's main first, then run this again there with --deploy`)
+  ctx.run(join(site, 'scripts/deploy-site.sh'), ['--deploy', '--auto-rollback'], { cwd: site, inherit: true, passExitCode: true })
+}
+
+// ---- Command line ----
+
+/** Runs a program and returns its output. A failure names the program and its own error text, never the arguments. */
+export function runProgram(command, args, { cwd, inherit = false, passExitCode = false } = {}) {
+  const { status: code, error, stdout, stderr } = spawnSync(command, args, { cwd, env: withoutGitEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'] })
+  const name = command.split(/[\\/]/).at(-1)
+  if (error) throw new Error(`${name} could not run (${error.code})`)
+  if (code !== 0) throw Object.assign(new Error(`${name} failed${inherit ? ` with exit code ${code}` : `: ${stderr.trim()}`}`), passExitCode && code ? { exitCode: code } : {})
+  return stdout
+}
+
+function printReport(ctx, report) {
+  const lines = [
+    `Latest release: v${report.latest.version} (${report.latest.commit.slice(0, 8)}); HEAD is ${report.commit.slice(0, 8)}`,
+    `Next version: ${report.candidate ?? report.next ?? 'to be chosen'}`,
+    report.releasable ? `Releasable: yes, ${report.releasablePaths.length} changed paths (${report.skippedPaths.length} others do not count)` : 'Releasable: no, nothing that users install has changed',
+    `Windows FFmpeg: ${report.ffmpeg.runId ? `run ${report.ffmpeg.runId}, expires ${report.ffmpeg.expiresAt ?? 'or expired'}` : 'none'}`,
+    `Website: ${report.site.version ?? 'unknown'}`,
+    ...(report.risks.length ? [list('Risks:', riskLines(report.risks))] : []),
+    report.blockers.length ? list('Blockers:', report.blockers) : 'Blockers: none',
+  ]
+  ctx.log(lines.join('\n'))
+}
+
+const OPTIONS = {
+  status: { json: 'boolean' },
+  'dry-run': { json: 'boolean', manifest: 'string', canary: 'string', 'words-sha256': 'string', 'ack-risk': 'boolean' },
+  prepare: { version: 'string!', manifest: 'string!', 'ack-risk': 'boolean' },
+  publish: { version: 'string!', 'run-id': 'string!', 'ack-risk': 'boolean' },
+  'sync-site': { version: 'string!', 'site-repo': 'string!', deploy: 'boolean' },
+}
+
+/** Returns the exit code. */
+export async function main([command, ...args], ctx) {
+  if (!Object.hasOwn(OPTIONS, command ?? '')) throw new Error(`expected ${Object.keys(OPTIONS).join(', ')}`)
+  const options = OPTIONS[command]
+  const { values } = parseArgs({ args, options: Object.fromEntries(Object.entries(options).map(([name, type]) => [name, { type: type.replace('!', '') }])) })
+  for (const [name, type] of Object.entries(options)) if (values[name] === '' || type.endsWith('!') && values[name] === undefined) throw new Error(`${command} needs a value for --${name}`)
+  if (values.version && desktopVersion(values.version).includes('+')) throw new Error('--version must not have build metadata')
+
+  if (command === 'status' || command === 'dry-run') {
+    const report = command === 'status' ? await status(ctx) : await dryRun(ctx, values)
+    if (values.json) ctx.log(JSON.stringify(report, null, 2))
+    else printReport(ctx, report)
+    return command === 'dry-run' && report.blockers.length ? 1 : 0
+  }
+  await { prepare, publish, 'sync-site': syncSite }[command](ctx, values)
+  return 0
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const ctx = {
+    root: fileURLToPath(new URL('..', import.meta.url)), run: runProgram, fetch: globalThis.fetch, now: Date.now,
+    sleep: ms => new Promise(done => setTimeout(done, ms)), log: text => console.log(text),
+  }
+  try { process.exitCode = await main(process.argv.slice(2), ctx) }
+  catch (error) {
+    console.error(`release-daily: ${error.message}`)
+    process.exitCode = error.exitCode ?? 1
+  }
+}

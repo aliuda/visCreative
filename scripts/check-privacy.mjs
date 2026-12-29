@@ -15,7 +15,7 @@
 //   --list-unreviewed                print the lines to add, instead of the findings
 // These options imply --strict:
 //   --git-ref <ref>                  check the commit itself, with its message and Git objects, and refuse symlinks and submodules
-//   --require-words-file             fail unless private-words.txt exists and has terms, also in CI
+//   --require-words-file             fail unless private-words.txt exists and has terms in effect, also in CI
 //   --canary <term>                  prove that this term of the words file is found and that clean text is not
 //   --expected-words-sha256 <hex>    fail unless the words file is exactly this one
 //
@@ -70,7 +70,9 @@ function main() {
     const words = existsSync(wordsPath) ? readFileSync(wordsPath) : null
     if (requireWords) {
       if (!words) throw new Error('the private words file is required but does not exist')
-      if (!parseWords(words.toString('utf8')).add.size) throw new Error('the private words file is required but has no terms')
+      // A term that a `!term` line takes back finds nothing, so it does not count
+      const { add, remove } = parseWords(words.toString('utf8'))
+      if (![...add].some(term => !remove.has(term))) throw new Error('the private words file is required but has no terms in effect')
       if (expectedWords && createHash('sha256').update(words).digest('hex') !== expectedWords.toLowerCase()) throw new Error('the private words file does not have the expected SHA-256')
     }
     // CI has neither words nor a personal identity; the generic rules still run there.

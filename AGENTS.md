@@ -99,7 +99,8 @@ Run `pnpm verify:l1` before review and `pnpm verify:l2` before a public snapshot
 - No internal company services, repositories, tools, hosts, people, accounts or project ids. Examples use placeholders (`<project dir>`, `me@example.com`). Machine-specific values live in local config, never in the repository.
 - `pnpm check:privacy` (part of `pnpm check`) must pass; install the hooks with `git config core.hooksPath scripts/hooks`. A public value that trips a rule gets `privacy-allow: <reason>` on its line or the line before.
 - A new or changed image or other binary, and a new exemption, also needs its line in `scripts/privacy-reviewed.txt`: look at it, then copy the line from `node scripts/check-privacy.mjs --list-unreviewed`. CI refuses pull requests without it.
-- The `public` remote only receives snapshots from `scripts/release-public.mjs`, which uses a noreply identity. Never push archive branches there, and never run it with `--push` or change repository visibility without the maintainer's explicit request.
+- Development is public-first (RFC 0042 §9): branch from `main` of `aliuda/visCreative`, commit with a noreply identity and open pull requests there. Never push archive branches to it. `scripts/release-public.mjs` remains only for work still in the archive; never run it with `--push`, or change repository visibility, without the maintainer's explicit request.
+- Releases go through `scripts/release-daily.mjs` (`status`, `dry-run`, `prepare`, `publish`, `sync-site`). Migrations, telemetry changes and any version but the next `preview.N` always need the maintainer's approval: never pass `--ack-risk`, run `publish` or run `sync-site --deploy` without their explicit request.
 
 ## Work items and multi-agent (RFC 0009 + 0010 in brief)
 

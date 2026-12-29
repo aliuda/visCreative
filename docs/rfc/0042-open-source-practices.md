@@ -1,6 +1,6 @@
 # 0042 · Open-source practices
 
-Status: implemented (steps a–d); the first publish and the visibility change wait for the maintainer, and step e waits for a second contributor
+Status: implemented (steps a–d); the repository has been public since 2026-11-13 and development happens there (§9); step e waits for a second contributor
 
 Date: 2026-11-09
 
@@ -75,11 +75,13 @@ Where it runs:
 
 - **Binaries and exemptions need a review.** The check cannot read a binary, and an exemption turns it off for a line. Each one is a finding until its SHA-256 is in `scripts/privacy-reviewed.txt`, a list in the format of `shasum`. Another value under a reviewed marker is a new exemption. The output counts both kinds and names the line of every exemption. After looking at the place, add its line from `--list-unreviewed`. A release controller can keep its own list and pass it with `--reviewed`.
 - **The commit itself.** `--git-ref <ref>` reads the commit's Git objects instead of the working tree, and its message. Any file mode other than `100644` and `100755` is a finding, and the files that hold the rules are scanned too.
-- **The personal words work.** `--require-words-file` fails when they are missing or empty, also in CI. `--canary <term>` must itself be a term of the file and be found as one, not through a generic rule, while clean text gives no finding. `--expected-words-sha256` pins the file.
+- **The personal words work.** `--require-words-file` fails when they are missing, empty or all taken back by `!term` lines, also in CI. `--canary <term>` must itself be a term of the file and be found as one, not through a generic rule, while clean text gives no finding. `--expected-words-sha256` pins the file.
 
 `--range` checks every file version and message its commits introduce, because a value that a later commit removes is still published with the history. `--public` adds the author and committer of each commit, and of the commit named by `--git-ref`: noreply addresses, and names without personal terms. Matched values are also removed from paths and error messages in the output.
 
 ### 2. Publishing to `public`
+
+Since 2026-12-29 development happens on the public repository itself (§9), so ordinary work no longer uses this path. It remains for work that is still in the archive.
 
 `scripts/release-public.mjs` turns a verified commit of `main` into the next snapshot on `public/main`.
 
@@ -182,11 +184,31 @@ A study of 40 public CI runs found that about three quarters of the red attempts
 
 Development moves to pull requests on the public repository, so a release no longer depends on a snapshot of the archive. §2 stays available until that move is complete.
 
-**One description.** `docs/releases/v<version>.json` holds the version, date, headline, summary and changes in Chinese and English, and `withdrawn` when a version should no longer be installed. A change may be `added`, `improved` or `fixed`; without a category it counts as improved. `scripts/release-manifest.mjs` validates it and renders the GitHub release notes, the marked block in both READMEs and the website's entry. The canonical version is the one in `apps/desktop/package.json`. The READMEs may name an older one while the next release is a draft: run `readme <version>` after publishing.
+**One description.** `docs/releases/v<version>.json` holds the version, date, headline, summary and changes in Chinese and English, and `withdrawn` when a version should no longer be installed. A change may be `added`, `improved` or `fixed`; without a category it counts as improved. `scripts/release-manifest.mjs` validates it and renders the GitHub release notes, the marked block in both READMEs and the website's entry. The canonical version is the one in `apps/desktop/package.json`. `release-daily.mjs prepare` (§9) updates it together with the manifest and both READMEs, so between that merge and `publish` the README links name a release that is not out yet. The READMEs may also keep an older version until then: run `readme <version>` after publishing.
 
 **A draft, never a release.** `.github/workflows/desktop-preview.yml` keeps its manual runs and adds two inputs. `expected_sha` refuses any other commit, and a version that is not the canonical one. `create_draft` needs both platforms and the manifest, and is refused before the builds when either is missing. Every build uploads an evidence file with the name, size and SHA-256 of its installer and FFmpeg sources, and the smoke test's result. The draft job compares all four files with it, writes `SHA256SUMS`, creates the draft and checks the digests GitHub reports. It refuses a version that already has a release, draft or published, or a tag, and never deletes one: a release that was a draft when it was listed may be published by the time it is deleted. An abandoned draft is removed by hand. Publishing stays the maintainer's action, after checking the digests and CI for that commit.
 
 **FFmpeg freshness.** A Windows build refuses a stored FFmpeg bundle with less than 14 days before it expires, or one whose recipe (`scripts/build-ffmpeg-windows.mjs`, `scripts/ffmpeg/`) differs from the commit being built. Naming a run in `windows_ffmpeg_run_id` is an explicit choice and turns both into warnings.
+
+### 9. Public-first development and the daily release (2026-12-29)
+
+Pull requests now target `main` of `aliuda/visCreative` directly. A branch starts from the public `main`, its commits use a noreply identity, and nothing is copied between two repositories. Archive branches are still never pushed there.
+
+`scripts/release-daily.mjs` takes one release from the public `main` to the website. Each command checks its own preconditions and none starts the next:
+
+| Command | What it does |
+| --- | --- |
+| `status` | Read-only. Compares HEAD with the newest published release that is not withdrawn, names the next version, and checks the stored Windows FFmpeg build and the live website |
+| `dry-run` | `status`, the strict privacy check of the HEAD commit with the personal words, and the candidate manifest. Exits 1 when something blocks the release |
+| `prepare` | Writes the version, the manifest and both README blocks for a pull request. Refuses a dirty tree and a checkout that is not the public `main` |
+| `publish` | Requires the full CI matrix and a successful Desktop preview run on the same commit of `main`. Compares the draft's five files with that run's evidence, creates the tag, publishes the pre-release and checks every download anonymously |
+| `sync-site` | Requires the five downloads, then changes only `src/data/releases.json` in a checkout of the website and runs its tests. `--deploy` needs that change to be merged first, because the site's deploy script accepts only a clean, current `main` |
+
+- **What counts as a release.** Documents, tests, GitHub and Agent configuration, and gate or release scripts reach no user, so a change to them alone needs no release. Every other path counts, also one the script does not know.
+- **Used numbers stay used.** The next version follows the highest published release or tag, so a withdrawn or deleted release does not give its number away.
+- **Standing gates.** A change to a storage migration, a change to telemetry (its schema, consent, endpoint or a build variable that sets it) and any version other than the next `preview.N` stop `prepare` and `publish` until the maintainer accepts them with `--ack-risk`. `publish` judges the commit that ships again, because other pull requests may have merged since `prepare`. An Agent or an automation never passes the flag on its own.
+- **A tag never moves.** `publish` only creates it. An existing tag on the same commit lets an interrupted run continue; on another commit it stops everything.
+- **Publishing stays the maintainer's decision.** Agents run `publish` and `sync-site --deploy` only on the maintainer's explicit request. The macOS exception of §7 is not automated: without a green matrix `publish` refuses.
 
 ## Steps
 
@@ -202,6 +224,6 @@ Progress (2026-11-09): a, b and d are implemented, and so is c up to the maintai
 
 ## Decisions (maintainer, 2026-11-09)
 
-1. **Launch path.** Everything in this RFC is prepared in the archive. The release script then syncs a final checked snapshot to `aliuda/visCreative`, and the maintainer makes that repository public. Whether development later moves to the public repository is decided after launch; until then the archive stays the development repository.
+1. **Launch path.** Everything in this RFC is prepared in the archive. The release script then syncs a final checked snapshot to `aliuda/visCreative`, and the maintainer makes that repository public. Whether development later moves to the public repository is decided after launch; until then the archive stays the development repository. (Decided 2026-12-29: it moved, see §9.)
 2. **Code of conduct.** Adopt the Contributor Covenant as `CODE_OF_CONDUCT.md`, with reports going to the maintainer through a private contact link on the maintainer's GitHub profile. GitHub has no private messages, so the maintainer adds that link to the profile before the repository goes public.
 3. **Security contact.** GitHub private vulnerability reporting only; no email address is published. GitHub offers private vulnerability reporting only on public repositories, so the maintainer enables it on `aliuda/visCreative` right after making it public (Settings → Advanced Security → Private vulnerability reporting, or `gh api -X PUT repos/aliuda/visCreative/private-vulnerability-reporting`); until then the link in `SECURITY.md` does not work.
