@@ -247,11 +247,11 @@ flowchart LR
 适用于 **Apple 芯片 Mac** 和 **Windows 10/11 x64** 的桌面应用预览版在 [Releases](https://github.com/aliuda/visCreative/releases) 页面；项目介绍见 [everythingviscreative.com](https://everythingviscreative.com)。
 
 <!-- release:begin -->
-**最新预览版：[0.2.0-preview.3](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.3)**（2026-12-27）
+**最新预览版：[0.2.0-preview.4](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.4)**（2026-12-29）
 
-长任务交给 Agent。把一个任务整个交给 Agent，它会一直做到完成，再给你一份报告。
+你的 Skill，每个项目都能用。把 Skill 设为全局，所有项目都用同一份。画布、会话和设置也更清爽。
 
-[macOS（Apple 芯片）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/visCreative-0.2.0-preview.3-arm64.dmg) · [Windows（x64）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/visCreative-0.2.0-preview.3-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/SHA256SUMS)
+[macOS（Apple 芯片）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/visCreative-0.2.0-preview.4-arm64.dmg) · [Windows（x64）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/visCreative-0.2.0-preview.4-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/SHA256SUMS)
 <!-- release:end -->
 
 - **macOS：** 下载 `.dmg`，把 visCreative 拖到“应用程序”后打开。预览版尚未公证，macOS 会拦截第一次启动：在 **系统设置 › 隐私与安全性** 里点 **仍要打开**。数据保存在 `~/Library/Application Support/visCreative`。
