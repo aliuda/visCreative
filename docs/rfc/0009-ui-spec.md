@@ -295,3 +295,18 @@ Library and Sessions share one dock on the right; this replaces the separate Lib
 - **Keyboard.** ⌘/Ctrl+\ collapses and expands the dock; ⌥⌘L / Ctrl+Alt+L opens the Library and focuses its search. Neither acts behind an open dialog or full-screen editor. The writing page leaves the dock in view, so there both work ([RFC 0031](0031-manuscript.md#agent-sessions-beside-the-page-2026-12-23)).
 - **State.** Hidden panes stay mounted, so search text, scroll positions and unsent messages survive tab switches and collapsing.
 - **Alignment.** Top bar actions are 30px high and 8px apart; every row in the dock starts 16px from the pane edge.
+
+## Last words in the session list (2026-12-29)
+
+A row of the session list ends with the last words of its conversation, so the author can tell sessions apart without opening them. The rows themselves are described in [RFC 0020](0020-ui-polish-batch2.md#amendment-quiet-surfaces-2026-12-29), the data in [RFC 0009](0009-work-items-and-board.md#rpc).
+
+| Line | Content | Shown |
+|---|---|---|
+| 1 | mark, title, unread, age | always |
+| 2 | Agents, with what happens now (failure, question, queue, activity) or the status | always |
+| 3 | last words, `You: …` / `你：…` for the author's own | when there are any, and line 2 does not already show them |
+
+- **Three lines at most.** A finished child names its parent between the two lines, so it has no last words. A row is 60 px high, or 77 px with its last words; every line below the title is 16 px.
+- **The session a click opens.** With several sessions, the words are those of the main session, not of the one that moved last.
+- **Repeats.** Only text in view counts: a question hidden behind a failure does not hide the reply that asks it. Both sides may be cut, so a long common beginning is a repeat; a short one is not.
+- **Quiet.** One line, `--vis-text-faint`, cut by width, with the excerpt as a tooltip. The row's accessible name stays title, status and question, and nothing is announced while an Agent writes. Folded children and board cards show no last words.

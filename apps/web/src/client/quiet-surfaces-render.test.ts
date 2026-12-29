@@ -31,6 +31,7 @@ describe.skipIf(!existsSync(chromePath()))('Library and sessions in the narrowes
         import { LibraryPanel } from '@vis/library-ui'
         import '../../../../packages/library/ui/src/library.css'
         import { WorkTree } from '../../../../packages/workbench/ui/src/work/WorkTree'
+        import { WorkCard } from '../../../../packages/workbench/ui/src/work/WorkCard'
         import '../../../../packages/workbench/ui/src/session.css'
         const names = ['Birds', 'Characters', 'Establishing shots of the harbor at dawn', 'Keyframes', 'Lighting', 'Locations', 'Trees']
         const assets = names.map((category, index) => ({ assetId: 'asset-' + index, kind: 'image', displayName: category + ' plate', category, effectiveCategory: category,
@@ -56,6 +57,13 @@ describe.skipIf(!existsSync(chromePath()))('Library and sessions in the narrowes
           unreadCount: 0, unresolvedCount: 0, waitingOn: null, todayGenerations: 0, changeCount: 0, lastChangeSeq: null, statusChangedAt: now, createdAt: now, archivedAt: null, ...patch })
         const sessions = ['codex', 'claude', 'deepseek', 'agy', 'minimax', 'codebuddy'].map(agentKind => ({ sessionId: agentKind, agentKind, title: agentKind, archived: false, activeTurnId: null, doing: null, lastActivityAt: now, agentConfig: { model: null, effort: null, serviceTier: null } }))
         const items = [item('parent', {}), item('child', { parentId: 'parent', status: 'in_review', unreadCount: 12, sessions }), item('pair', { parentId: 'parent', sessions: sessions.slice(0, 2) })]
+        const says = { lastMessage: { from: 'agent', excerpt: 'The harbor at dawn is ready, and the second shot waits for the light you chose yesterday' } }
+        const lines = (id, words, running, patch = {}) => item(id, { title: id, sessions: [{ ...sessions[0], sessionId: id, activeTurnId: running ? 'turn' : null, ...(words ? says : {}) }], ...patch })
+        const child = { parentId: 'top' }
+        window.previews = () => render('en', <aside className="vis-session-panel"><div className="vis-session-stack"><WorkTree view={{ query: '', doneOpen: true, expandedChildren: new Set() }} onViewChange={() => {}} onSelect={() => {}} onSession={() => {}} items={[
+          lines('top', true, true), lines('one', false, false, child), lines('two', true, false, child), lines('three', true, true, child),
+          lines('done', false, false, { ...child, status: 'done' }), lines('done with words', true, false, { ...child, status: 'done' })]} /></div></aside>)
+        window.board = () => render('en', <WorkCard variant="board" item={item('board', {})} parentTitle="Harbor" />)
         window.sessions = locale => render(locale, <aside className="vis-session-panel" style={{ background: 'var(--vis-panel)' }}><div className="vis-session-stack"><WorkTree items={items} onSelect={() => {}} onSession={() => {}} /></div></aside>)
         window.alphaTile = () => render('en', <button type="button" className="vis-report-tile vis-alpha-media" style={{ width: 120, height: 90 }}>Alpha tile</button>)
       ` }, bundle: true, write: false, outdir: '/tmp/vis-quiet-surfaces-bundle', format: 'iife', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
@@ -114,6 +122,39 @@ describe.skipIf(!existsSync(chromePath()))('Library and sessions in the narrowes
     expect(failures).toEqual([])
     await page.context().close()
   }, 30_000)
+
+  it('adds 17 pixels to a row for its last words, on one line, with whole guides and three lines at most', async () => {
+    const page = await open()
+    await page.evaluate(() => (window as any).previews())
+    const measured = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.vis-slim-card')].map(card => {
+        const box = card.getBoundingClientRect(), preview = card.querySelector<HTMLElement>('.vis-unit-preview')
+        return [card.querySelector('.vis-work-card-title')!.textContent, box.height, preview && [preview.getBoundingClientRect().height, preview.scrollWidth > preview.clientWidth, preview.getBoundingClientRect().right <= box.right]]
+      })
+      // Each child's elbow ends at the middle of its title, and its guide covers the whole child
+      const children = [...document.querySelectorAll<HTMLElement>('.vis-work-tree-children > *')].map((child, index, all) => {
+        const title = child.querySelector('.vis-work-card-heading')!.getBoundingClientRect(), box = child.getBoundingClientRect()
+        const elbow = getComputedStyle(child, '::before'), guide = getComputedStyle(child, '::after')
+        return [box.top + parseFloat(elbow.height) - (title.top + title.height / 2), index === all.length - 1 ? 0 : box.height - parseFloat(guide.height)]
+      })
+      const colors = ['.vis-unit-line', '.vis-unit-preview'].map(selector => getComputedStyle(document.querySelector(selector)!).color)
+      return { rows, children, colors }
+    })
+    const cut = [16, true, true]
+    expect(measured.rows).toEqual([['top', 77, cut], ['one', 60, null], ['two', 77, cut], ['three', 77, cut], ['done', 78, null], ['done with words', 78, null]])
+    expect(measured.children).toHaveLength(3)
+    for (const [elbow, guide] of measured.children) { expect(Math.abs(elbow!)).toBeLessThanOrEqual(1); expect(Math.abs(guide!)).toBeLessThanOrEqual(1) }
+    expect(new Set(measured.colors).size).toBe(2)
+    await page.context().close()
+  })
+
+  it('leaves the parent line of a board card as high as its font', async () => {
+    const page = await open()
+    await page.evaluate(() => (window as any).board())
+    const parent = page.locator('.vis-work-card.is-board > .vis-work-parent')
+    expect(await parent.evaluate(line => getComputedStyle(line).lineHeight)).toBe('normal')
+    await page.context().close()
+  })
 
   it.each(['en', 'zh-CN'])('keeps Candidate B two-line rows legible and contrasted at 320px on a touch screen, in %s', async locale => {
     const page = await open(true)

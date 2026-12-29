@@ -1,6 +1,6 @@
 import type { MethodResult, WorkChange, WorkInboxGroup, WorkItemView, WorkMessageView, WorkSessionView, WorkStatus } from '@vis/protocol'
 import type { AgentKind } from '@vis/protocol'
-import { AgentChoiceDialog, DeleteWorkDialog, InboxPopover, NewTodoDialog, RejectDialog, SlotsPopover, WorkBoard, WorkStatusDropBar, actionLabels, runningNotice, statusLabels, type DropResult, type WorkCardAction, type WorkTreeDrag, type WorkTreeProps } from '@vis/workbench-ui'
+import { AgentChoiceDialog, DeleteWorkDialog, InboxPopover, NewTodoDialog, RejectDialog, SlotsPopover, WorkBoard, WorkStatusDropBar, actionLabels, mainSession, runningNotice, statusLabels, type DropResult, type WorkCardAction, type WorkTreeDrag, type WorkTreeProps } from '@vis/workbench-ui'
 import { useEffect, useRef, useState } from 'react'
 import { appCovered, commandMessages, commandSynonyms, commandText, RunningIcon, describeError, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import type { Notice } from './actions'
@@ -166,7 +166,8 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
     await selectProject(item.spaceId)
     if (request !== navigation.current || !conn.getView().ready || conn.getView().space?.spaceId !== item.spaceId) return
     setMainView('canvas')
-    const agent = selected ?? item.sessions.find(agent => !agent.archived) ?? item.sessions.at(-1)
+    // The list previews this same session
+    const agent = selected ?? mainSession(item.sessions)
     if (!agent && item.status === 'todo') {
       setDialog({ action: 'choose', item, run: async agentKind => { const result = await mutate('activate', item, { agentKind }); if (result.item?.sessions.length) await session(result.item); return result } })
       return

@@ -1001,3 +1001,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** `LibraryPanel` does not import `library.css`; the app does. Without it the pills wrapped onto several lines and nothing scrolled.
 - **Instead:** import the stylesheets the app imports, assert the precondition (here, that the row overflows), and run the new test once on the code before the fix.
 - **Found in:** `apps/web/src/client/quiet-surfaces-render.test.ts`, 2026-12-29.
+
+## A row must quote the session that its click opens
+
+- **Symptom:** in a design for the session list, a row with two sessions quoted the one that moved last, and a click opened a conversation without those words.
+- **Cause:** a row stands for a work item, and a click opens its main session, the first one that is not archived. "Latest" was chosen separately from where the click goes.
+- **Instead:** use `mainSession` for both. Leave out a repeat only when the other line really shows it: a failure takes the place of a question, and both texts may be cut at different lengths.
+- **Found in:** `rowPreview` in `packages/workbench/ui/src/work/sessionPanelModel.ts` and `apps/web/src/client/WorkUI.tsx`, 2026-12-29.

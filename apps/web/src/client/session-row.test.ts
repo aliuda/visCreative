@@ -14,8 +14,8 @@ const base: WorkItemView = {
 const session = (agentKind: WorkItemView['sessions'][number]['agentKind']) => ({
   sessionId: agentKind, agentKind, title: agentKind, archived: false, activeTurnId: null, doing: null, lastActivityAt: at, silentSince: null, agentConfig: { model: null, effort: null, serviceTier: null },
 })
-const row = (patch: Partial<WorkItemView> = {}) => renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {},
-  children: createElement(SlimWorkCard, { item: { ...base, ...patch }, now: at + 3 * 60_000, onSelect() {} }) }))
+const row = (patch: Partial<WorkItemView> = {}, parentTitle?: string, locale: 'en' | 'zh-CN' = 'en') => renderToStaticMarkup(createElement(LocaleProvider, { locale, setLocale() {},
+  children: createElement(SlimWorkCard, { item: { ...base, ...patch }, parentTitle, now: at + 3 * 60_000, onSelect() {} }) }))
 
 it('shows a resting two-line session row with its ring, age and status, without a preview line', () => {
   const html = row()
@@ -39,4 +39,33 @@ it('shows review status and Agent overflow on the second line while keeping the 
   expect(html.match(/vis-agent-icon/g)).toHaveLength(2)
   expect(html).toMatch(/vis-unit-line[^>]*>.*>\+4 · In review<\/span>/)
   expect(html).not.toContain('vis-unit-preview')
+})
+
+const said = (from: 'agent' | 'user', excerpt = 'The second shot is ready', activeTurnId: string | null = null) => ({ sessions: [{ ...session('codex'), activeTurnId, lastMessage: { from, excerpt } }] })
+const question = { messageId: 'message', kind: 'question' as const, excerpt: 'Version A or B?' }
+const lines = (html: string) => [...html.matchAll(/<div class="(vis-work-card-heading|vis-work-parent|vis-unit-line|vis-unit-preview)"/g)].map(match => match[1])
+
+it('ends with the last words, and says when they are the author’s', () => {
+  const html = row(said('agent'))
+  expect(lines(html)).toEqual(['vis-work-card-heading', 'vis-unit-line', 'vis-unit-preview'])
+  expect(html).toContain('<div class="vis-unit-preview" title="The second shot is ready">The second shot is ready</div>')
+  expect(row(said('user'))).toContain('>You: The second shot is ready</div>')
+  expect(row(said('user', '换成黄昏'), undefined, 'zh-CN')).toContain('>你：换成黄昏</div>')
+  expect(lines(row({ sessions: [session('codex')] }))).toEqual(['vis-work-card-heading', 'vis-unit-line'])
+})
+
+it('keeps the words below what happens now, in three lines at most', () => {
+  const running = row(said('agent', undefined, 'turn'))
+  expect(lines(running)).toEqual(['vis-work-card-heading', 'vis-unit-line', 'vis-unit-preview'])
+  expect(running).toContain('Working…')
+  expect(lines(row(said('agent'), 'Parent'))).toEqual(['vis-work-card-heading', 'vis-work-parent', 'vis-unit-line'])
+  // The second line already asks this
+  expect(lines(row({ waitingOn: question, ...said('agent', question.excerpt) }))).toEqual(['vis-work-card-heading', 'vis-unit-line'])
+})
+
+it('does not change the name of the row, and escapes the words', () => {
+  const html = row({ waitingOn: question, ...said('agent', '<img src=x onerror=alert(1)>') })
+  expect(html).toContain('aria-label="Snow opening, In progress, Waiting for reply · Version A or B?"')
+  expect(html).not.toContain('<img')
+  expect(html).not.toContain('role="status"')
 })
