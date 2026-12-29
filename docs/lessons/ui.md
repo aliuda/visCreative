@@ -1001,3 +1001,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** `LibraryPanel` does not import `library.css`; the app does. Without it the pills wrapped onto several lines and nothing scrolled.
 - **Instead:** import the stylesheets the app imports, assert the precondition (here, that the row overflows), and run the new test once on the code before the fix.
 - **Found in:** `apps/web/src/client/quiet-surfaces-render.test.ts`, 2026-12-29.
+
+## A wheel on the canvas pans by half of its delta
+
+- **Symptom:** a render test that panned a button to a dock's edge failed on a loaded macOS runner with `expected 1.25 to be less than or equal to 1`.
+- **Cause:** React Flow's default `panOnScrollSpeed` is 0.5. A poll that turned the wheel by the remaining distance only halved it each time: 160px took nine reads, more than a slow machine fits into `expect.poll`'s default second.
+- **Instead:** turn the wheel by twice the distance, only after two reads agree that the canvas is at rest, and read again before the next correction. Do not raise the tolerance.
+- **Found in:** `apps/web/src/client/canvas-hud-render.test.ts`, 2026-12-29.

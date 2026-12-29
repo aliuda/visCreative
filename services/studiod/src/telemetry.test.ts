@@ -347,9 +347,11 @@ describe('invariant 3: telemetry never slows or breaks work', () => {
       const before = process.threadCpuUsage()
       const at = performance.now()
       run()
-      wall.push(performance.now() - at)
+      const elapsed = performance.now() - at
       const used = process.threadCpuUsage(before)
-      cpu.push((used.user + used.system) / 1000)
+      wall.push(elapsed)
+      // Windows charges a thread in whole ticks of 15.6 ms, so a hook of 0.1 ms can read as 15. No thread works longer than the time that passed
+      cpu.push(Math.min(elapsed, (used.user + used.system) / 1000))
     }
     const quantile = (values: number[], share: number) => values.sort((a, b) => a - b)[Math.floor(values.length * share)]!
     try {

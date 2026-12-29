@@ -636,3 +636,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the time went into work the tests did not mean to time. macOS can take over half a second to start a script it has not seen before, and only milliseconds the next time. A fake render still had its placeholder file measured by the real ffmpeg, started up to five times.
 - **Instead:** time the steps before raising a limit. Let a stand-in hang until the test releases it, supply the results of slow steps that have tests of their own, and wait for the end state. Do not assume which of two parallel jobs starts first. Count launches where the code makes them, not in the script that may never start. Then break the guarded behavior to see the test still fail, also for a moment only: a retry hides a refusal that is cached for less time than it keeps trying.
 - **Found in:** `packages/workbench/agy/src/keychain.test.ts`, `services/studiod/src/timeline-export.test.ts`, 2026-12-28.
+
+## Windows counts thread CPU time in ticks of 15.6 ms
+
+- **Symptom:** the telemetry hook budget failed on `windows-2022` with `expected 15 to be less than or equal to 2`, while Linux passed the same commit.
+- **Cause:** `process.threadCpuUsage()` reads `GetThreadTimes`, which charges a whole scheduler tick to the thread that is running when it ends. Node 24 cuts 15.625 ms to 15. A short call reads as 0 or 15, and once over 1% of the calls meet a tick, p99 is the tick, not the cost of a call.
+- **Instead:** cap each CPU sample at the wall time of the same call, since a thread cannot work longer than the time that passed. This still leaves out waiting for the CPU where the clock is precise. On Windows a short slow call can also read as 0, so check rare slow calls on another system.
+- **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.

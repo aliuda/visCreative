@@ -321,12 +321,18 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
       const place = () => page.evaluate(() => ({ button: document.querySelector('.vis-node-extension > button')!.getBoundingClientRect().right, dock: document.querySelector('.right-dock-surface')!.getBoundingClientRect().left }))
       // Pan until the button ends 4px before the dock
       await page.mouse.move(12, 300)
+      let last: number | undefined
       await expect.poll(async () => {
         const { button, dock } = await place()
         const off = button - (dock - 4)
-        if (Math.abs(off) > 1) await page.mouse.wheel(off, 0)
+        // The opening fit or the last wheel may still be moving the canvas
+        const held = off === last
+        last = off
+        if (!held) return Infinity
+        // React Flow pans by half of what the wheel turns, so turning by `off` would only halve the distance on each poll
+        if (Math.abs(off) > 1) { last = undefined; await page.mouse.wheel(off * 2, 0) }
         return Math.abs(off)
-      }).toBeLessThanOrEqual(1)
+      }, { timeout: 5000 }).toBeLessThanOrEqual(1)
       await page.locator('.vis-node-extension > button').click()
       await page.locator('.vis-node-extend-menu').waitFor()
       const hit = await page.evaluate(() => {
