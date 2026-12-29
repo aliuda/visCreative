@@ -212,3 +212,10 @@ A symmetric preview left a red cast halfway through a red-to-blue white fade. FF
 - **Cause:** FFmpeg logs `freeze_start` but no `freeze_end` when the file ends first. `blackdetect` does log its last span.
 - **Instead:** close an open freeze at the file's duration.
 - **Found in:** [RFC 0058 2.3](../rfc/0058-timeline-editor-roadmap.md), `packages/assets/src/timeline-qc-log.ts`.
+
+## Chrome can start once without WebGL on a machine that has it
+
+- **Symptom:** one scene render failed on `macos-15` with `A WebGL context could not be created. Reason: OES_packed_depth_stencil support is required`, 15 seconds after its start. The other scene and blockout renders of the same run passed.
+- **Cause:** not established. Every render starts its own Chrome, and only that one had no usable context, so the runner does have WebGL.
+- **Instead:** the render provider starts Chrome again, three starts in all, but only until the page has defined `window.vis`. A context that is missing or lost later, such as in `seek`, fails the render. It does so only when every error of the page is three.js reporting the missing context; any other error is kept and fails at once. Check for a cancelled job before each start. Do not skip such tests or probe first: a probe passes and the next start can still fail. `--disable-3d-apis` reproduces it.
+- **Found in:** `packages/generation/src/providers/render/index.ts`, 2026-12-29.

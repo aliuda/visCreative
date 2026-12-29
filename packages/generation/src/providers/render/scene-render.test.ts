@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
 import { SceneDoc } from '@vis/protocol'
 import type { ProviderAdapter, ProviderRequest, ProviderTaskState } from '../types'
@@ -222,5 +222,19 @@ describe.skipIf(!hasChrome || !hasFfmpeg)('scene rendering with Chrome and ffmpe
     const path = join(dir, 'loaded.png')
     writeFileSync(path, loaded)
     expect(centroid(decode(path))).toBeLessThan(130)
+  }, 60_000)
+
+  // Seen once on a hosted macOS runner whose other launches all had WebGL. Without it here, a render must still fail and say why.
+  it.each([[1, 'succeeded', 2], [3, 'failed', 3]] as const)('starts Chrome again when it has no WebGL context: %i times, then the render has %s', async (without, state, launches) => {
+    const launch = chromium.launch.bind(chromium)
+    let count = 0
+    const spy = vi.spyOn(chromium, 'launch').mockImplementation(options => launch({ ...options, ...(count++ < without ? { args: ['--disable-3d-apis'] } : {}) }))
+    try {
+      const provider = createRenderProvider({ workDir: dir })
+      await provider.submit(request(scene(), 'image'), { idempotencyKey: 'webgl' })
+      await expect.poll(async () => (await provider.getTask('webgl')).state, { timeout: 45_000, interval: 50 }).toBe(state)
+      if (state === 'failed') expect(await provider.getTask('webgl')).toMatchObject({ error: { code: 'render_failed', message: expect.stringContaining('Error creating WebGL context') } })
+      expect(count).toBe(launches)
+    } finally { spy.mockRestore() }
   }, 60_000)
 })
