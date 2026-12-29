@@ -51,7 +51,7 @@ The check cannot read images and other binaries, and an exemption turns it off f
 
 Desktop releases are described in `docs/releases/` and prepared as a draft by the Desktop preview workflow ([RFC 0042 §8](docs/rfc/0042-open-source-practices.md#8-one-release-description-and-a-prepared-draft-2026-12-29)).
 
-The maintainer publishes with `scripts/release-public.mjs` (RFC 0042 §2), which turns a verified `main` into a single snapshot commit on the public repository under a noreply identity. Contributors never push to it directly. Report security problems through GitHub private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).
+Development happens on this public repository: branch from `main` and open a pull request. The maintainer releases from `main` with `scripts/release-daily.mjs` ([RFC 0042 §9](docs/rfc/0042-open-source-practices.md#9-public-first-development-and-the-daily-release-2026-12-29)). Report security problems through GitHub private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).
 
 ## Design and review
 

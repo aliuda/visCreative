@@ -41,7 +41,7 @@ export const AREAS = [
   { name: 'runner matrix', paths: ['scripts/ci-matrix*', '.github/workflows/ci.yml'], tests: ['scripts/ci-matrix.test.ts'] },
   { name: 'browser shards', paths: ['scripts/e2e-shards*', '.github/workflows/ci.yml'], tests: ['scripts/e2e-shards.test.ts'] },
   { name: 'privacy and release', paths: ['scripts/release-public*', 'scripts/privacy-rules*', 'scripts/check-privacy*', 'scripts/privacy-reviewed.txt'], tests: ['scripts/privacy-rules.test.ts', 'scripts/check-privacy.test.ts', 'scripts/release-public.test.ts'] },
-  { name: 'release notes and draft', paths: ['scripts/release-manifest*', 'scripts/release-assets*', 'scripts/release-draft*', 'docs/releases/**', '.github/workflows/desktop-preview.yml'], tests: ['scripts/release-manifest.test.ts', 'scripts/release-assets.test.ts', 'scripts/release-draft.test.ts'] },
+  { name: 'release notes and draft', paths: ['scripts/release-manifest*', 'scripts/release-assets*', 'scripts/release-daily*', 'scripts/release-draft*', 'docs/releases/**', '.github/workflows/desktop-preview.yml'], tests: ['scripts/release-manifest.test.ts', 'scripts/release-assets.test.ts', 'scripts/release-daily.test.ts', 'scripts/release-draft.test.ts'] },
   { name: 'local gates', paths: ['scripts/shift-left*', 'scripts/hooks/pre-push', 'scripts/testing/git-repo.ts'], tests: ['scripts/shift-left.test.ts', 'scripts/shift-left-hook.test.ts', 'scripts/shift-left-release.test.ts'] },
   { name: 'timeline review fake', paths: [`${E2E}/fake-timeline-review-agent.mjs`], tests: [`${E2E}/timeline-review.e2e.ts`, `${E2E}/timeline-comments.e2e.ts`] },
   { name: 'timeline fake', paths: [`${E2E}/fake-timeline-agent.mjs`], tests: [`${E2E}/timeline-agent.e2e.ts`] },
@@ -67,7 +67,7 @@ const DOCS = ['docs/**', 'README.md', 'README.zh-CN.md', 'AGENTS.md', 'CLAUDE.md
 
 /** Too slow for L0: these start a browser, a daemon or ffmpeg, or need more than about five seconds alone. */
 const SLOW = ['**render.test.ts', `${CLIENT}/App.hand-over.test.ts`, 'apps/web/src/host/**', 'services/studiod/**', 'packages/assets/**', 'packages/hosting/**', 'packages/generation/**',
-  'packages/workbench/*/src/adapter.test.ts', `${CORE}/acp/runtime.test.ts`, 'scripts/release-public.test.ts', 'scripts/check-privacy.test.ts', 'scripts/shift-left-hook.test.ts', 'scripts/shift-left-release.test.ts']
+  'packages/workbench/*/src/adapter.test.ts', `${CORE}/acp/runtime.test.ts`, 'scripts/release-public.test.ts', 'scripts/release-daily.test.ts', 'scripts/check-privacy.test.ts', 'scripts/shift-left-hook.test.ts', 'scripts/shift-left-release.test.ts']
 const QUICK = new Set([`${STUDIOD}/gateway-poll.test.ts`, `${STUDIOD}/media-search.test.ts`, 'packages/generation/src/hand-over.test.ts'])
 
 const matcher = patterns => { const all = patterns.map(toRegExp); return path => all.some(regExp => regExp.test(path)) }

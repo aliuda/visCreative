@@ -51,6 +51,9 @@ describe('check-privacy command on another checkout', { timeout: 60_000 }, () =>
     expect(check(dir, ['--strict']).status).toBe(0)
     for (const env of [{}, { CI: 'true' }] as Record<string, string>[]) expect(check(dir, ['--strict', '--require-words-file'], { env })).toMatchObject({ status: 1, output: expect.stringContaining('does not exist') })
     expect(check(dir, ['--strict', '--require-words-file'], { words: '# nothing\n' })).toMatchObject({ status: 1, output: expect.stringContaining('has no terms') })
+    // Every term is taken back again, whatever its case, so the file would find nothing
+    expect(check(dir, ['--strict', '--require-words-file'], { words: 'ProjectFalcon\n!projectfalcon\n!other\n' })).toMatchObject({ status: 1, output: expect.stringContaining('has no terms in effect') })
+    expect(check(dir, ['--strict', '--require-words-file'], { words: 'ProjectFalcon\nkestrel\n!projectfalcon\n' }).status).toBe(0)
     expect(check(dir, ['--strict', '--require-words-file', '--expected-words-sha256', sha], { words })).toMatchObject({ status: 0, output: expect.stringContaining('strict') })
     expect(check(dir, ['--strict', '--require-words-file', '--expected-words-sha256', 'a'.repeat(64)], { words })).toMatchObject({ status: 1, output: expect.stringContaining('expected SHA-256') })
   })
