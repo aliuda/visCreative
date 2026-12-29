@@ -655,7 +655,7 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 
 - **Symptom:** the telemetry hook budget of 2 ms failed on `macos-15` with 2.295 and 2.959, although it already counted thread CPU time. Alone on a Mac it reads 0.3.
 - **Cause:** a slower or shared CPU makes single calls cost more CPU time as well. 40 busy loops beside the test doubled its p99.
-- **Instead:** repeat the same calls on fresh databases and take p99 over the fastest reading of each call; the budget stays. That alone hides a stall which moves between calls, so also bound p99 of the quietest whole round. Check both with a slow hook, a hook that slows down as rows pile up, and a 12 ms stall in one of 40 calls.
+- **Instead:** repeat the whole round on a fresh database, at most five times, until one round is within the budget; the budget stays. Do not take the fastest reading of each call across rounds: that hides a stall which hits other calls each time. Check with a slow hook, a hook that slows down as rows pile up, and a 3 ms stall in 2% of the calls.
 - **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
 
 ## "Timed out in waitFor!" means the first call never answered

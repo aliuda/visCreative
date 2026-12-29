@@ -339,9 +339,9 @@ describe('invariant 3: telemetry never slows or breaks work', () => {
   }
 
   it('adds at most 2 ms per hook at p99', () => {
-    // The same calls on three fresh databases. On a busy hosted runner p99 of a single round read 2.3 and 3 ms. Such noise hits
-    // other calls each time, while a hook that is slow, or gets slow as rows pile up, is slow at the same call in every round.
-    const rounds = Array.from({ length: 3 }, (_, round) => {
+    // On a busy hosted runner p99 of a single round read 2.3 and 3 ms. One whole round within the budget of RFC 0063 is enough,
+    // each on a fresh database: noise passes, while hooks that are slow, get slow as rows pile up or stall are so in every round.
+    const measure = (round: number) => {
       const db = openAppDb(join(dir, `app-${round}.db`))
       mkdirSync(join(dir, `round-${round}`))
       const part = direct(db, {}, join(dir, `round-${round}`))
@@ -366,17 +366,16 @@ describe('invariant 3: telemetry never slows or breaks work', () => {
         }
         expect(part.status().state).toBe('on')
       } finally { part.close(); db.$client.close() }
-      return { wall, cpu }
-    })
-    const fastest = (kind: 'wall' | 'cpu') => rounds[0]![kind].map((_, call) => Math.min(...rounds.map(round => round[kind][call]!)))
-    const quantile = (values: number[], share: number) => values.sort((a, b) => a - b)[Math.floor(values.length * share)]!
-    // A hook never syncs the disk, so its cost is the time its own thread works. Wall time at p99 would measure the other
-    // test files that share this CPU; run alone it is well under 1 ms.
-    expect(quantile(fastest('cpu'), 0.99)).toBeLessThanOrEqual(2)
-    expect(quantile(fastest('wall'), 0.5)).toBeLessThanOrEqual(2)
-    // A stall that comes at a different call each time would pass above. It still shows in every whole round, the quietest too
-    expect(Math.min(...rounds.map(round => quantile(round.cpu, 0.99)))).toBeLessThanOrEqual(5)
-  }, 30_000)
+      const quantile = (values: number[], share: number) => values.sort((a, b) => a - b)[Math.floor(values.length * share)]!
+      // A hook never syncs the disk, so its cost is the time its own thread works. Wall time at p99 would measure the other
+      // test files that share this CPU; run alone it is well under 1 ms.
+      return { cpuP99: quantile(cpu, 0.99), wallP50: quantile(wall, 0.5) }
+    }
+    const rounds: ReturnType<typeof measure>[] = []
+    const within = (round: ReturnType<typeof measure>) => round.cpuP99 <= 2 && round.wallP50 <= 2
+    while (rounds.length < 5 && !rounds.some(within)) rounds.push(measure(rounds.length))
+    expect(rounds.some(within), JSON.stringify(rounds)).toBe(true)
+  }, 60_000)
 
   it('turns itself off after one slow write', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})

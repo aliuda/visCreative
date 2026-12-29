@@ -35,8 +35,10 @@ export async function captureFrame(capture: () => Promise<Buffer>, attempts = 3,
 }
 
 // Chrome sometimes starts without a usable WebGL context on a busy machine without a GPU, and the next start has one.
-// Only an error the page did not catch counts, and only before the first frame. A machine without WebGL still fails.
-const NO_WEBGL = /Error creating WebGL context|WebGL context could not be created/
+// Start it again only until the page has defined window.vis, and only when three.js reports nothing but that: any other
+// error belongs to the page and must reach the author. A machine without WebGL still fails.
+const NO_WEBGL = /^THREE\.WebGLRenderer: Error creating WebGL context( with your selected attributes)?\.$/
+const NO_WEBGL_REPORT = /^(Page error|console\.error): (THREE\.WebGLRenderer: )+(Error creating WebGL context( with your selected attributes)?\.$|A WebGL context could not be created\. Reason: )/
 const LOAD_ATTEMPTS = 3
 
 export type RenderProviderOptions = {
@@ -159,6 +161,8 @@ export function createRenderProvider(opts: RenderProviderOptions): ProviderAdapt
         if (!/\blibvpx-vp9\b/.test(stdout)) throw new RenderError('This ffmpeg lacks libvpx-vp9; transparent WebM rendering is unavailable', 'generation.render_alpha_encoder_missing')
       }
       const load = async (): Promise<Page> => {
+        // Also before another start: the job can be cancelled while the last Chrome closes
+        signal.throwIfAborted()
         browser = await chromium.launch({ executablePath: chromePath!, headless: true })
         signal.throwIfAborted()
         const page = await browser.newPage({ viewport: { width: params.width, height: params.height }, deviceScaleFactor: 1 })
@@ -215,8 +219,10 @@ export function createRenderProvider(opts: RenderProviderOptions): ProviderAdapt
         try {
           page = await load()
         } catch (error) {
-          if (!(error instanceof NoWebglError) || attempt >= LOAD_ATTEMPTS || signal.aborted) throw error
+          if (!(error instanceof NoWebglError) || attempt >= LOAD_ATTEMPTS) throw error
           await closeBrowser()
+          // Read after the close, so an error that came in meanwhile counts too
+          if (!errors.every(message => NO_WEBGL_REPORT.test(message))) throw error
           browser = undefined
           browserClosing = undefined
           errors.length = 0

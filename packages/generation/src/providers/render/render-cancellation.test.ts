@@ -118,3 +118,57 @@ it.each([false, true])('waits for encoder and Chrome closure before cancellation
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+const NO_WEBGL = 'THREE.WebGLRenderer: Error creating WebGL context with your selected attributes.'
+const htmlRequest: ProviderRequest = { operation: 'generate', kind: 'video', model: 'html', prompt: '', params: { width: 64, height: 64, fps: 2 }, inputs: [{ type: 'text', text: 'Render fixture' }] }
+/** A Chrome whose page reports these errors while it loads and never becomes ready. */
+function failingChrome(pageErrors: string[], close: (report: (message: string) => void) => Promise<void>) {
+  vi.mocked(chromium.launch).mockReset().mockImplementation(async () => {
+    let report = (_message: string) => {}
+    return {
+      close: () => close(report),
+      newPage: async () => ({
+        on(event: string, listener: (error: Error) => void) { if (event === 'pageerror') report = message => listener(new Error(message)) },
+        route: async () => {},
+        goto: async () => { for (const message of pageErrors) report(message) },
+        waitForFunction: () => new Promise(() => {}),
+      }),
+    } as unknown as Awaited<ReturnType<typeof chromium.launch>>
+  })
+}
+
+it('does not start Chrome again when the job is cancelled while the one without WebGL closes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-render-cancel-'))
+  const closing = deferred(), closed = deferred()
+  failingChrome([NO_WEBGL], () => { closing.resolve(); return closed.promise })
+  try {
+    const provider = createRenderProvider({ workDir: dir, chromePath: process.execPath, libs: {} })
+    await provider.submit(htmlRequest, { idempotencyKey: 'job' })
+    await closing.promise
+    const cancellation = provider.cancel!('job')
+    closed.resolve()
+    await expect(cancellation).resolves.toEqual({ cancelled: true })
+    expect(await provider.getTask('job')).toEqual({ state: 'cancelled' })
+    expect(chromium.launch).toHaveBeenCalledTimes(1)
+  } finally {
+    closed.resolve()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  ['before it', ['Unrelated script error', NO_WEBGL], undefined],
+  ['after it', [NO_WEBGL, 'Unrelated script error'], undefined],
+  ['while Chrome closes', [NO_WEBGL], 'Unrelated script error'],
+])('keeps another page error beside the missing WebGL context and does not start Chrome again: %s', async (_when, pageErrors, late) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vis-render-mixed-'))
+  failingChrome(pageErrors, async report => { if (late) report(late) })
+  try {
+    const provider = createRenderProvider({ workDir: dir, chromePath: process.execPath, libs: {} })
+    await provider.submit(htmlRequest, { idempotencyKey: 'job' })
+    await expect.poll(async () => (await provider.getTask('job')).state).toBe('failed')
+    const task = await provider.getTask('job')
+    for (const message of [NO_WEBGL, 'Unrelated script error']) expect(task).toMatchObject({ error: { code: 'render_failed', message: expect.stringContaining(message) } })
+    expect(chromium.launch).toHaveBeenCalledTimes(1)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
