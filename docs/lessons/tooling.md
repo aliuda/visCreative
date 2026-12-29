@@ -643,3 +643,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** `process.threadCpuUsage()` reads `GetThreadTimes`, which charges a whole scheduler tick to the thread that is running when it ends. Node 24 cuts 15.625 ms to 15. A short call reads as 0 or 15, and once over 1% of the calls meet a tick, p99 is the tick, not the cost of a call.
 - **Instead:** cap each CPU sample at the wall time of the same call, since a thread cannot work longer than the time that passed. This still leaves out waiting for the CPU where the clock is precise. On Windows a short slow call can also read as 0, so check rare slow calls on another system.
 - **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
+
+## A page's startup cleanup can delete what a test has just written
+
+- **Symptom:** a test with two tabs wrote 600 telemetry rows in one tab, got 500 back as expected, and then read none in the other, once, on `windows-2022`.
+- **Cause:** without a yes, the hosted telemetry client deletes its IndexedDB database as it starts and does not wait for it. The browser orders such requests within one tab, not between two, so on a slow machine the second tab's deletion ran after the first tab's write. Every system can do this.
+- **Instead:** wait for each page's startup work before a test writes to storage the pages share. To check such a race, delay the deletion by 5 to 100 ms and see the old test fail and the new one pass. The product can lose rows the same way when one tab opens just as another says yes; that only undercounts, and nothing is kept without a yes.
+- **Found in:** `apps/web/src/browser-host/telemetry-db-render.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
