@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -3073,6 +3073,88 @@ describe('Work item gateway', () => {
     await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
     expect(c.notifications.filter(n => n.params.type === 'work.itemChanged')).toHaveLength(1)
     expect(c.notifications.find(n => n.params.type === 'work.itemChanged')).toMatchObject({ params: { payload: { sessions: [{ doing: '正在调用 last' }] } } })
+  })
+
+  it('throttles new words that leave the activity time alone, and still delivers the last ones', async () => {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const session = await c.call('session.create', { requestId: rid(), title: 'Throttled words' })
+    const a = await runningAgent(c, spaceId, session.sessionId)
+    // A finished job with a later time holds lastActivityAt still, as revisions within one millisecond do
+    const ahead = Date.now() + 3_600_000
+    studiod.spaces.get(spaceId)!.db.insert(s.generationJobs).values({ id: 'later-job', sessionId: session.sessionId, kind: 'image', provider: 'mock', model: 'mock', params: {}, status: 'succeeded', createdAt: Date.now(), updatedAt: ahead }).run()
+    const turn = dispatched.find(turn => turn.sessionId === session.sessionId)!
+    const say = (text: string, revision: number) => turn.report({ type: 'item', sessionId: session.sessionId, turnId: turn.turnId, itemId: 'text:throttle', revision, kind: 'assistant_text', payload: { text } })
+    const cards = () => c.notifications.filter(n => n.params.type === 'work.itemChanged') as unknown as { params: { payload: { sessions: { lastActivityAt: number; lastMessage?: unknown }[] } } }[]
+    say('One', 1)
+    await until(() => cards().some(card => JSON.stringify(card).includes('"One"')))
+    // Let the window of the first push pass, so the next words go out at once and start a new one
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    c.notifications.length = 0
+    say('One two', 2)
+    await until(() => cards().length === 1)
+    for (const [index, text] of ['One two three', 'One two three four', 'One two three four five'].entries()) {
+      say(text, 3 + index)
+      await a.call('capabilities.list')
+    }
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(cards()).toHaveLength(1)
+    await until(() => cards().length > 1)
+    expect(cards().map(card => card.params.payload.sessions[0])).toMatchObject([
+      { lastActivityAt: ahead, lastMessage: { from: 'agent', excerpt: 'One two' } },
+      { lastActivityAt: ahead, lastMessage: { from: 'agent', excerpt: 'One two three four five' } },
+    ])
+  })
+
+  it('shows the last words of a session to the author only: no reply, receipt or replay gives them to an Agent', async () => {
+    const c = await ui()
+    await c.call('events.subscribe', { spaceId })
+    const session = await c.call('session.create', { requestId: rid(), title: 'Parent' })
+    const parent = await runningAgent(c, spaceId, session.sessionId)
+    const db = studiod.spaces.get(spaceId)!.db
+    const say = (sessionId: string, text: string) => {
+      const turn = dispatched.findLast(turn => turn.sessionId === sessionId)!
+      turn.report({ type: 'item', sessionId, turnId: turn.turnId, itemId: `text:${text}`, revision: 1, kind: 'assistant_text', payload: { text } })
+    }
+    say(session.sessionId, 'Words of the parent')
+    const replies: Record<string, unknown> = {}
+    const asked: [string, Record<string, unknown>][] = []
+    const call = async (from: typeof parent, method: string, params: Record<string, unknown> = {}) => {
+      if (params.requestId) asked.push([method, params])
+      return replies[method] = await from.call(method, params)
+    }
+    const { item: child } = await call(parent, 'work.dispatch', { requestId: rid(), title: 'Child', brief: 'Do it', agentKind: 'codex', activate: false, reviewBy: 'parent' }) as { item: WorkItemView }
+    const { workItemId } = child, childSession = child.sessions[0]!.sessionId
+    await call(parent, 'work.activate', { requestId: rid(), workItemId })
+    await until(() => dispatched.some(turn => turn.sessionId === childSession))
+    const worker = await agent(dispatched.find(turn => turn.sessionId === childSession)!.token)
+    say(childSession, 'Words of the child')
+    await call(parent, 'work.list')
+    await call(parent, 'work.get', { workItemId })
+    await call(worker, 'work.report', { requestId: rid(), kind: 'done', body: 'Done' })
+    await call(parent, 'work.review', { requestId: rid(), workItemId, decision: 'reject', feedback: 'Again' })
+    await call(parent, 'work.recall', { requestId: rid(), workItemId })
+    expect(Object.keys(replies).sort()).toEqual(['work.activate', 'work.dispatch', 'work.get', 'work.list', 'work.recall', 'work.report', 'work.review'])
+    for (const [method, reply] of Object.entries(replies)) {
+      expect(JSON.stringify(reply), method).toContain(childSession)
+      expect(JSON.stringify(reply), method).not.toContain('lastMessage')
+    }
+    // The author gets them from both ways to read cards
+    for (const params of [{}, { scope: 'all' }]) {
+      const words = (await c.call('work.list', params)).items.flatMap((item: WorkItemView) => item.sessions.map(session => session.lastMessage))
+      expect(words).toEqual(expect.arrayContaining([{ from: 'agent', excerpt: 'Words of the parent' }, { from: 'agent', excerpt: 'Words of the child' }]))
+    }
+    // An older studiod replays a receipt as it is stored, so the stored one must be clean by itself
+    const receipt = (requestId: unknown) => db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, requestId as string)).get()!
+    expect(asked).toHaveLength(5)
+    for (const [method, params] of asked) expect(JSON.stringify(receipt(params.requestId).result), method).not.toContain('lastMessage')
+    // And a receipt that is not clean is still stripped on the way out
+    const [method, params] = asked.find(([method]) => method === 'work.review')!
+    const dirty = structuredClone(receipt(params.requestId).result) as { item: WorkItemView }
+    dirty.item.sessions[0]!.lastMessage = { from: 'agent', excerpt: 'Words of the child' }
+    db.update(s.idempotencyKeys).set({ result: dirty }).where(eq(s.idempotencyKeys.requestId, params.requestId as string)).run()
+    const replayed = await parent.call(method, params)
+    expect(replayed).toEqual(replies[method])
   })
 
   it('UI can read and modify work items across projects without subscribing; snapshots return current project cards', async () => {

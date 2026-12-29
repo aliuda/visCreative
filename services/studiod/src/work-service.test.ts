@@ -6,7 +6,7 @@ import { applyOps, createCanvasService, type CanvasService } from '@vis/canvas-c
 import { ackWorkMessages, and, appendEvent, claimWorkMessages, eq, markWorkMessagesDelivered, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { METHODS, SessionSummary, WorkItemView, WorkMessageView, type AgentModelOption, type MethodParams, type MethodResult } from '@vis/protocol'
 import { createSessionService, DispatchError, type DispatchInput } from '@vis/workbench-core'
-import { createWorkService, nodeLabel, plainExcerpt, type WorkService, type WorkServiceActor } from './work-service'
+import { createWorkService, lastMessageQuery, messagePreview, nodeLabel, plainExcerpt, type WorkService, type WorkServiceActor } from './work-service'
 import { createWorkDeletionService } from './work-deletion'
 
 let db: SpaceDb, dir: string, work: WorkService, canvas: CanvasService, clock: number, limit: number
@@ -349,6 +349,10 @@ describe('Work messages and review', () => {
   it('waiting summaries strip Markdown and inbox related nodes include display names', async () => {
     expect(plainExcerpt('## 选色\n霓虹招牌用**暖橙**还是`冷蓝`？见 [参考](https://example.com)\n- _A_ 方案')).toBe('选色 霓虹招牌用暖橙还是冷蓝？见 参考 A 方案')
     expect(plainExcerpt('a'.repeat(100))).toHaveLength(80)
+    expect(plainExcerpt('> - 引用里的列表\n  1. 第二条\n>   ```ts\n> const a = 1')).toBe('引用里的列表 第二条 const a = 1')
+    expect(plainExcerpt('```ts\nconst a = 1\n```\n~~~\nplain\n~~~')).toBe('const a = 1 plain')
+    expect(plainExcerpt('Use ```foo``` or bar?')).toBe('Use foo or bar?')
+    expect(plainExcerpt(`${'a'.repeat(79)}🎬 cut`)).toBe('a'.repeat(79))
     const item = await child(create().workItemId), actor = actorFor(item.workItemId)
     const made = canvas.apply({ kind: 'agent', sessionId: actor.sessionId }, { requestId: 'labels', ops: [
       { op: 'node.create', tempId: 'text', kind: 'text', x: 0, y: 0, w: 200, h: 100, content: { text: '镜头 2 草稿\n正文' } },
@@ -359,6 +363,9 @@ describe('Work messages and review', () => {
     const nodeIds = [made.idMap.text!, made.idMap.image!, made.idMap.gone!]
     const reported = work.report({ requestId: 'labels-question', kind: 'question', body: '招牌用**暖橙**还是**冷蓝**？', refs: { nodeIds } }, actor)
     expect(reported.item.waitingOn?.excerpt).toBe('招牌用暖橙还是冷蓝？')
+    // A question that is nothing but a one-line fence still says what it asks
+    work.reply({ requestId: 'labels-answer', workItemId: item.workItemId, replyTo: reported.messageId, body: '暖橙' })
+    expect(work.report({ requestId: 'labels-fenced', kind: 'question', body: '```rm -rf cache```' }, actor).item.waitingOn?.excerpt).toBe('rm -rf cache')
     expect(work.inbox().groups[0]?.items[0]?.nodeLabels).toEqual({ [nodeIds[0]!]: '镜头 2 草稿', [nodeIds[1]!]: '图片 · 雨后街角', [nodeIds[2]!]: '已删除的节点' })
   })
 
@@ -1462,5 +1469,182 @@ describe('Child configuration review regressions', () => {
     expect(source).toHaveBeenCalledTimes(2)
     expect(db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, params.requestId)).get()).toBeUndefined()
     expect(work.get({ workItemId: target.workItemId }).item.sessions[0]!.agentConfig.model).toBeNull()
+  })
+})
+
+describe('Last message of a session', () => {
+  let sessionId: string, workItemId: string, seq: number
+  beforeEach(() => {
+    const item = create('Preview')
+    workItemId = item.workItemId; sessionId = addSession(workItemId).sessionId; seq = 0
+  })
+  const read = (id = workItemId) => work.get({ workItemId: id }).item.sessions[0]!.lastMessage
+  type Entry = typeof s.transcriptEntries.$inferInsert
+  function entry(kind: Entry['kind'], payload: unknown) {
+    const itemId = `item-${++seq}`
+    db.insert(s.transcriptEntries).values({ sessionId, itemId, createdSeq: seq, revision: 1, kind, payload, createdAt: ++clock, updatedAt: clock }).run()
+    return itemId
+  }
+  const agentSays = (text: string) => entry('assistant_text', { text })
+  function userEntry(text: string, message: Partial<typeof s.messages.$inferInsert> = {}) {
+    const messageId = `message-${seq + 1}`
+    db.insert(s.messages).values({ id: messageId, sessionId, text, deliveryState: 'delivered', authorInput: true, authorSent: true, createdAt: ++clock, ...message }).run()
+    entry('user', { messageId, text, refs: [] })
+  }
+
+  it('is whoever spoke last, and is absent when nobody has', () => {
+    expect(work.get({ workItemId }).item.sessions[0]).not.toHaveProperty('lastMessage')
+    agentSays('First **draft** is ready')
+    expect(read()).toEqual({ from: 'agent', excerpt: 'First draft is ready' })
+    userEntry('Make it\nwarmer')
+    expect(read()).toEqual({ from: 'user', excerpt: 'Make it warmer' })
+    expect(WorkItemView.parse(work.get({ workItemId }).item)).toEqual(work.get({ workItemId }).item)
+  })
+
+  it('skips tools, thinking, notices and blank text that are newer', () => {
+    agentSays('The real reply')
+    for (const kind of ['reasoning', 'plan', 'tool_call', 'tool_result', 'notice', 'approval'] as const) entry(kind, { text: `noise ${kind}` })
+    agentSays(' \n\t ')
+    expect(read()).toEqual({ from: 'agent', excerpt: 'The real reply' })
+  })
+
+  it('skips an entry of nothing but blanks, whichever blanks they are', () => {
+    const blanks = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter(char => /\s/.test(char))
+    expect(blanks).toHaveLength(25)
+    agentSays('The real reply')
+    for (const blank of [...blanks, blanks.join('')]) agentSays(blank)
+    userEntry('\u3000\u00a0')
+    expect(read()).toEqual({ from: 'agent', excerpt: 'The real reply' })
+    // Blanks in front do not use up the window either
+    agentSays(`${'\u3000'.repeat(600)}Later words`)
+    expect(read()?.excerpt).toBe('Later words')
+  })
+
+  it.each([
+    ['a message still in the queue', { deliveryState: 'draft' }],
+    ['a message that was refused', { deliveryState: 'rejected' }],
+    ['a message that was taken back', { deliveryState: 'withdrawn' }],
+    ['words the app wrote behind a button', { authorInput: false, authorSent: true }],
+    ['words the app sent by itself', { authorInput: false, authorSent: false }],
+    ['a row from before anyone recorded who typed', { authorInput: false, authorSent: false, submittedAt: 1 }],
+  ] as const)('does not show %s as the words of the author', (_name, message) => {
+    agentSays('The real reply')
+    userEntry('Not from the author', message)
+    expect(read()).toEqual({ from: 'agent', excerpt: 'The real reply' })
+  })
+
+  it('takes only what the author typed from the real writers: no organizer task, button task, note, command or work mail', async () => {
+    const dispatched: DispatchInput[] = []
+    const sessions = runtimeSessions = createSessionService({ db, rootPath: dir, now: () => ++clock, canCompact: () => true,
+      runtime: { ensureReady: async () => {}, dispatchTurn: async input => { dispatched.push(input) }, terminateTurn: async () => {}, interruptTurn: async () => {}, compactSession: async () => {} } })
+    work = createWorkService({ db, spaceId: 'space_test', rootPath: dir, sessions, generation: { cancel }, now: () => ++clock, slots: { reserve: () => true, release() {} } })
+    const root = work.create({ requestId: 'writers', title: 'Writers', chat: { agentKind: 'codex' } }).item
+    const id = root.sessions[0]!.sessionId
+    const settle = async () => {
+      await sessions.idle()
+      const input = dispatched.pop()
+      if (input) sessions.handleAgentEvent({ type: 'turn_ended', sessionId: input.sessionId, turnId: input.turnId, status: 'completed' })
+      await sessions.idle()
+      return input
+    }
+    sessions.sendMessage({ requestId: 'typed', sessionId: id, text: 'Typed by the author', refs: [] })
+    await settle()
+    const typed = { from: 'user', excerpt: 'Typed by the author' }
+    expect(read(root.workItemId)).toEqual(typed)
+    sessions.sendMessage({ requestId: 'organizer', sessionId: id, text: 'Organize memory for this project', refs: [], source: 'task' }, 'app')
+    expect((await settle())?.text).toContain('Organize memory')
+    expect(read(root.workItemId)).toEqual(typed)
+    sessions.sendMessage({ requestId: 'button', sessionId: id, text: 'Write a prompt for shot 3', refs: [], source: 'task' })
+    expect((await settle())?.text).toContain('shot 3')
+    expect(read(root.workItemId)).toEqual(typed)
+    db.update(s.sessions).set({ agentResumeId: 'resume' }).where(eq(s.sessions.id, id)).run()
+    sessions.compact({ requestId: 'compact', sessionId: id })
+    await sessions.idle()
+    expect(read(root.workItemId)).toEqual(typed)
+    // A child starts with mail that carries its brief
+    const sub = (await dispatch({ requestId: 'mail', parentId: root.workItemId, title: 'Mail', brief: 'Brief from the parent', agentKind: 'codex' })).item
+    await sessions.idle()
+    expect(db.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.sessionId, sub.sessions[0]!.sessionId)).all().map(row => row.kind)).toEqual(['user'])
+    expect(read(sub.workItemId)).toBeUndefined()
+  })
+
+  it('follows the stored order, so a message queued during a turn gives way to what that turn still wrote', () => {
+    userEntry('Asked first')
+    userEntry('Queued during the turn')
+    expect(read()).toEqual({ from: 'user', excerpt: 'Queued during the turn' })
+    agentSays('Rest of the first turn')
+    expect(read()).toEqual({ from: 'agent', excerpt: 'Rest of the first turn' })
+  })
+
+  it('survives malformed JSON and text that is no string', () => {
+    agentSays('The real reply')
+    for (const text of [42, null, { nested: 'x' }, ['x'], true]) entry('assistant_text', { text })
+    entry('user', { messageId: { odd: true }, text: 'x' })
+    for (const [kind, payload] of [['assistant_text', '{"text": "cut off'], ['user', 'not json'], ['assistant_text', '']] as const) {
+      db.$client.prepare('update transcript_entries set payload = ? where item_id = ?').run(payload, entry(kind, {}))
+    }
+    expect(work.list({}).items.find(item => item.workItemId === workItemId)?.sessions[0]?.lastMessage).toEqual({ from: 'agent', excerpt: 'The real reply' })
+  })
+
+  it('reads the index backwards, without a scan or a sort', () => {
+    const { sql, params } = lastMessageQuery(db, sessionId).toSQL()
+    const plan = (db.$client.prepare(`explain query plan ${sql}`).all(...params) as { detail: string }[]).map(step => step.detail).join('\n')
+    expect(plan).toContain('SEARCH transcript_entries USING INDEX transcript_entries_session_id_created_seq_unique (session_id=?)')
+    expect(plan).not.toMatch(/SCAN|TEMP B-TREE/)
+  })
+
+  it('masks a key in the words of the Agent and never shows one from a tool', () => {
+    const key = `sk-${'a1B2'.repeat(8)}`
+    agentSays(`Your key is **${key}**, keep it safe`)
+    entry('tool_result', { text: `OTHER=${key}` })
+    expect(read()).toEqual({ from: 'agent', excerpt: 'Your key is sk-a… (35), keep it safe' })
+  })
+
+  it('shows no part of a token that the end of the window cuts in half', () => {
+    // Links disappear from the excerpt, which brings the end of the window into view
+    const links = '[a](https://example.com/some/long/path) '.repeat(20)
+    const key = `sk-${'a1B2'.repeat(8)}`
+    for (let at = 440; at <= 512; at++) {
+      const excerpt = messagePreview(`${links.slice(0, 400)}${'.'.repeat(at - 401)} ${key} and more words after it${' x'.repeat(300)}`)
+      expect(excerpt.replace('sk-a…', '')).not.toContain('sk-')
+    }
+    // Looks random only as a whole: its capital and digit come last, so any part in view is just letters
+    const token = `${'abcdefghijklmnopqrstuvwxyz'.repeat(4)}A1`
+    for (let length = 300; length <= 520; length++) {
+      const link = `[a](https://example.com/${'p'.repeat(length - 25)})`
+      expect(link).toHaveLength(length)
+      const excerpt = messagePreview(`${link} ${token} and more words after it${' x'.repeat(300)}`)
+      expect(excerpt, `after a link of ${length}`).toMatch(length + 1 + token.length < 512 ? /^a abcd… \(106\)/ : length < 512 ? /^a ?…?$/ : /^…$/)
+    }
+    expect(messagePreview('镜头'.repeat(400))).toBe('镜头'.repeat(60))
+    expect(messagePreview(`看这里${'x'.repeat(2000)}`)).toBe('看这里…')
+    expect(messagePreview('x'.repeat(2000))).toBe('…')
+    expect(messagePreview(`${'a'.repeat(119)}🎬 cut`)).toBe('a'.repeat(119))
+  })
+
+  it('hands the patterns a window, however long the text is', () => {
+    const match = vi.spyOn(String.prototype, 'matchAll')
+    try {
+      messagePreview('镜头 '.repeat(50_000))
+      expect(match.mock.contexts.length).toBeGreaterThan(0)
+      expect(Math.max(...match.mock.contexts.map(text => String(text).length))).toBe(512)
+    } finally { match.mockRestore() }
+  })
+
+  it('is left out of what is stored for an Agent call, and kept for the author', async () => {
+    const root = create('Receipts'), actor = addSession(root.workItemId)
+    const target = await child(root.workItemId, 'Receipt child', false)
+    sessionId = target.sessions[0]!.sessionId; seq = 100
+    agentSays('Only for the author')
+    const stored = (requestId: string) => JSON.stringify(db.select().from(s.idempotencyKeys).where(eq(s.idempotencyKeys.requestId, requestId)).get()!.result)
+    const params = { requestId: 'by-agent', workItemId: target.workItemId }
+    const first = work.activate(params, actor)
+    expect(first.item.sessions[0]).not.toHaveProperty('lastMessage')
+    expect(stored('by-agent')).not.toContain('lastMessage')
+    expect(work.activate(params, actor)).toEqual(first)
+    await work.recall({ requestId: 'recall-by-agent', workItemId: target.workItemId }, actor)
+    expect(stored('recall-by-agent')).toContain(target.workItemId)
+    expect(stored('recall-by-agent')).not.toContain('lastMessage')
+    expect(work.activate({ requestId: 'by-author', workItemId: target.workItemId }).item.sessions[0]!.lastMessage?.excerpt).toBe('Only for the author')
   })
 })

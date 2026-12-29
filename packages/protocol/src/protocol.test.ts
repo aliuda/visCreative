@@ -231,6 +231,11 @@ describe('protocol', () => {
     expect(WorkSessionView.parse(session).silentSince).toBeNull()
     expect(WorkSessionView.parse({ ...session, silentSince: 10 }).silentSince).toBe(10)
     expect(WorkSessionView.safeParse({ ...session, silentSince: 1.5 }).success).toBe(false)
+    expect(WorkSessionView.parse(session)).not.toHaveProperty('lastMessage')
+    expect(WorkSessionView.parse({ ...session, lastMessage: { from: 'user', excerpt: 'x'.repeat(120) } }).lastMessage).toEqual({ from: 'user', excerpt: 'x'.repeat(120) })
+    for (const lastMessage of [{ from: 'agent', excerpt: '' }, { from: 'agent', excerpt: 'x'.repeat(121) }, { from: 'system', excerpt: 'x' }, null]) {
+      expect(WorkSessionView.safeParse({ ...session, lastMessage }).success).toBe(false)
+    }
     expect(WorkMessageFrom.parse({ kind: 'system' })).toEqual({ kind: 'system' })
     expect(METHODS['work.reopen'].params.parse({ requestId: 'reopen', workItemId: 'work', resumeSessionId: 'session' })).toMatchObject({ resumeSessionId: 'session' })
     expect(METHODS['work.reopen'].callers).toEqual(['ui'])

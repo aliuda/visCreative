@@ -350,3 +350,17 @@ A tool kept writing after Stop because its Agent exited on interrupt before the 
 - **Cause:** starting a turn claims its mail. The claim of a start that was interrupted stayed with a dead message, and recovery sends every batch again that was not acknowledged. Giving the mail back instead made it worse: the old copy then had to know whether it might have arrived, whether its text was current, whether a newer one existed and whose child it had been.
 - **Instead:** keep one source for what is due, here the brief on the work item, and decide at the one place where every turn starts whether it was ever sent. Retire the copies that provably were not. Take only proof that a turn did not arrive, a refused message or no start time, and treat everything else as arrived. A state such as `withdrawn` is no proof, because Retry sets it on a message that may have been received.
 - **Found in:** [RFC 0009](../rfc/0009-work-items-and-board.md#first-brief), `services/studiod/src/first-brief.test.ts`.
+
+## Hiding a field from Agents in the reply is too late
+
+- **Symptom:** a card field meant for the author was removed from replies to Agents, yet the database still held it in the receipts of their calls. After a downgrade, the older version would have replayed it to the Agent.
+- **Cause:** `runIdempotent` stores the complete result of a call and returns it for the same `requestId`. A filter in the gateway runs after that.
+- **Instead:** remove the field inside the transaction, before the receipt is stored, and keep the filter in the gateway for reads. Test the stored row as well as the reply.
+- **Found in:** `withoutLastMessages` in `services/studiod/src/work-service.ts`, 2026-12-29.
+
+## `kind: 'user'` does not mean that the author wrote it
+
+- **Symptom:** the newest `user` entry of a transcript was an Organize memory task, a hand-over note or work mail, and would have been shown as "You".
+- **Cause:** every message that starts a turn is stored as a `user` entry. `messages.author_sent` does not settle it either: it is also set for text that the app wrote and the author sent with a button.
+- **Instead:** ask for `messages.author_input`, which means the author typed the words. Rows from before migration 0037 have it unset, so treat them as unknown.
+- **Found in:** `lastMessageQuery` in `services/studiod/src/work-service.ts`, 2026-12-29.
