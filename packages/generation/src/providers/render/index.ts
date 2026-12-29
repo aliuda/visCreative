@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 // Alias: the bundled entry already declares createRequire, so the same name would conflict
 import { createRequire as moduleRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { chromium, type Route } from 'playwright-core'
+import { chromium, type Page, type Route } from 'playwright-core'
 import { promisify } from 'node:util'
 import { detectVideoEncoder, SOFTWARE_FIRST_H264_ENCODERS, type EncoderRunner } from '@vis/assets'
 import { RenderVideoParams, RENDER_MAX_DURATION_MS } from '@vis/protocol'
@@ -33,6 +33,11 @@ export async function captureFrame(capture: () => Promise<Buffer>, attempts = 3,
     }
   }
 }
+
+// Chrome sometimes starts without a usable WebGL context on a busy machine without a GPU, and the next start has one.
+// Only an error the page did not catch counts, and only before the first frame. A machine without WebGL still fails.
+const NO_WEBGL = /Error creating WebGL context|WebGL context could not be created/
+const LOAD_ATTEMPTS = 3
 
 export type RenderProviderOptions = {
   /** Render output directory keyed by idempotency key; completed jobs remain recoverable after restart */
@@ -153,47 +158,69 @@ export function createRenderProvider(opts: RenderProviderOptions): ProviderAdapt
         const { stdout } = await exec(ffmpeg, ['-hide_banner', '-encoders'], { timeout: 30_000, windowsHide: true })
         if (!/\blibvpx-vp9\b/.test(stdout)) throw new RenderError('This ffmpeg lacks libvpx-vp9; transparent WebM rendering is unavailable', 'generation.render_alpha_encoder_missing')
       }
-      browser = await chromium.launch({ executablePath: chromePath!, headless: true })
-      signal.throwIfAborted()
-      const page = await browser.newPage({ viewport: { width: params.width, height: params.height }, deviceScaleFactor: 1 })
-      page.on('pageerror', e => errors.push(`Page error: ${e.message}`))
-      page.on('console', m => { if (m.type() === 'error') errors.push(`console.error: ${m.text()}`) })
-      const serve = async (route: Route) => {
-        const url = new URL(route.request().url())
-        if (url.origin !== RENDER_ORIGIN) {
-          errors.push(`External address access is not allowed: ${url.href}`)
-          return route.abort()
-        }
-        if (url.pathname === '/' || url.pathname === '/index.html') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
-        if (url.pathname.startsWith('/lib/')) {
-          let name = url.pathname.slice('/lib/'.length)
-          try { name = decodeURIComponent(name) } catch {}
-          const body = await readRenderLibrary(name, libs, opts.userLibDir)
-          if (body) return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body })
-          missingLibrary ??= name
-          errors.push(`Render library "${name}" is unavailable`)
-          rejectMissingLibrary()
+      const load = async (): Promise<Page> => {
+        browser = await chromium.launch({ executablePath: chromePath!, headless: true })
+        signal.throwIfAborted()
+        const page = await browser.newPage({ viewport: { width: params.width, height: params.height }, deviceScaleFactor: 1 })
+        let rejectNoWebgl = () => {}
+        const webglFailure = new Promise<never>((_resolve, reject) => { rejectNoWebgl = () => reject(new NoWebglError('')) })
+        void webglFailure.catch(() => {})
+        page.on('pageerror', e => {
+          errors.push(`Page error: ${e.message}`)
+          if (NO_WEBGL.test(e.message)) rejectNoWebgl()
+        })
+        page.on('console', m => { if (m.type() === 'error') errors.push(`console.error: ${m.text()}`) })
+        const serve = async (route: Route) => {
+          const url = new URL(route.request().url())
+          if (url.origin !== RENDER_ORIGIN) {
+            errors.push(`External address access is not allowed: ${url.href}`)
+            return route.abort()
+          }
+          if (url.pathname === '/' || url.pathname === '/index.html') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
+          if (url.pathname.startsWith('/lib/')) {
+            let name = url.pathname.slice('/lib/'.length)
+            try { name = decodeURIComponent(name) } catch {}
+            const body = await readRenderLibrary(name, libs, opts.userLibDir)
+            if (body) return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body })
+            missingLibrary ??= name
+            errors.push(`Render library "${name}" is unavailable`)
+            rejectMissingLibrary()
+            return route.fulfill({ status: 404, body: '' })
+          }
+          const n = url.pathname.match(/^\/input\/(\d+)$/)?.[1]
+          const asset = n !== undefined ? assets[Number(n)] : undefined
+          if (asset) {
+            // An unavailable model is an ordinary builder placeholder, including a missing blob.
+            if (scene) return route.fulfill({ contentType: asset.mime, body: await readFile(asset.path).catch(() => Buffer.alloc(0)) })
+            return route.fulfill({ contentType: asset.mime, path: asset.path })
+          }
+          errors.push(`Page requested a nonexistent address: ${url.pathname}`)
           return route.fulfill({ status: 404, body: '' })
         }
-        const n = url.pathname.match(/^\/input\/(\d+)$/)?.[1]
-        const asset = n !== undefined ? assets[Number(n)] : undefined
-        if (asset) {
-          // An unavailable model is an ordinary builder placeholder, including a missing blob.
-          if (scene) return route.fulfill({ contentType: asset.mime, body: await readFile(asset.path).catch(() => Buffer.alloc(0)) })
-          return route.fulfill({ contentType: asset.mime, path: asset.path })
-        }
-        errors.push(`Page requested a nonexistent address: ${url.pathname}`)
-        return route.fulfill({ status: 404, body: '' })
-      }
-      // Closing the browser during a library read rejects fulfill, and nothing above this handler would catch that.
-      await page.route('**/*', route => serve(route).catch(() => {}))
+        // Closing the browser during a library read rejects fulfill, and nothing above this handler would catch that.
+        await page.route('**/*', route => serve(route).catch(() => {}))
 
-      await page.goto(`${RENDER_ORIGIN}/`, { waitUntil: 'load', timeout: loadTimeoutMs })
-      if (missingLibrary !== undefined) throw new RenderError('')
-      try {
-        await orLibraryFailure(page.waitForFunction(`typeof window.vis === 'object' && typeof window.vis.seek === 'function'`, null, { timeout: loadTimeoutMs }))
-      } catch {
-        throw new RenderError(`Page did not define window.vis = { duration, seek(t) } within ${loadTimeoutMs / 1000} seconds`)
+        await page.goto(`${RENDER_ORIGIN}/`, { waitUntil: 'load', timeout: loadTimeoutMs })
+        if (missingLibrary !== undefined) throw new RenderError('')
+        try {
+          await orLibraryFailure(Promise.race([webglFailure, page.waitForFunction(`typeof window.vis === 'object' && typeof window.vis.seek === 'function'`, null, { timeout: loadTimeoutMs })]))
+        } catch (error) {
+          if (error instanceof NoWebglError) throw error
+          throw new RenderError(`Page did not define window.vis = { duration, seek(t) } within ${loadTimeoutMs / 1000} seconds`)
+        }
+        return page
+      }
+      let page: Page | undefined
+      for (let attempt = 1; !page; attempt++) {
+        try {
+          page = await load()
+        } catch (error) {
+          if (!(error instanceof NoWebglError) || attempt >= LOAD_ATTEMPTS || signal.aborted) throw error
+          await closeBrowser()
+          browser = undefined
+          browserClosing = undefined
+          errors.length = 0
+        }
       }
       await orLibraryFailure(page.evaluate('document.fonts.ready.then(() => true)'))
       if (req.kind === 'image') {
@@ -372,3 +399,6 @@ class RenderError extends Error {
     super(message)
   }
 }
+
+/** The page could not get a WebGL context; its own errors say so in the message. */
+class NoWebglError extends RenderError {}

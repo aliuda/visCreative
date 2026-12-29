@@ -650,3 +650,17 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** without a yes, the hosted telemetry client deletes its IndexedDB database as it starts and does not wait for it. The browser orders such requests within one tab, not between two, so on a slow machine the second tab's deletion ran after the first tab's write. Every system can do this.
 - **Instead:** wait for each page's startup work before a test writes to storage the pages share. To check such a race, delay the deletion by 5 to 100 ms and see the old test fail and the new one pass. The product can lose rows the same way when one tab opens just as another says yes; that only undercounts, and nothing is kept without a yes.
 - **Found in:** `apps/web/src/browser-host/telemetry-db-render.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
+
+## A p99 of one run measures the noise of a hosted runner
+
+- **Symptom:** the telemetry hook budget of 2 ms failed on `macos-15` with 2.295 and 2.959, although it already counted thread CPU time. Alone on a Mac it reads 0.3.
+- **Cause:** a slower or shared CPU makes single calls cost more CPU time as well. 40 busy loops beside the test doubled its p99.
+- **Instead:** repeat the same calls on fresh databases and take p99 over the fastest reading of each call; the budget stays. That alone hides a stall which moves between calls, so also bound p99 of the quietest whole round. Check both with a slow hook, a hook that slows down as rows pile up, and a 12 ms stall in one of 40 calls.
+- **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
+
+## "Timed out in waitFor!" means the first call never answered
+
+- **Symptom:** a hand-over test failed once on `windows-2022` with `Timed out in waitFor!` and no assertion message.
+- **Cause:** `vi.waitFor` reports the last failed assertion. Without one, its first async call was still pending after the default second, so the status it waited for was never read.
+- **Instead:** where the action has already been awaited, read the state once without a deadline. This is also stricter: a wait of some seconds would accept an end that only the one-second watch timer brought. Give waits for what comes by itself five seconds.
+- **Found in:** `services/studiod/src/hand-over-hold.test.ts`, [RFC 0062](../rfc/0062-hand-over.md), 2026-12-29.

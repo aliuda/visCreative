@@ -11,6 +11,9 @@ import { unwatchTurns, watchTurns } from './fixtures/hand-over-turns'
 vi.mock('./keep-awake', () => ({ createKeepAwake: () => ({ hold: () => {}, release: () => {} }) }))
 useHandOverDaemon()
 
+/** For what comes by itself. On a loaded Windows runner one call can take longer than the default second of vi.waitFor. */
+const SOON = { timeout: 5000 }
+
 // The one rule behind all of this, checked on every turn any test here starts: its session was not on hold
 let held: string[] = []
 const recordTurns = () => {
@@ -171,7 +174,7 @@ const starts: Record<string, Start> = {
     const before = env.turns.length
     return async () => {
       held.open()
-      await vi.waitFor(() => expect(env.turns.length).toBeGreaterThan(before))
+      await vi.waitFor(() => expect(env.turns.length).toBeGreaterThan(before), SOON)
       // Even if it got the message, it reaches nothing
       const { token } = env.turns.at(-1)!
       await expect(client({ kind: 'agent', token }).then(late => late.call('generation.submit', picture('late')))).rejects.toThrow()
@@ -189,7 +192,7 @@ const starts: Record<string, Start> = {
     env.hold = true
     // Three jobs of the author take every place at the service
     for (let n = 0; n < 3; n++) await w.c.call('generation.submit', picture(`Block ${n}`))
-    await vi.waitFor(() => expect(env.sent).toHaveLength(3))
+    await vi.waitFor(() => expect(env.sent).toHaveLength(3), SOON)
     await (end === 'child done' ? w.kid : w.lead).agent.call('generation.submit', picture('waits'))
     return () => { env.hold = false }
   }, ends: [...LEAD, ...KID], crashed: ['End', 'child done'] },
@@ -198,7 +201,7 @@ const starts: Record<string, Start> = {
     env.hold = true
     for (let n = 0; n < 2; n++) await w.c.call('generation.submit', picture(`Block ${n}`))
     const { batchId } = await (end === 'child done' ? w.kid : w.lead).agent.call('script.batch.start', { requestId: rid(), scriptNodeId, media: 'frames' })
-    await vi.waitFor(() => expect(env.sent).toHaveLength(3))
+    await vi.waitFor(() => expect(env.sent).toHaveLength(3), SOON)
     w.spent = 1
     return async w => { env.hold = false; await batchDone(w.c, batchId) }
   }, ends: [...LEAD, ...KID], crashed: ['End', 'child done'] },
@@ -207,7 +210,7 @@ const starts: Record<string, Start> = {
     await agent.call('generation.submit', picture('plate'))
     w.spent = 1
     const main = async () => { const node: NodeView = (await w.c.call('canvas.get')).nodes[0]; return { nodeId: node.nodeId, ...node.slots.find(slot => slot.slotKey === 'main')! } }
-    await vi.waitFor(async () => expect((await main()).content.type).toBe('asset'), { timeout: 5000 })
+    await vi.waitFor(async () => expect((await main()).content.type).toBe('asset'), SOON)
     let asked = 0, open!: () => void
     const gate = new Promise<void>(resolve => { open = resolve })
     env.processing = async () => { asked++; await gate }
@@ -215,10 +218,10 @@ const starts: Record<string, Start> = {
     w.opened = open
     const { nodeId, slotId, revision } = await main()
     const { taskId } = await agent.call('media.process', { requestId: rid(), operation: 'image.crop', nodeId, slotId, expectedRevision: revision, params: { x: 0, y: 0, w: 1, h: 1 } })
-    await vi.waitFor(() => expect(asked).toBe(1))
+    await vi.waitFor(() => expect(asked).toBe(1), SOON)
     return async w => {
       open()
-      await vi.waitFor(async () => expect((await w.c.call('media.get', { taskId })).status).toBe('failed'), { timeout: 5000 })
+      await vi.waitFor(async () => expect((await w.c.call('media.get', { taskId })).status).toBe('failed'), SOON)
       expect(asked).toBe(1)
     }
   }, ends: [...LEAD, ...KID], crashed: ['End', 'child done'] },
@@ -230,8 +233,11 @@ async function tryCell(name: EndName, start: Start, crashed: boolean) {
   const before = turnRows().map(turn => turn.id)
   const ended = end.run(w)
   if (!start.during) await ended
+  // An end that has returned is stored, so it is read once. Waiting would also accept one that only the watch timer brought.
   if (crashed) await restart(w, w.image.read())
-  else if (end.reason !== 'restarted') await vi.waitFor(async () => expect((await report(w)).status).toBe(end.reason ? 'ended' : 'active'))
+  else if (end.reason === 'restarted') { /* the restart itself ended it */ }
+  else if (!start.during) expect((await report(w)).status).toBe(end.reason ? 'ended' : 'active')
+  else await vi.waitFor(async () => expect((await report(w)).status).toBe(end.reason ? 'ended' : 'active'), SOON)
   if (end.reason) expect((await report(w)).endReason).toBe(end.reason)
   const members = end.reason ? [w.session.sessionId, w.kid.sessionId] : [sessionOf(w, end.who)]
   // Everything since the end was stored counts, whatever session it is in, and also what a restart started before this line.
@@ -281,7 +287,7 @@ it.each(['End', 'Stop', 'finished', 'errors', 'restart', ...LEADS_TAKEN.filter(e
   const w = await running(), { sessionId } = w.session
   await w.old.agent.call('work.report', { requestId: rid(), kind: 'question', body: 'Old question' })
   await ENDS[end].run(w)
-  await vi.waitFor(async () => expect((await report(w)).status).toBe('ended'))
+  expect((await report(w)).status).toBe('ended')
   await quiet()
   const asked = () => env.turns.filter(turn => turn.sessionId === sessionId && turn.text.includes('Old question'))
   expect(asked()).toEqual([])
@@ -291,7 +297,7 @@ it.each(['End', 'Stop', 'finished', 'errors', 'restart', ...LEADS_TAKEN.filter(e
   // The button in the queue: Continue, or Reopen work and send where the work is not in progress
   const { status } = (await w.c.call('work.get', { workItemId: w.session.workItemId })).item
   await (status === 'in_progress' ? w.c.call('session.resumeQueue', { requestId: rid(), sessionId }) : w.c.call('work.reopen', { requestId: rid(), workItemId: w.session.workItemId, resumeSessionId: sessionId }))
-  await vi.waitFor(() => expect(asked()).toHaveLength(1))
+  await vi.waitFor(() => expect(asked()).toHaveLength(1), SOON)
   expect(asked()[0]).not.toHaveProperty('handOver')
   await quiet()
   asked()[0]!.end()
@@ -354,7 +360,7 @@ describe('a hand-over that waits for its task', () => {
     expect(await summary(p.c, p.session.sessionId)).toMatchObject({ queuePaused: true, queuedMessageCount: 1, activeTurnId: null })
     const before = env.turns.length
     await p.c.call('session.resumeQueue', { requestId: rid(), sessionId: p.session.sessionId })
-    await vi.waitFor(() => expect(env.turns).toHaveLength(before + 1))
+    await vi.waitFor(() => expect(env.turns).toHaveLength(before + 1), SOON)
     const turn = env.turns.at(-1)!
     expect(turn).toMatchObject({ sessionId: p.session.sessionId, text: 'The task' })
     expect(turn).not.toHaveProperty('handOver')
@@ -450,7 +456,7 @@ describe('what lifts it', () => {
   it.each(Object.keys(lead))('on the lead: %s', async how => {
     const w = await ended(), turns = turnsOf(w.session.sessionId)
     await lead[how]!(w)
-    await vi.waitFor(() => expect(turnsOf(w.session.sessionId)).toBe(turns + 1), { timeout: 5000 })
+    await vi.waitFor(() => expect(turnsOf(w.session.sessionId)).toBe(turns + 1), SOON)
     // Only what they acted on
     expect([isHeld(w.session.sessionId), isHeld(w.kid.sessionId)]).toEqual([false, true])
   })
@@ -463,7 +469,7 @@ describe('what lifts it', () => {
   it.each(Object.keys(kid))('on a child: %s', async how => {
     const w = await ended(), turns = turnsOf(w.kid.sessionId)
     await kid[how]!(w)
-    await vi.waitFor(() => expect(turnsOf(w.kid.sessionId)).toBe(turns + 1), { timeout: 5000 })
+    await vi.waitFor(() => expect(turnsOf(w.kid.sessionId)).toBe(turns + 1), SOON)
     expect([isHeld(w.session.sessionId), isHeld(w.kid.sessionId)]).toEqual([true, false])
   })
 
@@ -474,7 +480,7 @@ describe('what lifts it', () => {
     const c = { ...w.c, call: (method: string, params: unknown = {}) => { calls.push([method, params]); return w.c.call(method, params) } }
     const target = who === 'lead' ? w.session.sessionId : w.kid.sessionId, turns = turnsOf(target)
     await (who === 'lead' ? lead : kid)[how]!({ ...w, c })
-    await vi.waitFor(() => expect(turnsOf(target)).toBe(turns + 1), { timeout: 5000 })
+    await vi.waitFor(() => expect(turnsOf(target)).toBe(turns + 1), SOON)
     await host().sessions.idle()
     const params = { requestId: rid(), sessionId: w.session.sessionId, limits: limits(0), working: true }
     const { handOverId } = await w.c.call('handOver.start', params)
@@ -524,7 +530,7 @@ describe('what lifts it', () => {
     await vi.waitFor(async () => {
       await endTurn(w, target)
       expect(env.turns.some(turn => turn.sessionId === target && turn.text.includes('My answer'))).toBe(true)
-    }, { timeout: 5000 })
+    }, SOON)
   })
 
   it.each(['during the hand-over', 'before it'])('a reply to a child that the author had stopped %s', async when => {
@@ -553,7 +559,7 @@ describe('what lifts it', () => {
     await w.c.call('work.reopen', { requestId: rid(), workItemId: w.kid.workItemId, resumeSessionId: w.kid.sessionId })
     await w.c.call('session.resumeQueue', { requestId: rid(), sessionId: w.kid.sessionId })
     const texts = () => env.turns.filter(turn => turn.sessionId === w.kid.sessionId).map(turn => turn.text)
-    await vi.waitFor(async () => { await endTurn(w, w.kid.sessionId); expect(texts()).toHaveLength(typed ? 3 : 2) }, { timeout: 5000 })
+    await vi.waitFor(async () => { await endTurn(w, w.kid.sessionId); expect(texts()).toHaveLength(typed ? 3 : 2) }, SOON)
     await endTurn(w, w.kid.sessionId)
     expect(texts().filter(text => text.includes('One more thing'))).toHaveLength(1)
     expect(texts().filter(text => text.includes('Do it'))).toHaveLength(1)
@@ -640,7 +646,7 @@ describe('the first brief', () => {
     }
   }
   /** The end of a turn changes the revision as well. */
-  const describeWork = (c: World['c'], workItemId: string) => vi.waitFor(async () => c.call('work.update', { requestId: rid(), workItemId, brief: 'Only the original photo', expectedRevision: (await c.call('work.get', { workItemId })).item.revision }))
+  const describeWork = (c: World['c'], workItemId: string) => vi.waitFor(async () => c.call('work.update', { requestId: rid(), workItemId, brief: 'Only the original photo', expectedRevision: (await c.call('work.get', { workItemId })).item.revision }), SOON)
   /** The task once, the follow-up once, and never the follow-up alone first. */
   function inOrder(sessionId: string, followUp = 'Use a blue border') {
     const all = texts(sessionId)
@@ -888,7 +894,7 @@ describe('work that waits for a slot', () => {
     await waitForSlot(w)
     await endTurn(w, w.session.sessionId)
     await endTurn(w, w.session.sessionId)
-    await vi.waitFor(async () => { await quiet(); expect((await report(w)).endReason).toBe('no_slot') })
+    await vi.waitFor(async () => { await quiet(); expect((await report(w)).endReason).toBe('no_slot') }, SOON)
     if (!full) await w.c.call('work.setSlotLimit', { spaceId: env.spaceId, limit: 32 })
     if (typed) {
       // What the message box calls. The work is not in progress, so it waits like the feedback.
@@ -1026,7 +1032,7 @@ describe('other Agents and other sessions', () => {
     await send(w.c, w.kid.sessionId, 'Later')
     await w.c.call('session.stop', { requestId: rid(), sessionId: w.kid.sessionId, turnId: w.kid.turn.turnId })
     await endTurn(w, w.session.sessionId)
-    await vi.waitFor(async () => { await endTurn(w, w.session.sessionId); await quiet(); expect(await report(w)).toMatchObject({ endReason: 'finished' }) })
+    await vi.waitFor(async () => { await endTurn(w, w.session.sessionId); await quiet(); expect(await report(w)).toMatchObject({ endReason: 'finished' }) }, SOON)
     expect(isHeld(w.kid.sessionId)).toBe(true)
     expect(await summary(w.c, w.kid.sessionId)).toMatchObject({ queuePaused: true, queuedMessageCount: 1 })
     expect(turnsOf(w.kid.sessionId)).toBe(1)
@@ -1049,7 +1055,7 @@ describe('projects', () => {
     env.hold = true
     for (let n = 0; n < 2; n++) await w.c.call('generation.submit', picture(`Block ${n}`))
     await w.lead.agent.call('script.batch.start', { requestId: rid(), scriptNodeId, media: 'frames' })
-    await vi.waitFor(() => expect(env.sent).toHaveLength(3))
+    await vi.waitFor(() => expect(env.sent).toHaveLength(3), SOON)
     const held = gate('interrupt')
     const deleted = w.c.call('space.delete', { requestId: rid(), spaceId: env.spaceId })
     await held.reached
