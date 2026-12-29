@@ -247,11 +247,11 @@ A few principles hold everything together:
 Previews of the desktop app for **Apple silicon Macs** and **Windows 10/11 x64** are on the [Releases](https://github.com/aliuda/visCreative/releases) page; [everythingviscreative.com](https://everythingviscreative.com) has the project overview.
 
 <!-- release:begin -->
-**Latest preview: [0.2.0-preview.3](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.3)** (2026-12-27)
+**Latest preview: [0.2.0-preview.4](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.4)** (2026-12-29)
 
-Hand off long tasks. Give an Agent one whole task. It works until the task is done, then leaves you a report.
+Your skills in every project. Make a skill Global and every project shares it. The canvas, sessions and Settings are calmer too.
 
-[macOS (Apple silicon)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/visCreative-0.2.0-preview.3-arm64.dmg) · [Windows (x64)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/visCreative-0.2.0-preview.3-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.3/SHA256SUMS)
+[macOS (Apple silicon)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/visCreative-0.2.0-preview.4-arm64.dmg) · [Windows (x64)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/visCreative-0.2.0-preview.4-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.4/SHA256SUMS)
 <!-- release:end -->
 
 - **macOS:** download the `.dmg`, drag visCreative to Applications and open it. The preview is not notarized yet, so macOS blocks the first launch: allow it in **System Settings › Privacy & Security › Open Anyway**. Data lives in `~/Library/Application Support/visCreative`.

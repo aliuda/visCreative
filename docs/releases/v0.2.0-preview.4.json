@@ -1,0 +1,74 @@
+{
+  "version": "0.2.0-preview.4",
+  "date": "2026-12-29",
+  "headline": {
+    "zh": "你的 Skill，每个项目都能用",
+    "en": "Your skills in every project"
+  },
+  "summary": {
+    "zh": "把 Skill 设为全局，所有项目都用同一份。画布、会话和设置也更清爽。",
+    "en": "Make a skill Global and every project shares it. The canvas, sessions and Settings are calmer too."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "全局 Skill：打开开关，这台电脑上的所有项目从下一回合起就能使用，改动也会同步生效。项目自己的同名 Skill 优先。",
+      "en": "Global skills: flip one switch and every project on this computer can use a skill from the next turn, including your later edits. A project’s own skill of the same name comes first."
+    },
+    {
+      "category": "added",
+      "zh": "三个新的 Skill 示例：确认创作意图、探索表现方式、细化生成提示词。复制到我的 Skill，就能改成你自己的做法。",
+      "en": "Three new example skills: check the brief, explore treatments and refine a generation prompt. Copy one to My skills and make it yours."
+    },
+    {
+      "category": "improved",
+      "zh": "画布、侧边栏、资产库和会话的界面更安静：少了边框，会话列表更紧凑，状态一眼就能看清。",
+      "en": "The canvas, dock, Library and sessions look quieter, with fewer boxes, a more compact session list and status you can read at a glance."
+    },
+    {
+      "category": "improved",
+      "zh": "设置重新分区：每个生成服务都有自己的页面，默认值和额度集中在一处，误删的服务在保存前可以恢复。",
+      "en": "Settings are reorganized: each generation service has its own page, defaults and limits share one place, and a deleted service can be restored until you save."
+    },
+    {
+      "category": "improved",
+      "zh": "Agent 的画布整理建议改为清晰的浮动卡片，有多条建议时会标明是第几条、来自哪个会话。",
+      "en": "An Agent’s suggestion to organize the canvas is now a clear floating card. With several waiting, it shows which one you are on and which session it came from."
+    },
+    {
+      "category": "improved",
+      "zh": "窗口较窄时，侧边栏不再挡住画布工具；放大或缩小画布，连线都保持清晰。",
+      "en": "In a narrow window, the dock no longer covers the canvas tools. Connection lines stay clear as you zoom in or out."
+    },
+    {
+      "category": "improved",
+      "zh": "多镜头或付费生成前，如果需求还不明确，Agent 会按指引先复述它的理解，只确认尚未决定的部分。",
+      "en": "Before multi-shot or paid work, Agents are now guided to play back an open brief and ask only about what you have not settled."
+    },
+    {
+      "category": "improved",
+      "zh": "为可选的使用数据功能做好了准备：只有你同意才会开启。这个版本不收集、也不发送任何使用数据。",
+      "en": "Groundwork for optional usage data, which stays off unless you agree. This version does not collect or send any."
+    },
+    {
+      "category": "fixed",
+      "zh": "打开托管窗口后，如果会话状态变了，会先告诉你有什么不同，不会直接开始；你填的数量会保留。",
+      "en": "If a session changes while the hand-over window is open, you are told what is different before anything starts, and your numbers are kept."
+    },
+    {
+      "category": "fixed",
+      "zh": "从备份恢复作品时，不再同时提示恢复成功和失败，恢复后会正常打开。",
+      "en": "Restoring a work from a backup no longer reports both success and failure, and the restored work opens as it should."
+    },
+    {
+      "category": "fixed",
+      "zh": "暂停或已移出进行中的工作，等待发送的消息现在会显示出来，由你决定何时继续。",
+      "en": "Messages waiting in paused work, or work no longer in progress, now stay in sight so you can decide when to continue."
+    },
+    {
+      "category": "fixed",
+      "zh": "在镜头预演中按 Esc 关闭生成面板，不再丢失已输入的提示词和选好的模型。",
+      "en": "Pressing Escape to close the generation panel in shot previz no longer loses your prompt or model choice."
+    }
+  ]
+}
