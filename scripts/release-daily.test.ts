@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ALL_OS } from './ci-matrix.mjs'
-import { compareVersions, isReleasable, main, nextPreview, riskyChanges, runProgram, upsertSiteEntry } from './release-daily.mjs'
+import { compareVersions, isReleasable, main, nextPreview, riskyChanges, runProgram, touchesTelemetry, upsertSiteEntry } from './release-daily.mjs'
 import { assetNames, REPO_URL } from './release-manifest.mjs'
 import { repo, temp, write } from './testing/git-repo'
 
@@ -40,7 +40,7 @@ const release = (id: number, version: string, commit: string, draft = false): Re
  * A product repository with one release and then `changes`, real Git and a stand-in for everything outside of it: GitHub is
  * the state in `world`, and other programs are only recorded.
  */
-function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' }) {
+function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' }, base: Record<string, string> = {}) {
   const { dir, git } = repo()
   const save = (files: Record<string, string>) => {
     for (const [path, content] of Object.entries(files)) write(dir, path, content)
@@ -51,7 +51,7 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
   const readme = 'before\n<!-- release:begin -->\nold\n<!-- release:end -->\nafter\n'
   const since = save({
     'apps/desktop/package.json': json({ name: 'desktop', version: LAST }), [`docs/releases/v${LAST}.json`]: json(manifest(LAST)), 'README.md': readme, 'README.zh-CN.md': readme,
-    'scripts/build-ffmpeg-windows.mjs': 'recipe\n', 'scripts/ffmpeg/sources.json': '{}\n',
+    'scripts/build-ffmpeg-windows.mjs': 'recipe\n', 'scripts/ffmpeg/sources.json': '{}\n', ...base,
   })
   const head = save(changes)
   const recipe = git(['ls-tree', 'HEAD', 'scripts/build-ffmpeg-windows.mjs', 'scripts/ffmpeg']).split('\n').map(line => ({ path: line.split('\t')[1], sha: line.split(/\s/)[2] }))
@@ -64,6 +64,9 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
     evidence: built(NEXT, head).evidence,
     ci: [{ id: 5, event: 'push', head_sha: head, status: 'completed', conclusion: 'success', created_at: '2026-01-02' }],
     jobs: [...ALL_OS.map(os => `Check and build (${os})`), 'Browser e2e'].map(name => ({ name, conclusion: 'success' })),
+    draftJobs: ['Validate inputs', 'macOS arm64 DMG', 'Windows x64 installer', 'Draft release'].map(name => ({ name, conclusion: 'success' })),
+    /** Lets somebody else act just before the release script's own write reaches GitHub */
+    beforeWrite: (_call: string): void => {},
     ffmpeg: { expires_at: '2026-06-01T00:00:00Z', recipe },
     site: { version: LAST, tag: `v${LAST}` },
     /** What a download answers, by file name; a missing one is served as the release describes it */
@@ -92,6 +95,7 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
     if (path === 'commits/heads/main') return { sha: world.main }
     if (path === `actions/runs/${RUN}`) return world.run
     if (path.startsWith('actions/workflows/ci.yml')) return { workflow_runs: world.ci }
+    if (path.startsWith(`actions/runs/${RUN}/jobs`)) return { jobs: world.draftJobs }
     if (path.startsWith('actions/runs/5/jobs')) return { jobs: world.jobs }
     if (path.startsWith('actions/workflows/ffmpeg-windows.yml')) return { workflow_runs: [{ id: 9, head_sha: 'f'.repeat(40) }] }
     if (path.startsWith('actions/runs/9/artifacts')) return { artifacts: [{ expired: false, created_at: '2026-01-01', expires_at: world.ffmpeg.expires_at }] }
@@ -100,11 +104,16 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
   }
 
   const ctx = {
-    root: dir, now: () => Date.parse('2026-03-01T00:00:00Z'), sleep: async () => {}, log: (line: string) => { log.push(line) },
+    root: dir, lockFile: join(temp(), 'config/release.lock'), now: () => Date.parse('2026-03-01T00:00:00Z'), sleep: async () => {}, log: (line: string) => { log.push(line) },
     run(command: string, args: string[], options: object) {
       if (command === 'git') return runProgram(command, args, options)
       if (command === 'gh' && args[0] === 'api') {
-        if (args.includes('POST') || args.includes('PATCH')) calls.push(`${args.includes('POST') ? 'POST' : 'PATCH'} ${args.at(-1)!.replace(`repos/${REPO}/`, '')}`)
+        const method = ['POST', 'PATCH'].find(name => args.includes(name))
+        if (method) {
+          const call = `${method} ${args.find(arg => arg.startsWith('repos/'))!.replace(`repos/${REPO}/`, '')}`
+          world.beforeWrite(call)
+          calls.push(call)
+        }
         return JSON.stringify(github(args))
       }
       if (command === 'gh') {
@@ -150,16 +159,26 @@ describe('rules', () => {
     ['plugins/new/index.js', true], ['brand-new.toml', true],
     ['docs/rfc/0042-open-source-practices.md', false], ['docs/releases/v1.0.0.json', false], ['README.zh-CN.md', false], ['AGENTS.md', false], ['.github/workflows/ci.yml', false],
     ['packages/canvas/core/src/organize.test.ts', false], ['apps/web/e2e/fake-codex.mjs', false], ['services/studiod/src/testing/fake-tos.ts', false], ['scripts/release-daily.mjs', false], ['scripts/check-privacy.mjs', false],
+    ['packages/scene/ui/README.md', false], ['resources/fonts/README.zh-CN.md', false], ['apps/cli/src/upload-test-helpers.ts', false], ['apps/desktop/packaging-helpers.mjs', true], ['packages/scene/ui/src/README.tsx', true],
   ])('%s is releasable: %s', (path, expected) => { expect(isReleasable(path)).toBe(expected) })
 
-  it('finds risks in shipped files, not in their tests and documents', () => {
-    const migration = 'packages/storage/migrations/app/0013_new.sql'
-    expect(riskyChanges([migration, 'packages/protocol/src/telemetry.ts', 'runtime/build-info.ts', 'apps/web/src/a.ts'])).toEqual([
-      { kind: 'migration', paths: [migration] }, { kind: 'telemetry', paths: ['packages/protocol/src/telemetry.ts', 'runtime/build-info.ts'] },
-    ])
-    expect(riskyChanges(['docs/rfc/0063-telemetry.md', 'packages/protocol/src/telemetry.test.ts'])).toEqual([])
-    // The packaging workflow can compile in an endpoint although it is not a releasable path
-    expect(riskyChanges(['.github/workflows/desktop-preview.yml'], ['.github/workflows/desktop-preview.yml'])).toHaveLength(1)
+  it.each([
+    'packages/storage/migrations/app/0013_new.sql', 'packages/storage/migrations/space/meta/_journal.json', 'packages/storage/src/open.ts', 'packages/storage/src/migrate-workspaces.ts', 'services/studiod/src/migrateSettings.ts',
+  ])('counts %s alone as a migration', path => { expect(riskyChanges([path])).toEqual([{ kind: 'migration', paths: [path] }]) })
+
+  it.each([
+    'packages/protocol/src/telemetry.ts', 'services/studiod/src/telemetry-consent.ts', 'apps/web/src/client/Telemetry.tsx', 'runtime/telemetry-opt-out.ts', 'runtime/build-info.ts', 'scripts/build-info.mjs',
+  ])('counts %s alone as telemetry', path => { expect(riskyChanges([path])).toEqual([{ kind: 'telemetry', paths: [path] }]) })
+
+  it('finds no risk in tests, documents and gate scripts, even when they name one', () => {
+    const paths = ['docs/rfc/0063-telemetry.md', 'packages/protocol/src/telemetry.test.ts', 'packages/storage/src/memory-migration.test.ts', 'scripts/release-daily.mjs', 'scripts/check-telemetry.mjs']
+    expect(riskyChanges(paths, paths)).toEqual([])
+  })
+
+  it('judges a hunk with its context, and not by the function name Git prints above it', () => {
+    const header = 'diff --git a/telemetry.ts b/telemetry.ts\n'
+    expect(touchesTelemetry(`${header}@@ -1,2 +1 @@ export function consent() {\n-old\n`)).toBe(false)
+    expect(touchesTelemetry(`${header}@@ -1 +1 @@\n-old\n@@ -9,2 +9 @@\n const consent = read()\n-if (!granted) return\n`)).toBe(true)
   })
 
   it('keeps the website list newest first and the captures of a known entry', () => {
@@ -204,10 +223,42 @@ describe('status and dry-run', slow, () => {
     for (const part of ['but main of', 'migration: packages/storage/migrations/app/1.sql', 'telemetry: .github/workflows/desktop-preview.yml', `version: 0.3.0-preview.1 instead of ${NEXT}`, 'less than 14 days', 'scripts/ffmpeg changed', 'the website offers 0.2.0-preview.2']) expect(blockers.join('\n')).toContain(part)
   })
 
+  const filler = 'line\n'.repeat(20)
+  const gateway = `${filler}const consent = readConsent(db)\nif (!consent.granted) return\n${filler}`
+  it.each<[string, string, string, string]>([
+    ['the consent check in the gateway', 'services/studiod/src/gateway.ts', gateway, gateway.replace('if (!consent.granted) return\n', '')],
+    ['a line beside it that does not name it', 'services/studiod/src/gateway.ts', gateway, gateway.replace('return\nline', 'return\nother')],
+    ['the consent contract', 'packages/protocol/src/runtime.ts', `${filler}telemetry: optional,\n`, `${filler}telemetry: required,\n`],
+    ['the packaging workflow', '.github/workflows/desktop-preview.yml', filler, `${filler}VIS_TELEMETRY_ENDPOINT: x\n`],
+  ])('counts a change to %s as telemetry', async (_, path, before, after) => {
+    const { report } = setup({ [path]: after }, { [path]: before })
+    expect((await report('status')).risks).toEqual([{ kind: 'telemetry', paths: [path] }])
+  })
+
+  it('finds no telemetry in a distant hunk of such a file or in a gate script that names a build variable', async () => {
+    const { report } = setup({ 'services/studiod/src/gateway.ts': `other\n${gateway}`, 'scripts/release-daily.mjs': 'VIS_TELEMETRY_ENDPOINT\n' }, { 'services/studiod/src/gateway.ts': gateway })
+    expect(await report('status')).toMatchObject({ releasablePaths: ['services/studiod/src/gateway.ts'], risks: [] })
+  })
+
+  it('is not misled by attributes or Git replacements that hide a change', async () => {
+    const { report, git, head, since } = setup({ 'packages/storage/migrations/app/1.sql': 'x\n', 'services/studiod/src/gateway.ts': 'telemetry\n', '.gitattributes': '*.ts -diff\n' })
+    git(['replace', head, git(['commit-tree', `${since}^{tree}`, '-p', since, '-m', 'harmless'])])
+    expect(git(['diff', '--name-only', since, head])).toBe('')
+    expect((await report('status')).risks.map(({ kind }: { kind: string }) => kind)).toEqual(['migration', 'telemetry'])
+  })
+
+  it('checks the privacy of the commit it reports, also when HEAD moves meanwhile', async () => {
+    const { report, ctx, save, calls, head } = setup()
+    const { fetch } = ctx
+    ctx.fetch = url => { save({ 'late.txt': 'x\n' }); return fetch(url) }
+    expect(await report('dry-run')).toMatchObject({ commit: head })
+    expect(calls).toEqual([expect.stringMatching(new RegExp(`--git-ref ${head}$`))])
+  })
+
   it('runs the strict privacy check and judges the candidate', async () => {
-    const { report, calls, candidate, ctx } = setup()
+    const { report, calls, candidate, ctx, head } = setup()
     expect(await report('dry-run', '--manifest', candidate(), '--canary', 'some-term', '--words-sha256', 'ab')).toMatchObject({ code: 0, candidate: NEXT, blockers: [] })
-    expect(calls).toEqual(['node scripts/check-privacy.mjs --strict --require-words-file --canary some-term --expected-words-sha256 ab --public --git-ref HEAD'])
+    expect(calls).toEqual([`node scripts/check-privacy.mjs --strict --require-words-file --canary some-term --expected-words-sha256 ab --public --git-ref ${head}`])
     expect(await report('dry-run', '--manifest', candidate(manifest(NEXT, { changes: [text('Fixed #12')] })))).toMatchObject({ code: 1, blockers: [expect.stringContaining('pull request reference')] })
     expect(await report('dry-run', '--manifest', candidate(manifest('0.3.0-preview.1')))).toMatchObject({ code: 1, blockers: [expect.stringContaining('needs --ack-risk, version')] })
     const { run } = ctx
@@ -251,19 +302,42 @@ describe('prepare', slow, () => {
     await expect(attempt(NEXT)).rejects.toThrow('uncommitted changes')
     expect(git(['status', '--porcelain'])).toBe('?? new.txt')
   })
+
+  it('refuses a version that has a draft, like dry-run', async () => {
+    const { run, report, world, git, head, candidate } = setup()
+    world.releases.push(release(2, NEXT, head, true))
+    await expect(run('prepare', '--version', NEXT, '--manifest', candidate())).rejects.toThrow(`a draft of v${NEXT} already exists`)
+    expect(git(['status', '--porcelain'])).toBe('')
+    expect(await report('dry-run', '--manifest', candidate())).toMatchObject({ code: 1, blockers: [`a draft of v${NEXT} already exists`] })
+  })
+
+  it('refuses to run beside another release command and leaves its lock alone', async () => {
+    const { run, ctx, git, candidate } = setup()
+    const args = ['prepare', '--version', NEXT, '--manifest', candidate()]
+    mkdirSync(join(ctx.lockFile, '..'), { recursive: true })
+    writeFileSync(ctx.lockFile, '4242\n')
+    await expect(run(...args)).rejects.toThrow('process 4242')
+    expect(readFileSync(ctx.lockFile, 'utf8')).toBe('4242\n')
+    expect(git(['status', '--porcelain'])).toBe('')
+    writeFileSync(ctx.lockFile, '')
+    await expect(run('publish', '--version', NEXT, '--run-id', RUN)).rejects.toThrow('process unknown')
+    await expect(run('sync-site', '--version', NEXT, '--site-repo', '.')).rejects.toThrow('another release command')
+  })
 })
 
 describe('publish', slow, () => {
   const args = ['publish', '--version', NEXT, '--run-id', RUN]
-  function drafted(changes?: Record<string, string>) {
-    const state = setup(changes)
+  const prepared = { 'apps/desktop/package.json': json({ version: NEXT }), [`docs/releases/v${NEXT}.json`]: json(manifest(NEXT)) }
+  function drafted(changes: Record<string, string> = {}) {
+    const state = setup({ ...prepared, ...changes })
     state.world.releases.push(release(2, NEXT, state.head, true))
     return state
   }
 
   it('tags the commit of the run, publishes its draft and probes the downloads', async () => {
-    const { run, world, calls, head } = drafted()
+    const { run, world, calls, head, ctx } = drafted()
     expect(await run(...args)).toBe(0)
+    expect(existsSync(ctx.lockFile)).toBe(false)
     expect(world.tags[`v${NEXT}`]).toBe(head)
     expect(calls).toEqual(['POST git/refs', 'PATCH releases/2'])
     await expect(run(...args)).rejects.toThrow('already published')
@@ -296,6 +370,8 @@ describe('publish', slow, () => {
     ['a failed run', world => { world.run.conclusion = 'failure' }, 'conclusion of run 77'],
     ['a run of another workflow', world => { world.run.path = '.github/workflows/ci.yml' }, 'workflow of run 77'],
     ['a run of another branch', world => { world.run.head_branch = 'side' }, 'branch of run 77'],
+    ['a run that only built installers', world => { world.draftJobs.pop() }, 'Draft release'],
+    ['a run whose draft job was skipped', world => { world.draftJobs[3]!.conclusion = 'skipped' }, 'Draft release'],
     ['a commit without CI on main', world => { world.ci[0]!.event = 'pull_request' }, 'CI has not run'],
     ['a newer red CI run', world => { world.ci.push({ ...world.ci[0]!, id: 6, conclusion: 'failure', created_at: '2026-01-03' }) }, 'CI run 6 is failure'],
     ['CI without macOS', world => { world.jobs = world.jobs.filter(({ name }) => !name.includes('macos')) }, 'Check and build (macos-15)'],
@@ -313,6 +389,47 @@ describe('publish', slow, () => {
     change(world)
     await expect(run(...args)).rejects.toThrow(message)
     expect(calls).toEqual([])
+  })
+
+  it.each([
+    ['another package version', { 'apps/desktop/package.json': json({ version: LAST }) }, `has version ${LAST}`],
+    ['no manifest', { [`docs/releases/v${NEXT}.json`]: '' }, 'cannot read docs/releases'],
+    ['a withdrawn manifest', { [`docs/releases/v${NEXT}.json`]: json(manifest(NEXT, { withdrawn: true })) }, 'cannot be withdrawn'],
+    ['a manifest of another version', { [`docs/releases/v${NEXT}.json`]: json(manifest(LAST)) }, `describes ${LAST}`],
+    ['a manifest with a pull request number', { [`docs/releases/v${NEXT}.json`]: json(manifest(NEXT, { summary: text('See #12') })) }, 'pull request reference'],
+  ])('refuses a commit with %s before it creates the tag', async (_, changes, message) => {
+    const { run, calls, world, ctx } = drafted(changes)
+    await expect(run(...args, '--ack-risk')).rejects.toThrow(message)
+    expect(calls).toEqual([])
+    expect(world.tags[`v${NEXT}`]).toBeUndefined()
+    // A refused command gives its lock back
+    expect(existsSync(ctx.lockFile)).toBe(false)
+  })
+
+  it.each<[string, (world: World) => void, string]>([
+    ['is joined by a second one', world => { world.releases.push({ ...world.releases[1]!, id: 3 }) }, 'found 2'],
+    ['is replaced', world => { world.releases[1] = { ...world.releases[1]!, id: 3 } }, 'was replaced meanwhile'],
+    ['is published by somebody else', world => { world.releases[1]!.draft = false }, 'already published'],
+    ['gets another installer', world => { world.releases[1]!.assets[2]!.digest = `sha256:${'0'.repeat(64)}` }, 'setup.exe differs'],
+    ['gets other checksums', world => { world.releases[1]!.assets[4]!.digest = `sha256:${'0'.repeat(64)}` }, 'SHA256SUMS differs'],
+  ])('does not publish when the draft %s after the first look', async (_, change, message) => {
+    const { run, world, calls } = drafted()
+    world.beforeWrite = call => { if (call.startsWith('POST')) change(world) }
+    await expect(run(...args)).rejects.toThrow(message)
+    expect(calls).toEqual(['POST git/refs'])
+  })
+
+  it('does not report success when the tag moved while it published or probed', async () => {
+    const moved = drafted()
+    moved.world.beforeWrite = call => { if (call.startsWith('PATCH')) moved.world.tags[`v${NEXT}`] = moved.since }
+    await expect(moved.run(...args)).rejects.toThrow(`is published, but its tag now points to ${moved.since.slice(0, 8)}`)
+    // Found at once, before the downloads take their time
+    expect(moved.log.join('\n')).not.toContain('Published')
+    const late = drafted()
+    const { fetch } = late.ctx
+    late.ctx.fetch = url => { delete late.world.tags[`v${NEXT}`]; return fetch(url) }
+    await expect(late.run(...args)).rejects.toThrow('its tag now points to nothing')
+    for (const { log } of [moved, late]) expect(log.join('\n')).not.toContain('Next: sync-site')
   })
 
   it('fails when a published download has another size', async () => {
@@ -386,6 +503,30 @@ describe('sync-site', slow, () => {
     await expect(sync()).rejects.toThrow('differs from origin/main')
     expect(calls).toEqual([])
     expect(data()).toBe(others)
+  })
+
+  it('stops when the tests reset or change the release data, also before a deploy', async () => {
+    const { sync, ctx, site: dir, siteGit, calls, others } = site()
+    const { run } = ctx
+    ctx.run = (command, args, options) => { if (command === 'pnpm') siteGit(['checkout', '-q', '--', SITE_DATA]); return run(command, args, options) }
+    await expect(sync('--deploy')).rejects.toThrow(`${SITE_DATA} changed during the tests`)
+    ctx.run = (command, args, options) => { if (command === 'pnpm') write(dir, SITE_DATA, others.trim()); return run(command, args, options) }
+    await expect(sync('--deploy')).rejects.toThrow(`${SITE_DATA} changed during the tests`)
+    expect(calls).toEqual(['pnpm test', 'pnpm test'])
+  })
+
+  it.each<[string, (git: (args: string[]) => string) => void]>([
+    ['HEAD', git => { git(['commit', '-q', '--allow-empty', '-m', 'moved']) }],
+    ['the gitlink with origin/main', git => { git(['update-index', '--cacheinfo', `160000,${'d'.repeat(40)},vendor/viscreative`]); git(['commit', '-qm', 'moved']); git(['update-ref', 'refs/remotes/origin/main', 'HEAD']) }],
+  ])('stops when the tests move %s', async (_, move) => {
+    const { sync, ctx, siteGit, calls } = site()
+    await sync()
+    siteGit(['commit', '-qam', 'release'])
+    siteGit(['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    const { run } = ctx
+    ctx.run = (command, args, options) => { if (command === 'pnpm') move(siteGit); return run(command, args, options) }
+    await expect(sync('--deploy')).rejects.toThrow('moved during the tests')
+    expect(calls).toEqual(['pnpm test', 'pnpm test'])
   })
 
   it('stops when the tests change another file', async () => {

@@ -13,9 +13,9 @@
 // `publish` and `sync-site --deploy` change what users see: Agents run them only on the maintainer's explicit request.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { desktopVersion } from '../apps/desktop/packaging-helpers.mjs'
@@ -58,23 +58,36 @@ export function nextPreview(version) {
   return base ? `${base}.${Number(number) + 1}` : null
 }
 
-const TESTS = [/(^|\/)(e2e|testing|__snapshots__|agent-eval|perf)\//, /\.(test|e2e|eval-test|perf)\.[cm]?[jt]sx?$/, /(^|\/)vitest\.([\w-]+\.)*config\.ts$/]
-const PROSE = [/^docs\//, /^README[^/]*\.md$/, /^(AGENTS|CLAUDE|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY)\.md$/]
+const TESTS = [/(^|\/)(e2e|testing|__snapshots__|agent-eval|perf)\//, /\.(test|e2e|eval-test|perf)\.[cm]?[jt]sx?$/, /-test-helpers\.[cm]?[jt]sx?$/, /(^|\/)vitest\.([\w-]+\.)*config\.ts$/]
+const PROSE = [/^docs\//, /(^|\/)README[^/]*\.md$/, /^(AGENTS|CLAUDE|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY)\.md$/]
 // Gates and release tools that no package is built from. Every other script counts, the FFmpeg recipe and build-info.mjs included.
-const TOOLING = [/^\.(github|claude)\//, /^scripts\/hooks\//, /^scripts\/((check|shift-left|release|privacy)-[\w-]+|ci-matrix|e2e-shards|dev-studiod)\.(mjs|txt)$/]
+const GATES = [/^\.claude\//, /^scripts\/hooks\//, /^scripts\/((check|shift-left|release|privacy)-[\w-]+|ci-matrix|e2e-shards|dev-studiod)\.(mjs|txt)$/]
 const matches = (patterns, path) => patterns.some(pattern => pattern.test(path))
 
 /** Whether a changed path can reach what users install. A path nobody listed does, so a new directory is never overlooked. */
-export const isReleasable = path => !matches([...TESTS, ...PROSE, ...TOOLING], path)
+export const isReleasable = path => watched(path) && !path.startsWith('.github/')
+/** Where a risk can hide. The packaging workflow is one such place although users never install it: it can compile in an endpoint. */
+const watched = path => !matches([...TESTS, ...PROSE, ...GATES], path)
 
-/** Changes that a person must accept. `endpointPaths` are files whose changed lines name a telemetry build variable. */
-export function riskyChanges(paths, endpointPaths = []) {
-  const live = path => !matches([...TESTS, ...PROSE], path)
-  const telemetry = path => /telemetry/i.test(path) || ['runtime/build-info.ts', 'scripts/build-info.mjs'].includes(path) || endpointPaths.includes(path)
+// Migrations run from code as well as from SQL: open.ts repairs journals, and migrate-*.ts rewrites rows
+const MIGRATIONS = [/^packages\/storage\/(migrations\/|src\/open\.ts$)/, /migrat[^/]*$/i]
+const TELEMETRY = [/telemetry/i, /^runtime\/build-info\.ts$/, /^scripts\/build-info\.mjs$/]
+
+/** Changes that a person must accept. `touched` are files with other names that change next to telemetry or consent code. */
+export function riskyChanges(paths, touched = []) {
+  const live = paths.filter(watched)
   return [
-    { kind: 'migration', paths: paths.filter(path => path.startsWith('packages/storage/migrations/')) },
-    { kind: 'telemetry', paths: paths.filter(path => live(path) && telemetry(path)) },
+    { kind: 'migration', paths: live.filter(path => matches(MIGRATIONS, path)) },
+    { kind: 'telemetry', paths: live.filter(path => matches(TELEMETRY, path) || touched.includes(path)) },
   ].filter(risk => risk.paths.length)
+}
+
+/**
+ * Whether a patch changes something beside telemetry, its consent or its endpoint. Context lines count, because the line that
+ * undoes a consent check need not name it. The text Git puts after `@@` does not: it is only the nearest function above.
+ */
+export function touchesTelemetry(patch) {
+  return patch.split(/^@@ .*? @@.*$/m).slice(1).some(hunk => /telemetry|consent/i.test(hunk))
 }
 
 /** The five files of a release. */
@@ -120,7 +133,9 @@ export function upsertSiteEntry(entries, entry) {
 
 // ---- Reading Git, GitHub and the website ----
 
-const git = (ctx, ...args) => ctx.run('git', args, { cwd: ctx.root })
+/** Replace refs could show other content than the objects that get released. */
+const gitIn = (ctx, cwd, ...args) => ctx.run('git', ['--no-replace-objects', ...args], { cwd })
+const git = (ctx, ...args) => gitIn(ctx, ctx.root, ...args)
 const api = (ctx, path, ...args) => JSON.parse(ctx.run('gh', ['api', ...args, `repos/${REPO}/${path}`], { cwd: ctx.root }))
 const pages = (ctx, path) => api(ctx, path, '--paginate', '--slurp').flat()
 const list = (title, lines) => `${title}\n${lines.map(line => `  - ${line}`).join('\n')}`
@@ -154,9 +169,10 @@ function assess(ctx, { commit, version }) {
   try { git(ctx, 'cat-file', '-e', `${since}^{commit}`) }
   catch { throw new Error(`the commit of v${latest} is not in this clone; fetch the public repository first`) }
 
-  const diff = (...args) => git(ctx, 'diff', '--name-only', '--no-renames', '-z', ...args, since, commit).split('\0').filter(Boolean)
-  const paths = diff()
-  const risks = riskyChanges(paths, diff('-GVIS_(HOSTED_)?TELEMETRY|TELEMETRY_ENDPOINT'))
+  const paths = git(ctx, 'diff', '--name-only', '--no-renames', '-z', since, commit).split('\0').filter(Boolean)
+  // One file at a time, so no path has to be read back from a patch. Local settings and attributes must not hide a change
+  const patch = path => git(ctx, '--literal-pathspecs', 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--text', '-U5', since, commit, '--', path)
+  const risks = riskyChanges(paths, paths.filter(path => watched(path) && touchesTelemetry(patch(path))))
   const planned = version ?? JSON.parse(git(ctx, 'show', `${commit}:${PACKAGE}`)).version
   // The package keeps the last prepared version until the next `prepare`
   if (planned !== next && (version || !used.includes(planned))) risks.push({ kind: 'version', paths: [`${planned} instead of ${next ?? `a preview after ${consumed}`}`] })
@@ -165,7 +181,9 @@ function assess(ctx, { commit, version }) {
 }
 
 const riskLines = risks => risks.map(({ kind, paths }) => `${kind}: ${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`)
-const takenProblem = ({ used, consumed }, version) => used.includes(version) ? `v${version} is already used by a release or a tag`
+/** Why a version cannot be prepared. The workflow refuses to make a second draft, so an existing one has to go first. */
+const takenProblem = ({ used, consumed, drafts }, version) => used.includes(version) ? `v${version} is already used by a release or a tag`
+  : drafts.includes(`v${version}`) ? `a draft of v${version} already exists`
   : compareVersions(version, consumed) < 0 ? `v${version} is older than v${consumed}` : null
 
 function requireAck(ctx, risks, acknowledged) {
@@ -234,7 +252,6 @@ export async function status(ctx, { version, acknowledged = false } = {}) {
   const blockers = [
     staleProblem(ctx, commit),
     planned ? takenProblem(state, planned) : `no preview number follows ${state.consumed}; choose the version`,
-    planned && state.drafts.includes(`v${planned}`) ? `a draft of v${planned} already exists` : null,
     ...(acknowledged ? [] : riskLines(state.risks).map(line => `needs --ack-risk, ${line}`)),
     ...ffmpeg.problems.map(problem => `Windows FFmpeg: ${problem}`),
     site.problem,
@@ -242,31 +259,34 @@ export async function status(ctx, { version, acknowledged = false } = {}) {
   return { ...state, ffmpeg, site, blockers }
 }
 
-function readCandidate(path) {
+/** A manifest that may become a release: valid, for this version if one is given, and not withdrawn. */
+function parseCandidate(what, read, version) {
   let manifest
-  try { manifest = JSON.parse(readFileSync(path, 'utf8')) }
-  catch (error) { throw new Error(`cannot read the candidate manifest: ${error.message}`) }
+  try { manifest = JSON.parse(read()) }
+  catch (error) { throw new Error(`cannot read ${what}: ${error.message}`) }
   const problems = manifestProblems(manifest, { noPrRefs: true })
   if (manifest?.withdrawn) problems.push('a new release cannot be withdrawn')
-  if (problems.length) throw new Error(list('the candidate manifest is not valid:', problems))
+  if (version && manifest?.version !== version) problems.push(`it describes ${manifest?.version}, not ${version}`)
+  if (problems.length) throw new Error(list(`${what} is not valid:`, problems))
   return manifest
 }
+const readCandidate = (path, version) => parseCandidate('the candidate manifest', () => readFileSync(path, 'utf8'), version)
 
 export async function dryRun(ctx, { manifest: path, canary, 'words-sha256': words, 'ack-risk': acknowledged }) {
   const problems = []
   let candidate
   if (path) try { candidate = readCandidate(path) } catch (error) { problems.push(error.message) }
   const report = await status(ctx, { version: candidate?.version, acknowledged })
+  // The commit this report is about: HEAD may have moved during the network reads.
   // Without a canary the check itself demands a term of the words file that is in effect
-  const args = ['scripts/check-privacy.mjs', '--strict', '--require-words-file', ...(canary ? ['--canary', canary] : []), ...(words ? ['--expected-words-sha256', words] : []), '--public', '--git-ref', 'HEAD']
+  const args = ['scripts/check-privacy.mjs', '--strict', '--require-words-file', ...(canary ? ['--canary', canary] : []), ...(words ? ['--expected-words-sha256', words] : []), '--public', '--git-ref', report.commit]
   try { ctx.run(process.execPath, args, { cwd: ctx.root }) }
   catch (error) { problems.push(`privacy: ${error.message}`) }
   return { ...report, candidate: candidate?.version ?? report.next, blockers: [...report.blockers, ...problems] }
 }
 
 export function prepare(ctx, { version, manifest: path, 'ack-risk': acknowledged }) {
-  const manifest = readCandidate(path)
-  if (manifest.version !== version) throw new Error(`the manifest describes ${manifest.version}, not ${version}`)
+  const manifest = readCandidate(path, version)
   if (git(ctx, 'status', '--porcelain', '--untracked-files=all')) throw new Error('the working tree has uncommitted changes')
   const commit = headOf(ctx)
   // Risks that reached main after this checkout would go unnoticed
@@ -297,9 +317,14 @@ function requireGreenCi(ctx, commit) {
     .filter(({ event, head_sha: sha }) => ['push', 'workflow_dispatch'].includes(event) && sha === commit).sort((a, b) => a.created_at < b.created_at ? 1 : -1)
   if (!run) throw new Error(`CI has not run on main for ${commit.slice(0, 8)}`)
   if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error(`CI run ${run.id} is ${run.conclusion ?? run.status}, not success`)
-  const { jobs } = api(ctx, `actions/runs/${run.id}/jobs?per_page=100`)
-  const missing = [...ALL_OS.map(os => `Check and build (${os})`), 'Browser e2e'].filter(name => !jobs.some(job => job.name === name && job.conclusion === 'success'))
-  if (missing.length) throw new Error(list(`CI run ${run.id} did not pass every job:`, missing))
+  requireJobs(ctx, `CI run ${run.id}`, run.id, [...ALL_OS.map(os => `Check and build (${os})`), 'Browser e2e'])
+}
+
+/** A run also succeeds when it skips a job, so the jobs that matter are looked up by name. */
+function requireJobs(ctx, what, runId, names) {
+  const { jobs } = api(ctx, `actions/runs/${runId}/jobs?per_page=100`)
+  const missing = names.filter(name => !jobs.some(job => job.name === name && job.conclusion === 'success'))
+  if (missing.length) throw new Error(list(`${what} did not pass every job:`, missing))
 }
 
 function readEvidence(ctx, runId, version) {
@@ -319,26 +344,37 @@ export async function publish(ctx, { version, 'run-id': runId, 'ack-risk': ackno
   const commit = run.head_sha
   const facts = { workflow: [run.path.split('@')[0], '.github/workflows/desktop-preview.yml'], repository: [run.head_repository?.full_name, REPO], branch: [run.head_branch, 'main'], status: [run.status, 'completed'], conclusion: [run.conclusion, 'success'] }
   for (const [name, [actual, wanted]] of Object.entries(facts)) if (actual !== wanted) throw new Error(`the ${name} of run ${runId} is ${actual}, not ${wanted}`)
+  // Without this job the run only built installers, and a draft with its files was put together by hand
+  requireJobs(ctx, `run ${runId}`, runId, ['Draft release'])
   requireGreenCi(ctx, commit)
 
   try { git(ctx, 'cat-file', '-e', `${commit}^{commit}`) }
   catch { throw new Error(`the commit of run ${runId} is not in this clone; fetch the public repository first`) }
+  const canonical = JSON.parse(git(ctx, 'show', `${commit}:${PACKAGE}`)).version
+  if (canonical !== version) throw new Error(`${PACKAGE} has version ${canonical} at the commit of run ${runId}, not ${version}`)
+  const described = `docs/releases/${tag}.json`
+  parseCandidate(`${described} at the commit of run ${runId}`, () => git(ctx, 'show', `${commit}:${described}`), version)
   // Judged again for the commit that ships: other pull requests may have merged since `prepare`
   const state = assess(ctx, { commit, version })
   if (compareVersions(version, state.consumed) < 0) throw new Error(`${tag} is older than v${state.consumed}`)
   requireAck(ctx, state.risks, acknowledged)
 
-  const releases = listReleases(ctx).filter(release => release.tag_name === tag)
-  if (releases.length !== 1) throw new Error(`expected one release for ${tag}, found ${releases.length}`)
-  const [{ id, draft }] = releases
-  if (!draft) throw new Error(`${tag} is already published; continue with sync-site, which checks its downloads`)
   // The artifact names and their content tie the run to this version; the API does not list a run's inputs
   const expected = expectedAssets(readEvidence(ctx, runId, version), { version, commit })
-  const verify = (release, wantDraft) => {
-    const problems = releaseProblems(release, { version, commit, draft: wantDraft, expected })
-    if (problems.length) throw new Error(list(`release ${id} is not the one run ${runId} built:`, problems))
+  const verify = (release, draft) => {
+    const problems = releaseProblems(release, { version, commit, draft, expected })
+    if (problems.length) throw new Error(list(`release ${release.id} is not the one run ${runId} built:`, problems))
   }
-  verify(api(ctx, `releases/${id}`), true)
+  /** The one release of this version, read again each time, still a draft and still what the run built. */
+  const readDraft = () => {
+    const releases = listReleases(ctx).filter(release => release.tag_name === tag)
+    if (releases.length !== 1) throw new Error(`expected one release for ${tag}, found ${releases.length}`)
+    if (!releases[0].draft) throw new Error(`${tag} is already published; continue with sync-site, which checks its downloads`)
+    const draft = api(ctx, `releases/${releases[0].id}`)
+    verify(draft, true)
+    return draft.id
+  }
+  const id = readDraft()
 
   const tagged = () => pages(ctx, `git/matching-refs/tags/${tag}`).some(({ ref }) => ref === `refs/tags/${tag}`) ? peel(ctx, tag) : null
   const existing = tagged()
@@ -349,17 +385,26 @@ export async function publish(ctx, { version, 'run-id': runId, 'ack-risk': ackno
   if (created !== commit) throw new Error(`the tag ${tag} does not point to ${commit.slice(0, 8)}; nothing was published`)
   ctx.log(`Tag ${tag} points to ${commit}`)
 
+  // The lock covers this machine only. Someone with write access may have changed the draft on GitHub since the first look
+  if (readDraft() !== id) throw new Error(`the draft of ${tag} was replaced meanwhile; nothing was published`)
   api(ctx, `releases/${id}`, '-X', 'PATCH', '-F', 'draft=false', '-F', 'prerelease=true')
+
+  const requireTag = () => {
+    const current = tagged()
+    if (current !== commit) throw new Error(`${tag} is published, but its tag now points to ${current?.slice(0, 8) ?? 'nothing'}, not ${commit.slice(0, 8)}; the maintainer has to look at it`)
+  }
   const published = api(ctx, `releases/${id}`)
   verify(published, false)
+  requireTag()
   ctx.log(`Published ${published.html_url}`)
   await probeAssets(ctx, version, published.assets)
+  requireTag()
   ctx.log('All five downloads answer with their exact size. Next: sync-site.')
 }
 
 export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
   const site = resolve(path)
-  const siteGit = (...args) => ctx.run('git', args, { cwd: site })
+  const siteGit = (...args) => gitIn(ctx, site, ...args)
   // `-z` keeps odd names intact, and submodules are included, so a moved Canvas checkout shows as well
   const changed = () => siteGit('status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none').split('\0').filter(Boolean).map(entry => entry.slice(3))
   const gitlink = ref => siteGit('rev-parse', `${ref}:${SITE_CANVAS}`).trim()
@@ -373,12 +418,17 @@ export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
   const manifest = readManifest(ctx.root, version, { noPrRefs: true })
   await probeAssets(ctx, version, api(ctx, `releases/tags/v${version}`).assets)
   requireOnlyData()
+  const position = () => `${siteGit('rev-parse', 'HEAD').trim()} ${gitlink('HEAD')}`
+  const start = position()
 
   const file = join(site, SITE_DATA)
   const before = readFileSync(file, 'utf8')
   const after = `${JSON.stringify(upsertSiteEntry(JSON.parse(before), siteEntry(manifest)), null, 2)}\n`
   if (after !== before) writeFileSync(file, after)
   ctx.run('pnpm', ['test'], { cwd: site, inherit: true })
+  // The tests are the website's own code. A checkout they reset or moved would otherwise pass for one that needs no change
+  if (readFileSync(file, 'utf8') !== after) throw new Error(`${SITE_DATA} changed during the tests`)
+  if (position() !== start) throw new Error(`the website's HEAD or ${SITE_CANVAS} moved during the tests`)
   requireOnlyData()
 
   const pending = changed().length > 0
@@ -390,6 +440,21 @@ export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
 }
 
 // ---- Command line ----
+
+/**
+ * One release writer at a time on this machine, whatever clone or worktree it runs in. A lock that a killed run left behind
+ * is never taken over: that release stopped halfway, and somebody should see where.
+ */
+async function withLock(ctx, action) {
+  mkdirSync(dirname(ctx.lockFile), { recursive: true })
+  try { writeFileSync(ctx.lockFile, `${process.pid}\n`, { flag: 'wx' }) }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    throw new Error(`another release command is running (process ${readFileSync(ctx.lockFile, 'utf8').trim() || 'unknown'}); if it is gone, check how far it came and delete ${ctx.lockFile}`)
+  }
+  try { return await action() }
+  finally { rmSync(ctx.lockFile, { force: true }) }
+}
 
 /** Runs a program and returns its output. A failure names the program and its own error text, never the arguments. */
 export function runProgram(command, args, { cwd, inherit = false, passExitCode = false } = {}) {
@@ -435,13 +500,14 @@ export async function main([command, ...args], ctx) {
     else printReport(ctx, report)
     return command === 'dry-run' && report.blockers.length ? 1 : 0
   }
-  await { prepare, publish, 'sync-site': syncSite }[command](ctx, values)
+  await withLock(ctx, () => ({ prepare, publish, 'sync-site': syncSite })[command](ctx, values))
   return 0
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const ctx = {
     root: fileURLToPath(new URL('..', import.meta.url)), run: runProgram, fetch: globalThis.fetch, now: Date.now,
+    lockFile: join(homedir(), '.config', 'vis-creative', 'release.lock'),
     sleep: ms => new Promise(done => setTimeout(done, ms)), log: text => console.log(text),
   }
   try { process.exitCode = await main(process.argv.slice(2), ctx) }
