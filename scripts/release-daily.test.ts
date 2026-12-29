@@ -235,6 +235,35 @@ describe('status and dry-run', slow, () => {
     expect((await report('status')).risks).toEqual([{ kind: 'telemetry', paths: [path] }])
   })
 
+  // The real files, so a renamed block or a rewritten handshake shows up here
+  const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+  /** Whether replacing `from` in a file is reported as a telemetry risk */
+  async function asks(path: string, from: string, to: string) {
+    const before = source(path)
+    const after = before.replace(from, () => to)
+    expect(after).not.toBe(before)
+    const { risks } = await setup({ [path]: after }, { [path]: before }).report('status')
+    return risks.some(({ kind, paths }: { kind: string, paths: string[] }) => kind === 'telemetry' && paths.includes(path))
+  }
+
+  it('counts any edit inside the telemetryMessages block, and none in another block', async () => {
+    const path = 'apps/web/src/client/messages.ts'
+    // Seven lines from the next word that the context rule knows
+    expect(await asks(path, "  question: 'Send usage data", "  question: 'Always send usage data")).toBe(true)
+    expect(await asks(path, 'export const mySkillsMessages = defineMessages({\n', 'export const mySkillsMessages = defineMessages({\n  extra: 1,\n')).toBe(false)
+  })
+
+  it('counts startup-report.ts, whatever the edit', async () => {
+    // Lets the report repeat, far from the only line that says "telemetry"
+    expect(await asks('apps/desktop/src/startup-report.ts', 'if (done || !attach) return', 'if (!attach) return')).toBe(true)
+  })
+
+  it('counts an edit to the client declaration of the handshake, and none elsewhere in that file', async () => {
+    const path = 'apps/web/src/host/studiod-link.ts'
+    expect(await asks(path, '...(opts.client ? {', '...(!opts.client ? {')).toBe(true)
+    expect(await asks(path, "socket.setEncoding('utf8')", "socket.setEncoding('latin1')")).toBe(false)
+  })
+
   it('finds no telemetry in a distant hunk of such a file or in a gate script that names a build variable', async () => {
     const { report } = setup({ 'services/studiod/src/gateway.ts': `other\n${gateway}`, 'scripts/release-daily.mjs': 'VIS_TELEMETRY_ENDPOINT\n' }, { 'services/studiod/src/gateway.ts': gateway })
     expect(await report('status')).toMatchObject({ releasablePaths: ['services/studiod/src/gateway.ts'], risks: [] })

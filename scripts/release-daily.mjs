@@ -71,7 +71,11 @@ const watched = path => !matches([...TESTS, ...PROSE, ...GATES], path)
 
 // Migrations run from code as well as from SQL: open.ts repairs journals, and migrate-*.ts rewrites rows
 const MIGRATIONS = [/^packages\/storage\/(migrations\/|src\/open\.ts$)/, /migrat[^/]*$/i]
-const TELEMETRY = [/telemetry/i, /^runtime\/build-info\.ts$/, /^scripts\/build-info\.mjs$/]
+const TELEMETRY = [/telemetry/i, /^runtime\/build-info\.ts$/, /^scripts\/build-info\.mjs$/, /^apps\/desktop\/src\/startup-report\.ts$/]
+/** Where users read what they agree to, in words that seldom say "telemetry" */
+const CONSENT_COPY = 'apps/web/src/client/messages.ts'
+/** Tells the daemon which app connects and whether it opted out; the call itself names neither */
+const HANDSHAKE = 'apps/web/src/host/studiod-link.ts'
 
 /** Changes that a person must accept. `touched` are files with other names that change next to telemetry or consent code. */
 export function riskyChanges(paths, touched = []) {
@@ -86,8 +90,22 @@ export function riskyChanges(paths, touched = []) {
  * Whether a patch changes something beside telemetry, its consent or its endpoint. Context lines count, because the line that
  * undoes a consent check need not name it. The text Git puts after `@@` does not: it is only the nearest function above.
  */
-export function touchesTelemetry(patch) {
-  return patch.split(/^@@ .*? @@.*$/m).slice(1).some(hunk => /telemetry|consent/i.test(hunk))
+export function touchesTelemetry(patch, path) {
+  const terms = path === HANDSHAKE ? /telemetry|consent|runtime\.hello|opts\.client|ClientDeclaration/i : /telemetry|consent/i
+  return patch.split(/^@@ .*? @@.*$/m).slice(1).some(hunk => terms.test(hunk))
+}
+
+/** Whether a patch with the whole file as context changes the telemetryMessages block. Without such a block it asks as well. */
+function changesConsentCopy(patch) {
+  let inside = false
+  let found = false
+  for (const line of patch.split('\n')) {
+    const text = line.slice(1)
+    if (/^export const telemetryMessages\b/.test(text)) inside = found = true
+    if (inside && /^[+-]/.test(line)) return true
+    if (text.startsWith('})')) inside = false
+  }
+  return !found
 }
 
 /** The five files of a release. */
@@ -171,8 +189,9 @@ function assess(ctx, { commit, version }) {
 
   const paths = git(ctx, 'diff', '--name-only', '--no-renames', '-z', since, commit).split('\0').filter(Boolean)
   // One file at a time, so no path has to be read back from a patch. Local settings and attributes must not hide a change
-  const patch = path => git(ctx, '--literal-pathspecs', 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--text', '-U5', since, commit, '--', path)
-  const risks = riskyChanges(paths, paths.filter(path => watched(path) && touchesTelemetry(patch(path))))
+  const patch = (path, context = 5) => git(ctx, '--literal-pathspecs', 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--text', `-U${context}`, since, commit, '--', path)
+  const touched = path => touchesTelemetry(patch(path), path) || path === CONSENT_COPY && changesConsentCopy(patch(path, 1_000_000))
+  const risks = riskyChanges(paths, paths.filter(path => watched(path) && touched(path)))
   const planned = version ?? JSON.parse(git(ctx, 'show', `${commit}:${PACKAGE}`)).version
   // The package keeps the last prepared version until the next `prepare`
   if (planned !== next && (version || !used.includes(planned))) risks.push({ kind: 'version', paths: [`${planned} instead of ${next ?? `a preview after ${consumed}`}`] })
