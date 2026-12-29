@@ -262,6 +262,14 @@ Known limits:
 
 Note (2026-12): `ackReviewedWorkReport` adds an out-of-batch acknowledgement. When the report's target session reviews it with `expectedRevision` before any batch claims it, the review transaction writes `acked_at` on that one done report and emits `work.messageAcked` with entity type `workMessage`, the message id as entity id and payload `{ deliveryId: null, sessionId, workItemId, messageIds: [messageId], ackedAt }`. Consumers must accept a null `deliveryId` (RFC 0009, delivery).
 
+Note (2026-12-29), last message: each session in a card may carry `lastMessage: { from: 'agent' | 'user', excerpt }`, one plain line of at most 120 characters for the author's session list.
+
+- **Which one:** the newest entry, in stored order, that is Agent text or a message the author typed (`messages.author_input`) and that was sent. Work mail, commands, hand-over notes and tasks the app composed are never shown as the author's words, not even when a button sent them (`author_sent`). Messages from before the app recorded who typed are left out.
+- **Queued messages:** the conversation shows a message queued during a turn below that turn; its stored position is inside it. After it is sent, the excerpt is still the Agent's later text of that turn, until the Agent writes again.
+- **Agents never get it.** A parent reads its children's work messages, not their conversations. The field is removed before the receipt of an Agent's call is stored, so an older version cannot replay it, and again from every `work.*` reply to an Agent.
+- **Secrets and cost:** suspected keys, addresses and local paths are masked before the text is shortened, within the first 512 characters. A word that this limit cuts is replaced with `…` as a whole. The query reads the `(session_id, created_seq)` index backwards; there is no stored copy and no migration.
+- **Events:** like `doing` and `lastActivityAt`, a change is pushed at most once per second for each session.
+
 契约以 `packages/protocol/src/work.ts` 为准，Agent 方法由网关按调用方、所属项目、活动回合及工作区关系检查；不存在 `agentRoles`。无工作项或已归档会话不能作为工作项写入身份。
 
 所有会话（含未关联工作项的会话）的 vis 工具确认由适配器自动允许；工具执行仍需通过网关授权与安全、费用护栏。其他命令和文件审批保留原规则。Agent 看不到 `work.create`、`work.update`、`work.markRead`、`work.move`、`work.reopen`、`work.submitReview`、`work.deletePlan`、`work.delete` 等 UI 专属方法。

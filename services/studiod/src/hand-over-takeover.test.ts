@@ -1,6 +1,6 @@
 // RFC 0062: Start on a session that is at work takes its task over and lets it go on, without a pause and inside the limits.
 import { describe, expect, it, vi } from 'vitest'
-import type { HandOverReport, HandOverSummary, NodeView, SessionSummary } from '@vis/protocol'
+import type { HandOverReport, HandOverSummary, NodeView, SessionSummary, WorkItemView } from '@vis/protocol'
 import type { ProviderAdapter } from '@vis/generation'
 import { eq, spaceSchema as s } from '@vis/storage'
 import { author, authorPicture, batchDone, child, command, crash, env, gate, host, imageNow, limits, nextTurn, picture, rid, script, send, summary, useHandOverDaemon, withOlderChild } from './fixtures/hand-over'
@@ -49,6 +49,25 @@ it('lets the running turn finish, answers what it asks, and gives it one more tu
   await quiet()
   expect(await reportOf(w.c, started.handOverId)).toMatchObject({ status: 'ended', endReason: 'finished', retries: 0 })
   expect(turnsOf(w.session.sessionId)).toHaveLength(2)
+})
+
+it('writes notes to go on that the session list does not show as words of the author', async () => {
+  const w = await atWork()
+  const row = async () => (await w.c.call('work.list')).items.flatMap((item: WorkItemView) => item.sessions).find((session: { sessionId: string }) => session.sessionId === w.session.sessionId).lastMessage
+  const asked = { from: 'user', excerpt: 'Make the film' }
+  expect(await row()).toEqual(asked)
+  await start(w.c, w.session.sessionId)
+  w.turn.end()
+  const taken = await nextTurn(w.session.sessionId, 1)
+  expect(taken.turn.text).toContain('full access')
+  expect(await row()).toEqual(asked)
+  // A failed turn is followed by one that goes on, with a note in front of the task
+  taken.turn.end('failed')
+  const again = await nextTurn(w.session.sessionId, 2)
+  expect(again.turn.text).not.toBe('Make the film')
+  expect(await row()).toEqual(asked)
+  again.turn.end()
+  await quiet()
 })
 
 describe('generation from before', () => {

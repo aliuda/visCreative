@@ -68,6 +68,9 @@ export const WorkSessionView = z.object({
   // One-line summary of current activity, e.g. "Generating video - 68%" or "Waiting for your reply"; null if absent.
   doing: z.string().nullable(),
   lastActivityAt: z.int().nullable(),
+  // Newest words of the conversation as one plain line, for the author's session list. Absent when there are none, from an
+  // older studiod, and always for Agents: a child's words reach its parent through work messages only.
+  lastMessage: z.object({ from: z.enum(['agent', 'user']), excerpt: z.string().min(1).max(120) }).optional(),
   archived: z.boolean(),
 })
 export type WorkSessionView = z.infer<typeof WorkSessionView>
