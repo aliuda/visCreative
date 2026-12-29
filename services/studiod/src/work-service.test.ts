@@ -507,6 +507,22 @@ describe('Work messages and review', () => {
     expect(work.get({ workItemId: item.workItemId }).item.lastChangeSeq).toBe(afterRepeat.lastChangeSeq)
   })
 
+  it('counts the inbox with as many queries for many cards as for one', () => {
+    const queries = () => { const prepare = vi.spyOn(db.$client, 'prepare'); try { work.inbox(); return prepare.mock.calls.length } finally { prepare.mockRestore() } }
+    const ask = (title: string) => {
+      const { workItemId } = create(title)
+      for (const body of ['first', 'second']) db.insert(s.workMessages).values({ id: `${title} ${body}`, workItemId, kind: 'question', from: { kind: 'system' }, to: 'user', body, createdAt: ++clock }).run()
+    }
+    create('Quiet card')
+    ask('Card 0')
+    const one = queries()
+    for (let n = 1; n < 10; n++) { create(`Quiet card ${n}`); ask(`Card ${n}`) }
+    expect(queries()).toBe(one)
+    expect(work.inbox().groups[0]!.items.map(item => [item.title, item.messages.map(message => message.messageId)]))
+      .toEqual(Array.from({ length: 10 }, (_, n) => [`Card ${n}`, [`Card ${n} first`, `Card ${n} second`]]))
+    expect(work.inbox().counts).toMatchObject({ unread: 20, unresolved: 20 })
+  })
+
   it('generation bindings that add provenance refresh the changes cache even without new canvas events', async () => {
     const item = await child(create().workItemId), actor = actorFor(item.workItemId)
     const made = canvas.apply({ kind: 'user' }, { requestId: 'system-delivery', ops: [{ op: 'node.create', tempId: 'image', kind: 'image', x: 0, y: 0, w: 200, h: 100 }] })

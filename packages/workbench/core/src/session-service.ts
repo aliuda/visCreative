@@ -94,6 +94,12 @@ export function mailMustWait(t: SpaceTx, session: typeof s.sessions.$inferSelect
 export const hasMail = (t: SpaceTx, session: typeof s.sessions.$inferSelect): boolean => !!t.select({ id: s.workMessages.id }).from(s.workMessages)
   .where(and(deliverableWork(t, session.id), session.held ? undefined : notInArray(s.workMessages.kind, ['recall', 'deleted']))).get()
 
+/** Since when this turn has shown no sign of life, or null. Kept in memory only. */
+export function silentSince(sessionId: string, turnId: string | undefined): number | null {
+  const silent = silentTurns.get(sessionId)
+  return silent && silent.turnId === turnId ? silent.since : null
+}
+
 export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummary {
   const row = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
   if (!row) throw VisError.of('not_found', 'session.not_found', { sessionId }, `Session ${sessionId} does not exist`)
@@ -112,7 +118,7 @@ export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummar
   // Mail is claimed when a turn starts. Where none can start, what waits is shown here, as one message like the turn it will be.
   const queued = typed + (showsMail ? drafts.mail : 0) || (showsMail && mailMustWait(t, row) && hasMail(t, row) ? 1 : 0)
   const handOver = sessionHandOverSummary(t, sessionId)
-  return { silentSince: active && silentTurns.get(sessionId)?.turnId === active.id ? silentTurns.get(sessionId)!.since : null, approvalMode: row.approvalMode, queuedMessageCount: queued, ...(queued && !typed ? { queuedMailOnly: true } : {}), agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused || (row.held && somethingWaits(t, sessionId)), activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, activeCommand: activeMessage?.command ?? null, pendingApprovals: pending, ...(handOver ? { handOver } : {}), createdAt: row.createdAt }
+  return { silentSince: silentSince(sessionId, active?.id), approvalMode: row.approvalMode, queuedMessageCount: queued, ...(queued && !typed ? { queuedMailOnly: true } : {}), agentConfig: { model: row.agentModel, effort: row.reasoningEffort, serviceTier: row.serviceTier }, sessionId: row.id, agentKind: row.agentKind, title: row.title, workDir: row.workDir, workItemId: row.workItemId, titleSource: row.titleSource, queuePaused: row.queuePaused || (row.held && somethingWaits(t, sessionId)), activeTurnId: active?.id ?? null, activeTurnStartedAt: activeSince, activeCommand: activeMessage?.command ?? null, pendingApprovals: pending, ...(handOver ? { handOver } : {}), createdAt: row.createdAt }
 }
 
 export function createSessionService(deps: {

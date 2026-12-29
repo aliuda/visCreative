@@ -609,6 +609,13 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Instead:** measure event loop lag per test and take a CPU profile before extending a timeout. The gateway now rebuilds cards only after a write, on another day or when a held-back card is due.
 - **Found in:** `flush` in `services/studiod/src/gateway.ts`, `gateway-poll.test.ts`, 2026-12-27.
 
+## A test that only slows down with its position in the file points at the daemon
+
+- **Symptom:** a hand-over browser test timed out after 20 seconds on a slow CI runner with every job done and only the end missing. Its four variants took 18, 23, 29 and 31 seconds.
+- **Cause:** nothing was stuck; the end came after 21.7 seconds. Each write read all work cards again, and under 1% of the cards read had changed. Every card also built a whole session summary for two of its fields, and every request queried the inbox card by card. Together this kept the daemon busy for over half of the run.
+- **Instead:** compare the same step across the file and across older runs before touching a wait. Pin the file to two CPUs (`taskset -c 0,1`) to reproduce a slow runner, and pass `--execArgv=--cpu-prof` to Vitest, because the first suspect found by reading the code was only 5% of the time. Card reads that take 50 ms or more now wait four times as long before the next one. Whoever holds changes back this way must send them before a snapshot is taken and before the app stops, and compare with the card that was sent last, not with the one read last.
+- **Found in:** `flush` in `services/studiod/src/gateway.ts`, `view` and `inbox` in `services/studiod/src/work-service.ts`, 2026-12-29.
+
 ## Tests started from a Git hook can write into the real repository
 
 - **Symptom:** a hook that runs Vitest passes `GIT_DIR` on to tests that create their own repositories, so their `git init`, `git config` and `git commit` act on the checkout that is being pushed.
