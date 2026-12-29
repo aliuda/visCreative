@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { VisError } from '@vis/domain'
 import { builtinProviderTypes } from '@vis/generation'
 import { durationBucket, lengthBucket, telemetryError, TelemetryProvider, TelemetrySender, TelemetryVersion, utcDay, type BuildChannel, type ClientDeclaration, type JobStatus, type MediaKind, type MethodParams, type MethodResult, type SetupAnswer, type TelemetryConsent, type TelemetryExportFormat, type TelemetryOutcome, type TelemetryState } from '@vis/protocol'
-import { appSchema, min, openTelemetryDb, type AppDb } from '@vis/storage'
+import { appSchema, min, notInArray, openTelemetryDb, type AppDb } from '@vis/storage'
+import { sampleSpaceIds } from './onboarding-state'
 import type { RuntimeInfo } from './runtime-info'
 import { agreed, readConsent, readDisabledVersion, writeDisabledVersion } from './telemetry-consent'
 import { createTelemetrySender } from './telemetry-sender'
@@ -145,7 +146,9 @@ export function createTelemetry(deps: {
   }
   /** A profile is fresh when its first project was created on the day the author agreed. */
   function profileAge() {
-    const first = deps.appDb.select({ at: min(appSchema.spaces.createdAt) }).from(appSchema.spaces).get()?.at
+    // The starter sample is the app's, not a project of theirs (RFC 0064)
+    const samples = [...sampleSpaceIds(deps.appDb)]
+    const first = deps.appDb.select({ at: min(appSchema.spaces.createdAt) }).from(appSchema.spaces).where(notInArray(appSchema.spaces.id, samples)).get()?.at
     return first === null || first === undefined || utcDay(first) === utcDay(now()) ? 'fresh' : 'preexisting'
   }
   /** Someone sharing this daemon said no, or said nothing. The stored choice stays, and collection ends until the daemon exits. */

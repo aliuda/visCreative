@@ -39,6 +39,8 @@ type Props = {
   initialSection?: 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'
   /** Opens this service's own page instead of the list */
   initialProviderId?: string | undefined
+  /** Opens straight into the choice of a new service */
+  openAddService?: boolean | undefined
   rpc: { call<T = any>(method: string, params?: any): Promise<T>; onSkillsChanged?(listener: () => void): () => void; onHabitsChanged?(listener: () => void): () => void; onProvidersChanged?(listener: () => void): () => void }
   /** The connection's catalog client, which knows whether this daemon sends known-model notices */
   providerCatalog: Pick<ProviderCatalogClient, 'list' | 'update'>
@@ -104,7 +106,7 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, openAddService = false, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
   const [habitsDirty, setHabitsDirty] = useState(false)
@@ -138,7 +140,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
   const prefix = useId()
   const addButton = useRef<HTMLButtonElement>(null)
   const chooser = useRef<HTMLDivElement>(null)
-  const [choosingType, setChoosingType] = useState(false)
+  const [choosingType, setChoosingType] = useState(openAddService)
   const text = (value: Record<'zh' | 'en', string>) => value[locale === 'zh-CN' ? 'zh' : 'en']
   const noticeBadge = (notice: ModelNotice) => <span className={`provider-settings-model-notice is-${notice.kind}`}>{notice.kind === 'deprecated' ? m.settingsModelDeprecated : m.settingsModelRegion}</span>
   useEffect(() => { if (choosingType) chooser.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [choosingType])

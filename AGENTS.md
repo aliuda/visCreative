@@ -93,6 +93,7 @@ Run `pnpm verify:l1` before review and `pnpm verify:l2` before a public snapshot
 **Data**
 - SQLite is the source of truth. State changes happen in transactions and emit events; clients deduplicate by `seq`.
 - Content edits carry `expectedRevision` (read before write). A work item's `revision` also bumps when derived fields change, so the UI rereads and retries once for state transitions and pin/title edits.
+- The starter sample (RFC 0064) is a real project that runs nothing. A new method is refused there until `SAMPLE_ADMITTED` in `packages/protocol/src/method-scopes.ts` admits it, and nothing that starts an Agent, a job or a transfer may be admitted. Read projects through `registry.list()`, which leaves the sample out; use `liveIds()` only to follow open windows.
 
 **Public repository (RFC 0042)**
 - Everything written in the repository and on GitHub is public and permanent: code, docs, comments, fixtures, file names, commit messages, issues, pull requests and review comments. Editing text later does not remove it from history.

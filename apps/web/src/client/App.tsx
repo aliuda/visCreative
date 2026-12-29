@@ -7,8 +7,8 @@ import { RpcError, type RpcClient } from './rpc'
 import { pickDirectory } from './desktop-bridge'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
-import type { AgentKind, ApprovalDecision, MediaKind, MethodParams, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
-import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type HandOverHost, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectSwitcher, HomeOverlay, useHomeOverlay, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
+import type { AgentKind, ApprovalDecision, CanvasOp, LibraryAsset, MediaKind, MethodParams, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
+import { AgentModelsContext, createAgentModelCatalog, AgentsContext, EMPTY_AGENTS, agentLabel, type HandOverHost, type MentionAssets, type MentionNode, type RefChip, type RefPreview, type SkillOption, type WorkspaceInput, SessionPanel, ProjectDialog, ProjectSwitcher, HomeOverlay, useHomeOverlay, SkillManager, type SkillManagerActions, useAttachments, CloudConnection, CloudAccountPanel, TeamInbox, teamUnreadCount, useCloudConnection } from '@vis/workbench-ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { pushNotice, type Notice } from './actions'
 import { NoticeStack } from './NoticeStack'
@@ -16,7 +16,7 @@ import { useCollaborationUI } from './CollaborationUI'
 import { useCanvasCallbacks } from './canvas-callbacks'
 import { useCanvasHistory } from './canvas-history'
 import { generationOperations } from './operations'
-import { describeSpaceError, openSpace, type SpaceConnection, useSpaceView } from './space'
+import { describeSpaceError, isSampleOpen, openSpace, type SpaceConnection, useSpaceView } from './space'
 import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
 import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
@@ -48,7 +48,7 @@ import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
 // RFC 0027: library shell, media and settings hosts, and per-project panel preferences.
 import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, PreviewAssetMetadata, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
 import '@vis/library-ui/library.css'
-import { libraryCanvasDrop, libraryHost } from './library-host'
+import { libraryCanvasDrop, libraryHost, placeLibraryAsset } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
 import { createSeriesProjectHost } from './series-project-host'
 import type { ProjectSeriesInput, TimelineReviewCardHost } from '@vis/workbench-ui'
@@ -61,6 +61,17 @@ import { createDesktopUploadClient } from './upload-client'
 import { createSelectionStore, SelectedMentions, useSelection } from './selection-store'
 import { LIBRARY_SHORTCUT, LibraryIcon, RightDock } from './RightDock'
 import { PAGE_MIN_WIDTH, TEAM_PANEL_WIDTH, useDockLayout, useSplitFits } from './dock-layout'
+// RFC 0064: the first-run guide and its starter sample
+import type { GuideActions } from './onboarding/GuideContent'
+import { useGuideLayout } from './onboarding/guide-layout'
+import { onboardingMessages } from './onboarding/messages'
+import { OnboardingCard } from './onboarding/OnboardingCard'
+import { OnboardingDockBanner } from './onboarding/OnboardingDockBanner'
+import { placedNode } from './onboarding/placement'
+import { ProjectSwitcherCoachMark } from './onboarding/ProjectSwitcherCoachMark'
+import { SampleRemoveDialog, sampleTarget, type SampleTarget } from './onboarding/SampleRemoveDialog'
+import { SampleSession } from './onboarding/SampleSession'
+import { useOnboarding } from './onboarding/useOnboarding'
 
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
@@ -113,7 +124,7 @@ function mentionNode(node: NodeView, nodes: Map<string, NodeView>, selected: boo
   return { nodeId: node.nodeId, label, detail, selected, title: node.title ?? undefined }
 }
 
-export function App({ conn, localePreference, onLocaleChange, telemetry }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void>; telemetry?: TelemetryChoice | undefined }) {
+export function App({ conn, localePreference, onLocaleChange, telemetry, telemetryResolved = false }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void>; telemetry?: TelemetryChoice | undefined; telemetryResolved?: boolean }) {
   const { locale } = useLocale()
   const pm = useMessages(previzMessages)
   const m = useMessages(messages)
@@ -131,8 +142,9 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   const [settingsSection, setSettingsSection] = useState<'guardrails' | 'mySkills' | 'workingHabits' | 'hosting'>()
   const [settingsDraft, setSettingsDraft] = useState<string>()
   const [settingsHabitDraft, setSettingsHabitDraft] = useState<string>()
-  const openSettings = useCallback((entry: { section?: typeof settingsSection; draftId?: string; habitDraftId?: string } = {}) => {
-    setSettingsSection(entry.section); setSettingsDraft(entry.draftId); setSettingsHabitDraft(entry.habitDraftId); setSettingsOpen(true)
+  const [settingsService, setSettingsService] = useState<{ providerId?: string; add?: boolean }>({})
+  const openSettings = useCallback((entry: { section?: typeof settingsSection; draftId?: string; habitDraftId?: string; service?: typeof settingsService } = {}) => {
+    setSettingsService(entry.service ?? {}); setSettingsSection(entry.section); setSettingsDraft(entry.draftId); setSettingsHabitDraft(entry.habitDraftId); setSettingsOpen(true)
   }, [])
   const skillDraftHost = useMemo(() => ({
     state: (draftId: string) => conn.rpc.call<MethodResult<'skill.draftState'>>('skill.draftState', { draftId }),
@@ -189,7 +201,10 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   const sessions = useMemo(() => [...view.state.sessions.values()].filter(session => !session.workItemId || !view.work.deletedIds.has(session.workItemId)).sort((a, b) => a.createdAt - b.createdAt), [view.state.sessions, view.work.deletedIds])
   const spaceId = view.space?.spaceId
   const isWork = view.space?.kind === 'work'
-  const home = useHomeOverlay(view.ready ? spaceId : undefined, nodes)
+  // The sample runs nothing and has no suggestions, sessions or skills, so whatever reads those for a project stays quiet on it
+  const isSample = isSampleOpen(view)
+  const inProject = view.ready && !isSample
+  const home = useHomeOverlay(inProject ? spaceId : undefined, nodes)
   const generationSettings = useMemo(() => ({ catalog: providers, spaceId: spaceId ?? '', onManage: (section?: 'hosting') => {
     openSettings({ section })
   } }), [providers, spaceId])
@@ -430,8 +445,8 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     })
   }, [])
   useEffect(() => { setTimelineId(null); setTimelineSeek(undefined); setPrevizId(null); setSceneRequest(null); showWriting(null); setWritingImportAt(null); setScriptShot(undefined) }, [spaceId])
-  const scenes = useSceneProposals(conn, view.space?.spaceId, view.ready)
-  const organizeSuggestions = useOrganizeProposals(conn, spaceId, view.ready && view.status === 'open')
+  const scenes = useSceneProposals(conn, view.space?.spaceId, inProject)
+  const organizeSuggestions = useOrganizeProposals(conn, spaceId, inProject && view.status === 'open')
   const [organizePreviewRequest, setOrganizePreviewRequest] = useState<{ proposalId: string; seq: number }>()
   const organizeSessionTitles = useMemo(() => new Map([...view.state.sessions.values()].map(session => [session.sessionId, session.title])), [view.state.sessions])
   useEffect(() => {
@@ -447,7 +462,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     },
     open: (proposal: SceneProposal) => setSceneRequest({ nodeId: proposal.nodeId, proposalId: proposal.proposalId }),
   }), [conn, spaceId, locale, scenes.update, scenes.byId])
-  const timelineReview = useTimelineReview(conn, view.space?.spaceId, view.ready)
+  const timelineReview = useTimelineReview(conn, view.space?.spaceId, inProject)
   const timelineReviewCardHost = useMemo<TimelineReviewCardHost>(() => {
     const open = (nodeId: string, request: { proposalId: string } | { operationId: string }) => {
       timelineReturnFocus.current = nodeId
@@ -473,7 +488,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
       hide: timelineReview.hide,
     }
   }, [conn, timelineReview.bySession, timelineReview.images, timelineReview.hide])
-  const writing = useWritingProposals(conn, view.space?.spaceId, view.ready)
+  const writing = useWritingProposals(conn, view.space?.spaceId, inProject)
   const openSuggestions = useRef(writing.proposals)
   openSuggestions.current = writing.proposals
   const writingNode = writingId ? view.state.nodes.get(writingId) : undefined
@@ -512,10 +527,10 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   const skills = loadedSkills ?? []
   const [skillManager, setSkillManager] = useState<{ spaceId: string; importOpen: boolean } | null>(null)
   const refreshSkills = useCallback(async () => {
-    if (!spaceId) return
+    if (!spaceId || isSample) return
     const result = await conn.rpc.call<MethodResult<'fs.listSkills'>>('fs.listSkills', { spaceId })
     if (conn.getView().space?.spaceId === spaceId) setSkills(result.skills ?? [])
-  }, [conn, spaceId])
+  }, [conn, spaceId, isSample])
   const onRefreshSkills = useCallback(() => { void refreshSkills().catch(fail(() => currentMessages.current.readSkills)) }, [refreshSkills, fail])
   useEffect(() => conn.rpc.onSkillsChanged?.(onRefreshSkills), [conn, onRefreshSkills])
   const skillActions = useMemo<SkillManagerActions>(() => {
@@ -575,11 +590,11 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   useEffect(() => {
     let current = true
     setSkills(null)
-    if (spaceId && view.ready) conn.rpc.call<{ skills: SkillOption[] }>('fs.listSkills', { spaceId }).then(result => { if (current) setSkills(result.skills ?? []) }, fail(() => currentMessages.current.readSkills))
+    if (spaceId && inProject) conn.rpc.call<{ skills: SkillOption[] }>('fs.listSkills', { spaceId }).then(result => { if (current) setSkills(result.skills ?? []) }, fail(() => currentMessages.current.readSkills))
     return () => { current = false }
-  }, [spaceId, conn, view.ready, fail])
+  }, [spaceId, conn, inProject, fail])
 
-  const work = useWorkUI({ conn, view, notify, activeSessionId: openSessionId, selectProject: selectProjectFromSessions,
+  const work = useWorkUI({ conn, view, notify, activeSessionId: openSessionId, selectProject: selectProjectFromSessions, canvasOnly: isSample,
     openSession: selectSession,
     closeSession: () => setOpenSessionId(null),
     focusNode: nodeId => { setFocusRequest(request => ({ nodeId, seq: (request?.seq ?? 0) + 1 })) },
@@ -643,6 +658,8 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
       else notify({ kind: 'info', text: m.openSession })
     },
   })
+  const applyOps = useRef<(ops: CanvasOp[]) => Promise<void>>(async () => {})
+  applyOps.current = ops => actions.onApply!(ops)
   const timelineTask = useMemo(() => [...view.state.mediaTasks.values()]
     .filter(task => task.nodeId === timelineId && task.operation === 'timeline.export')
     .sort((a, b) => b.createdAt - a.createdAt)[0], [view.state.mediaTasks, timelineId])
@@ -652,7 +669,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     .sort((a, b) => b.createdAt - a.createdAt)[0], [view.state.mediaTasks, timelineId])
   const timelineNodes = useTimelineEditorNodes(timelineNode, nodes)
   const timelineWriter = timelineNode?.slots.find(slot => slot.slotKey === 'main')?.writer
-  const sourceStatus = useSourceStatus(conn, spaceId, view.ready && !isWork && !cloudCanvas, nodes)
+  const sourceStatus = useSourceStatus(conn, spaceId, inProject && !isWork && !cloudCanvas, nodes)
   const [sourceDialog, setSourceDialog] = useState<{ kind: 'compare' | 'attach'; nodeId: string } | null>(null)
   useEffect(() => { setSourceDialog(null) }, [spaceId])
   const srcM = useMessages(sourceMessages)
@@ -745,7 +762,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   // RFC 0057: a chat card decides a new entry in place, or opens the Memory tab on its proposal; never a dialog
   const [memoryFocus, setMemoryFocus] = useState<MemoryFocusRequest>()
   useEffect(() => setMemoryFocus(undefined), [spaceId])
-  const memorySuggestions = useMemorySuggestions(conn, spaceId, view.ready && !cloudCanvas && !isWork)
+  const memorySuggestions = useMemorySuggestions(conn, spaceId, inProject && !cloudCanvas && !isWork)
   const memoryProposalHost = useMemo(() => ({
     proposal: (proposalId: string) => memorySuggestions.byId.get(proposalId),
     resolve: memorySuggestions.resolve,
@@ -756,6 +773,15 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   }), [showLibrary, memorySuggestions.byId, memorySuggestions.resolve])
   const agents = view.agents
   const memoryAgentLabel = useCallback((kind: string) => agentLabel(agents ?? EMPTY_AGENTS, kind as AgentKind), [agents])
+  // The guide, the button on a Library card and a drop all end in placeLibraryAsset
+  const placeAsset = useCallback((item: { assetVersionId: string; title?: string | undefined }) => {
+    // A click says nothing about where, so the canvas shows it once it is there
+    const stop = conn.onEvent?.(event => {
+      const node = placedNode(event, item.assetVersionId)
+      if (node) { stop?.(); focusLibraryNode(node.nodeId) }
+    })
+    void placeLibraryAsset(conn, item, undefined, ops => applyOps.current(ops)).catch(error => { stop?.(); fail(() => libraryMessages.import)(error) })
+  }, [conn, focusLibraryNode, fail, libraryMessages.import])
   const assetLibraryHost = useMemo((): LibraryHost | null => view.ready && spaceId ? {
     ...libraryHost({ conn, close: closeLibrary, focus: focusLibraryNode, openSession: openLibrarySession, showMedia: showLibraryMedia, entityId: libraryEntityId, agentLabel: memoryAgentLabel }),
     ...createSettingsHost({ conn, assetUrl, showMembers: showLibraryMedia }),
@@ -768,10 +794,12 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
       if (!draft) return
       openSettings({ section: 'mySkills', draftId: draft.draftId })
     },
-  } : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel])
-  const renderPreviewTags = useMemo(() => assetLibraryHost
+    // Media only: settings, memory and labeling runs need Agents, and an import would leave the author's file in the sample
+    ...(isSample ? { settings: false, labels: false, importFiles: undefined, placeOnCanvas: (asset: LibraryAsset) => placeAsset({ assetVersionId: asset.latest.assetVersionId, title: asset.displayName ?? undefined }) } : {}),
+  } as LibraryHost : null, [conn, view.ready, spaceId, assetUrl, closeLibrary, focusLibraryNode, openLibrarySession, showLibraryMedia, libraryEntityId, memoryAgentLabel, isSample, placeAsset])
+  const renderPreviewTags = useMemo(() => assetLibraryHost && !isSample
     ? (props: { assetVersionId: string; kind: MediaKind }) => <PreviewAssetMetadata host={assetLibraryHost} {...props} />
-    : undefined, [assetLibraryHost])
+    : undefined, [assetLibraryHost, isSample])
   const writingOpen = !!writingNode && writingNode.format !== 'code' && view.ready
   const leaveWriting = useRef<() => void>(() => {})
   leaveWriting.current = () => {
@@ -812,6 +840,35 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     // Side by side, closing the Library leaves the sessions where they are
     else updateDock(dockSplit ? { split: false, tab: 'sessions' } : { open: false })
   }
+  // -- First-run guide (RFC 0064) --
+  const om = useMessages(onboardingMessages)
+  const [creatingProject, setCreatingProject] = useState(false)
+  const [removingSample, setRemovingSample] = useState<SampleTarget | null>(null)
+  const onboarding = useOnboarding({ conn, view, consentSettled: telemetryResolved && !telemetry?.ask && !cloudCanvas, onError: fail(() => om.guide) })
+  const { guide } = onboarding
+  const workspace = useRef<HTMLDivElement>(null)
+  const guideLayout = useGuideLayout(workspace, guide.visible)
+  const guideInDock = guide.visible && guideLayout?.place === 'dock' && dock.open
+  // The guide starts beside the Library it talks about. The last step points at the canvas side of the window, so a dock that
+  // leaves no room there makes way once.
+  useEffect(() => { if (guide.visible && guide.step === 1) updateDock({ tab: 'library' }) }, [guide.visible, guide.step === 1, spaceId])
+  const lastStepRoom = useRef(false)
+  useEffect(() => {
+    if (!guide.visible || guide.step !== 4) { lastStepRoom.current = false; return }
+    if (lastStepRoom.current || !guideLayout) return
+    lastStepRoom.current = true
+    if (guideInDock) updateDock({ open: false })
+  }, [guide.visible, guide.step, guideLayout, guideInDock])
+  const guideActions = useMemo<GuideActions>(() => ({
+    agents: view.agents, libraryVisible,
+    openLibrary: () => showLibrary('media'),
+    place: () => {
+      const id = view.onboarding?.state.sampleUmbrellaAssetVersionId
+      if (id) void conn.rpc.call<MethodResult<'asset.get'>>('asset.get', { assetVersionId: id }).then(asset => placeAsset({ assetVersionId: id, title: asset.displayName }), fail(() => libraryMessages.import))
+    },
+    openProvider: providerId => openSettings({ service: providerId ? { providerId } : { add: true } }),
+    createProject: () => setCreatingProject(true),
+  }), [conn, view.agents, view.onboarding, libraryVisible, showLibrary, placeAsset, fail, libraryMessages.import, openSettings])
   // The Library mounts on first use and then stays, so its search and scroll survive while another tab is in front
   const [libraryUsedIn, setLibraryUsedIn] = useState<string>()
   if (libraryVisible && spaceId && libraryUsedIn !== spaceId) setLibraryUsedIn(spaceId)
@@ -819,8 +876,8 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   const libraryPanel = useMemo(() => assetLibraryHost && spaceId && libraryPreference.projectId === spaceId && libraryUsedIn === spaceId
     ? <LibraryPanel key={spaceId} docked host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={setLibraryTab} memoryFocus={memoryFocus}
       settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
-      renderGroupIntoSetting={(assetIds, close) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} />} /> : null,
-    [assetLibraryHost, spaceId, libraryPreference, libraryUsedIn, setLibraryTab, memoryFocus])
+      {...(isSample ? {} : { renderGroupIntoSetting: (assetIds: string[], close: () => void) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} /> })} /> : null,
+    [assetLibraryHost, isSample, spaceId, libraryPreference, libraryUsedIn, setLibraryTab, memoryFocus])
   const dropLibraryMedia = useCallback((data: DataTransfer, at: { x: number; y: number }) => libraryCanvasDrop(conn, data, at, ops => actions.onApply!(ops), fail(() => libraryMessages.import)), [conn, actions, fail, libraryMessages.import])
   const transcript = openSessionId ? view.talk.transcripts.get(openSessionId) : undefined
   useEffect(() => {
@@ -836,7 +893,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     ({ id: `app.${id}`, scope: 'global', ...text, ...(options.shortcut ? { shortcut: options.shortcut } : {}), enabled: () => options.covered === true || !appCovered(), run })
   const boardAndCanvas = !cloudCanvas && !isWork && view.ready
   useCommands([
-    ...work.commands.filter(item => boardAndCanvas || (item.id !== 'app.board' && item.id !== 'app.canvas')),
+    ...work.commands.filter(item => (boardAndCanvas && !isSample) || (item.id !== 'app.board' && item.id !== 'app.canvas')),
     command('home', commandText(commandMessages, 'home', locale, commandSynonyms.home), home.show, { shortcut: 'Mod ⇧ O' }),
     ...(boardAndCanvas ? [command('library', commandText(libraryShellMessages, 'library', locale, commandSynonyms.library), toggleLibrary)] : []),
     ...(cloudCanvas ? [] : [
@@ -847,7 +904,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
     command('import-project', commandText(packageMessages, 'importTitle', locale, commandSynonyms.importProject), () => setPackageDialog({ kind: 'import' })),
     ...(view.ready ? [command('usage', commandText(messages, 'usageLabel', locale, commandSynonyms.usage), () => setUsageOpen(true))] : []),
     ...(cloud && cloudSignedIn ? [command('team', commandText(cloudCanvasMessages, 'team', locale, commandSynonyms.team), () => setTeamOpen(open => !open))] : []),
-    ...(cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && boardAndCanvas && view.space ? [command('move-to-cloud', commandText(messages, 'moveToCloud', locale, commandSynonyms.cloud), () => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) })] : []),
+    ...(cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && boardAndCanvas && !isSample && view.space ? [command('move-to-cloud', commandText(messages, 'moveToCloud', locale, commandSynonyms.cloud), () => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) })] : []),
     command('settings', commandText(messages, 'settings', locale, commandSynonyms.settings), () => openSettings(), { shortcut: 'Mod ,', covered: true }),
   ], commandRegistry)
   const refChips: RefChip[] = refs.map(nodeId => ({ nodeId }))
@@ -985,7 +1042,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
   }
 
   return (
-    <AgentsContext.Provider value={view.agents}><AgentModelsContext.Provider value={agentModels}><CommandPaletteProvider registry={commandRegistry}><div className="app">
+    <AgentsContext.Provider value={view.agents}><AgentModelsContext.Provider value={agentModels}><CommandPaletteProvider registry={commandRegistry}><div className="app" data-guide-step={guide.visible ? guide.step : undefined}>
       <header className="app-header" inert={writingOpen}>
         <ProjectSwitcher
           projects={view.projects}
@@ -1004,6 +1061,11 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
           {...(cloudCanvas ? {} : { onCreateWork: () => setNewWork({}), onRestoreWork: () => backupPicker.current?.click(), onGatherSeries: setGatherSeriesId })}
           onPickDirectory={onPickDirectory}
           onRevealProject={() => { if (spaceId) void revealDirectory({ spaceId }) }}
+          isSample={isSample}
+          sampleTitle={om.sampleSpaceName}
+          {...(onboarding.available ? { sampleActions: { badge: om.sampleBadge, open: om.replayEntry, remove: om.removeSample,
+            onOpen: () => { closeCloudCanvas(); void onboarding.replay().catch(fail(() => currentMessages.current.switchProject)) },
+            onRemove: view.onboarding?.state.sampleSpaceId ? () => setRemovingSample(sampleTarget(conn.getView().onboarding?.state)) : undefined } } : {})}
         />
         {cloudCanvas ? <CloudStatus key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} />
           : <span role="status" className={`app-status is-${view.status}`} aria-label={statusLabels(m)[view.status]} title={[statusLabels(m)[view.status], view.ready ? m.nodeCounts(format.number(nodes.length), format.number(running)) : ''].filter(Boolean).join(' · ')}>{view.status !== 'open' ? statusLabels(m)[view.status] : null}</span>}
@@ -1023,7 +1085,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
           {view.ready ? <div className="app-usage"><button className="app-toolbar-button" aria-label={m.usageLabel} title={m.todayUsage(usage ? format.number(usage.image) : '…', usage ? format.number(usage.video) : '…', usage ? format.number(usage.audio) : '…')} aria-expanded={usageOpen} onClick={() => setUsageOpen(!usageOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5" /></svg></button>{usageOpen ? <GenerationUsage usage={usage} error={usageError} spaceId={spaceId} onClose={() => setUsageOpen(false)} onCancel={actions.onCancelGeneration!} onRegenerate={actions.onRegenerate!} onRecheck={actions.onRecheck!} onSelectProject={id => { void selectLocalProject(id).catch(fail(() => currentMessages.current.switchProject)) }} /> : null}</div> : null}
           {work.inboxButton}
           {cloud && cloudSignedIn ? <button className="app-toolbar-button app-team-button" aria-label={cm.current.teamLabel(format.number(teamUnread))} title={cm.current.teamLabel(format.number(teamUnread))} aria-expanded={teamOpen} onClick={() => setTeamOpen(open => !open)}>{cm.current.team}{teamUnread ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(teamUnread)}</span> : null}</button> : null}
-          {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && view.ready && view.space && !isWork ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
+          {cloud && cloudSignedIn && DESKTOP_HOST.packageTransfer && !cloudCanvas && inProject && view.space && !isWork ? <button className="app-toolbar-button" aria-label={m.moveToCloudLabel(view.space.name)} title={m.moveToCloudLabel(view.space.name)}
             onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
           {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
             onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
@@ -1043,9 +1105,9 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
           ? <WorkPage key={spaceId} conn={conn} view={view} proposals={writing.proposals} updateProposals={writing.update} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})}
             items={work.tree.items} queuePositions={work.tree.queuePositions ?? {}} release={work.release} openProject={openProject} passage={jump?.passage} passageShown={passageShown} />
           : <div className="app-workspace"><div className="app-loading">{viewError ?? m.loading}</div></div> : <>
-        <div className="app-workspace" data-canvas-surface>
+        <div ref={workspace} className="app-workspace" data-canvas-surface>
         {work.statusDropBar}
-        <div className="app-view-switch" data-canvas-obstacle="top">{work.tabs}</div>
+        {isSample ? null : <div className="app-view-switch" data-canvas-obstacle="top">{work.tabs}</div>}
         {view.ready
           ? (
             <>
@@ -1058,6 +1120,8 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
               </GenerationSettingsContext.Provider>
               </div>
               {work.mainView === 'board' ? work.board : null}
+              {!guide.visible || !guideLayout || guideInDock ? null : guide.step === 4 ? <ProjectSwitcherCoachMark guide={guide} actions={guideActions} layout={guideLayout} />
+                : <OnboardingCard guide={guide} actions={guideActions} layout={guideLayout} dockOpen={dock.open} openDock={() => showLibrary('media')} />}
             </>
           )
           : <div className="app-loading">{viewError ?? m.loading}</div>}
@@ -1075,8 +1139,9 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
             : { turnIntoWork: (body: string, revision: number) => { if (spaceId) setNewWork({ manuscript: { name: writingNode.title ?? '', body, spaceId, nodeId: writingNode.nodeId, revision } }) } })} /> : null}
         </div>
         {cloudCanvas ? null : <RightDock layout={dock} owner={dockOwner} onLayoutChange={updateDock} reserved={dockReserved} contentMin={isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined} library={isWork || view.error?.kind === 'empty' ? undefined : libraryPanel}
-          rail={<SessionPanel.Rail workTree={work.tree} openSessionId={openSessionId} onOpen={showSessions} />}
-          sessions={<SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
+          rail={isSample ? undefined : <SessionPanel.Rail workTree={work.tree} openSessionId={openSessionId} onOpen={showSessions} />}
+          banner={guideInDock ? <OnboardingDockBanner guide={guide} actions={guideActions} /> : undefined}
+          sessions={isSample ? <SampleSession onCreateProject={() => setCreatingProject(true)} /> : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}
           showProjectSwitcher={false}
           workTree={isWork ? { ...work.tree, empty: 'sessions' } : work.tree}
           projectAttention={new Set(view.work.inboxCounts?.bySpace.filter(project => project.unresolved > 0).map(project => project.spaceId))}
@@ -1186,7 +1251,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} {...(spaceId ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)
@@ -1216,6 +1281,10 @@ export function App({ conn, localePreference, onLocaleChange, telemetry }: { con
         onCreateWork={cloudCanvas ? undefined : () => setNewWork({})} onClose={home.hide} /> : null}
       {deletingProject ? <ProjectDeleteDialog name={deletingProject.name} plan={deletingProject.plan} loading={deletingProject.loading} busy={deletingProject.busy} error={deletingProject.error} onClose={() => { if (!deletingProject.busy) setDeletingProject(null) }} onDelete={() => { void deleteProject() }} /> : null}
 
+      {creatingProject ? <ProjectDialog projectsDir={view.projectsDir} seriesHost={seriesProjectHost} onClose={() => setCreatingProject(false)} onCreate={onCreateProject} onPickDirectory={onPickDirectory} /> : null}
+      {removingSample ? <SampleRemoveDialog target={removingSample} current={sampleTarget(view.onboarding?.state)} onClose={() => setRemovingSample(null)}
+        onChanged={() => { setRemovingSample(null); notify({ kind: 'info', text: om.removeChanged }) }}
+        onRemove={async (target, everywhere) => { await conn.callOnboarding?.('onboarding.removeSample', { expectedRevision: target.revision, ...(everywhere ? { forceDetachPeers: true } : {}) }) }} /> : null}
       {telemetry?.ask && view.ready ? <TelemetryPrompt choose={telemetry.choose} onLater={telemetry.later} /> : null}
       <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />
     </div></CommandPaletteProvider></AgentModelsContext.Provider></AgentsContext.Provider>

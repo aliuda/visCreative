@@ -155,8 +155,8 @@ const studiod = await startStudiod({
   throw error
 })
 
-// Create the default project on first run; existing projects keep their names.
-if (studiod.spaces.list().length === 0) studiod.spaces.create('我的项目')
+// A profile without projects gets a default one, unless its author starts, or stays, with the sample (RFC 0064).
+if (studiod.spaces.list().length === 0 && !studiod.onboarding.startsWithSample()) studiod.spaces.create('我的项目')
 console.log(`[studiod] Started ${studiod.socketPath}`)
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => { void studiod.stop('user_quit') })

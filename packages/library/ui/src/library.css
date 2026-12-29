@@ -79,6 +79,7 @@
 .library-media-grid { display: grid; column-gap: 8px; }
 .library-media-card { position: relative; min-width: 0; border-radius: var(--vis-radius-sm); padding: 3px; }
 .library-media-card:hover { background: var(--vis-node); }
+.library-media-place { width: 100%; height: 26px; margin-top: 6px; padding: 0 6px; font-size: 12px; }
 .library-media-card.is-selected { background: var(--vis-accent-soft); outline: 1px solid var(--vis-accent); outline-offset: -1px; }
 .library-media-card > input { position: absolute; z-index: 1; top: 7px; left: 7px; accent-color: var(--vis-accent); opacity: 0; }
 .library-media-card:hover > input, .library-media-card:focus-within > input, .library-media-card.is-selected > input, .is-selecting .library-media-card > input { opacity: 1; }

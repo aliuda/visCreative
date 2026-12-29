@@ -2,7 +2,7 @@ import { describeError, messagesFor, type Locale } from '@vis/ui-kit'
 import { shellMessages } from './messages'
 import type { ProviderCatalog } from '@vis/canvas-ui'
 import { CloudKey, parseCloudCanvasWebSocketUrl, PROTOCOL_VERSION, runtime } from '@vis/protocol'
-import type { CommentChanged, People, JobView, PresenceChanged, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceKind, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
+import type { CommentChanged, MethodName, MethodParams, MethodResult, People, JobView, PresenceChanged, MediaTaskProgress, MediaTaskView, NodeView, SessionSummary, SlotVersionView, SpaceEvent, SpaceKind, SpaceSeries, TranscriptItem, TransientEvent, WorkInboxCounts, WorkItemView, WorkSlotsView } from '@vis/protocol'
 import { transcriptGenerationJobIds } from '@vis/workbench-ui'
 import { useSyncExternalStore } from 'react'
 import { type ConnectionStatus, connectRpc, RpcError, type RpcClient } from './rpc'
@@ -42,6 +42,8 @@ export type SpaceView = {
   /** W4 §6.4: the product commit the cloud host runs, for the browser child's reload check */
   productCommit?: string | undefined
   space: ProjectSummary | null
+  /** RFC 0064: the first-run guide and the starter sample; absent until read, and on hosts without one */
+  onboarding?: MethodResult<'onboarding.get'>
   /** True after receiving the first snapshot */
   ready: boolean
   error: SpaceError | null
@@ -84,6 +86,11 @@ function endReason(error: unknown): CloudCanvasEnd {
   return typeof reason === 'string' && ACCESS_ENDED.has(reason) ? 'access_ended' : 'disconnected'
 }
 
+type OnboardingCall = Extract<MethodName, `onboarding.${string}`>
+
+/** RFC 0064: the open project is the starter sample, which is in no list of projects. */
+export const isSampleOpen = (view: Pick<SpaceView, 'space' | 'onboarding'>) => !!view.space && view.onboarding?.state.sampleSpaceId === view.space.spaceId
+
 export type SpaceConnection = {
   rpc: RpcClient
   /** Provider catalog reads and saves; it negotiates known-model notices with the daemon once per socket */
@@ -98,6 +105,10 @@ export type SpaceConnection = {
   /** Only for a caller that opens a project next: brings its own list even when a later read overtakes it. */
   refreshProjectsToOpen(): Promise<void>
   selectProject(spaceId: string): Promise<void>
+  /** RFC 0064: opens the starter sample, making it if there is none. This window only, and it is not remembered as the last project. */
+  openSample?(): Promise<void>
+  /** Calls an onboarding method and puts the answer into the view */
+  callOnboarding?<M extends OnboardingCall>(method: M, params: MethodParams<M>): Promise<void>
   mergeWorkItems(items: readonly WorkItemView[]): void
   removeWorkItems(workItemIds: readonly string[]): void
   refreshWork(scope?: 'space' | 'all'): Promise<void>
@@ -174,6 +185,55 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     for (const l of listeners) l()
   }
 
+  // RFC 0064: a list of projects without the open one normally means it was deleted. The sample is never listed, so this window
+  // remembers that it opened it and leaves only when the daemon says it is gone.
+  let openedSample: string | undefined
+  let onboardingLoad: Promise<void> = Promise.resolve()
+  const sampleOpen = () => !!openedSample && view.space?.spaceId === openedSample
+
+  function applyOnboarding(next: Partial<MethodResult<'onboarding.get'>>) {
+    const known = view.onboarding
+    // Answers can overtake each other; the daemon's revision says which is newer
+    if (known && next.state && next.state.revision < known.state.revision) return
+    const merged = { ...known, ...next }
+    if (!merged.state || !merged.readiness) return
+    set({ onboarding: merged as MethodResult<'onboarding.get'> })
+    if (sampleOpen() && merged.state.sampleSpaceId !== openedSample) {
+      openedSample = undefined
+      void refreshProjects().catch(error => set({ error: { kind: 'request', error } }))
+    }
+  }
+  function refreshOnboarding(): Promise<void> {
+    if (cloud) return Promise.resolve()
+    // Without an answer the app works as it did before there was a guide
+    onboardingLoad = rpc.call<MethodResult<'onboarding.get'>>('onboarding.get', {}).then(applyOnboarding, () => {})
+    return onboardingLoad
+  }
+  async function callOnboarding<M extends OnboardingCall>(method: M, params: MethodParams<M>) {
+    try { applyOnboarding(await rpc.call(method, params)) }
+    catch (error) {
+      // Refused for being out of date: whoever asked decides again on what is so now
+      if (error instanceof RpcError && error.code === 'revision_conflict') await refreshOnboarding()
+      throw error
+    }
+  }
+  /** Makes or finds the sample. Another window may have moved the guide on meanwhile; then the latest state decides again. */
+  async function requestSample(wanted: () => boolean): Promise<ProjectSummary | null> {
+    await onboardingLoad
+    for (let attempt = 0; view.onboarding && wanted(); attempt++) {
+      try {
+        await callOnboarding('onboarding.openSample', { locale: getLocale(), expectedRevision: view.onboarding.state.revision })
+        const sample = view.onboarding.sampleSpace
+        openedSample = sample?.spaceId
+        return sample && { spaceId: sample.spaceId, name: sample.name, rootPath: sample.rootPath, kind: sample.kind }
+      } catch (error) {
+        if (attempt === 2 || !(error instanceof RpcError) || error.code !== 'revision_conflict') throw error
+      }
+    }
+    return null
+  }
+  const firstRun = () => { const status = view.onboarding?.state.status; return status === 'unseen' || status === 'in_progress' }
+
   let providerRead = 0
   // Settings renders known-model notices from this catalog. They come only on request, and an older daemon refuses the
   // request, so the client asks once per socket and falls back. It reaches rpc lazily, like the collaboration store.
@@ -206,7 +266,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     set({ projects: spaces, projectsDir, ...(current ? { space: current } : {}), ...(items.size !== view.work.items.size ? { work: { ...view.work, items } } : {}) })
     if (membershipChanged) for (const listener of seriesListeners) listener()
     if (!reconcile || read !== projectsRead) return
-    if (view.space && activeIds.has(view.space.spaceId)) return
+    if (view.space && (activeIds.has(view.space.spaceId) || sampleOpen())) return
     if (spaces[0]) await selectProject(spaces[0].spaceId)
     else {
       projectEpoch++
@@ -286,6 +346,11 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         let saved: string | null = null
         try { saved = localStorage.getItem('vis.project') } catch { /* Select the first project when storage is unavailable */ }
         space = spaces.find(s => s.spaceId === (wanted ?? saved)) ?? spaces[0] ?? null
+        // Only the sample waits for the guide's state: with a project of their own, nobody's start depends on it
+        if (!space) {
+          space = await requestSample(firstRun)
+          if (epoch !== projectEpoch) return
+        }
         if (!space) return set({ error: { kind: 'empty' } })
         set({ space })
         resetCollaboration()
@@ -295,7 +360,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
       const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(cursor ? { afterSeq: view.state.seq } : {}) })
       if (epoch !== projectEpoch) return
       // The remembered project is a local one; a cloud project is never reopened from it.
-      if (!cloud) try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
+      if (!cloud && !sampleOpen()) try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
       if (r.reset) {
         // A fresh snapshot: open session records may have missed events, so reread them
         const opened = transcriptSessionId
@@ -335,6 +400,16 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     if (cloud) throw new Error(m().missingProject)
     const space = view.projects.find(project => project.spaceId === spaceId)
     if (!space) throw new Error(m().missingProject)
+    await switchTo(space)
+  }
+
+  async function openSample() {
+    const space = await requestSample(() => true)
+    if (!space || (view.space?.spaceId === space.spaceId && view.ready)) return
+    await switchTo(space)
+  }
+
+  async function switchTo(space: ProjectSummary) {
     projectEpoch++
     transcriptSessionId = null
     transcriptLoads.clear()
@@ -343,9 +418,10 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     transcriptJobLoads.clear()
     set({ space, ready: false, state: emptyState(), talk: emptyTranscripts(), work: fromWorkSnapshot({ workItems: [] }, 0, view.work), error: null })
     resetCollaboration()
-    try {
+    // The address keeps the last real project, so reloading or sharing it never leads to the sample
+    if (!sampleOpen()) try {
       const url = new URL(location.href)
-      url.searchParams.set('space', spaceId)
+      url.searchParams.set('space', space.spaceId)
       history.replaceState(null, '', url)
     } catch { /* Non-browser environments have no address bar to update */ }
     await subscribe()
@@ -604,7 +680,10 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
       for (const listener of openListeners) listener()
       if (cloud) { void cloudHello(cloud); return }
       refreshWorkGlobals()
-      void refreshProjects(false).then(() => {
+      const onboarding = refreshOnboarding()
+      void refreshProjects(false).then(async () => {
+        // The sample may have been removed while the connection was down; leaving it is applyOnboarding's to do
+        if (sampleOpen()) { await onboarding; return sampleOpen() ? subscribe() : undefined }
         if (view.space && !view.projects.some(project => project.spaceId === view.space!.spaceId)) return refreshProjects()
         return subscribe()
       }).catch(error => set({ error: { kind: 'request', error } }))
@@ -623,6 +702,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
 
   function handleNotification(method: string, params: unknown) {
       if (method === 'events.providersChanged') void refreshProviders()
+      else if (method === 'events.onboardingChanged') { if ((params as { revision: number }).revision !== view.onboarding?.state.revision) void refreshOnboarding() }
       else if (method === 'events.seriesChanged') {
         if ((params as { seriesId: string }).seriesId === view.space?.series?.seriesId) {
           for (const listener of seriesListeners) listener()
@@ -702,6 +782,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     refreshProjects,
     refreshProjectsToOpen: () => refreshProjects(true, true),
     selectProject,
+    ...(cloud ? {} : { openSample, callOnboarding }),
     mergeWorkItems,
     removeWorkItems: ids => set({ work: removeWorkItems(view.work, ids) }),
     refreshWork,

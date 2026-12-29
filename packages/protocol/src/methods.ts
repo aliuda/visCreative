@@ -12,6 +12,7 @@ import { media } from './operations'
 import { scriptBatch } from './batch'
 import { hosting, providers } from './providers'
 import { proxy } from './proxy'
+import { onboarding } from './onboarding'
 import { capabilities, fs, guide, preferences, runtime, skill, space } from './runtime'
 import { session } from './session'
 import { handOver } from './hand-over'
@@ -489,6 +490,13 @@ const CORE_METHODS = {
   'fs.reveal': { ...fs.reveal, callers: ui, summary: '在文件管理器显示目录或素材' },
   'preferences.get': { ...preferences.get, callers: ui, summary: '读取界面偏好' },
   'preferences.set': { ...preferences.set, callers: ui, summary: '设置界面偏好' },
+  // RFC 0064: the first-run guide; the sample is opened, edited and removed by the author only
+  'onboarding.get': { ...onboarding.get, callers: ui, summary: '读取新手引导状态' },
+  'onboarding.readiness': { ...onboarding.readiness, callers: ui, summary: '重新检测生成服务与 Agent' },
+  'onboarding.openSample': { ...onboarding.openSample, callers: ui, summary: '打开本地示例画布' },
+  'onboarding.advance': { ...onboarding.advance, callers: ui, summary: '前进到引导的某一步' },
+  'onboarding.finish': { ...onboarding.finish, callers: ui, summary: '完成或跳过引导' },
+  'onboarding.removeSample': { ...onboarding.removeSample, callers: ui, summary: '永久移除示例画布' },
   // RFC 0063: consent and collection belong to the author; no Agent can read, start or feed them.
   'telemetry.record': { ...telemetry.record, callers: ui, summary: '记录启动结果或当天的使用' },
   'telemetry.status': { ...telemetry.status, callers: ui, summary: '读取遥测状态和待发送的事件' },

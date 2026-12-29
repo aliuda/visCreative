@@ -13,7 +13,7 @@ import { type GenerationTarget,
   type Caller, type ClientDeclaration, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, isBuiltinProviderType, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
-  type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod,
+  type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod, SAMPLE_ADMITTED, SAMPLE_LIFECYCLE,
 } from '@vis/protocol'
 import { activeHandOver, appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
@@ -33,6 +33,8 @@ import { createTranscriber, type Transcriber } from './transcribe'
 import { createMediaEvidence, type MediaEvidence } from './media-evidence'
 import { shareEvidenceNotice } from './evidence-notice'
 import type { SpaceHost, SpaceRegistry } from './space-host'
+import type { Onboarding } from './onboarding'
+import { sampleDedicatedRemoval, sampleLocalOnly } from './onboarding-state'
 import { readActiveMediaTasks } from './media-tasks'
 import { databaseVersion } from './database-version'
 import { builtinFontPath, listFonts } from './fonts'
@@ -68,6 +70,8 @@ export type GatewayDeps = {
   appDb: AppDb
   spaces: SpaceRegistry
   providers?: ProviderManager
+  /** RFC 0064: the first-run guide and its sample; absent in embedded daemons */
+  onboarding?: Onboarding
   hosting?: HostingManager
   proxy?: Pick<OutboundHttp, 'get' | 'update' | 'setSecret' | 'clearSecret'>
   transfers?: import('./transfers').Transfers
@@ -114,6 +118,8 @@ type ConnState = {
   shutdownOnly?: boolean
   skillsSeq?: number
   habitsSeq?: number
+  /** RFC 0064: a window of the app reads the guide when it connects; the web host's own media connections never do */
+  window?: true
   agent?: AgentIdentity
   /** RFC 0063: how this UI connection introduced itself; an Agent connection never has one */
   client?: ClientDeclaration
@@ -265,13 +271,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   function recordAgentActivity(conn: ConnState) {
     if (conn.caller !== 'agent') return
-    const host = hostFor(conn)
+    const host = openHost(conn)
     const turn = findInstanceTurn(host.db, conn.agent!.instanceId)
     if (turn) host.sessions.recordActivity(conn.agent!.sessionId, turn.turnId)
   }
 
   function agentSession(conn: ConnState) {
-    const session = hostFor(conn).db.select({ workItemId: s.sessions.workItemId, archivedAt: s.sessions.archivedAt }).from(s.sessions).where(eq(s.sessions.id, conn.agent!.sessionId)).get()
+    const session = openHost(conn).db.select({ workItemId: s.sessions.workItemId, archivedAt: s.sessions.archivedAt }).from(s.sessions).where(eq(s.sessions.id, conn.agent!.sessionId)).get()
     if (!session || session.archivedAt !== null) throw VisError.of('forbidden', 'runtime.session_inactive', {}, 'The token session does not exist or is archived')
     return session
   }
@@ -296,7 +302,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | `telemetry.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | `telemetry.${string}` | `onboarding.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -402,7 +408,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
           applying()
           return scene ? stampUserSceneWrites(readNodes(tx), p.ops) : undefined
         })
-        return deps.telemetry && ctx.conn.client ? deps.telemetry.projectSave(ctx.conn.client, save) : save(() => {})
+        return deps.telemetry && ctx.conn.client && !isSample(ctx.host.spaceId) ? deps.telemetry.projectSave(ctx.conn.client, save) : save(() => {})
       }
       agentTurn(ctx)
       if (p.ops.some(op => op.op === 'node.setPrompt')) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method: 'node.setPrompt', caller: ctx.caller }, 'Only the author can create or restore a prompt through node.setPrompt')
@@ -860,7 +866,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return { caller: 'ui' }
     }
     const spaceId = spaceIdOfToken(credential.token)
-    const host = spaceId ? deps.spaces.get(spaceId) : undefined
+    const host = spaceId && !isSample(spaceId) ? deps.spaces.get(spaceId) : undefined
     const instance = host ? findAgentInstance(host.db, credential.token) : undefined
     if (!spaceId || !instance) throw VisError.of('forbidden', 'runtime.invalid_agent_credentials', {}, 'Invalid runtime token or runtime instance has exited')
     return { caller: 'agent', agent: { spaceId, instanceId: instance.id, sessionId: instance.sessionId } }
@@ -873,7 +879,26 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return spaceId ? deps.spaces.kindOf(spaceId) : undefined
   }
 
-  function hostFor(conn: ConnState, requestedSpaceId?: string): SpaceHost {
+  const isSample = (spaceId: string) => deps.spaces.sampleIds?.().has(spaceId) ?? false
+
+  /** RFC 0064, default deny: whatever reaches the starter sample has to be on the list, by whichever way it got there. */
+  function assertSampleAdmits(method: MethodName) {
+    if (SAMPLE_LIFECYCLE.has(method)) throw sampleDedicatedRemoval()
+    if (!SAMPLE_ADMITTED.has(method)) throw sampleLocalOnly()
+  }
+  /** Methods name projects in different fields, some of them nested, so any value that is the sample's ID counts. */
+  function namesSample(params: unknown): boolean {
+    const samples = deps.spaces.sampleIds?.()
+    const waiting = samples?.size ? [params] : []
+    while (waiting.length) {
+      const value = waiting.pop()
+      if (typeof value === 'string') { if (samples!.has(value)) return true }
+      else if (value && typeof value === 'object') waiting.push(...Object.values(value))
+    }
+    return false
+  }
+
+  function openHost(conn: ConnState, requestedSpaceId?: string): SpaceHost {
     const spaceId = conn.caller === 'agent' ? conn.agent!.spaceId : requestedSpaceId ?? conn.subscription?.spaceId
     if (!spaceId) throw VisError.of('busy', 'runtime.no_space', {}, 'No space is open: call events.subscribe first')
     const host = deps.spaces.get(spaceId)
@@ -1085,10 +1110,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       for (const host of opened) flushWorkCards(host)
     }
     for (const host of opened) pins.scan(host)
+    const live = deps.spaces.liveIds?.() ?? new Set(deps.spaces.list().map(space => space.spaceId))
     for (const conn of conns) {
       const sub = conn.subscription
       if (!sub || conn.phase !== 'ready') continue
-      if (!deps.spaces.list().some(space => space.spaceId === sub.spaceId)) continue
+      if (!live.has(sub.spaceId)) continue
       const host = deps.spaces.get(sub.spaceId)
       if (!host) continue
       for (;;) {
@@ -1105,6 +1131,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   function spacesChanged() {
+    // However a first real project came about, it ends the first run
+    deps.onboarding?.reconcile()
     for (const conn of conns) {
       if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'events.spacesChanged', params: {} })
     }
@@ -1175,6 +1203,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
       throw VisError.of('invalid_params', 'runtime.invalid_params', { detail }, message)
     }
     const p = parsed.data as never
+    if (!SAMPLE_ADMITTED.has(method) && namesSample(parsed.data)) assertSampleAdmits(method)
+    // The project a call without a name runs against can be the sample too
+    const hostFor = (conn: ConnState, requestedSpaceId?: string) => {
+      const host = openHost(conn, requestedSpaceId)
+      if (isSample(host.spaceId)) assertSampleAdmits(method)
+      return host
+    }
     if (isTransferMethod(method)) {
       if (!deps.transfers) throw VisError.of('unavailable', 'cloud.unavailable', {}, 'Cloud transfer service is unavailable')
       const result = await deps.transfers.call(method, p)
@@ -1279,7 +1314,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // Checked before opening a project so the answer is the same with or without a subscription.
     if (isCollaborationMethod(method)) throw VisError.of('unavailable', 'collaboration.unavailable', { method }, 'Collaboration is not available in a local project')
     switch (method) {
-      case 'events.subscribe': return deps.telemetry ? deps.telemetry.projectOpen(conn.client, (p as MethodParams<'events.subscribe'>).spaceId, () => subscribe(conn, p)) : subscribe(conn, p)
+      case 'events.subscribe': return deps.telemetry && !isSample((p as MethodParams<'events.subscribe'>).spaceId) ? deps.telemetry.projectOpen(conn.client, (p as MethodParams<'events.subscribe'>).spaceId, () => subscribe(conn, p)) : subscribe(conn, p)
       case 'space.list': return { spaces: deps.spaces.list(), projectsDir: deps.spaces.projectsDir }
       case 'space.create': {
         const result = deps.spaces.create(p)
@@ -1464,6 +1499,29 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (consent) deps.telemetry?.consentChanged(consent)
         return { locale, ...(consent ? { telemetry: consentView(consent) } : {}) }
       }
+      case 'onboarding.get':
+      case 'onboarding.readiness':
+      case 'onboarding.openSample':
+      case 'onboarding.advance':
+      case 'onboarding.finish':
+      case 'onboarding.removeSample': {
+        const { onboarding } = deps
+        if (!onboarding) throw VisError.of('unavailable', 'onboarding.unavailable', {}, 'Onboarding is not available in this runtime')
+        if (method === 'onboarding.get') { conn.window = true; return onboarding.get() }
+        if (method === 'onboarding.readiness') return onboarding.readiness()
+        if (method === 'onboarding.openSample') return onboarding.openSample(p)
+        if (method === 'onboarding.advance') return onboarding.advance(p)
+        if (method === 'onboarding.finish') return onboarding.finish(p)
+        const followers = () => [...conns].filter(peer => peer.subscription && isSample(peer.subscription.spaceId))
+        const { forceDetachPeers } = p as MethodParams<'onboarding.removeSample'>
+        return onboarding.removeSample(p, {
+          confirm() {
+            const others = followers().filter(peer => peer !== conn && peer.window).length
+            if (others && !forceDetachPeers) throw VisError.of('busy', 'sample.open_elsewhere', { count: others }, 'Another window shows the sample')
+          },
+          detach() { for (const peer of followers()) delete peer.subscription },
+        })
+      }
       case 'telemetry.record': {
         deps.telemetry?.record(conn.client, p as MethodParams<'telemetry.record'>)
         return { accepted: true }
@@ -1534,6 +1592,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   const timer = setInterval(() => flushEvents(false), deps.eventPollMs ?? 100)
   timer.unref()
+  const unsubscribeOnboarding = deps.onboarding?.subscribe(revision => {
+    for (const conn of conns) {
+      if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'events.onboardingChanged', params: { revision } })
+    }
+  })
   const unsubscribeCloud = deps.cloud?.subscribe(method => {
     for (const conn of conns) {
       if (conn.phase === 'ready' && conn.caller === 'ui') {
@@ -1559,6 +1622,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     async close() {
       closed = true
       unsubscribeCloud?.()
+      unsubscribeOnboarding?.()
       clearInterval(timer)
       for (const conn of [...conns]) close(conn)
       exportRegistry?.close()

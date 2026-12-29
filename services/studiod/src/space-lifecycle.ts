@@ -1,7 +1,7 @@
-import { lstat, readdir, realpath, rename, mkdir, rm } from 'node:fs/promises'
+import { lstat, readdir, rename, mkdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, parse } from 'node:path'
+import { dirname, join, resolve, parse } from 'node:path'
 import { VisError } from '@vis/domain'
 import type { MethodParams, MethodResult, SpaceSeries } from '@vis/protocol'
 import { appSchema as a, spaceSchema as s, eq, inArray, isNull, and, fingerprint, openSpaceDb, type AppDb } from '@vis/storage'
@@ -10,6 +10,8 @@ import { ACTIVE_TURNS, TERMINAL_JOBS, stopExecution } from './stop-execution'
 import { databaseVersion } from './database-version'
 import { removeHistoryIndex } from './history-search'
 import { removeMediaIndex } from './media-search'
+import { projectInSample, readSamplePurge, sampleDedicatedRemoval, sampleDirs, sampleSpaceIds, unlinkSample } from './onboarding-state'
+import { canonical, canonicalSync, contains } from './path-containment'
 
 type PurgeRecord = { lifecycle: 'space.purge'; finished: boolean; result: MethodResult<'space.purge'> }
 
@@ -19,19 +21,6 @@ type DeleteRecord = {
   finished: boolean
   stops: { sessionId: string; turnId: string }[]
   cancelledJobs: { jobId: string; providerCancelled: boolean }[]
-}
-const contains = (parent: string, child: string) => {
-  const path = relative(parent, child)
-  return path === '' || (!path.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && path !== '..' && !isAbsolute(path))
-}
-// Resolve existing parents even for missing paths to prevent bypassing protection through parent directory links.
-async function canonical(path: string): Promise<string> {
-  try { return await realpath(path) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    const parent = dirname(path)
-    return parent === path ? path : join(await canonical(parent), relative(parent, path))
-  }
 }
 async function bytes(path: string): Promise<number | null> {
   let stat
@@ -56,17 +45,23 @@ export function createSpaceLifecycle(deps: {
 }) {
   const { db, now } = deps
   const unavailable = new Set<string>()
-  let pendingCache: { version: string; ids: Set<string> } | undefined
-  function pendingDeleteIds() {
-    const version = databaseVersion(db)
-    if (version !== undefined && pendingCache?.version === version) return pendingCache.ids
-    const ids = new Set(db.select().from(a.idempotencyKeys).all().flatMap(key => {
-      const record = key.result as Partial<DeleteRecord>
-      return record.lifecycle === 'space.delete' && !record.finished && record.spaceId ? [record.spaceId] : []
-    }))
-    if (version !== undefined) pendingCache = { version, ids }
-    return ids
+  /** Asked for every project of every list, so it is read again only after a write. */
+  function cached<T>(read: () => T): () => T {
+    let last: { version: string; value: T } | undefined
+    return () => {
+      const version = databaseVersion(db)
+      if (version !== undefined && last?.version === version) return last.value
+      const value = read()
+      if (version !== undefined) last = { version, value }
+      return value
+    }
   }
+  const pendingDeleteIds = cached(() => new Set(db.select().from(a.idempotencyKeys).all().flatMap(key => {
+    const record = key.result as Partial<DeleteRecord>
+    return record.lifecycle === 'space.delete' && !record.finished && record.spaceId ? [record.spaceId] : []
+  })))
+  // On record for removal, the sample is closed to new windows until it is gone, also after a failure and a restart (RFC 0064)
+  const removedSample = cached(() => readSamplePurge(db)?.spaceId)
   let mutating = false
   let tail: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -77,7 +72,10 @@ export function createSpaceLifecycle(deps: {
     tail = run.catch(() => {})
     return run
   }
+  const isSample = (spaceId: string) => sampleSpaceIds(db).has(spaceId)
+  // Every ordinary deletion, restore and purge starts here, so none of them can take the starter sample (RFC 0064)
   function row(spaceId: string) {
+    if (isSample(spaceId)) throw sampleDedicatedRemoval()
     const found = db.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!found) throw VisError.of('not_found', 'space.not_found', {}, 'Project does not exist')
     return found
@@ -155,11 +153,11 @@ export function createSpaceLifecycle(deps: {
     assertCanCreate() {
       if (mutating) throw VisError.of('busy', 'space.mutation_in_progress', {}, 'Project change in progress; try again later')
     },
-    unavailable: (spaceId: string) => unavailable.has(spaceId),
+    unavailable: (spaceId: string) => unavailable.has(spaceId) || removedSample() === spaceId,
     async recoverDeletes() {
       for (const key of db.select().from(a.idempotencyKeys).all()) {
         const plan = key.result as Partial<DeleteRecord>
-        if (plan.lifecycle !== 'space.delete' || plan.finished) continue
+        if (plan.lifecycle !== 'space.delete' || plan.finished || isSample(plan.spaceId!)) continue
         // Persisted deletedAt means stopping is complete; do not reopen it on restart.
         const project = db.select().from(a.spaces).where(eq(a.spaces.id, plan.spaceId!)).get()
         if (!project || project.deletedAt !== null) {
@@ -209,11 +207,38 @@ export function createSpaceLifecycle(deps: {
     },
     async listDeleted(_params: MethodParams<'space.listDeleted'>): Promise<MethodResult<'space.listDeleted'>> {
       const spaces = []
-      for (const project of db.select().from(a.spaces).all().filter(project => project.deletedAt !== null)) {
+      const samples = sampleSpaceIds(db)
+      for (const project of db.select().from(a.spaces).all().filter(project => project.deletedAt !== null && !samples.has(project.id))) {
         const reason = await safety(project.id).catch(() => ({ message: 'Project directory has moved or is inaccessible' }))
         spaces.push({ spaceId: project.id, name: project.name, rootPath: project.rootPath, deletedAt: project.deletedAt!, rootPathExists: existsSync(project.rootPath), canDeleteProjectDir: reason === null, canDeleteProjectDirReason: reason?.message ?? null, purgeError: project.purgeError })
       }
       return { spaces }
+    },
+    /** RFC 0064: a removal that could not finish still has to delete these folders, so no project may move in meanwhile. */
+    assertOutsideSampleRemoval(rootPath: string) {
+      const record = readSamplePurge(db)
+      if (!record) return
+      const target = canonicalSync(resolve(rootPath))
+      if (sampleDirs(deps.dataDir, record.spaceId).some(dir => contains(canonicalSync(dir), target))) throw VisError.of('busy', 'sample.removal_unfinished', {}, 'The sample is not completely removed yet')
+    },
+    /**
+     * RFC 0064: the whole removal is one change of the project list, so no project is registered between the look at the
+     * folders and their deletion. `begin` runs after that look: it checks again what may have changed while it waited, and
+     * writes the record that makes the sample unavailable until `finish` has cleared the row and the record together.
+     */
+    removeSample(spaceId: string, steps: { begin(): void; finish(): void }): Promise<void> {
+      return serial(async () => {
+        if (await projectInSample(db, deps.dataDir, spaceId)) throw VisError.of('forbidden', 'sample.contains_project', {}, 'Another project lies inside the sample folder')
+        steps.begin()
+        try {
+          await deps.close(spaceId)
+          await unlinkSample(deps.dataDir, spaceId)
+        } catch (error) {
+          console.error('[onboarding] Sample removal is unfinished', (error as NodeJS.ErrnoException).code ?? 'unknown')
+          throw VisError.of('busy', 'sample.removal_unfinished', {}, 'The sample is not completely removed yet')
+        }
+        steps.finish()
+      })
     },
     async diskUsage(params: MethodParams<'space.diskUsage'>): Promise<MethodResult<'space.diskUsage'>> {
       const project = deleted(params.spaceId)

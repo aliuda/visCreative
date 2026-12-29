@@ -38,6 +38,11 @@ export type ProjectSwitcherProps = {
   onGatherSeries?(seriesId: string): void
   onPickDirectory: DirectoryPicker
   onRevealProject(): void
+  /** RFC 0064: the starter sample is open. It is in no project list, so its name comes from sampleTitle. */
+  isSample?: boolean
+  sampleTitle?: string
+  /** The menu's entries for the sample; without onRemove there is none to remove */
+  sampleActions?: { badge: string; open: string; remove: string; onOpen(): void; onRemove?: (() => void) | undefined }
 }
 
 function moveMenuFocus(event: KeyboardEvent<HTMLDivElement>) {
@@ -81,7 +86,7 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
   // A cloud project wears a tinted chip, so "where am I" is answered at a glance; its tooltip says what stays local.
   const currentName = p.activeCloudProject
     ? <><span className="vis-cloud-chip"><CloudGlyph />{m.cloudChip}</span> {p.activeCloudProject.name}</>
-    : project?.name
+    : p.isSample ? <>{p.sampleTitle} <span className="vis-sample-chip">{p.sampleActions?.badge}</span></> : project?.name
   // Works never join a series or travel as packages, so the Projects shelf and its series groups hold projects only
   const groups = groupProjects(p.projects.filter(item => !isWork(item)))
   const works = p.projects.filter(isWork)
@@ -144,6 +149,10 @@ export function ProjectSwitcher(p: ProjectSwitcherProps) {
         {project && !isWork(project) ? <button role="menuitem" onClick={() => { setMenuOpen(false); p.onRevealProject() }}>{m.openAssets}</button> : null}
         <button role="menuitem" className="vis-project-create" onClick={() => { setMenuOpen(false); setDialog('project') }}>{m.createProject}</button>
         {p.onImportProject ? <button role="menuitem" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.onImportProject?.() }}>{m.importProject}</button> : null}
+        {p.sampleActions ? <>
+          <button type="button" role="menuitem" className="vis-project-sample" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.sampleActions?.onOpen() }}>{p.sampleActions.open}</button>
+          {p.sampleActions.onRemove ? <button type="button" role="menuitem" className="vis-project-delete" onClick={() => { setMenuOpen(false); createButton.current?.focus(); p.sampleActions?.onRemove?.() }}>{p.sampleActions.remove}</button> : null}
+        </> : null}
         {p.cloud ? <><CloudProjectList connection={p.cloud} activeId={p.activeCloudProject?.id} onSelect={() => { setMenuOpen(false); createButton.current?.focus() }} /><CloudAccountPanel connection={p.cloud} /></> : null}
         </>}
       </div> : null}

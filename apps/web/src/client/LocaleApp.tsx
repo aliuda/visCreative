@@ -36,7 +36,7 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   const [preference, setPreference] = useState<Locale | null>(null)
   const [error, setError] = useState<unknown>(null)
   const revision = useRef(0)
-  const { telemetry, loaded: telemetryLoaded } = useTelemetryChoice(conn.rpc, preference)
+  const { telemetry, resolved: telemetryResolved, loaded: telemetryLoaded, failed: telemetryFailed } = useTelemetryChoice(conn.rpc, preference)
   useEffect(() => {
     if (status !== 'open') return
     // The desktop shell measures its start up to this point (RFC 0063)
@@ -50,6 +50,7 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
       setLocale(result.locale)
       setError(null)
     }, error => {
+      if (current) telemetryFailed()
       if (!current || revision.current !== read) return
       if (error instanceof RpcError && error.code === 'unavailable') {
         setPreference(null)
@@ -58,7 +59,7 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
       } else setError(error)
     })
     return () => { current = false }
-  }, [conn, status, setLocale, telemetryLoaded])
+  }, [conn, status, setLocale, telemetryLoaded, telemetryFailed])
   const saveLocale = async (next: Locale | null) => {
     revision.current++
     const result = await conn.rpc.call<{ locale: Locale | null }>('preferences.set', { locale: next })
@@ -68,6 +69,6 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   }
   return <>
     {error ? <div role="alert">{describeError(error, locale)}</div> : null}
-    <App conn={conn} localePreference={preference} onLocaleChange={saveLocale} telemetry={telemetry} />
+    <App conn={conn} localePreference={preference} onLocaleChange={saveLocale} telemetry={telemetry} telemetryResolved={telemetryResolved} />
   </>
 }

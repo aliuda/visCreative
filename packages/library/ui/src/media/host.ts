@@ -26,4 +26,6 @@ export type MediaHost = {
   versions(asset: LibraryAsset): Promise<AssetVersionView[]>
   entityId?: string | undefined
   showMedia(entityId?: string): void
+  /** Shows a button on every still that puts it on the canvas, as dragging it there does. Absent: dragging only. */
+  placeOnCanvas?(asset: LibraryAsset): void
 }
