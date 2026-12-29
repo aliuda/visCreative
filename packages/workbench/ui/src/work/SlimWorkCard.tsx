@@ -5,7 +5,7 @@ import { AgentIcon } from '../AgentIcon'
 import type { WorkItemView, WorkStatus } from '@vis/protocol'
 import { useEffect, useRef } from 'react'
 import { statusLabels, sessionDoing, workFailureText } from './model'
-import { lastActivityAt } from './sessionPanelModel'
+import { lastActivityAt, rowPreview } from './sessionPanelModel'
 import { WorkStatusMark } from './WorkStatusMark'
 import type { WorkCardAction } from './WorkCard'
 import { WorkCardMenu, type WorkCardMenuHandle } from './WorkCardMenu'
@@ -42,6 +42,9 @@ export function SlimWorkCard(p: SlimWorkCardProps) {
   const waiting = item.waitingOn ? t.waitingReplyExcerpt(item.waitingOn.excerpt) : queued ? t.queuePosition(p.queuePosition === undefined ? '…' : format.number(p.queuePosition)) : ''
   const unreported = item.failure?.reason === 'turn_unreported'
   const activity = (unreported ? t.unreportedWarning : item.failure ? workFailureText(item.failure, locale) : '') || waiting || item.sessions.filter(session => !session.archived && session.activeTurnId).map(session => `${agentLabel(agents, session.agentKind)} ${sessionDoing(session.doing, locale) || t.working}`).join(' · ')
+  // Three lines at most: a row that also names its parent has no room for the last words
+  const last = p.parentTitle ? null : rowPreview(item)
+  const preview = last?.from === 'user' ? t.previewFromYou(last.excerpt) : last?.excerpt
   const at = lastActivityAt(item)
   const kinds = [...new Set(item.sessions.map(session => session.agentKind))]
   return <article ref={card} role="listitem" tabIndex={0} aria-grabbed={p.grabbed} className={`vis-work-card vis-slim-card${p.selected ? ' is-selected' : ''}`} aria-label={t.cardLabel(item.title, statuses[item.status], waiting)} onClick={() => p.onSelect(item)} onKeyDown={event => {
@@ -72,5 +75,6 @@ export function SlimWorkCard(p: SlimWorkCardProps) {
         {activity || [kinds.length > 2 ? `+${format.number(kinds.length - 2)}` : kinds.map(kind => agentLabel(agents, kind)).join(', '), statuses[item.status]].filter(Boolean).join(' · ')}
       </span>
     </div>
+    {preview ? <div className="vis-unit-preview" title={preview}>{preview}</div> : null}
   </article>
 }

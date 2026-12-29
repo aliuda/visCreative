@@ -47,6 +47,7 @@ import { assertAgentSceneWrites, stampUserSceneWrites } from './scene-permission
 import { extractBlockout } from './previz-blockout'
 import { exportProjectPackage } from './project-package'
 import { scanProjectForExport } from './project-package-privacy'
+import { withoutLastMessages } from './work-service'
 import type { SnapshotActor } from './timeline-snapshots'
 import type { CloudAccount } from './cloud-account'
 import { getTimelineProposal, hideTimelineAgentEdit, listTimelineAgentEdits, listTimelineProposals, proposeTimeline, resolveTimelineProposal, revertTimelineAgentEdit, timelineReviewImages } from './timeline-proposals'
@@ -961,9 +962,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       const old = before ? JSON.parse(before.serialized) as typeof item : undefined
       const activitySessions = old ? item.sessions.filter(session => {
         const previous = old.sessions.find(candidate => candidate.sessionId === session.sessionId)
-        return previous && (previous.doing !== session.doing || previous.lastActivityAt !== session.lastActivityAt)
+        // New words can leave the time alone: two revisions in one millisecond, or a job with a later time
+        return previous && (previous.doing !== session.doing || previous.lastActivityAt !== session.lastActivityAt
+          || previous.lastMessage?.from !== session.lastMessage?.from || previous.lastMessage?.excerpt !== session.lastMessage?.excerpt)
       }) : []
-      const stableFields = (card: typeof item) => ({ ...card, sessions: card.sessions.map(({ doing: _doing, lastActivityAt: _lastActivityAt, ...session }) => session) })
+      const stableFields = (card: typeof item) => ({ ...card, sessions: card.sessions.map(({ doing: _doing, lastActivityAt: _lastActivityAt, lastMessage: _lastMessage, ...session }) => session) })
       const doingOnly = old && changed && JSON.stringify(stableFields(old)) === JSON.stringify(stableFields(item))
       const at = now()
       if (doingOnly && activitySessions.some(session => at - (doingEmittedAt.get(session.sessionId) ?? 0) < 1000)) {
@@ -1478,7 +1481,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         const run = () => (handlers[method] as Handler<typeof method>)(p, { conn, caller, host })
         try {
           // RFC 0063: jobs and exports this call starts belong to the surface that asked
-          return await (deps.telemetry && conn.client ? deps.telemetry.from(conn.client, run) : run())
+          const result = await (deps.telemetry && conn.client ? deps.telemetry.from(conn.client, run) : run())
+          return caller === 'agent' && method.startsWith('work.') ? withoutLastMessages(result) : result
         }
         catch (error) {
           if (caller === 'agent') host.handOver.refused(conn.agent!.sessionId, method, error)

@@ -5,9 +5,10 @@ import { newId, VisError } from '@vis/domain'
 import { readNodes } from '@vis/canvas-core'
 import type { GenerationService } from '@vis/generation'
 import { METHODS } from '@vis/protocol'
-import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure } from '@vis/protocol'
-import { ackReviewedWorkReport, activeHandOver, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, runIdempotent, sessionHandOver, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
+import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure, WorkSessionView } from '@vis/protocol'
+import { ackReviewedWorkReport, activeHandOver, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, or, runIdempotent, sessionHandOver, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
 import { goesOn, hasMail, mailMustWait, queued, readAgentOptions, readSessionSummary, releaseHold, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
+import { maskText } from './project-package-privacy'
 
 export type WorkServiceActor = { sessionId: string; workItemId: string }
 type WorkActorSource = () => WorkServiceActor | undefined
@@ -58,17 +59,65 @@ function isChildReport(message: MessageRow) {
   return message.from.kind === 'session' && ((NEEDS_REPLY as readonly string[]).includes(message.kind) || message.kind === 'done')
 }
 
-/** Card waiting summaries are plain text: strip Markdown markers and fold into one line. */
+/** Card summaries are plain text: strip Markdown markers and fold into one line. */
 export function plainExcerpt(body: string, max = 80) {
   return body
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/^[ \t]*(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+/gm, '')
+    // An info string holds no fence character, so a one-line ```fence``` is text and stays
+    .replace(/^[ \t]*(?:`{3,}[^`\n]*|~{3,}[^~\n]*)$/gm, '')
     .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
     .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?=[^\w*]|$)/g, '$1$2')
     .replace(/`+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max)
+    // The cut can fall inside an emoji
+    .replace(/[\uD800-\uDBFF]$/, '')
+}
+
+const PREVIEW_WINDOW = 512
+// What \s means in plainExcerpt: SQLite trims plain spaces by itself, and an entry of other blanks would hide the words before it
+const BLANK = sql.raw('char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)')
+// CASE, not AND: SQLite may evaluate both sides of an AND, and json_type throws on malformed JSON just like json_extract
+const PAYLOAD_TEXT = sql<string>`case when json_valid(${s.transcriptEntries.payload}) then case when json_type(${s.transcriptEntries.payload}, '$.text') = 'text' then json_extract(${s.transcriptEntries.payload}, '$.text') end end`
+const PAYLOAD_MESSAGE = sql`case when json_valid(${s.transcriptEntries.payload}) then json_extract(${s.transcriptEntries.payload}, '$.messageId') end`
+
+/**
+ * Newest Agent text, or message the author typed and sent. The unique (session_id, created_seq) index is read backwards and
+ * the walk stops at the first match. author_input, not author_sent: a button of the page sends words the app wrote.
+ */
+export function lastMessageQuery(t: SpaceTx, sessionId: string) {
+  const entry = s.transcriptEntries
+  return t.select({ kind: entry.kind, text: sql<string>`substr(ltrim(${PAYLOAD_TEXT}, ${BLANK}), 1, ${sql.raw(String(PREVIEW_WINDOW + 1))})` }).from(entry)
+    .leftJoin(s.messages, and(eq(entry.kind, 'user'), eq(s.messages.id, PAYLOAD_MESSAGE)))
+    .where(and(eq(entry.sessionId, sessionId), inArray(entry.kind, ['assistant_text', 'user']),
+      or(eq(entry.kind, 'assistant_text'), and(eq(s.messages.authorInput, true), inArray(s.messages.deliveryState, ['submitted', 'delivered']))),
+      sql`trim(${PAYLOAD_TEXT}, ${BLANK}) <> ''`))
+    .orderBy(desc(entry.createdSeq)).limit(1)
+}
+
+/**
+ * Masked before Markdown is stripped, which could break a token apart. The patterns are slow on long unbroken text, so they
+ * see a window only. What its end cuts in half goes as a whole: the part in view may not look like a secret, however long it is.
+ * Only ASCII, which every pattern for a secret or an address is made of: Chinese has no spaces that would end the run.
+ */
+export function messagePreview(text: string) {
+  const head = text.slice(0, PREVIEW_WINDOW)
+  return plainExcerpt(maskText(text.length > PREVIEW_WINDOW ? head.replace(/(?<![!-~])[!-~]+$/, '…') : head), 120)
+}
+
+function lastMessage(t: SpaceTx, sessionId: string): WorkSessionView['lastMessage'] {
+  const entry = lastMessageQuery(t, sessionId).get()
+  const excerpt = entry ? messagePreview(entry.text) : ''
+  return excerpt ? { from: entry!.kind === 'user' ? 'user' : 'agent', excerpt } : undefined
+}
+
+/** For everything an Agent gets or could be given again: an Agent may read its children's work messages, not their conversations. */
+export function withoutLastMessages<T>(result: T): T {
+  const { item, items } = result as { item?: WorkItemView; items?: WorkItemView[] }
+  const strip = (card: WorkItemView) => ({ ...card, sessions: card.sessions.map(({ lastMessage: _, ...session }) => session) })
+  return { ...result, ...(item ? { item: strip(item) } : {}), ...(items ? { items: items.map(strip) } : {}) }
 }
 
 /** Display names of related inbox nodes follow the review drawer title rules. */
@@ -202,12 +251,13 @@ export function createWorkService(deps: {
       const active = turns.find(turn => (ACTIVE_TURNS as readonly string[]).includes(turn.status))
       const jobs = t.select().from(s.generationJobs).where(eq(s.generationJobs.sessionId, session.id)).orderBy(desc(s.generationJobs.createdAt)).all()
       const job = jobs.find(job => !TERMINAL_JOBS.includes(job.status))
-      const activity = t.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.sessionId, session.id)).orderBy(desc(s.transcriptEntries.updatedAt)).get()
+      const activity = t.select({ updatedAt: s.transcriptEntries.updatedAt }).from(s.transcriptEntries).where(eq(s.transcriptEntries.sessionId, session.id)).orderBy(desc(s.transcriptEntries.updatedAt)).get()
       const lastActivityAt = Math.max(session.createdAt, activity?.updatedAt ?? 0, ...turns.map(turn => turn.endedAt ?? turn.startedAt ?? 0), ...jobs.map(job => job.updatedAt))
       const tool = active ? t.select().from(s.transcriptEntries).where(and(eq(s.transcriptEntries.sessionId, session.id), eq(s.transcriptEntries.turnId, active.id), eq(s.transcriptEntries.kind, 'tool_call'))).orderBy(desc(s.transcriptEntries.updatedAt)).get()?.payload as { name?: unknown } | undefined : undefined
       const doing = job ? `正在生成${{ image: '图片', video: '视频', audio: '音频' }[job.kind]}` : unresolved.length ? '等待回复' : active ? active.status === 'waiting_user' ? '等待审批' : typeof tool?.name === 'string' ? `正在调用 ${tool.name}` : '正在处理' : null
       const summary = readSessionSummary(t, session.id)
-      return { silentSince: summary.silentSince, agentConfig: summary.agentConfig, sessionId: session.id, agentKind: session.agentKind, title: session.title, activeTurnId: active?.id ?? null, doing, lastActivityAt, archived: session.archivedAt !== null }
+      const message = lastMessage(t, session.id)
+      return { silentSince: summary.silentSince, agentConfig: summary.agentConfig, sessionId: session.id, agentKind: session.agentKind, title: session.title, activeTurnId: active?.id ?? null, doing, lastActivityAt, ...(message ? { lastMessage: message } : {}), archived: session.archivedAt !== null }
     })
     const latestTurns = linked.map(session => t.select({ id: s.turns.id, status: s.turns.status, deliveryId: s.messages.workDeliveryId }).from(s.turns)
       .innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(and(eq(s.turns.sessionId, session.id), isNull(s.messages.command)))
@@ -340,7 +390,9 @@ export function createWorkService(deps: {
         checkActor(currentActor)
         const ids = params as P & { workItemId?: string; parentId?: string }
         for (const id of new Set([ids.workItemId, ids.parentId, currentActor?.workItemId].filter((id): id is string => !!id))) recalling(t, id)
-        return fn(t, reserved, released, currentActor)
+        const result = fn(t, reserved, released, currentActor)
+        // Stripped before it is stored: an older studiod would replay the receipt to the Agent as it is
+        return currentActor ? withoutLastMessages(result) : result
       }, now)
     } catch (error) {
       for (const id of reserved) slots.release(spaceId, id)
