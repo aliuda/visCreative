@@ -918,6 +918,24 @@ describe.skipIf(!ready)('RFC 0010 session panel', () => {
     expect(await page.getByRole('button', { name: /展开长消息|收起长消息/ }).count()).toBe(0)
   })
 
+  it('ends a row with the last words of its session, on one line however narrow the dock is', async () => {
+    const item = await createTemporaryWork('最后一句')
+    const preview = () => card(item.title).locator('.vis-unit-preview')
+    await card(item.title).waitFor()
+    expect(await preview().count()).toBe(0)
+    await card(item.title).click()
+    const words = '把**第二镜**改成黄昏，保留码头上的雾气和远处的灯，再给我两个不同方向的构图，说明各自的理由'
+    await composer().fill(words)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await expect.poll(async () => (await work(item.workItemId)).sessions[0]?.lastMessage?.from, { timeout: 10_000 }).toBe('agent')
+    await expect.poll(async () => (await work(item.workItemId)).sessions[0]?.activeTurnId, { timeout: 10_000 }).toBeNull()
+    await back()
+    await expect.poll(() => preview().textContent()).toBe(`收到：${words.replaceAll('**', '')}`)
+    expect(await preview().evaluate(line => [line.getBoundingClientRect().height, line.scrollWidth > line.clientWidth])).toEqual([16, true])
+    expect(await card(item.title).getAttribute('aria-label')).toBe(`${item.title}，进行中`)
+    await page.screenshot({ path: join(artifacts, 'zh-last-words.png') })
+  })
+
   it('late session loads do not pull users back into a session after returning to the list', async () => {
     const item = await createWork('延迟会话')
     const sessionId = item.sessions[0]!.sessionId

@@ -7,6 +7,7 @@ export { WorkCard, type WorkCardProps, type WorkCardAction, type WorkCardThumbna
 export { WorkCardMenu, type WorkCardMenuProps, type WorkCardMenuHandle } from './work/WorkCardMenu'
 export { WorkDialog } from './work/WorkDialog'
 export { WorkTree, type WorkTreeProps } from './work/WorkTree'
+export { mainSession } from './work/sessionPanelModel'
 export { WorkBoard, type WorkBoardProps } from './work/WorkBoard'
 export { InboxPopover, type InboxPopoverProps, type InboxReplyResult } from './work/InboxPopover'
 export { ReviewDrawer, type ReviewDrawerProps, type ReviewChangePreview } from './work/ReviewDrawer'

@@ -1008,3 +1008,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** React Flow's default `panOnScrollSpeed` is 0.5. A poll that turned the wheel by the remaining distance only halved it each time: 160px took nine reads, more than a slow machine fits into `expect.poll`'s default second.
 - **Instead:** turn the wheel by twice the distance, only after two reads agree that the canvas is at rest, and read again before the next correction. Do not raise the tolerance.
 - **Found in:** `apps/web/src/client/canvas-hud-render.test.ts`, 2026-12-29.
+
+## A row must quote the session that its click opens
+
+- **Symptom:** in a design for the session list, a row with two sessions quoted the one that moved last, and a click opened a conversation without those words.
+- **Cause:** a row stands for a work item, and a click opens its main session, the first one that is not archived. "Latest" was chosen separately from where the click goes.
+- **Instead:** use `mainSession` for both. Leave out a repeat only when the other line really shows it: a failure takes the place of a question, and both texts may be cut at different lengths.
+- **Found in:** `rowPreview` in `packages/workbench/ui/src/work/sessionPanelModel.ts` and `apps/web/src/client/WorkUI.tsx`, 2026-12-29.

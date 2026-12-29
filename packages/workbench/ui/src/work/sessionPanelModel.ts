@@ -30,6 +30,21 @@ function rank(item: WorkItemView) {
 /** When something last happened in a work item: a status change or a session's own activity */
 export const lastActivityAt = (item: WorkItemView) => Math.max(item.statusChangedAt, ...item.sessions.map(session => session.lastActivityAt ?? 0))
 
+// The question is cut at 80 characters and the preview at 120, and either can end a little earlier on a space or an emoji
+const CUT = 78
+function sameWords(a: string, b: string) {
+  const [short, long] = [a, b].map(text => text.replace(/\s+/g, ' ').trim()).sort((a, b) => a.length - b.length) as [string, string]
+  return short === long || short.length >= CUT && long.startsWith(short)
+}
+
+/** Last words of the session a click on the row opens, or null when line 2 already shows them. */
+export function rowPreview(item: WorkItemView) {
+  const message = mainSession(item.sessions)?.lastMessage
+  // A failure takes line 2 from an open question, so the question is not in view then
+  const shown = item.failure ? item.failure.detail : item.waitingOn?.excerpt
+  return !message || message.from === 'agent' && shown && sameWords(shown, message.excerpt) ? null : message
+}
+
 export function childPreview(items: readonly WorkItemView[]) {
   return items.filter(item => item.status !== 'done').sort((a, b) => rank(a) - rank(b) || lastActivityAt(b) - lastActivityAt(a)).slice(0, 3)
 }
