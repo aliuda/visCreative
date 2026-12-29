@@ -27,10 +27,14 @@ describe.skipIf(!existsSync(chromePath()))('Hosted usage data queue in IndexedDB
         }).catch(error => error.message)
         window.read = () => store.update(state => ({ generation: state.meta?.generation, rows: state.rows.map(row => row.seq), flags: state.flags.size }))
         window.destroy = () => store.destroy()
+        // Without a yes, the client deletes the database as it starts, and nobody in the product waits for that
+        const purges = []
+        window.purged = () => Promise.all(purges).then(() => purges.length)
         // The whole client on this page's own storage, as if the website framed it
         const top = { location }; top.parent = top
         window.client = createHostedTelemetry({
-          endpoint: '/v1/app-events', version: '0.3.0', channel: 'release', storage: localStorage, store, nav: { userAgent: 'Chrome' }, fetch: (...args) => fetch(...args),
+          endpoint: '/v1/app-events', version: '0.3.0', channel: 'release', storage: localStorage, nav: { userAgent: 'Chrome' }, fetch: (...args) => fetch(...args),
+          store: { ...store, destroy: () => { const purge = store.destroy(); purges.push(purge); return purge } },
           win: { addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window), document, location, parent: top },
         })
         window.choose = choice => client.choose(choice)
@@ -65,6 +69,8 @@ describe.skipIf(!existsSync(chromePath()))('Hosted usage data queue in IndexedDB
     })
     const open = async () => { const page = await context.newPage(); await page.goto('https://site.example/'); await page.addScriptTag({ content: bundle }); return page }
     tabs = [await open(), await open()]
+    // A deletion still on its way would take the rows that a test writes from the other tab
+    for (const page of tabs) expect(await page.evaluate(() => (window as any).purged())).toBe(1)
   })
   afterEach(async () => { await context.close() })
   const call = (page: Page, name: string, ...args: unknown[]) => page.evaluate(([name, args]) => (window as any)[name as string](...args as unknown[]), [name, args] as const)
