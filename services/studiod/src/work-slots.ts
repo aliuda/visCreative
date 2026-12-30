@@ -1,6 +1,7 @@
 import { VisError } from '@vis/domain'
 import type { MethodParams, WorkSlotsView } from '@vis/protocol'
 import { appSchema as a, eq, type AppDb } from '@vis/storage'
+import { sampleSpaceIds } from './onboarding-state'
 
 type QueuedWork = WorkSlotsView['queue'][number]
 type SlotSource = {
@@ -43,12 +44,14 @@ export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
     return source.queue().sort((left, right) => left.waitingSince - right.waitingSince || left.workItemId.localeCompare(right.workItemId))
   }
   function view(): WorkSlotsView {
-    const rows = db.select({ spaceId: a.workSlots.spaceId }).from(a.workSlots).all()
+    // The starter sample has no work and is no project of the author's (RFC 0064)
+    const samples = sampleSpaceIds(db)
+    const rows = db.select({ spaceId: a.workSlots.spaceId }).from(a.workSlots).all().filter(row => !samples.has(row.spaceId))
     const counts = new Map<string, number>()
     for (const row of rows) counts.set(row.spaceId, (counts.get(row.spaceId) ?? 0) + 1)
     return {
       used: rows.length,
-      bySpace: db.select().from(a.spaces).all().filter(space => space.deletedAt === null).map(space => ({
+      bySpace: db.select().from(a.spaces).all().filter(space => space.deletedAt === null && !samples.has(space.id)).map(space => ({
         spaceId: space.id, used: counts.get(space.id) ?? 0, limit: limit(space.id),
       })),
       queue: waiting(),

@@ -143,8 +143,13 @@ async function launch() {
   electronApp = await _electron.launch({ executablePath: binary, env: env as Record<string, string> })
   const page = await electronApp.firstWindow()
   admin = await link()
-  const projects = (await admin.call('space.list')).spaces as SpaceSummary[]
-  expect(projects.length).toBeGreaterThan(0)
+  let projects = (await admin.call('space.list')).spaces as SpaceSummary[]
+  if (!projects.length) {
+    // A first run opens the starter sample (RFC 0064); these cases are about a project
+    await page.getByText(/Rainy Neon Alley|雨夜霓虹巷/).first().waitFor({ timeout: 20_000 })
+    projects = [await admin.call('space.create', { requestId: 'desktop-packaged-project', name: 'Packaged project' })]
+    await page.reload()
+  }
   await page.getByText(projects[0]!.name).first().waitFor({ timeout: 20_000 })
   await admin.call('events.subscribe', { spaceId: projects[0]!.spaceId })
   await expect.poll(() => electronApp!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isVisible())).toBe(true)

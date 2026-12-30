@@ -40,7 +40,7 @@ const TAB_ICONS = { library: LibraryIcon, sessions: SessionsIcon }
  * scroll positions and composer drafts survive tab switches and collapsing. The host owns the layout; a drag stays in
  * here until the pointer lifts, so resizing never re-renders the canvas app.
  */
-export function RightDock({ layout, owner, onLayoutChange, reserved = 0, contentMin, library, sessions, rail }: {
+export function RightDock({ layout, owner, onLayoutChange, reserved = 0, contentMin, library, sessions, rail, banner }: {
   layout: DockLayout
   /** The project the layout belongs to; a drag never outlives it */
   owner: string | undefined
@@ -54,6 +54,8 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
   sessions: ReactNode
   /** Running sessions, shown while the dock is collapsed */
   rail?: ReactNode
+  /** Stands between the header and the panes, for whichever of them is open */
+  banner?: ReactNode
 }) {
   const m = useMessages(messages)
   const viewport = useViewportWidth()
@@ -199,6 +201,7 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
               <button type="button" className="right-dock-icon right-dock-collapse" aria-label={m.dockCollapse} title={`${m.dockCollapse} (${DOCK_SHORTCUT})`} aria-expanded={true} onClick={toggle}><ChevronRightIcon /></button>
             </div>
           </header>
+          {banner}
           <div className="right-dock-panes">
             {hasLibrary ? <div key="library" {...paneProps('library')}>{library}</div> : null}
             <div key="sessions" {...paneProps('sessions')}>{sessions}</div>

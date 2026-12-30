@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { studiodChildEnv } from '../../../runtime/studiod-env.ts'
 
 export function spawnNodeFixture(script: string, env: NodeJS.ProcessEnv) {
   const childEnv = { ...process.env, ...env }
+  // These files are about projects, not about a first run, which starts in the sample and makes no default project (RFC 0064).
+  // An app.db that exists before the first start is what tells the daemon that somebody already uses this profile.
+  if (basename(script) === 'studiod.mjs' && env.VIS_DATA_DIR) writeFileSync(join(env.VIS_DATA_DIR, 'app.db'), '', { flag: 'a' })
   return spawn(process.execPath, [script], { env: basename(script) === 'studiod.mjs' ? studiodChildEnv(childEnv) : childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 

@@ -678,3 +678,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** a flush sends batch after batch until the queue is empty. A row that is queued while the first request waits for its answer goes out in a second one, which is right as long as the file has room. The test counted all requests, not those after the failure.
 - **Instead:** let the fake server hang on the first request, so that exactly one is in flight when the file is full. Then keep the periodic flush short and wait a few of its turns, to see that nothing more is sent.
 - **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
+
+## A fresh data directory is a first run
+
+- **Symptom:** a test or script that starts the packaged daemon on an empty directory finds no project in `space.list`, and the page shows the starter sample instead of an empty canvas.
+- **Cause:** since [RFC 0064](../rfc/0064-first-run-onboarding.md) an empty directory is a first run, which opens the sample and gets no default project. The daemon tells by whether `app.db` existed before it started.
+- **Instead:** create an empty `app.db` before the first start to stand for an existing profile, as `spawnNodeFixture` in `apps/web/e2e/platform.ts` and the `verify` skill's `live-run.mjs` do, or create a project, which ends the first run.
+- **Found in:** `apps/web/e2e/platform.ts`, `apps/desktop/e2e/smoke.e2e.ts`.

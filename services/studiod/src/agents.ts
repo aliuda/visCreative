@@ -1,5 +1,5 @@
 import { VisError } from '@vis/domain'
-import { AgentDescriptor as DescriptorSchema, type AgentView } from '@vis/protocol'
+import { AgentDescriptor as DescriptorSchema, type AgentView, type ReadinessState } from '@vis/protocol'
 import type { AgentDescriptor } from '@vis/workbench-core'
 import type { AgentRuntimeFactory, AgentRuntimes } from './space-host'
 
@@ -35,6 +35,12 @@ export function listAgents(runtimes: AgentRuntimes): AgentView[] {
     }
     return [{ ...descriptor, icon: [...descriptor.icon], envPassthrough: [...descriptor.envPassthrough], forbiddenPaths: [...descriptor.forbiddenPaths], ...(runtime.availability?.() ?? { available: true }) }]
   })
+}
+
+/** RFC 0064: found beats unchecked beats absent. AgentView cannot tell the first two apart: an Agent without a check is offered as available. */
+export function agentReadiness(runtimes: AgentRuntimes): ReadinessState {
+  const states = Object.values(runtimes).flatMap(runtime => runtime ? [runtime.availability ? runtime.availability().available ? 'detected' as const : 'missing' as const : 'unknown' as const] : [])
+  return states.includes('detected') ? 'detected' : states.includes('unknown') ? 'unknown' : 'missing'
 }
 
 export function assertAgent(runtimes: AgentRuntimes, kind: string) {

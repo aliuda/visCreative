@@ -119,21 +119,31 @@ export function cardTitle(name: unknown): string | undefined {
   return title.trim() || undefined
 }
 
+const below = (others: readonly { x: number; y: number; w: number; h: number }[], w: number) => others.length
+  ? { x: Math.max(...others.map(node => node.x + node.w)) - w, y: Math.max(...others.map(node => node.y + node.h)) + 32 } : { x: 0, y: 0 }
+
+/**
+ * Puts a library asset on the canvas as a card of its own; nothing that is there changes. Dropped, it lies where the author let
+ * go. Without a place it goes below the other cards, at their right edge.
+ */
+export async function placeLibraryAsset(conn: SpaceConnection, item: { assetVersionId: string; title?: unknown }, at: { x: number; y: number } | undefined, apply: (ops: CanvasOp[]) => Promise<void>): Promise<void> {
+  const projectId = conn.getView().space?.spaceId
+  const asset = await conn.rpc.call<MethodResult<'asset.get'>>('asset.get', { assetVersionId: item.assetVersionId })
+  if (!conn.getView().ready || conn.getView().space?.spaceId !== projectId) return
+  const kind = asset.kind
+  if (!isMediaKind(kind)) return
+  const w = kind === 'audio' ? 320 : 280
+  const h = kind === 'audio' ? 100 : asset.width && asset.height ? Math.max(100, Math.min(420, w * asset.height / asset.width)) : 180
+  const title = cardTitle(item.title)
+  await apply([{ op: 'node.create', tempId: 'library-media', kind, ...(title ? { title } : {}), ...(at ?? below([...conn.getView().state.nodes.values()], w)), w, h, content: { assetVersionId: asset.assetVersionId } }])
+}
+
 export function libraryCanvasDrop(conn: SpaceConnection, data: DataTransfer, at: { x: number; y: number }, apply: (ops: CanvasOp[]) => Promise<void>, onError: (error: unknown) => void): boolean {
   if (!data.types.includes(LIBRARY_ASSET_MIME)) return false
   try {
     const value = JSON.parse(data.getData(LIBRARY_ASSET_MIME))
     if (!['image', 'video', 'audio'].includes(value.kind) || typeof value.assetVersionId !== 'string') return true
-    const projectId = conn.getView().space?.spaceId
-    void conn.rpc.call<MethodResult<'asset.get'>>('asset.get', { assetVersionId: value.assetVersionId }).then(asset => {
-      if (!conn.getView().ready || conn.getView().space?.spaceId !== projectId) return
-      const kind = asset.kind
-      if (!isMediaKind(kind)) return
-      const w = kind === 'audio' ? 320 : 280
-      const h = kind === 'audio' ? 100 : asset.width && asset.height ? Math.max(100, Math.min(420, w * asset.height / asset.width)) : 180
-      const title = cardTitle(value.title)
-      return apply([{ op: 'node.create', tempId: 'library-media', kind, ...(title ? { title } : {}), ...at, w, h, content: { assetVersionId: asset.assetVersionId } }])
-    }).catch(onError)
+    void placeLibraryAsset(conn, value, at, apply).catch(onError)
   } catch (error) { onError(error) }
   return true
 }

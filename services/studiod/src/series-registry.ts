@@ -4,6 +4,7 @@ import type { MethodParams, MethodResult, SeriesTarget, SeriesView, SpaceSeries 
 import { SERIES_LIMITS } from '@vis/protocol'
 import { and, appSchema as a, asc, eq, fingerprint, isNull, sql, type AppDb } from '@vis/storage'
 import type { SpaceHost } from './space-host'
+import { sampleLocalOnly, sampleSpaceIds } from './onboarding-state'
 
 type AppTx = Parameters<Parameters<AppDb['transaction']>[0]>[0]
 // expectedRevisions pins each checklist publish before it runs, so a retry after a crash replays the same publish request.
@@ -68,6 +69,9 @@ export function createSeriesRegistry(deps: {
     tx.insert(a.idempotencyKeys).values({ requestId: params.requestId, fingerprint: fingerprint(method, params), result })
       .onConflictDoUpdate({ target: a.idempotencyKeys.requestId, set: { result } }).run()
   }
+  function refuseSample(spaceId: string) {
+    if (sampleSpaceIds(db).has(spaceId)) throw sampleLocalOnly()
+  }
   function finishDetach(spaceId: string) {
     const project = db.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     const host = deps.opened(spaceId)
@@ -114,6 +118,7 @@ export function createSeriesRegistry(deps: {
       return result
     },
     setSeries(params: MethodParams<'space.setSeries'>) {
+      refuseSample(params.spaceId)
       let plan = replay('space.setSeries', params) as SetSeriesPlan | undefined
       if (plan?.finished) return plan.result
       if (!plan) plan = db.transaction(tx => {
@@ -152,6 +157,7 @@ export function createSeriesRegistry(deps: {
       return plan.result
     },
     prepareRestore(spaceId: string) {
+      refuseSample(spaceId)
       const space = db.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()!
       if (!space.seriesId) return null
       const series = row(space.seriesId)

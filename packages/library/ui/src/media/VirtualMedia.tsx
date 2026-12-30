@@ -48,10 +48,12 @@ export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpe
   const pendingFocus = useRef<number | undefined>(undefined)
   const audioOnly = assets[0]?.kind === 'audio'
   const videoOnly = assets[0]?.kind === 'video'
-  const columns = audioOnly ? 1 : videoOnly ? 2 : Math.max(2, Math.floor(size.width / 80))
+  // Two wide cards leave room for the button's words
+  const placing = !audioOnly && !!host.placeOnCanvas
+  const columns = audioOnly ? 1 : videoOnly || placing ? 2 : Math.max(2, Math.floor(size.width / 80))
   const cardWidth = (size.width - (columns - 1) * 8) / columns - 6
   const thumbnailHeight = Math.round(cardWidth * (videoOnly ? 9 / 16 : 1))
-  const rowHeight = audioOnly ? 36 : thumbnailHeight + 38
+  const rowHeight = audioOnly ? 36 : thumbnailHeight + (placing ? 72 : 38)
   const range = virtualWindow(assets.length, columns, rowHeight, size.top, size.height)
   const playingAsset = assets.find(asset => asset.assetId === playing)
   useLayoutEffect(() => {
@@ -87,7 +89,7 @@ export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpe
     }
   }
   return <>
-    <div ref={viewport} className={`library-virtual-media${audioOnly ? ' is-audio' : ''}${selected.size ? ' is-selecting' : ''}`} style={{ height: Math.min(audioOnly ? 240 : 330, Math.ceil(assets.length / columns) * rowHeight) }} onScroll={event => {
+    <div ref={viewport} className={`library-virtual-media${audioOnly ? ' is-audio' : ''}${selected.size ? ' is-selecting' : ''}`} style={{ height: Math.min(audioOnly ? 240 : placing ? 520 : 330, Math.ceil(assets.length / columns) * rowHeight) }} onScroll={event => {
       const top = event.currentTarget.scrollTop
       setSize(previous => ({ ...previous, top }))
     }}>
@@ -118,6 +120,7 @@ export function VirtualMedia({ assets, host, selected, entities, onSelect, onOpe
                 {audioOnly && asset.latest.durationMs !== undefined ? <span className="library-muted">{mediaDuration(asset.latest.durationMs, format.number)}</span> : null}
                 {asset.labeledBy === 'agent' ? <span className="library-review-marker" title={m.review} aria-label={m.review}>●</span> : null}
               </button>
+              {placing ? <button type="button" className={`library-media-place${asset.usage.count ? '' : ' is-primary'}`} aria-label={m.placeNamed(title)} onClick={() => host.placeOnCanvas!(asset)}>{m.placeOnCanvas}</button> : null}
               <div className="library-media-chips">{asset.tags.slice(0, 2).map(tag => <span key={tag}>{tag}</span>)}{asset.entityIds.map(id => entities.get(id)).filter(Boolean).slice(0, 1).map(entity => <span className="library-entity-chip" key={entity}>{entity}</span>)}</div>
             </article>
           })}

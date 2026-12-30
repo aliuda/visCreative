@@ -16,6 +16,7 @@ export type MethodScope = { kind: 'global' } | { kind: 'space'; spaceKinds: read
  */
 export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'runtime.activity', 'runtime.shutdown', 'preferences.get', 'preferences.set', 'telemetry.record', 'telemetry.status',
+  'onboarding.get', 'onboarding.readiness', 'onboarding.openSample', 'onboarding.advance', 'onboarding.finish', 'onboarding.removeSample',
   'providers.list', 'providers.update', 'providers.setKey', 'providers.clearKey', 'providers.test',
   'hosting.get', 'hosting.update', 'hosting.setSecret', 'hosting.clearSecret', 'hosting.test',
   'proxy.get', 'proxy.update', 'proxy.setSecret', 'proxy.clearSecret',
@@ -69,6 +70,19 @@ export const WORK_ONLY: ReadonlySet<MethodName> = new Set<MethodName>([
   'writing.chapterCreate', 'writing.chapterPromote', 'writing.chapterUpdate', 'writing.chapterMove', 'writing.chapterPublish', 'writing.chapterDelete',
   'writing.adaptations',
   'writing.export', 'writing.printView', 'writing.exportDownload', 'writing.backupExport', 'writing.backupList',
+])
+
+/**
+ * RFC 0064: all that may run against the local starter sample, reads and the author's own edits. Fails closed: a method
+ * added later is refused there until a reviewed diff admits it. Nothing here may start an Agent, a model or a job.
+ */
+export const SAMPLE_ADMITTED: ReadonlySet<MethodName> = new Set<MethodName>([
+  'events.subscribe', 'canvas.get', 'canvas.apply', 'canvas.undo', 'canvas.redo', 'canvas.frame.release', 'slot.history',
+  'asset.list', 'asset.get', 'asset.versions', 'media.preview', 'font.list', 'model.list',
+])
+/** The ordinary project lifecycle, which the sample leaves to onboarding.removeSample */
+export const SAMPLE_LIFECYCLE: ReadonlySet<MethodName> = new Set<MethodName>([
+  'space.deletePlan', 'space.delete', 'space.restore', 'space.purge', 'space.diskUsage',
 ])
 
 const PROJECT_AND_WORK = ['project', 'work'] as const

@@ -28,9 +28,15 @@ async function launch(): Promise<Page> {
   electronApp = await _electron.launch({ executablePath: electronBinary, args: [desktop], env: env() })
   const page = await electronApp.firstWindow()
   const admin = await link()
-  const projects = (await admin.call('space.list')).spaces as SpaceSummary[]
+  let projects = (await admin.call('space.list')).spaces as SpaceSummary[]
+  if (!projects.length) {
+    // A first run opens the starter sample (RFC 0064); these cases are about a project
+    await page.getByText(/Rainy Neon Alley|雨夜霓虹巷/).first().waitFor({ timeout: 15_000 })
+    projects = [await admin.call('space.create', { requestId: 'desktop-smoke-project', name: 'Smoke project' })]
+    await page.reload()
+  }
   admin.close()
-  // The first-run project is on screen once the page has connected through the in-process host.
+  // The project is on screen once the page has connected through the in-process host.
   await page.getByText(projects[0]!.name).first().waitFor({ timeout: 15_000 })
   return page
 }

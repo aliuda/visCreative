@@ -1,0 +1,58 @@
+/* RFC 0064. The guide floats in the canvas area under everything it could be in the way of: tool bar and view switch (5, 6),
+   the project menu (10), the floating dock (12), context menus (1000). Its place is measured in guide-layout.ts. */
+.onboarding-card, .onboarding-coach, .onboarding-pill { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; background: var(--vis-island); border: 1px solid var(--vis-panel-border); box-shadow: var(--vis-island-shadow); }
+.onboarding-card, .onboarding-coach { padding: 12px 14px 14px; border-radius: var(--vis-radius); }
+.onboarding-card { left: 16px; z-index: 4; max-height: calc(100% - 140px); overflow-y: auto; }
+.onboarding-coach { z-index: 9; }
+/* The corner that ties the coach mark to the project switcher right above it */
+.onboarding-coach::before { content: ''; position: absolute; top: -6px; left: 26px; width: 10px; height: 10px; background: var(--vis-surface-hud); border: 1px solid var(--vis-panel-border); border-right: 0; border-bottom: 0; transform: rotate(45deg); }
+.app[data-guide-step="4"] .vis-project-switcher { border-color: var(--vis-accent); background: var(--vis-accent-soft); }
+.onboarding-pill { left: 14px; z-index: 4; height: 30px; padding: 0 12px; border-radius: 15px; font-size: 12px; }
+/* An open menu or dialog is what the author is looking at. Hidden, the guide also leaves the Tab order */
+body:has(.vis-project-switcher[aria-expanded="true"], .vis-context-menu, dialog[open]) .onboarding-coach,
+.app-workspace:has(.vis-toolbar-menu) :is(.onboarding-card, .onboarding-pill) { visibility: hidden; }
+.onboarding-banner { flex: none; max-height: 55%; padding: 12px 16px 14px; overflow-y: auto; border-block: 1px solid var(--vis-border-chrome); background: var(--vis-surface-card); }
+
+.onboarding-header { display: flex; align-items: center; gap: 8px; height: 24px; margin-bottom: 6px; }
+.onboarding-dots { display: flex; gap: 4px; }
+.onboarding-dots i { width: 14px; height: 3px; border-radius: 2px; background: var(--vis-border-strong); }
+.onboarding-dots .is-done { background: var(--vis-text-dim); }
+.onboarding-dots .is-current { background: var(--vis-accent); }
+.onboarding-counter { flex: 1; color: var(--vis-text-faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.onboarding-quiet { padding: 3px 6px; border-color: transparent; background: transparent; color: var(--vis-text-dim); font-size: 12px; }
+.onboarding-header .onboarding-quiet { margin-right: -6px; font-size: 11px; }
+.onboarding-quiet:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.onboarding-title { margin: 0 0 4px; font-size: 14px; font-weight: 600; line-height: 1.4; }
+.onboarding-body { margin: 0; color: var(--vis-text-dim); font-size: 12px; line-height: 1.55; }
+.onboarding-note { display: flex; gap: 6px; margin: 8px 0 0; color: var(--vis-text-dim); font-size: 12px; line-height: 1.5; }
+.onboarding-note svg { flex: none; margin-top: 2px; }
+.onboarding-note.is-done { color: var(--vis-ok); }
+.onboarding-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; font-size: 12px; }
+
+.onboarding-readiness { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.onboarding-readiness li { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 10px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); background: var(--vis-fill-hover); }
+.onboarding-readiness li > svg { flex: none; color: var(--vis-text-dim); }
+.onboarding-readiness .is-detected > svg { color: var(--vis-ok); }
+.onboarding-readiness .is-missing > svg { color: var(--vis-warn); }
+.onboarding-readiness span { display: grid; flex: 1; min-width: 0; }
+.onboarding-readiness div { display: flex; flex: none; gap: 5px; }
+.onboarding-readiness strong { font-size: 12px; font-weight: 500; }
+.onboarding-readiness small { color: var(--vis-text-dim); font-size: 11px; }
+.onboarding-readiness button { flex: none; padding: 3px 7px; font-size: 11px; }
+.onboarding-help { display: grid; gap: 8px; max-height: 150px; margin: 6px 0 0; padding: 8px 10px; overflow-y: auto; list-style: none; border-radius: var(--vis-radius-sm); background: var(--vis-track); color: var(--vis-text-dim); font-size: 11px; line-height: 1.5; }
+.onboarding-help[hidden] { display: none; }
+.onboarding-help strong { color: var(--vis-text); font-weight: 500; }
+.onboarding-help code { display: block; margin-top: 2px; font-family: var(--vis-mono); overflow-wrap: anywhere; user-select: all; }
+:is(.onboarding-card, .onboarding-coach, .onboarding-banner, .sample-session) button:focus-visible, .onboarding-pill:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+
+.sample-badge { flex: none; padding: 1px 7px; border-radius: 9px; background: var(--vis-accent-soft); color: var(--vis-accent-text); font-size: 11px; font-weight: 500; }
+.sample-session { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.sample-session header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px 10px; }
+.sample-session h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.sample-session-messages { display: grid; flex: 1; align-content: start; gap: 14px; min-height: 0; padding: 4px 16px 16px; overflow-y: auto; line-height: 1.6; }
+.sample-session-messages p { margin: 2px 0 0; }
+.sample-session-messages small { color: var(--vis-text-faint); }
+.sample-session-messages .is-author { padding: 8px 12px 10px; border-radius: var(--vis-radius); background: var(--vis-surface-card); }
+.sample-session-messages .sample-session-step { color: var(--vis-text-dim); font-size: 12px; }
+.sample-session footer { display: grid; gap: 10px; justify-items: start; padding: 12px 16px 16px; border-top: 1px solid var(--vis-border-chrome); }
+.sample-session footer p { margin: 0; color: var(--vis-text-dim); font-size: 12px; line-height: 1.55; }

@@ -141,6 +141,8 @@ export const NOTIFICATIONS = {
   // RFC 0057 Phase 3: Working habits or their drafts changed; reread habit.list
   'events.habitsChanged': z.strictObject({ seq: z.int().positive() }),
   'events.providersChanged': z.strictObject({}),
+  // RFC 0064: the guide moved on or the sample came or went; reread onboarding.get, also on reconnect
+  'events.onboardingChanged': z.strictObject({ revision: z.int().nonnegative() }),
   // Cross-project global state (0009), pushed to all UI connections regardless of the current project; reread work.inbox / work.slots on reconnect.
   'events.workInboxChanged': WorkInboxCounts,
   'events.workSlotsChanged': WorkSlotsView,

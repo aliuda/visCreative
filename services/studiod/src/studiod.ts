@@ -26,6 +26,8 @@ import { Transfers } from './transfers'
 import { listenCloudUploads } from './cloud-upload-server'
 import { CloudAccount } from './cloud-account'
 import { createTelemetry, type Telemetry, type TelemetryBuild } from './telemetry'
+import { createOnboarding, type Onboarding } from './onboarding'
+import { adoptSamples, initOnboarding, repairOnboarding, resumeSamplePurge, sampleSpaceIds } from './onboarding-state'
 import { telemetryOptedOut } from '../../../runtime/telemetry-opt-out'
 
 /** studiod exits after this duration with no UI connections or active work (RFC 0004 "Lifecycle"). */
@@ -67,6 +69,7 @@ export type Studiod = {
   tokenPath: string
   gateway: Gateway
   spaces: SpaceRegistry
+  onboarding: Onboarding
   /** The process should exit after the returned Promise completes. */
   stopped: Promise<ShutdownReason>
   stop(reason: ShutdownReason): Promise<void>
@@ -142,7 +145,14 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     // Protect pending data from earlier daemon versions before recovering any agent processes.
     await migrateTransferStaging(opts.dataDir)
     void cloud.initialize()
-    appDb = openAppDb(join(opts.dataDir, 'app.db'))
+    const appDbPath = join(opts.dataDir, 'app.db')
+    // Read before opening, which creates the file (RFC 0064)
+    const existingProfile = existsSync(appDbPath)
+    appDb = openAppDb(appDbPath)
+    adoptSamples(appDb, opts.dataDir)
+    await resumeSamplePurge(appDb, opts.dataDir, now())
+    initOnboarding(appDb, opts.dataDir, existingProfile, now())
+    repairOnboarding(appDb, opts.dataDir, now())
     outbound = createOutboundHttp({
       dataDir: opts.dataDir, secrets: opts.proxySecretStore ?? createSystemSecretStore('vis-creative.proxy'),
       providerExists: providerId => providers?.has(providerId) ?? false,
@@ -172,7 +182,10 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     // Complete the scan before recovering reservations; any project read failure aborts startup to avoid undercounting paid jobs.
     const paidJobs = []
     const activeWork: { spaceId: string; workItemId: string; acquiredAt: number }[] = []
+    const samples = sampleSpaceIds(appDb)
     for (const space of appDb.select().from(appSchema.spaces).where(isNull(appSchema.spaces.deletedAt)).all()) {
+      // The starter sample has neither jobs nor work, and lost files of it must not stop the app from starting
+      if (samples.has(space.id)) continue
       const file = resolve(opts.dataDir, space.dir, 'space.db')
       if (!existsSync(file)) {
         // Empty projects never opened before have no database; existing reservations mean they cannot be treated as empty.
@@ -244,6 +257,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     throw error
   }
   const db = appDb
+  const onboarding = createOnboarding({ appDb: db, dataDir: opts.dataDir, spaces, runtimes: opts.runtimes, providers, now })
 
   let resolveStopped!: (reason: ShutdownReason) => void
   const stopped = new Promise<ShutdownReason>(r => { resolveStopped = r })
@@ -257,7 +271,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     ...(opts.runtimeInfo ? { runtimeInfo: opts.runtimeInfo } : {}),
     ...(telemetry ? { telemetry } : {}),
     onShutdown: reason => { void stop(reason) },
-    media, providers, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now, dataDir: opts.dataDir,
+    media, providers, onboarding, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now, dataDir: opts.dataDir,
     usage: () => {
       const date = localDate(now())
       const ledger = db.select().from(appSchema.generationQuota).where(eq(appSchema.generationQuota.date, date)).all()
@@ -347,5 +361,5 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     return stopping
   }
 
-  return { socketPath, tokenPath, gateway, spaces, stopped, stop }
+  return { socketPath, tokenPath, gateway, spaces, onboarding, stopped, stop }
 }

@@ -1,7 +1,7 @@
 import type { MethodResult, WorkChange, WorkInboxGroup, WorkItemView, WorkMessageView, WorkSessionView, WorkStatus } from '@vis/protocol'
 import type { AgentKind } from '@vis/protocol'
 import { AgentChoiceDialog, DeleteWorkDialog, InboxPopover, NewTodoDialog, RejectDialog, SlotsPopover, WorkBoard, WorkStatusDropBar, actionLabels, mainSession, runningNotice, statusLabels, type DropResult, type WorkCardAction, type WorkTreeDrag, type WorkTreeProps } from '@vis/workbench-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react'
 import { appCovered, commandMessages, commandSynonyms, commandText, RunningIcon, describeError, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
 import type { Notice } from './actions'
 import { RpcError } from './rpc'
@@ -13,11 +13,13 @@ import { workMessages } from './messages'
 const rid = () => `web-${crypto.randomUUID()}`
 const target = (item: WorkItemView) => ({ spaceId: item.spaceId, workItemId: item.workItemId })
 
-export function useWorkUI({ conn, view, notify, openSession, closeSession, focusNode, locateChanges, openSettings, activeSessionId, selectProject = conn.selectProject }: {
+export function useWorkUI({ conn, view, notify, openSession, closeSession, focusNode, locateChanges, openSettings, activeSessionId, selectProject = conn.selectProject, canvasOnly = false }: {
   conn: SpaceConnection
   /** Switches the local project; the app also leaves an open cloud project here (RFC 0055) */
   selectProject?(spaceId: string): Promise<void>
   activeSessionId: string | null
+  /** RFC 0064: the sample has no board. The author's own choice of view waits unchanged for their next project. */
+  canvasOnly?: boolean
   view: SpaceView
   notify(notice: Omit<Notice, 'id'>): void
   openSession(sessionId: string): void
@@ -32,9 +34,13 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   const labels: Record<string, string> = { ...actionLabels(locale), update: t.workUpdate, move: t.workMove }
   const statuses = statusLabels(locale)
   const navigation = useRef(0)
-  const [mainView, setMainView] = useState<'canvas' | 'board'>(() => {
+  const [chosenView, setChosenView] = useState<'canvas' | 'board'>(() => {
     try { return localStorage.getItem('vis.main.view') === 'board' ? 'board' : 'canvas' } catch { return 'canvas' }
   })
+  const mainView = canvasOnly ? 'canvas' : chosenView
+  const fixedView = useRef(canvasOnly)
+  fixedView.current = canvasOnly
+  const setMainView = useCallback((next: SetStateAction<'canvas' | 'board'>) => { if (!fixedView.current) setChosenView(next) }, [])
   const [scope, setScope] = useState<'space' | 'all'>('all')
   const [inboxFocus, setInboxFocus] = useState<string>()
   const [inboxOpen, setInboxOpen] = useState(false)
@@ -65,7 +71,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   }, [view.work.deletedIds, review, selectedId, activeSessionId, view.state.sessions])
 
   useEffect(() => {
-    try { localStorage.setItem('vis.main.view', mainView) } catch { /* Preference storage unavailable */ }
+    try { localStorage.setItem('vis.main.view', chosenView) } catch { /* Preference storage unavailable */ }
     // The board remounts with all projects; keep its first data read in the same scope.
     if (mainView === 'canvas') setScope('all')
   }, [mainView])

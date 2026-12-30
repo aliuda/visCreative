@@ -10,15 +10,23 @@ type Status = MethodResult<'telemetry.status'>
 /** RFC 0063: the author's choice, for the first-run question and the Settings switch. Absent when this app can never collect. */
 export type TelemetryChoice = { consent: TelemetryConsent; ask: boolean; choose(choice: boolean): Promise<void>; later(): void }
 
-/** Keeps the consent of the connected daemon. `loaded` takes what preferences.get returned; `locale` is sent back unchanged. */
-export function useTelemetryChoice(rpc: Rpc, locale: Locale | null): { telemetry: TelemetryChoice | undefined; loaded(consent: TelemetryConsent | undefined): void } {
+/**
+ * Keeps the consent of the connected daemon. `loaded` takes what preferences.get returned; `locale` is sent back unchanged.
+ * `failed` says that it could not be read: what is known stays, and nothing will be asked.
+ * `resolved` says that it is known whether the question will be asked, also where it never is, so that nothing else speaks to
+ * the author before it (RFC 0064).
+ */
+export function useTelemetryChoice(rpc: Rpc, locale: Locale | null): { telemetry: TelemetryChoice | undefined; resolved: boolean; loaded(consent: TelemetryConsent | undefined): void; failed(): void } {
   const [consent, setConsent] = useState<TelemetryConsent>()
   const [ask, setAsk] = useState(false)
+  const [resolved, setResolved] = useState(false)
   const loaded = useCallback((next: TelemetryConsent | undefined) => {
     setConsent(next)
     setAsk(false)
     // Asked only where a yes would work: not after DO_NOT_TRACK, nor beside a launcher that did not declare itself
-    if (next?.choice === null) void rpc.call<Status>('telemetry.status').then(status => setAsk(status.available && status.state === 'off'), () => {})
+    const open = next?.choice === null
+    setResolved(!open)
+    if (open) void rpc.call<Status>('telemetry.status').then(status => setAsk(status.available && status.state === 'off'), () => {}).finally(() => setResolved(true))
   }, [rpc])
   const choose = useCallback(async (choice: boolean) => {
     const result = await rpc.call<MethodResult<'preferences.set'>>('preferences.set', { locale, telemetry: { choice, noticeVersion: TELEMETRY_NOTICE_VERSION } })
@@ -46,7 +54,8 @@ export function useTelemetryChoice(rpc: Rpc, locale: Locale | null): { telemetry
     }
   }, [on, rpc])
   const later = useCallback(() => setAsk(false), [])
-  return { telemetry: consent && { consent, ask, choose, later }, loaded }
+  const failed = useCallback(() => setResolved(true), [])
+  return { telemetry: consent && { consent, ask, choose, later }, resolved, loaded, failed }
 }
 
 /**

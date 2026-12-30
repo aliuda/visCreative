@@ -119,6 +119,8 @@ try {
 
   mkdirSync(data)
   mkdirSync(projects)
+  // Steps start in an ordinary project. Without this file it would be a first run, which opens the sample (RFC 0064)
+  writeFileSync(join(data, 'app.db'), '')
   await serve('studiod', 'services/studiod/dist/studiod.mjs', {
     ...studiodChildEnv(env), VIS_DATA_DIR: data, VIS_PROJECTS_DIR: projects, VIS_CLI_BIN_DIR: join(root, 'apps/cli/dist'),
     VIS_CODEX_PATH: join(root, 'apps/web/e2e/fake-codex.mjs'),
