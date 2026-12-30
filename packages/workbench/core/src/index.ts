@@ -1,5 +1,5 @@
 // Task management: SessionService (messages, queues, turns, snapshots, transcripts) and the AgentRuntime contract. See docs/rfc/0001, 0003, and 0004.
-export { createSessionService, hasMail, mailMustWait, readSessionSummary, type MemoryTurnContext, type SessionService, type TurnWatchdogOptions } from './session-service'
+export { createSessionService, hasMail, mailMustWait, readSessionSummary, silentSince, type MemoryTurnContext, type SessionService, type TurnWatchdogOptions } from './session-service'
 export { readAgentOptions, validateAgentConfig } from './agent-config'
 export * from './runtime-port'
 export { exitInstance, markInstanceReady, startTurnInstance } from './agent-instances'

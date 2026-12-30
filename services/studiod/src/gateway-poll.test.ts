@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
 import { PROTOCOL_VERSION } from '@vis/protocol'
-import { appSchema, eq, openAppDb, openSpaceDb, spaceSchema as s } from '@vis/storage'
+import { appendEvent, appSchema, currentSeq, eq, openAppDb, openSpaceDb, spaceSchema as s } from '@vis/storage'
 import { createGateway, type Gateway } from './gateway'
 import { createSpaceRegistry, type SpaceHost, type SpaceRegistry } from './space-host'
 
@@ -31,9 +31,10 @@ beforeEach(async () => {
   } })
   host = spaces.get(spaces.create('Polling').spaceId)!
   vi.useFakeTimers()
-  gateway = createGateway({ appDb: db, spaces, now, media: {} as MediaTools, uiToken: 'test', studiodVersion: 'test', runtimeEpoch: 'test', onShutdown() {} })
+  gateway = open()
   await vi.advanceTimersByTimeAsync(200)
 })
+const open = () => createGateway({ appDb: db, spaces, now, media: {} as MediaTools, uiToken: 'test', studiodVersion: 'test', runtimeEpoch: 'test', onShutdown() {} })
 
 afterEach(async () => {
   await gateway.close()
@@ -57,10 +58,10 @@ async function client(afterSeq?: number, project = host, onSend?: (message: any)
     return response.result
   }
   await call('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'ui', token: 'test' } })
-  await call('events.subscribe', { spaceId: project.spaceId, ...(afterSeq === undefined ? {} : { afterSeq }) })
+  const initial = await call('events.subscribe', { spaceId: project.spaceId, ...(afterSeq === undefined ? {} : { afterSeq }) })
   const initialEvents = messages.filter(message => message.method === 'events.event')
   messages.length = 0
-  return { messages, connection, call, initialEvents }
+  return { messages, connection, call, initial, initialEvents }
 }
 
 it('skips inbox, slot drain/view and card rebuilding on unchanged ticks, but still flushes direct requests', async () => {
@@ -102,6 +103,106 @@ it('reads work cards again after a request that wrote something, and not after o
   await c.call('runtime.activity', {})
   expect(cards).toHaveBeenCalledTimes(1)
   expect(titles()).toEqual(['Drained'])
+})
+
+/** Reading the cards takes 100 ms from here on, so the next read waits 400 ms. */
+function slowCards() {
+  const clockNow = performance.now.bind(performance), list = host.work.list
+  let spent = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => clockNow() + spent)
+  return vi.spyOn(host.work, 'list').mockImplementation((...args) => { spent += 100; return list(...args) })
+}
+/** An open client with one card, and a pause that has just begun. */
+async function paused() {
+  const c = await client()
+  const { item } = await c.call('work.create', { requestId: rid(), title: 'Poster', chat: { agentKind: 'codex' } })
+  const sessionId = item.sessions[0].sessionId as string
+  await vi.advanceTimersByTimeAsync(3000)
+  slowCards()
+  const rename = (title: string) => host.db.update(s.sessions).set({ title }).where(eq(s.sessions.id, sessionId)).run()
+  rename('A')
+  await vi.advanceTimersByTimeAsync(100)
+  const sent = (from = c) => from.messages.filter(message => message.params?.type === 'work.itemChanged').map(message => message.params.payload).filter(card => card.workItemId === item.workItemId)
+  expect(sent().at(-1).sessions[0].title).toBe('A')
+  c.messages.length = 0
+  return { c, item: host.work.get({ workItemId: item.workItemId }).item, sessionId, rename, sent }
+}
+
+it('never sends two different cards under one revision when the canvas changes after a pin during a pause', async () => {
+  const { c, item, sessionId, sent } = await paused()
+  await c.call('work.update', { requestId: rid(), workItemId: item.workItemId, pinned: true, expectedRevision: item.revision })
+  host.canvas.apply({ kind: 'agent', sessionId }, { requestId: rid(), ops: [{ op: 'node.create', tempId: 'draft', kind: 'text' }] })
+  await vi.advanceTimersByTimeAsync(1000)
+  const cards = sent()
+  expect(cards[0]).toMatchObject({ pinned: true, changeCount: 0 })
+  expect(cards.at(-1)).toMatchObject({ pinned: true, changeCount: 1 })
+  expect(new Set(cards.map(card => card.revision)).size).toBe(new Set(cards.map(card => JSON.stringify(card))).size)
+  expect(cards.at(-1)).toEqual(host.work.get({ workItemId: item.workItemId }).item)
+})
+
+it('gives a new revision when WorkService itself sent two different cards under one', async () => {
+  const { item, rename, sent } = await paused()
+  const send = () => host.db.transaction(tx => appendEvent(tx, { type: 'work.itemChanged', entityType: 'work', entityId: item.workItemId, payload: host.work.get({ workItemId: item.workItemId }).item }))
+  host.db.update(s.workItems).set({ pinned: true, revision: item.revision + 1 }).where(eq(s.workItems.id, item.workItemId)).run()
+  send()
+  rename('B')
+  send()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(sent().map(card => card.revision)).toEqual([item.revision + 1, item.revision + 1, item.revision + 2])
+})
+
+it('tells a client that a card went back after its snapshot was taken during a pause', async () => {
+  const { item, rename, sent } = await paused()
+  rename('B')
+  const late = await client()
+  const shown = late.initial.snapshot.workItems.find((card: { workItemId: string }) => card.workItemId === item.workItemId)
+  expect(shown.sessions[0].title).toBe('B')
+  rename('A')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(sent(late).at(-1).sessions[0].title).toBe('A')
+  expect(sent(late).at(-1).revision).toBeGreaterThan(shown.revision)
+  // The client that was there all along ends with the same card
+  expect(sent().at(-1)).toEqual(sent(late).at(-1))
+})
+
+it.each(['pause', 'activity limit'] as const)('records a change held back by the %s before it stops, for clients that go on from their cursor', async held => {
+  const { c, item, sessionId, rename } = await paused()
+  const work = () => host.db.insert(s.transcriptEntries).values({ sessionId, itemId: rid(), createdSeq: 1_000_000 + request, revision: 1, kind: 'notice', payload: {}, createdAt: Date.now(), updatedAt: Date.now() }).run()
+  if (held === 'activity limit') {
+    work()
+    await vi.advanceTimersByTimeAsync(700)
+    work()
+    await vi.advanceTimersByTimeAsync(1)
+  } else rename('B')
+  const cursor = Math.max(...c.messages.filter(message => message.method === 'events.event').map(message => message.params.seq), currentSeq(host.db))
+  const last = host.work.get({ workItemId: item.workItemId }).item
+  await gateway.close()
+  gateway = open()
+  await vi.advanceTimersByTimeAsync(1000)
+  const back = await client(cursor)
+  const card = back.initialEvents.filter(message => message.params.type === 'work.itemChanged').at(-1)?.params.payload
+  expect(card.sessions).toEqual(last.sessions)
+  expect(card).toEqual(host.work.get({ workItemId: item.workItemId }).item)
+})
+
+it('gives slow card reads a fifth of the time, and still delivers the last change by itself', async () => {
+  const c = await client()
+  let { item } = await c.call('work.create', { requestId: rid(), title: 'Poster' })
+  await vi.advanceTimersByTimeAsync(300)
+  c.messages.length = 0
+  const titles = () => c.messages.filter(message => message.params?.type === 'work.itemChanged').map(message => message.params.payload.title)
+  const rename = (title: string) => host.db.update(s.workItems).set({ title }).where(eq(s.workItems.id, item.workItemId)).run()
+  const cards = slowCards()
+
+  rename('First')
+  await vi.advanceTimersByTimeAsync(100)
+  expect(titles()).toEqual(['First'])
+  cards.mockClear()
+  for (const title of ['Second', 'Third', 'Fourth']) { rename(title); await c.call('runtime.activity', {}); await vi.advanceTimersByTimeAsync(100) }
+  expect(cards).not.toHaveBeenCalled()
+  // No further write or request
+  await vi.advanceTimersByTimeAsync(200)
+  expect(titles()).toEqual(['First', 'Fourth'])
 })
 
 it('delivers an activity change that was held back, also when nothing but questions arrives meanwhile', async () => {

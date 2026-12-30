@@ -148,6 +148,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
   let lastSlots: string | undefined
   let connectionRevision = 0
   let nextWorkCardAt = Infinity
+  // Reading all cards costs more with every card, and work in progress writes many times a second. Once it takes long enough to
+  // be felt, it gets at most a fifth of the event loop, and what changed meanwhile goes out together.
+  const CARDS_FELT_MS = 50
+  let cardsOwed = false
+  let cardsReadyAt = 0
   let forcePending = false
   let retryAt = 0
   let retryDelay = 0
@@ -184,7 +189,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const hosts = new Map(deps.spaces.opened().map(host => [host, databaseVersion(host.db)]))
     const changed = app === undefined || !lastPoll || lastPoll.connections !== connectionRevision || lastPoll.app !== app || lastPoll.day !== day
       || lastPoll.hosts.size !== hosts.size || [...hosts].some(([host, version]) => version === undefined || lastPoll!.hosts.get(host) !== version)
-      || now() >= nextWorkCardAt
+      || now() >= nextWorkCardAt || (cardsOwed && performance.now() >= cardsReadyAt)
     return { changed, snapshot: { connections: connectionRevision, app, day, hosts } }
   }
 
@@ -885,7 +890,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const host = deps.spaces.get(params.spaceId)
     if (!host) throw VisError.of('not_found', 'space.missing_id', { spaceId: params.spaceId }, `Space ${params.spaceId} does not exist`)
     deps.spaces.markOpened(params.spaceId)
-    seedWorkCards(host)
+    // The snapshot shows cards as they are now. If one went back to what was sent last, nothing would tell this client again.
+    settleWorkCards(host)
     connectionRevision++
     // Read the snapshot and cursor in the same read transaction, then push only later events (0003 events.subscribe).
     return host.db.transaction(tx => {
@@ -941,24 +947,33 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   // Cards also include session activity and this activation's change count; these changes bypass WorkService state transitions.
-  function flushWorkCards(host: SpaceHost) {
+  function flushWorkCards(host: SpaceHost, settle = false) {
     seedWorkCards(host)
     const previous = workCards.get(host.spaceId)!
-    const emitted = new Map<string, string>()
+    // What clients have: the last scan, then every card WorkService sent since. They cache by revision, so one that stood for
+    // two different cards needs a new one.
+    const sent = new Map(previous.cards)
+    const reused = new Set<string>()
     let cursor = previous.cursor
     for (;;) {
       const batch = readEventsAfter(host.db, cursor)
       if (!batch.length) break
       for (const event of batch) {
-        if (event.type === 'work.itemChanged') emitted.set(event.entityId, JSON.stringify(event.payload))
+        if (event.type === 'work.itemChanged') {
+          const card = { serialized: JSON.stringify(event.payload), revision: (event.payload as { revision: number }).revision }
+          const last = sent.get(event.entityId)
+          if (last?.revision !== card.revision) reused.delete(event.entityId)
+          else if (last.serialized !== card.serialized) reused.add(event.entityId)
+          sent.set(event.entityId, card)
+        }
         cursor = event.seq
       }
     }
     const cards = new Map<string, { serialized: string; revision: number }>()
     for (const item of host.work.list({}).items) {
       let serialized = JSON.stringify(item)
-      const before = previous.cards.get(item.workItemId)
-      const changed = before?.serialized !== serialized
+      const before = sent.get(item.workItemId)
+      const changed = before?.serialized !== serialized || reused.has(item.workItemId)
       const old = before ? JSON.parse(before.serialized) as typeof item : undefined
       const activitySessions = old ? item.sessions.filter(session => {
         const previous = old.sessions.find(candidate => candidate.sessionId === session.sessionId)
@@ -969,14 +984,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
       const stableFields = (card: typeof item) => ({ ...card, sessions: card.sessions.map(({ doing: _doing, lastActivityAt: _lastActivityAt, lastMessage: _lastMessage, ...session }) => session) })
       const doingOnly = old && changed && JSON.stringify(stableFields(old)) === JSON.stringify(stableFields(item))
       const at = now()
-      if (doingOnly && activitySessions.some(session => at - (doingEmittedAt.get(session.sessionId) ?? 0) < 1000)) {
+      if (!settle && doingOnly && activitySessions.some(session => at - (doingEmittedAt.get(session.sessionId) ?? 0) < 1000)) {
         // Retain the last pushed cards; polling delivers the final activity change during throttling.
         nextWorkCardAt = Math.min(nextWorkCardAt, Math.max(...activitySessions.map(session => (doingEmittedAt.get(session.sessionId) ?? 0) + 1000)))
         cards.set(item.workItemId, before!)
         continue
       }
       const bumpRevision = changed && before?.revision === item.revision
-      if (bumpRevision || (changed && emitted.get(item.workItemId) !== serialized)) {
+      if (changed) {
         host.db.transaction(tx => {
           if (bumpRevision) {
             item.revision++
@@ -990,6 +1005,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
       cards.set(item.workItemId, { serialized, revision: item.revision })
     }
     workCards.set(host.spaceId, { cursor: currentSeq(host.db), cards })
+  }
+
+  /** Sends what is still held back, by the pause between reads or by the activity limit. */
+  function settleWorkCards(host: SpaceHost) {
+    if (workCards.has(host.spaceId)) flushWorkCards(host, true)
+    else seedWorkCards(host)
   }
 
   /**
@@ -1080,9 +1101,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // Every finished request forces a flush, and a page asks dozens of questions as it opens. Cards come from the database, so
     // only a write (this flush's own included), another day or a card held back above can change one. Reading all of them
     // again after each answer blocked a project with some fifty work items for seconds.
-    if (changed || opened.some(host => databaseVersion(host.db) !== snapshot.hosts.get(host))) {
+    cardsOwed ||= changed || opened.some(host => databaseVersion(host.db) !== snapshot.hosts.get(host))
+    const cardsAt = performance.now()
+    if (cardsOwed && cardsAt >= cardsReadyAt) {
       nextWorkCardAt = Infinity
       for (const host of opened) flushWorkCards(host)
+      cardsOwed = false
+      const took = performance.now() - cardsAt
+      cardsReadyAt = took < CARDS_FELT_MS ? 0 : performance.now() + took * 4
     }
     for (const host of opened) pins.scan(host)
     for (const conn of conns) {
@@ -1557,6 +1583,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
     },
     async close() {
+      if (!closed) for (const host of deps.spaces.opened()) {
+        // The next start takes the cards as they are then, so a client that goes on from its cursor would never hear of these
+        try { settleWorkCards(host) } catch (error) { console.error('[gateway] Could not send the last card changes', error) }
+      }
       closed = true
       unsubscribeCloud?.()
       clearInterval(timer)

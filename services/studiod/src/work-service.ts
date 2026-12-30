@@ -7,7 +7,7 @@ import type { GenerationService } from '@vis/generation'
 import { METHODS } from '@vis/protocol'
 import type { CanvasNodeKind, MethodParams, MethodResult, NodeView, SessionSummary, WorkChange, WorkItemView, WorkMessageFrom, WorkMessageView, WorkFailure, WorkSessionView } from '@vis/protocol'
 import { ackReviewedWorkReport, activeHandOver, and, appendEvent, asc, currentSeq, desc, eq, gt, inArray, isLegacyWorkspaceRequest, isNotNull, isNull, lt, ne, or, runIdempotent, sessionHandOver, spaceSchema as s, sql, type SpaceDb, type SpaceTx } from '@vis/storage'
-import { goesOn, hasMail, mailMustWait, queued, readAgentOptions, readSessionSummary, releaseHold, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
+import { goesOn, hasMail, mailMustWait, queued, readAgentOptions, readSessionSummary, releaseHold, silentSince, validateAgentConfig, type AgentRuntimePort, type SessionService } from '@vis/workbench-core'
 import { maskText } from './project-package-privacy'
 
 export type WorkServiceActor = { sessionId: string; workItemId: string }
@@ -255,9 +255,8 @@ export function createWorkService(deps: {
       const lastActivityAt = Math.max(session.createdAt, activity?.updatedAt ?? 0, ...turns.map(turn => turn.endedAt ?? turn.startedAt ?? 0), ...jobs.map(job => job.updatedAt))
       const tool = active ? t.select().from(s.transcriptEntries).where(and(eq(s.transcriptEntries.sessionId, session.id), eq(s.transcriptEntries.turnId, active.id), eq(s.transcriptEntries.kind, 'tool_call'))).orderBy(desc(s.transcriptEntries.updatedAt)).get()?.payload as { name?: unknown } | undefined : undefined
       const doing = job ? `正在生成${{ image: '图片', video: '视频', audio: '音频' }[job.kind]}` : unresolved.length ? '等待回复' : active ? active.status === 'waiting_user' ? '等待审批' : typeof tool?.name === 'string' ? `正在调用 ${tool.name}` : '正在处理' : null
-      const summary = readSessionSummary(t, session.id)
       const message = lastMessage(t, session.id)
-      return { silentSince: summary.silentSince, agentConfig: summary.agentConfig, sessionId: session.id, agentKind: session.agentKind, title: session.title, activeTurnId: active?.id ?? null, doing, lastActivityAt, ...(message ? { lastMessage: message } : {}), archived: session.archivedAt !== null }
+      return { silentSince: silentSince(session.id, active?.id), agentConfig: { model: session.agentModel, effort: session.reasoningEffort, serviceTier: session.serviceTier }, sessionId: session.id, agentKind: session.agentKind, title: session.title, activeTurnId: active?.id ?? null, doing, lastActivityAt, ...(message ? { lastMessage: message } : {}), archived: session.archivedAt !== null }
     })
     const latestTurns = linked.map(session => t.select({ id: s.turns.id, status: s.turns.status, deliveryId: s.messages.workDeliveryId }).from(s.turns)
       .innerJoin(s.messages, eq(s.messages.id, s.turns.messageId)).where(and(eq(s.turns.sessionId, session.id), isNull(s.messages.command)))
@@ -1218,9 +1217,17 @@ export function createWorkService(deps: {
       return readChanges(db, row(db, params.workItemId))
     },
     inbox(spaceName = '') {
+      // The gateway counts this after every request, so one query finds what waits instead of one per card
+      const waiting = new Map<string, MessageRow[]>()
+      for (const message of db.select().from(s.workMessages).where(or(isNull(s.workMessages.readAt), and(inArray(s.workMessages.kind, [...NEEDS_REPLY]), isNull(s.workMessages.resolvedBy))))
+        .orderBy(asc(s.workMessages.createdAt), asc(s.workMessages.id)).all().filter(userMessage)) {
+        const history = waiting.get(message.workItemId)
+        if (history) history.push(message)
+        else waiting.set(message.workItemId, [message])
+      }
       const items = db.select().from(s.workItems).where(isNull(s.workItems.archivedAt)).orderBy(asc(s.workItems.createdAt)).all().flatMap(item => {
-        const history = messages(db, item.id).filter(message => userMessage(message) && (message.readAt === null || ((NEEDS_REPLY as readonly string[]).includes(message.kind) && message.resolvedBy === null)))
-        if (!history.length) return []
+        const history = waiting.get(item.id)
+        if (!history) return []
         const ids = [...new Set(history.flatMap(message => message.refs.nodeIds ?? []))]
         const nodes = new Map(ids.length ? readNodes(db, ids).map(node => [node.nodeId, node]) : [])
         return [{ workItemId: item.id, title: item.title, status: item.status, parentTitle: item.parentId ? row(db, item.parentId, true).title : null, messages: history.map(messageView), nodeLabels: Object.fromEntries(ids.map(id => [id, nodeLabel(nodes.get(id))])) }]
