@@ -17,7 +17,7 @@ import { startOnStablePort } from './host-port'
 import { launcherDeclaration, secondInstanceData } from './launcher'
 import { appLayout } from './layout'
 import { describeStudiodStartError, desktopMessages } from './messages'
-import { navigationTarget, permissionAllowed } from './navigation'
+import { disableDictionaryDownloads, navigationTarget, permissionAllowed } from './navigation'
 import { createStartupReport } from './startup-report'
 import { ensureStudiod, startStudiodProcess, studiodLogPath, type StudiodProbe, StudiodSuspendedError } from './studiod-process'
 import { createUpdateController, type UpdateController } from './update/controller'
@@ -333,6 +333,7 @@ function createUpdates(): UpdateController | undefined {
 }
 
 async function start() {
+  disableDictionaryDownloads(session.defaultSession, process.platform)
   if (!existsSync(join(layout.staticDir, 'index.html'))) throw new Error(desktopMessages(app.getLocale()).uiMissing)
   // A macOS app opened from Finder has a minimal PATH; Agent CLIs are found through the login shell's (RFC 0046).
   const loginPath = await readLoginShellPath({ platform: process.platform, shell: process.env.SHELL })

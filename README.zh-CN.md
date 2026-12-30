@@ -576,6 +576,8 @@ RFC 0010 升级保留历史事件与请求记录：旧游标重取当前快照�
 
 ## 路线图
 
+- [x] Windows 和 Linux 桌面端阻止 Chromium 向 Google 请求拼写检查词典。[RFC 0046](docs/rfc/0046-desktop-app.md)
+
 - [x] studiod 支持 Node 24 环境代理，OpenAI 图片和 Gemini 提供脱敏的连接与提交诊断。**测试连接**位于服务密钥控件下方，测试时显示进行中的状态，切换设置页面时清除测试结果。[RFC 0046](docs/rfc/0046-desktop-app.md#environment-proxy-at-launch)、[RFC 0028](docs/rfc/0028-agent-and-provider-registries.md#connection-and-submission-diagnostics)
 
 - [x] RFC 0014 会话级模型与思考强度选择，下一回合生效；支持 Codex 的 Fast 等速度档位

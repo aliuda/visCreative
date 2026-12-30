@@ -1,3 +1,11 @@
+import type { Session } from 'electron'
+
+// Clear the languages as soon as the session exists. Chromium can fetch a dictionary from Google before a window
+// with spellcheck disabled opens. macOS uses the system spell checker.
+export function disableDictionaryDownloads(session: Pick<Session, 'setSpellCheckerLanguages'>, platform: NodeJS.Platform) {
+  if (platform !== 'darwin') session.setSpellCheckerLanguages([])
+}
+
 /**
  * The window only ever shows the in-process web host (RFC 0046). Other web links go to the system browser, and
  * anything else (file:, javascript:, custom schemes) is dropped.

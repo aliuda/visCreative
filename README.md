@@ -576,6 +576,8 @@ RFC 0010 upgrades retain historical events and request records: older cursors re
 
 ## Roadmap
 
+- [x] The desktop app prevents Chromium from requesting spell-check dictionaries from Google on Windows and Linux. [RFC 0046](docs/rfc/0046-desktop-app.md)
+
 - [x] Node 24 environment proxy support for studiod and sanitized connection and submission diagnostics for OpenAI Images and Gemini. **Test connection** sits below the service key controls, shows progress, and clears its result when you switch settings sections. [RFC 0046](docs/rfc/0046-desktop-app.md#environment-proxy-at-launch), [RFC 0028](docs/rfc/0028-agent-and-provider-registries.md#connection-and-submission-diagnostics)
 
 - [x] RFC 0014 session model and reasoning effort selection, with next-turn application; Codex speed tiers such as Fast
