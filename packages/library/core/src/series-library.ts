@@ -214,8 +214,11 @@ export function createSeriesLibrary(deps: { dataDir: string; now?: () => number 
       opened.get(seriesId)?.db.$client.close()
       opened.delete(seriesId)
     },
-    closeAll() {
-      for (const { db } of opened.values()) db.$client.close()
+    closeAll(beforeClose?: (client: SeriesDb['$client']) => void) {
+      for (const { db } of opened.values()) {
+        beforeClose?.(db.$client)
+        db.$client.close()
+      }
       opened.clear()
     },
   }

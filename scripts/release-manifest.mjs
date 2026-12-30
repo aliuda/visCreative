@@ -16,6 +16,8 @@ import { parseArgs } from 'node:util'
 import { desktopVersion } from '../apps/desktop/packaging-helpers.mjs'
 
 export const REPO_URL = 'https://github.com/aliuda/visCreative'
+/** Longest text installed apps read (Bilingual in packages/protocol/src/update.ts); the summary becomes the notes they show */
+const FEED_TEXT_MAX = 280
 export const CATEGORIES = ['added', 'improved', 'fixed']
 export const READMES = { 'README.md': 'en', 'README.zh-CN.md': 'zh' }
 const BEGIN = '<!-- release:begin -->'
@@ -75,8 +77,10 @@ export function manifestProblems(manifest, { noPrRefs = false } = {}) {
       if (noPrRefs && /#\d+|\/pull\/\d+/i.test(line)) problems.push(`${where}.${locale} has a pull request reference`)
     }
   }
+  // Installed apps refuse a feed with a longer text
+  const short = (value, where) => { for (const locale of ['zh', 'en']) if (value?.[locale]?.length > FEED_TEXT_MAX) problems.push(`${where}.${locale} is longer than ${FEED_TEXT_MAX} characters`) }
 
-  onlyKeys(manifest, '', ['version', 'date', 'headline', 'summary', 'changes', 'withdrawn'])
+  onlyKeys(manifest, '', ['version', 'date', 'headline', 'summary', 'changes', 'withdrawn', 'withdrawnReason'])
   try {
     // Build metadata is left out, as in the release workflow: a plus sign does not survive in asset names
     if (desktopVersion(manifest.version).includes('+')) problems.push('version must not have build metadata')
@@ -85,12 +89,18 @@ export function manifestProblems(manifest, { noPrRefs = false } = {}) {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) problems.push('date must be a real day as YYYY-MM-DD')
   text(manifest.headline, 'headline')
   text(manifest.summary, 'summary')
+  short(manifest.summary, 'summary')
   if (!Array.isArray(manifest.changes) || !manifest.changes.length) problems.push('changes must be a list with at least one entry')
   else manifest.changes.forEach((change, i) => {
     text(change, `changes[${i}]`, ['category'])
     if (change?.category !== undefined && !CATEGORIES.includes(change.category)) problems.push(`changes[${i}].category must be one of ${CATEGORIES.join(', ')}`)
   })
   if (manifest.withdrawn !== undefined && typeof manifest.withdrawn !== 'boolean') problems.push('withdrawn must be true or false')
+  if (manifest.withdrawnReason !== undefined) {
+    if (manifest.withdrawn !== true) problems.push('withdrawnReason needs withdrawn: true')
+    text(manifest.withdrawnReason, 'withdrawnReason')
+    short(manifest.withdrawnReason, 'withdrawnReason')
+  }
   return problems
 }
 
@@ -143,10 +153,17 @@ export function updateReadme(text, block) {
   return text.slice(0, begin) + block + text.slice(end + END.length)
 }
 
-/** The website's shape: changes keyed by category, because its page shows one list for each. */
-export function siteEntry({ version, date, headline, summary, withdrawn, ...manifest }) {
+/** The two packages an app can update to, from the files of a release: name → size and SHA-256. */
+export function updateArtifacts(version, files) {
+  const names = assetNames(version)
+  const artifact = (format, name) => ({ format, url: `${REPO_URL}/releases/download/v${version}/${name}`, sha256: files.get(name).sha256, size: files.get(name).size })
+  return { 'darwin-arm64': artifact('dmg', names.macInstaller), 'win32-x64': artifact('nsis', names.windowsInstaller) }
+}
+
+/** The website's shape: changes keyed by category, because its page shows one list for each. `evidence` is what sync-site verified. */
+export function siteEntry({ version, date, headline, summary, withdrawn, withdrawnReason, ...manifest }, evidence) {
   const changes = Object.fromEntries(grouped(manifest).map(([category, list]) => [category, list.map(({ zh, en }) => ({ zh, en }))]))
-  return { version, date, headline, summary, changes, ...(withdrawn ? { withdrawn } : {}) }
+  return { version, date, ...(withdrawn ? { withdrawn } : {}), ...(withdrawnReason ? { withdrawnReason } : {}), ...evidence, headline, summary, changes }
 }
 
 export function readManifest(root, version, options) {

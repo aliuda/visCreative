@@ -1,6 +1,6 @@
 import { workFailureText, workMessageLabel } from './model'
 import { agentLabel, useAgents } from '../agents'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import { workMessages } from '../messages'
 import { AgentIcon } from '../AgentIcon'
 import type { AgentKind, WorkInboxGroup, WorkMessageView, WorkSessionView } from '@vis/protocol'
@@ -82,6 +82,7 @@ function InboxMessage({ message, spaceId, nodeLabels, ...p }: InboxPopoverProps 
     messageRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
   }, [p.focusMessageId, message.messageId])
   const [draft, setDraft] = useState('')
+  useSaver(() => !draft.trim())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [sent, setSent] = useState<string | null>(null)

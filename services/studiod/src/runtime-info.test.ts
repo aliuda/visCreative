@@ -29,7 +29,8 @@ async function hello(info?: RuntimeInfo) {
 
 it('adds build and system facts to the handshake and changes nothing else', async () => {
   const legacy = await hello()
-  expect(Object.keys(legacy).sort()).toEqual(['capabilities', 'protocolVersion', 'runtimeEpoch', 'studiodVersion'])
+  // upgrade is no build fact: every daemon that guards its shutdown says so (RFC 0065)
+  expect(Object.keys(legacy).sort()).toEqual(['capabilities', 'protocolVersion', 'runtimeEpoch', 'studiodVersion', 'upgrade'])
   const info: RuntimeInfo = { buildChannel: 'preview', osPlatform: 'win32', osVersionMajor: 11 }
   const current = await hello(info)
   expect(current).toEqual({ ...legacy, ...info, runtimeEpoch: expect.any(String) })

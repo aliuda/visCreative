@@ -801,3 +801,79 @@ describe('writing exports (RFC 0059 1C)', () => {
     }
   })
 })
+
+describe('Making way for an update (RFC 0065)', () => {
+  const connections = () => new Promise<number>((resolve, reject) => fake.getConnections((error, count) => error ? reject(error) : resolve(count)))
+  const at = (path: string) => `http://127.0.0.1:${host.port}${path}${path.includes('?') ? '&' : '?'}t=${host.token}`
+  const origin = () => `http://127.0.0.1:${host.port}`
+  /** Asks without staying paused, so a request that has not arrived yet is not refused by the question */
+  const probe = () => { const answer = host.pause(); if (answer.paused) host.resume(); return answer }
+  const upload = () => fetch(at('/upload?space=space_1&name=a.png'), { method: 'POST', headers: { Origin: origin() }, body: 'bytes' })
+
+  it('refuses while a file is still arriving, before studiod knows of it, and goes on with it', async () => {
+    const response = new Promise<number>((resolve, reject) => {
+      const req = request(at('/upload?space=space_1&name=slow.png'), { method: 'POST', headers: { 'Origin': origin(), 'Content-Length': 10 } }, res => { res.resume(); resolve(res.statusCode!) })
+      req.on('error', reject)
+      req.write('first')
+      void expect.poll(probe).toEqual({ paused: false, transfers: 1 }).then(() => {
+        expect(imported).toHaveLength(0)
+        req.end('last.')
+      }, reject)
+    })
+    expect(await response).toBe(200)
+    expect(imported.map(file => file.content)).toEqual(['firstlast.'])
+    await expect.poll(probe).toEqual({ paused: true })
+  })
+
+  it('refuses new transfers while paused, still shows media, and takes them again afterwards', async () => {
+    expect(host.pause()).toEqual({ paused: true })
+    for (const response of [await upload(), await fetch(at('/exports/space_1/media_1')), await fetch(at(`/writing-exports/space_1/${EXPORT_ID}`)), await fetch(at('/assets/space_1/astv_1?download=1'))]) {
+      expect(response.status).toBe(503)
+      expect((await response.json() as { error: { data: ErrorData } }).error.data).toMatchObject({ code: 'unavailable', reason: 'runtime.upgrading' })
+    }
+    expect([imported.length, writingDownloads.length]).toEqual([0, 0])
+    expect((await fetch(at('/assets/space_1/astv_1'))).status).toBe(200)
+    host.resume()
+    expect((await upload()).status).toBe(200)
+    expect((await fetch(at('/exports/space_1/media_1'))).status).toBe(200)
+  })
+
+  it('leaves studiod without one connection of its own, and opens none until it resumes', async () => {
+    await fetch(at('/assets/space_1/astv_1'))
+    await fetch(at('/series-media/series_1/ref_1'))
+    const page = new WebSocket(`ws://127.0.0.1:${host.port}/ws?t=${host.token}`, { origin: origin() })
+    await new Promise<void>((resolve, reject) => { page.once('open', () => resolve()); page.once('error', reject) })
+    expect(await connections()).toBe(3)
+    // One more is on its way when the release begins
+    const late = fetch(at('/assets/space_2/astv_1'))
+    await host.releaseLinks()
+    await late
+    await expect.poll(connections).toBe(0)
+    expect((await fetch(at('/assets/space_1/astv_1'))).status).toBe(503)
+    expect(await connections()).toBe(0)
+    host.resume()
+    expect((await fetch(at('/assets/space_1/astv_1'))).status).toBe(200)
+    expect((await fetch(at('/series-media/series_1/ref_1'))).status).toBe(200)
+  })
+
+  it('does not wait for a studiod that accepts a connection and never greets it', async () => {
+    const waiting = new Set<object>()
+    const silent = createServer(socket => { waiting.add(socket); socket.on('error', () => {}).on('close', () => waiting.delete(socket)).resume() })
+    await new Promise<void>(resolve => { fake.close(() => resolve()); void host.releaseLinks() })
+    host.resume()
+    await new Promise<void>(resolve => { silent.listen(socketPath, resolve) })
+    try {
+      const media = fetch(at('/assets/space_1/astv_1'))
+      await expect.poll(() => waiting.size).toBe(1)
+      await host.releaseLinks()
+      expect((await media).status).toBe(503)
+      await expect.poll(() => waiting.size).toBe(0)
+      // Asked again after a refusal, it connects again
+      host.resume()
+      const again = fetch(at('/assets/space_1/astv_1'))
+      await expect.poll(() => waiting.size).toBe(1)
+      await host.releaseLinks()
+      await again
+    } finally { await new Promise(resolve => { silent.close(resolve) }) }
+  })
+})

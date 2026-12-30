@@ -15,6 +15,7 @@ import {
 import { fingerprint } from '@vis/storage'
 import type { CloudAccount } from './cloud-account'
 import { scanProjectForExport } from './project-package-privacy'
+import type { AdmissionGate } from './admission'
 import type { SpaceRegistry } from './space-host'
 import { digestFile, parseTransferResponse, syncDirectory, syncFile, TransferClient, transferRequestId, type DataGrant, type FileDigest } from './transfer-client'
 
@@ -55,7 +56,7 @@ export class Transfers {
   private readonly closed = new AbortController()
   private maintenance?: NodeJS.Timeout
   private sweep: Promise<void> | undefined
-  constructor(private readonly dir: string, private readonly spaces: SpaceRegistry, private readonly cloud: Pick<CloudAccount, 'transferContext'>, private readonly version: string) {}
+  constructor(private readonly dir: string, private readonly spaces: SpaceRegistry, private readonly cloud: Pick<CloudAccount, 'transferContext'>, private readonly version: string, private readonly admission?: Pick<AdmissionGate, 'run' | 'isFrozen'>) {}
   private folder(id: string) {
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw denied()
     return join(this.dir, id)
@@ -88,7 +89,9 @@ export class Transfers {
   }
   startMaintenance() {
     const tick = (boot = false) => {
-      if (!this.sweep && !this.closed.signal.aborted) this.sweep = this.reconcile(boot).catch(() => {}).finally(() => { this.sweep = undefined })
+      if (this.admission?.isFrozen()) return
+      const sweep = () => this.reconcile(boot)
+      if (!this.sweep && !this.closed.signal.aborted) this.sweep = (this.admission ? this.admission.run(sweep) : sweep()).catch(() => {}).finally(() => { this.sweep = undefined })
     }
     tick(true)
     this.maintenance = setInterval(tick, 60_000).unref()
@@ -624,6 +627,8 @@ export class Transfers {
     }
     return this.serial(id, run)
   }
+  /** Transfers and calls that have not finished, for an update to wait on (RFC 0065) */
+  get active() { return Math.max(this.activeCalls.size, new Set([...this.jobs.keys(), ...this.locks.keys()]).size) }
   get busy() { return this.activeCalls.size > 0 || this.jobs.size > 0 || this.locks.size > 0 }
   async close() {
     clearInterval(this.maintenance)

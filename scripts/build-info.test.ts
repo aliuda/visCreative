@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-import { APP_VERSION, BUILD_CHANNEL, HOSTED_TELEMETRY_ENDPOINT, TELEMETRY_ENDPOINT } from '../runtime/build-info'
+import { APP_VERSION, BUILD_CHANNEL, HOSTED_TELEMETRY_ENDPOINT, TELEMETRY_ENDPOINT, UPDATE_ENGINE, UPDATE_FEED, UPDATE_HANDOFF } from '../runtime/build-info'
 import { TelemetryVersion } from '../packages/protocol/src/telemetry'
 import { telemetryOptedOut } from '../runtime/telemetry-opt-out'
 import { buildDefines, hostedBuildDefines, packagingEnv, resolveBuildInfo, resolveTelemetryEndpoint } from './build-info.mjs'
@@ -51,11 +51,11 @@ it('compiles the exact channel of a packaged version', () => {
 })
 
 it('compiles the values into a bundle and falls back without them', async () => {
-  expect({ APP_VERSION, BUILD_CHANNEL, TELEMETRY_ENDPOINT, HOSTED_TELEMETRY_ENDPOINT }).toEqual({ APP_VERSION: '0.0.0', BUILD_CHANNEL: 'dev', TELEMETRY_ENDPOINT: '', HOSTED_TELEMETRY_ENDPOINT: '' })
+  expect({ APP_VERSION, BUILD_CHANNEL, TELEMETRY_ENDPOINT, HOSTED_TELEMETRY_ENDPOINT, UPDATE_ENGINE, UPDATE_FEED, UPDATE_HANDOFF }).toEqual({ APP_VERSION: '0.0.0', BUILD_CHANNEL: 'dev', TELEMETRY_ENDPOINT: '', HOSTED_TELEMETRY_ENDPOINT: '', UPDATE_ENGINE: 'off', UPDATE_FEED: 'https://everythingviscreative.com/update-manifest.json', UPDATE_HANDOFF: { 'darwin-arm64': false, 'win32-x64': false } })
   const { build } = createRequire(file('../services/studiod/package.json'))('esbuild')
   const result = await build({ entryPoints: [file('../runtime/build-info.ts')], bundle: true, write: false, format: 'esm', define: buildDefines(packagingEnv({ VIS_TELEMETRY_ENDPOINT: 'https://telemetry.example/v1/app-events' }, '2.0.0-preview.1')) })
   const bundled = await import(`data:text/javascript,${encodeURIComponent(result.outputFiles[0].text)}`)
-  expect({ ...bundled }).toEqual({ APP_VERSION: '2.0.0-preview.1', BUILD_CHANNEL: 'preview', TELEMETRY_ENDPOINT: 'https://telemetry.example/v1/app-events', HOSTED_TELEMETRY_ENDPOINT: '' })
+  expect({ ...bundled }).toEqual({ APP_VERSION: '2.0.0-preview.1', BUILD_CHANNEL: 'preview', TELEMETRY_ENDPOINT: 'https://telemetry.example/v1/app-events', HOSTED_TELEMETRY_ENDPOINT: '', UPDATE_ENGINE: 'bridge', UPDATE_FEED: 'https://everythingviscreative.com/update-manifest.json', UPDATE_HANDOFF: { 'darwin-arm64': false, 'win32-x64': false } })
 })
 
 it('gives only a packaged version a telemetry endpoint, and only a plain https one (RFC 0063)', () => {

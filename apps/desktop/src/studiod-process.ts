@@ -9,6 +9,11 @@ export type StudiodServer = { protocolVersion: number; studiodVersion: string }
 /** Resolves to studiod's handshake answer, or undefined while nothing is listening */
 export type StudiodProbe = () => Promise<StudiodServer | undefined>
 
+/** An update stops the daemon, so nothing may start another one now (RFC 0065) */
+export class StudiodSuspendedError extends Error {
+  constructor() { super('studiod is stopped for an update') }
+}
+
 export class StudiodStartError extends Error {
   constructor(readonly reason: 'timeout' | 'exited', readonly exitCode?: number | null) {
     super(reason === 'timeout' ? 'studiod did not start in time' : `studiod exited during startup (code ${exitCode})`)
@@ -22,6 +27,8 @@ export class StudiodStartError extends Error {
 export async function ensureStudiod(opts: {
   probe: StudiodProbe
   start: () => { exited: Promise<number | null> }
+  /** Asked right before a start: an update may have begun while the probe was waiting */
+  mayStart?: () => boolean
   timeoutMs?: number
   pollMs?: number
   now?: () => number
@@ -31,6 +38,7 @@ export async function ensureStudiod(opts: {
   const sleep = opts.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)))
   const running = await opts.probe()
   if (running) return { state: 'attached', server: running }
+  if (opts.mayStart?.() === false) throw new StudiodSuspendedError()
   let failed: { code: number | null } | undefined
   void opts.start().exited.then(code => { if (code !== 0) failed = { code } })
   const deadline = now() + (opts.timeoutMs ?? 30_000)

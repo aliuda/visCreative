@@ -1,0 +1,17 @@
+/* RFC 0065. Gray on purpose: an update is chrome, and the author's work stays the loudest thing on screen. */
+.app-update { display: flex; flex: none; align-items: center; }
+.app-header .app-update-open { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.app-header .app-update-dismiss { width: 22px; color: var(--vis-text-faint); }
+
+.update-status { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; min-width: 0; }
+.update-status > [role=status] { min-width: 0; }
+.update-status > button { flex: none; }
+.update-progress { appearance: none; display: block; width: 100%; height: 3px; border: 0; border-radius: 2px; overflow: hidden; background: var(--vis-fill-active); }
+.update-progress::-webkit-progress-bar { background: transparent; }
+.update-progress::-webkit-progress-value { border-radius: 2px; background: var(--vis-text-dim); }
+.provider-settings .update-link { padding: 0; border: 0; background: none; box-shadow: none; color: var(--vis-text-dim); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.provider-settings .update-link + .update-link { margin-left: 8px; }
+.provider-settings .update-link:hover { color: var(--vis-text); }
+.update-auto { display: flex; }
+/* The header gives way before the project name does; the update is still in Settings */
+@media (max-width: 720px) { .app-update { display: none; } .update-status { flex-wrap: wrap; } }

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isMainVideoTrack, timelineDurationMs, commentSpan, type MediaSearchHit, type TimelineCommentThread, type TimelineDoc, type TimelineExportParams, type TimelineExportQuality, type TimelineSnapshotView } from '@vis/protocol'
-import { commandSynonyms, commandText, describeError, LOCALES, messagesFor, useCommands, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
+import { commandSynonyms, commandText, describeError, LOCALES, messagesFor, useCommands, useFormat, useLocale, useMessages, type Command, useSaver } from '@vis/ui-kit'
 import { useTimelineDraft } from './draft'
 import { subscribePlaybackFrames, usePlaybackClock } from './player'
 import { TimelineArea } from './TimelineArea'
@@ -287,6 +287,10 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     return !latest.current.draft.conflict
   }, [])
+  useSaver(async () => {
+    await latest.current.draft.flush()
+    return latest.current.draft.saveState === 'saved'
+  })
   const finishExit = useCallback((nodeId?: string) => {
     latest.current.clock.pause()
     if (nodeId) latest.current.host.showOnCanvas(nodeId)
@@ -488,7 +492,7 @@ export const TimelineEditor = memo(function TimelineEditor({ host }: { host: Tim
     setSplit(height)
     try { localStorage.setItem('vis.timeline.split', String(height)) } catch {}
   }
-  return <TransformEditorContext value={transformEditor}><div ref={root} tabIndex={-1} className="vis-tl-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.timeline}
+  return <TransformEditorContext value={transformEditor}><div ref={root} data-saves-itself="" tabIndex={-1} className="vis-tl-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.timeline}
     onPointerDownCapture={event => {
       if (!(event.target instanceof Element)) return
       const focusable = event.target.closest('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex], [contenteditable="true"]')

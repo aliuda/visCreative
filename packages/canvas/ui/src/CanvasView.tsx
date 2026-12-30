@@ -1,5 +1,5 @@
 import { MovExportDialog } from './MovExportDialog'
-import { ChevronRightIcon, CloseIcon, IconButton, describeError, useCommands, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { ChevronRightIcon, CloseIcon, IconButton, describeError, useCommands, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import { messages, controlMessages, organizeProposalMessages } from './messages'
 import { nodeWheel } from './wheel'
 import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
@@ -78,7 +78,7 @@ import { DraftConflictNotice } from './DraftConflictNotice'
 import { CollaborationLayer, type CanvasCollaboration } from './Collaboration'
 import { createFrameScheduler } from './gesture'
 import { ZoomScaleContext } from './zoom-scale'
-import { createNodeStateStore, NodeStateContext, useForgetNodeState, useNodeRef, useNodeState } from './node-state'
+import { createNodeStateStore, NodeStateContext, type SlotDraft, useForgetNodeState, useNodeRef, useNodeState } from './node-state'
 import { watchModalDialogs } from './modal-dialogs'
 import { OPERATION_STATE } from './OperationPromptPanel'
 import { LOCAL_OPERATION_EDITS, LOCAL_OPERATION_STATE } from './MediaOperationPanels'
@@ -472,6 +472,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   // Cards outside the viewport are not rendered; what the author was typing in one waits here until it is back, and goes
   // with the card when it is deleted.
   const [nodeStates] = useState(createNodeStateStore)
+  useSaver(() => !nodeStates.unsaved())
   useEffect(() => nodeStates.prune(new Set(allNodes.map(node => node.nodeId))), [allNodes, nodeStates])
   const upload = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -2003,11 +2004,11 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
   // flight and its outcome live above the card (node-state.ts): a card that leaves the viewport mid-save finds the result,
   // a conflict included, when it is back. Keyed by the slot's role, not its id, because a first prompt save creates the slot.
   const draftName = `draft:${slot?.slotKey ?? 'prompt'}`
-  const [draft, setDraft, restored] = useNodeState<{ text: string; baseRevision: number } | null>(draftName, null)
+  const [draft, setDraft, restored] = useNodeState<SlotDraft | null>(draftName, null)
   const committing = useNodeRef<Promise<boolean> | null>(`${draftName}:committing`, () => null)
   // A saved draft stays on screen until the slot event with the new revision arrives; the RPC can answer first,
   // and clearing the draft then would briefly show the old body
-  const saved = useNodeRef<{ text: string; baseRevision: number } | null>(`${draftName}:saved`, () => null)
+  const saved = useNodeRef<SlotDraft | null>(`${draftName}:saved`, () => null)
   const [saving, setSaving] = useNodeState(`${draftName}:saving`, false)
   const revision = slot?.revision
   const latest = useNodeRef(`${draftName}:latest`, () => ({ revision, body }))
@@ -2026,7 +2027,7 @@ function useTextDraft(slot: SlotView | undefined, missingPromptNodeId?: string) 
   const conflict = conflicted && draft !== null
   useEffect(() => { if (!draft) setConflicted(false) }, [draft])
 
-  const write = (next: { text: string; baseRevision: number }): Promise<boolean> => {
+  const write = (next: SlotDraft): Promise<boolean> => {
     setSaving(true)
     const request = slot ? actions.onTextCommit(slot.slotId, next.text, next.baseRevision)
       : actions.onApply!([{ op: 'node.setPrompt', nodeId: missingPromptNodeId!, body: next.text, expectedRevision: next.baseRevision }]).then(() => 'ok' as const)

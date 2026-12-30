@@ -53,7 +53,14 @@ export function handOverBatches(tx: SpaceTx, handOverId: string) {
   return { leftAlone, unsent, spared }
 }
 
+/** RFC 0065: batches that go on by themselves. A paused one, or one that waits for approval, is stored and survives a restart. */
+export function countRunningScriptBatches(tx: SpaceTx): number {
+  return tx.select({ id: s.scriptBatches.id }).from(s.scriptBatches).where(sql`json_extract(${s.scriptBatches.view}, '$.status') = 'running'`).all().length
+}
+
 export function createScriptBatchService(deps: {
+  /** RFC 0065: throws once the daemon has agreed to stop for an update */
+  assertOpen?: () => void
   db: SpaceDb
   canvas: CanvasService
   generation: GenerationService
@@ -505,6 +512,7 @@ export function createScriptBatchService(deps: {
   function action(method: 'approve' | 'reject' | 'resume', params: { batchId: string; requestId: string }) {
     expire(read(params.batchId))
     runIdempotent(db, { requestId: params.requestId, method: `script.batch.${method}`, params }, tx => {
+      if (method !== 'reject') deps.assertOpen?.()
       const record = read(params.batchId, tx)
       const expected = method === 'resume' ? 'paused' : 'pending_approval'
       if (record.view.status !== expected) throw VisError.of('invalid_params', 'script.batch_status', {}, 'The batch is not in the required state')
@@ -572,6 +580,7 @@ export function createScriptBatchService(deps: {
       // A hand-over goes on after a failed turn, so the same request from its next turn is a repeat, not a conflict
       const by = !handOver ? agent : askedBefore(requestId, agent) ?? { sessionId: agent.sessionId, handOverId: handOver.id }
       const result = runIdempotent(db, { requestId, method: 'script.batch.start', params: { ...params, agent: by } }, tx => {
+        deps.assertOpen?.()
         const planned = handOver ? planHandedOver(tx, handOver.id, batchParams, { kind: 'agent', sessionId: agent.sessionId }) : plan(batchParams, false, agent ? false : { kind: 'user' })
         const batchId = `batch_${newId('job').slice(4)}`
         const waits = agent && !handOver

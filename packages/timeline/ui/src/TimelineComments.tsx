@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { COMMENT_BODY_MAX, type TimelineCommentThread, type TimelineDoc, timelineDurationMs } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import type { PlaybackClock, TimelineCommentsHost } from './types'
 import type { ReviewRange } from './model/review-range'
 import { commentMessages } from './comment-messages'
@@ -112,6 +112,8 @@ export function CommentsControl({ comments, list, clock, range, durationMs, fps,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const working = useRef(false)
+  // Asked here and not in the panel: what was typed outlives it. A note deleted elsewhere leaves its text only in the edit
+  useSaver(() => !working.current && !draft.body.trim() && edits.every(edit => edit.body === edit.base.body && editState(edit, list.threads).kind !== 'gone'))
   const toggle = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)

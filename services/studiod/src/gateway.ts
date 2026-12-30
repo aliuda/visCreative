@@ -13,8 +13,7 @@ import { type GenerationTarget,
   type Caller, type ClientDeclaration, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, isBuiltinProviderType, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
   PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
-  type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod, SAMPLE_ADMITTED, SAMPLE_LIFECYCLE,
-} from '@vis/protocol'
+  type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod, SAMPLE_ADMITTED, SAMPLE_LIFECYCLE, type ActivityCounts } from '@vis/protocol'
 import { activeHandOver, appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
 import { findAgentInstance, findInstanceTurn, sameSecret, spaceIdOfToken } from './auth'
 import { assetView, extractFrames, importAgentFile, importAsset, listModels } from './media'
@@ -35,7 +34,8 @@ import { shareEvidenceNotice } from './evidence-notice'
 import type { SpaceHost, SpaceRegistry } from './space-host'
 import type { Onboarding } from './onboarding'
 import { sampleDedicatedRemoval, sampleLocalOnly } from './onboarding-state'
-import { readActiveMediaTasks } from './media-tasks'
+import { countActiveMediaTasks, readActiveMediaTasks } from './media-tasks'
+import { countRunningScriptBatches } from './script-batches'
 import { databaseVersion } from './database-version'
 import { builtinFontPath, listFonts } from './fonts'
 import { previewWritingFile } from './writing'
@@ -43,6 +43,7 @@ import { splitWriting } from './writing-split'
 import { chapterCall, createWork, outline, previewSeries } from './writing-work'
 import { createWritingPins } from './writing-pins'
 import { createWritingExportRegistry, createWritingExports } from './writing-exports'
+import { createAdmissionGate, type AdmissionGate } from './admission'
 import { createWorkBackups } from './writing-backup'
 import { assertAgentPrevizWrites } from './previz-permissions'
 import { assertAgentSceneWrites, stampUserSceneWrites } from './scene-permissions'
@@ -84,6 +85,8 @@ export type GatewayDeps = {
   telemetry?: Telemetry
   runtimeEpoch: string
   onShutdown(reason: ShutdownReason): void
+  /** RFC 0065: shared with everything that starts work by itself; a gateway without one gets its own */
+  admission?: AdmissionGate
   /** Local media tools for import and frame extraction */
   media: MediaTools
   /** #44 Part B speech transcription; defaults to the configured OpenAI service and the author's local whisper CLI */
@@ -100,7 +103,7 @@ export type GatewayDeps = {
 export interface Gateway {
   accept(peer: Peer): Connection
   /** Active turns and generation jobs, used for exit confirmation and idle exit */
-  activity(): MethodResult<'runtime.activity'>
+  activity(): ActivityCounts
   uiConnections(): number
   /** Transient events such as streamed text: pushed only to UI clients subscribed to the space, never persisted. */
   publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress): void
@@ -135,6 +138,7 @@ const ACTIVE_JOB = ['queued', 'running', 'finalizing'] as const
 
 export function createGateway(deps: GatewayDeps): Gateway {
   const now = deps.now ?? Date.now
+  const admission = deps.admission ?? createAdmissionGate()
   const conns = new Set<ConnState>()
   const directoryPicker = createDirectoryPicker()
   const transcriber = deps.transcriber ?? createTranscriber({ openai: async () => deps.providers?.openaiAudio(), ffmpegPath: deps.media.paths?.ffmpegPath })
@@ -175,7 +179,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const workName = (workId: string) => deps.spaces.list().find(space => space.spaceId === workId)?.name ?? 'Work'
   const exportRegistry = deps.dataDir ? createWritingExportRegistry({ dataDir: deps.dataDir, now }) : undefined
   const writingExports = exportRegistry ? createWritingExports({ registry: exportRegistry, workName, now }) : undefined
-  const backups = deps.dataDir ? createWorkBackups({ appDb: deps.appDb, spaces: deps.spaces, dataDir: deps.dataDir, now,
+  const backups = deps.dataDir ? createWorkBackups({ appDb: deps.appDb, spaces: deps.spaces, dataDir: deps.dataDir, now, admission,
     ...(deps.rollingBackups ? deps.rollingBackups : {}) }) : undefined
   exportRegistry?.start()
   // A permanently purged work takes its rolling snapshots with it
@@ -858,11 +862,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (parsed.data.client) conn.client = parsed.data.client
       deps.telemetry?.declare(conn.client)
     }
+    // The process is about to exit, and the next daemon takes the connection. What it said about telemetry still counts (RFC 0065)
+    admission.assertOpen()
     conn.phase = 'ready'
     recordAgentActivity(conn)
     connectionRevision++
     // RFC 0053: a local project has one author, so there is no people map and no userId; every user write keeps a null actor_user_id.
-    return { ...deps.runtimeInfo, protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch, capabilities: { collaboration: false }, ...(deps.telemetry?.available ? { telemetry: true as const } : {}) }
+    return { ...deps.runtimeInfo, protocolVersion: PROTOCOL_VERSION, studiodVersion: deps.studiodVersion, runtimeEpoch: deps.runtimeEpoch, capabilities: { collaboration: false }, ...(deps.telemetry?.available ? { telemetry: true as const } : {}),
+      ...(identity.caller === 'ui' ? { upgrade: { guard: 1 as const, pid: process.pid } } : {}) }
   }
 
   function authenticate(credential: Credential): { caller: Caller; agent?: AgentIdentity } {
@@ -940,14 +947,34 @@ export function createGateway(deps: GatewayDeps): Gateway {
     })
   }
 
-  function activity(): MethodResult<'runtime.activity'> {
+  /** Every count is a number the author can be told about; a request that is not finished counts whatever it does. */
+  function activity(): ActivityCounts {
     let activeTurns = 0
     let activeJobs = 0
+    let activeMediaTasks = 0
+    let activeScriptBatches = 0
+    let activeHandOvers = 0
     for (const host of deps.spaces.opened()) {
       activeTurns += host.db.select({ id: s.turns.id }).from(s.turns).where(inArray(s.turns.status, [...ACTIVE_TURN])).all().length
       activeJobs += host.db.select({ id: s.generationJobs.id }).from(s.generationJobs).where(inArray(s.generationJobs.status, [...ACTIVE_JOB])).all().length
+      activeMediaTasks += countActiveMediaTasks(host.db)
+      // A paused batch and one that waits for approval are stored and go on after a restart
+      activeScriptBatches += countRunningScriptBatches(host.db)
+      if (host.handOver.active()) activeHandOvers++
     }
-    return { activeTurns, activeJobs }
+    return { activeTurns, activeJobs, activeMediaTasks, activeScriptBatches, activeHandOvers, activeTransfers: deps.transfers?.active ?? 0, activeOperations: admission.operations() }
+  }
+
+  /**
+   * RFC 0065: the one decision to stop for an update, without an await. Work that runs, or a page that is still connected,
+   * refuses it and changes nothing. Otherwise nothing new can begin from here on.
+   */
+  function freezeForUpgrade(conn: ConnState) {
+    if ([...conns].some(other => other !== conn && other.phase === 'ready' && other.caller === 'ui')) {
+      throw VisError.of('busy', 'runtime.upgrade_other_client', {}, 'Another client is connected')
+    }
+    const decision = admission.freezeIfIdle(activity)
+    if (!decision.frozen) throw VisError.of('busy', 'runtime.upgrade_busy', { ...decision.busy }, 'Work is still running')
   }
 
   function inbox(): MethodResult<'work.inbox'> {
@@ -1107,8 +1134,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const { changed, snapshot } = pollChanged()
     // A failed forced flush also needs retrying when its inputs have not changed.
     if (!force && !changed && !retryDelay) return
-    deps.spaces.workSlots.drain()
-    autoOrganize()
+    if (!admission.isFrozen()) {
+      deps.spaces.workSlots.drain()
+      autoOrganize()
+    }
     const counts = inbox().counts
     const slots = deps.spaces.workSlots.view()
     slots.bySpace.sort((a, b) => a.spaceId.localeCompare(b.spaceId))
@@ -1450,10 +1479,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case 'work.inbox': return inbox()
       case 'work.slots': return deps.spaces.workSlots.view()
       case 'work.setSlotLimit': return deps.spaces.workSlots.setLimit(p)
-      case 'runtime.shutdown':
+      case 'runtime.shutdown': {
+        const { reason } = p as MethodParams<'runtime.shutdown'>
+        if (reason === 'upgrade') freezeForUpgrade(conn)
         // Send the response before shutting down.
-        setImmediate(() => deps.onShutdown((p as MethodParams<'runtime.shutdown'>).reason))
+        setImmediate(() => deps.onShutdown(reason))
         return { accepted: true }
+      }
       case 'skill.proposeDraft': {
         const host = hostFor(conn)
         workActor({ conn, caller, host })
@@ -1600,7 +1632,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     Promise.resolve()
       .then(() => {
         wasHello = conn.phase === 'hello'
-        return dispatch(conn, m.method as string, m.params)
+        const run = () => dispatch(conn, m.method as string, m.params)
+        // These two would count themselves, and an idle daemon could then never agree to stop. Nothing else is exempt.
+        if (m.method === 'runtime.activity' || m.method === 'runtime.shutdown') {
+          admission.assertOpen()
+          return run()
+        }
+        return admission.run(run)
       })
       .then(
         result => respond(conn, id, { result }),

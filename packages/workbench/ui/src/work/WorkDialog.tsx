@@ -1,4 +1,4 @@
-import { CloseIcon, IconButton, useMessages } from '@vis/ui-kit'
+import { CloseIcon, IconButton, useMessages, useSaver } from '@vis/ui-kit'
 import { isBackdropClick } from '../dialogBackdrop'
 import { workMessages } from '../messages'
 import { type ReactNode, useEffect, useId, useRef } from 'react'
@@ -22,6 +22,7 @@ export function WorkDialog({ title, subtitle, onClose, children, footer, classNa
   const t = useMessages(workMessages)
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
+  useSaver(() => !hasUnsavedInput && !closeDisabled)
   useEffect(() => {
     const element = ref.current!
     const previous = document.activeElement

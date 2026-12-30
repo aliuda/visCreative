@@ -26,6 +26,13 @@ export type BuildChannel = z.infer<typeof BuildChannel>
 export const OsPlatform = z.enum(['darwin', 'win32', 'linux'])
 export type OsPlatform = z.infer<typeof OsPlatform>
 
+const count = z.int().nonnegative()
+/** Everything an update has to wait for (RFC 0065). activeOperations: requests and uploads that have not finished. */
+export const ActivityCounts = z.object({
+  activeTurns: count, activeJobs: count, activeMediaTasks: count, activeScriptBatches: count, activeHandOvers: count, activeTransfers: count, activeOperations: count,
+})
+export type ActivityCounts = z.infer<typeof ActivityCounts>
+
 export const runtime = {
   hello: {
     params: z.object({
@@ -51,26 +58,31 @@ export const runtime = {
       osVersionMajor: z.int().positive().optional().catch(undefined),
       // Present only where the daemon can collect telemetry with consent; older daemons and builds without an endpoint leave it out
       telemetry: z.literal(true).optional().catch(undefined),
+      // RFC 0065: this daemon refuses `runtime.shutdown { reason: 'upgrade' }` while anything runs. Only UI callers see it, and
+      // a daemon without it must never be asked, because it would stop at once.
+      upgrade: z.object({ guard: z.literal(1), pid: z.int().positive() }).optional().catch(undefined),
     }),
   },
   activity: {
     params: z.object({}),
-    result: z.object({ activeTurns: z.int().nonnegative(), activeJobs: z.int().nonnegative() }),
+    // Older daemons report the first two only
+    result: ActivityCounts.partial().required({ activeTurns: true, activeJobs: true }),
   },
   shutdown: {
+    // 'upgrade' fails with busy (runtime.upgrade_busy with the counts, runtime.upgrade_other_client) unless nothing runs (RFC 0065)
     params: z.object({ reason: z.enum(['user_quit', 'upgrade']) }),
     result: z.object({ accepted: z.literal(true) }),
   },
 } as const
 export type HelloResult = z.infer<typeof runtime.hello.result>
 
-const HelloMetadata = runtime.hello.result.pick({ buildChannel: true, osPlatform: true, osVersionMajor: true, telemetry: true })
+const HelloMetadata = runtime.hello.result.pick({ buildChannel: true, osPlatform: true, osVersionMajor: true, telemetry: true, upgrade: true })
 /**
  * Applies the schema to the descriptive fields only (RFC 0063) and drops what it does not know. The rest is returned as it
  * came: a client that reads the reply of an incompatible daemon must still learn its version (RFC 0004).
  */
 export function normalizeHelloMetadata(hello: HelloResult): HelloResult {
-  const { buildChannel: _channel, osPlatform: _platform, osVersionMajor: _version, telemetry: _telemetry, ...rest } = hello
+  const { buildChannel: _channel, osPlatform: _platform, osVersionMajor: _version, telemetry: _telemetry, upgrade: _upgrade, ...rest } = hello
   const known = Object.entries(HelloMetadata.parse(hello)).filter(([, value]) => value !== undefined)
   return { ...rest, ...Object.fromEntries(known) }
 }

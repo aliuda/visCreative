@@ -15,6 +15,7 @@ describe('manifest validation', () => {
   it('accepts a complete manifest, with or without categories and withdrawal', () => {
     expect(manifestProblems(manifest(), { noPrRefs: true })).toEqual([])
     expect(manifestProblems(manifest({ withdrawn: true }))).toEqual([])
+    expect(manifestProblems(manifest({ withdrawn: true, withdrawnReason: text('Broken') }))).toEqual([])
   })
 
   it.each([
@@ -24,7 +25,7 @@ describe('manifest validation', () => {
     [{ summary: { zh: 'Copied', en: 'Copied' } }, 'summary.zh is not translated'], [{ headline: { zh: '标题', en: '标题' } }, 'headline.en is not translated'],
     [{ changes: [] }, 'at least one entry'], [{ changes: [{ zh: '修好了' }] }, 'changes[0].en is missing'], [{ changes: ['text'] }, 'changes[0] must have zh and en'],
     [{ changes: [{ category: 'misc', ...text('x') }] }, 'changes[0].category'], [{ summary: text('one\ntwo') }, 'one line'], [{ summary: text('<!-- release:end -->') }, 'HTML comments'],
-    [{ withdrawn: 'yes' }, 'withdrawn must be'], [{ widthdrawn: true }, 'widthdrawn is not a known field'],
+    [{ withdrawn: 'yes' }, 'withdrawn must be'], [{ withdrawnReason: text('x') }, 'needs withdrawn: true'], [{ summary: text('x'.repeat(281)) }, 'summary.en is longer than 280'], [{ withdrawn: true, withdrawnReason: { zh: '有问题' } }, 'withdrawnReason.en is missing'], [{ withdrawn: true, withdrawnReason: text('x'.repeat(281)) }, 'longer than 280'], [{ widthdrawn: true }, 'widthdrawn is not a known field'],
   ])('refuses %j', (extra, problem) => {
     expect(manifestProblems(manifest(extra)).join('\n')).toContain(problem)
   })

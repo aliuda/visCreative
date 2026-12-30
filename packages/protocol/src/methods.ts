@@ -535,8 +535,8 @@ const CORE_METHODS = {
   'skill.discard': { ...skill.discard, callers: ui, summary: '丢弃暂存的 skill' },
   'skill.remove': { ...skill.remove, callers: ui, summary: '从项目移除 skill' },
   // runtime.hello is handled separately during the handshake, bypassing caller-based dispatch (0004).
-  'runtime.activity': { ...runtime.activity, callers: ui, summary: '查询运行中工作' },
-  'runtime.shutdown': { ...runtime.shutdown, callers: ui, summary: '关闭运行时' },
+  'runtime.activity': { ...runtime.activity, callers: ui, summary: '查询运行中工作，以及更新前需要等待的请求和传输' },
+  'runtime.shutdown': { ...runtime.shutdown, callers: ui, summary: '关闭运行时；为更新而关闭时，有工作在运行就拒绝' },
   'capabilities.list': {
     ...capabilities.list,
     callers: agent,

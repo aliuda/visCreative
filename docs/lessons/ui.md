@@ -1015,3 +1015,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** a row stands for a work item, and a click opens its main session, the first one that is not archived. "Latest" was chosen separately from where the click goes.
 - **Instead:** use `mainSession` for both. Leave out a repeat only when the other line really shows it: a failure takes the place of a question, and both texts may be cut at different lengths.
 - **Found in:** `rowPreview` in `packages/workbench/ui/src/work/sessionPanelModel.ts` and `apps/web/src/client/WorkUI.tsx`, 2026-12-29.
+
+## A parent learns about typed input one effect too late
+
+- **Symptom:** asked right after a key press, a dialog says it has no unsaved changes, or still has them after the field was cleared.
+- **Cause:** children report through `useEffect` (`onDirtyChange`), so the parent's state follows the input by a render and an effect.
+- **Instead:** before a decision that would lose input, stop further input (`inert`), let the page settle, and only then ask. Use a timer rather than `requestAnimationFrame`, which does not run in a hidden window.
+- **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/web/src/client/updates.ts`.

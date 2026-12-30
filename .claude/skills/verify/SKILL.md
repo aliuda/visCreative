@@ -77,6 +77,8 @@ pnpm --filter @vis/desktop test:smoke
 
 It uses isolated data and stops its own daemon, but opens a real window that takes focus, so ask first on a machine someone is using. *Not verified when this skill was written, for that reason; only the build was run.* Packaged builds: see `test:packaged` in the [README](../../../README.md).
 
+The same command runs `e2e/updater-wire.e2e.ts`, which reads the updater's requests from the wire of a real Electron. It opens no window, needs `openssl` and also runs without a display: `pnpm --filter @vis/desktop test:smoke e2e/updater-wire.e2e.ts`.
+
 ## What counts as a pass
 
 - Every command exits 0, **and** the tests you rely on ran. Suites skip themselves when the build, Chrome or fonts are missing, so a green run with skipped files proves nothing about them. Read the counts.

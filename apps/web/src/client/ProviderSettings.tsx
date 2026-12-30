@@ -1,12 +1,13 @@
-import { CloseIcon, IconButton, describeError, isComposingKey, type Locale, messagesFor, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, IconButton, describeError, isComposingKey, type Locale, messagesFor, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import { defaultParams, retirementStatus, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
-import { isBuiltinProviderType as isBuiltin, isSceneInputModel, type ExpectedProvider, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
+import { type UpdateState, isBuiltinProviderType as isBuiltin, isSceneInputModel, type ExpectedProvider, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
 import { type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { MySkills } from './MySkills'
 import { WorkingHabits } from './WorkingHabits'
 import { MediaHostingSettings } from './MediaHostingSettings'
 import { carriesCredentials, ProxyEditor } from './ProxySettings'
 import { TelemetrySettings, type TelemetryChoice } from './Telemetry'
+import { UpdateSettings } from './UpdateSettings'
 import { RecentlyDeleted } from './RecentlyDeleted'
 import { settingsMessages } from './messages'
 import { ProviderHub, type ServiceStatus } from './ProviderHub'
@@ -29,6 +30,8 @@ type Props = {
   onLocaleChange(locale: Locale | null): Promise<void>
   /** RFC 0063; absent in builds that can never send, which then show no such section */
   telemetry?: TelemetryChoice | undefined
+  /** RFC 0065; absent in a browser and in builds that install no updates */
+  updates?: UpdateState | undefined
   slots?: WorkSlotsView
   projects?: { spaceId: string; name: string }[]
   spaceId?: string
@@ -36,7 +39,7 @@ type Props = {
   draftId?: string | undefined
   /** RFC 0057 Phase 3: the Working habit draft a transcript card asked to review */
   habitDraftId?: string | undefined
-  initialSection?: 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'
+  initialSection?: 'general' | 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting' | 'network'
   /** Opens this service's own page instead of the list */
   initialProviderId?: string | undefined
   /** Opens straight into the choice of a new service */
@@ -106,7 +109,7 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, openAddService = false, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, updates, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, openAddService = false, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
   const [habitsDirty, setHabitsDirty] = useState(false)
@@ -197,6 +200,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
   const slotsDirty = Object.keys(slotLimits).length > 0
   const anyProxyDirty = Object.values(proxyDirty).some(Boolean)
   const anyDirty = dirty || keyEntered || slotsDirty || skillsDirty || habitsDirty || hostingDirty || anyProxyDirty || networkDirty
+  useSaver(() => !anyDirty && !busy && !languageBusy)
   const validation = ProviderConfigSchema.safeParse(draft)
   const errors: Record<string, string> = {}
   if (attempted && !validation.success) {
@@ -622,7 +626,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
   </>
   const isolation = <p className="provider-settings-isolation-notice"><NoticeIcon />{m.settingsNoAgentIsolation}</p>
   return (
-    <dialog ref={dialog} className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) dismiss() }}
+    <dialog ref={dialog} data-saves-itself="" className="vis-dialog provider-settings" aria-label={m.settingsTitle} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) dismiss() }}
       // Chromium closes a modal by itself when Escape repeats without other input, even after a refused cancel (docs/lessons/ui.md)
       onClose={event => { const element = event.currentTarget; if (event.target === element && !closed.current && element.isConnected && !element.open) { element.showModal(); (choosingType && chooser.current ? focusables(chooser.current)[0] : heading.current)?.focus() } }}
       onKeyDown={trapFocus} onClick={event => { if (event.target === event.currentTarget && !anyDirty && !languageBusy) close() }}>
@@ -674,6 +678,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
                 <div className="provider-settings-field"><span>{m.settingsAppearance}</span><span className="provider-settings-hint">{m.settingsAppearancePlaceholder}</span></div>
               </div>
               {languageBusy ? <p role="status">{m.settingsLanguageSaving}</p> : null}
+              {updates ? <UpdateSettings state={updates} act={action => void window.visDesktop?.updates?.act(action)} /> : null}
               {languageError ? <p className="provider-settings-error" role="alert">{m.settingsLanguageError(describeError(languageError, locale))}</p> : null}
             </section> : null}
             {section === 'telemetry' && telemetry ? <TelemetrySettings rpc={rpc} telemetry={telemetry} /> : null}
