@@ -6,8 +6,9 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { isBuiltinProviderType, parseCloudApiBase } from '@vis/protocol'
 import { readJobView, localDate, type ProviderAdapter, type ProviderDefaults, type ProviderType } from '@vis/generation'
-import { acquireFileLock, LockHeldError, openAppDb, openSpaceDb, appSchema, spaceSchema, eq, and, asc, inArray, isNull } from '@vis/storage'
+import { acquireFileLock, LockHeldError, openAppDb, openSpaceDb, checkpointWal, type SqliteClient, appSchema, spaceSchema, eq, and, asc, inArray, isNull } from '@vis/storage'
 import { VisError } from '@vis/domain'
+import { createAdmissionGate } from './admission'
 import { assertAgent } from './agents'
 import { createGlobalGenerationQuota } from './generation-quota'
 import { newSecret } from './auth'
@@ -141,6 +142,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   let telemetry: Telemetry | undefined
   const cloud = new CloudAccount({ apiBase: opts.cloudApiBase, secrets: opts.cloudSecretStore ?? createSystemSecretStore('vis-creative.cloud'), fetch: opts.cloudFetch, now })
   const media = opts.media ?? createFfmpegMedia()
+  const admission = createAdmissionGate()
   try {
     // Protect pending data from earlier daemon versions before recovering any agent processes.
     await migrateTransferStaging(opts.dataDir)
@@ -225,7 +227,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     }
     quota.reconcile(paidJobs)
     const hostOptions = {
-      media, ...(opts.mediaTaskTimeoutMs !== undefined ? { mediaTaskTimeoutMs: opts.mediaTaskTimeoutMs } : {}),
+      admission, media, ...(opts.mediaTaskTimeoutMs !== undefined ? { mediaTaskTimeoutMs: opts.mediaTaskTimeoutMs } : {}),
       runtimes: opts.runtimes, providers: providers.adapters(), defaults: providers.defaults(), limits: providers.limits(), now,
       ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
       resolveProvider: providers.resolve,
@@ -265,12 +267,13 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
 
   const uiToken = newSecret()
   const transfers = parseCloudApiBase(opts.cloudApiBase).base
-    ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion) : undefined
+    ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion, admission) : undefined
   const gateway = createGateway({
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     ...(opts.runtimeInfo ? { runtimeInfo: opts.runtimeInfo } : {}),
     ...(telemetry ? { telemetry } : {}),
     onShutdown: reason => { void stop(reason) },
+    admission,
     media, providers, onboarding, hosting, proxy: outbound, cloud, ...(transfers ? { transfers } : {}), now, dataDir: opts.dataDir,
     usage: () => {
       const date = localDate(now())
@@ -292,7 +295,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   try {
     if (transfers) {
       transfers.startMaintenance()
-      uploads = await listenCloudUploads(socketPath, uiToken, transfers)
+      uploads = await listenCloudUploads(socketPath, uiToken, transfers, admission)
     }
     server = await listen(socketPath, gateway)
   } catch (error) {
@@ -347,11 +350,18 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       await gateway.close()
       await cloud.close()
       await serverClosed
-      await spaces.closeAll()
+      // RFC 0065: extra safety before another version opens these files. It is optional and has ten seconds for all of them.
+      const deadline = Date.now() + 10_000
+      const checkpoint = reason === 'upgrade' ? (client: SqliteClient) => {
+        const result = Date.now() < deadline ? checkpointWal(client) : 'skipped'
+        if (result !== 'done') console.warn(`[studiod] Checkpoint before the update: ${result}`)
+      } : undefined
+      await spaces.closeAll(checkpoint)
       // After the projects, whose last tasks end as interrupted; the request in flight is cut, not awaited
       telemetry?.close()
       await Promise.all(opts.providers.map(adapter => adapter.shutdown?.()))
       await outbound?.close()
+      checkpoint?.(db.$client)
       db.$client.close()
       rmSync(tokenPath, { force: true })
       // Release last: only then can a new instance take over this data directory.

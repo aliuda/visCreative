@@ -102,7 +102,13 @@ export function hasActiveMediaTasks(tx: SpaceTx): boolean {
   return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).limit(1).get() !== undefined
 }
 
-export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void; onDelivered?: (assetVersionId: string) => void;
+export function countActiveMediaTasks(tx: SpaceTx): number {
+  return tx.select({ id: s.mediaTasks.id }).from(s.mediaTasks).where(inArray(s.mediaTasks.status, ['queued', 'running'])).all().length
+}
+
+export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore;
+  /** RFC 0065: throws once the daemon has agreed to stop for an update */
+  assertOpen?: () => void; role?: SpaceRole; exportDir?: string; media?: MediaTools; timeline?: Omit<InterchangeTools, 'builtinFontPath'>; now?: () => number; timeoutMs?: number; measureExport?: typeof measureExport; qcTimeoutMs?: number; scheduler?: MediaScheduler; isTurnStopping?: (turnId: string) => boolean; onProgress?: (event: MediaTaskProgress) => void; onDelivered?: (assetVersionId: string) => void;
   /** After the commit: a new export, and the end of any task, which can repeat. Both must return at once and never throw. */
   onExportCreated?: (task: { taskId: string; format: 'mp4' | 'm4a' | 'mov' | InterchangeFormat; lengthMs?: number }) => void; onEnded?: (task: { taskId: string; succeeded: boolean; error?: { code: string } }) => void }) {
   const { db, assets } = deps
@@ -487,6 +493,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       const task = readMediaTask(db, taskId)
       if (task.status !== 'failed' || task.error?.code !== 'media.interrupted') return
       db.transaction(tx => {
+        deps.assertOpen?.()
         tx.update(s.mediaTasks).set({ status: 'queued', error: null, updatedAt: now() }).where(eq(s.mediaTasks.id, taskId)).run()
         emit(tx, taskId)
       }, { behavior: 'immediate' })
@@ -515,6 +522,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       const { waitMs: _wait, ...params } = p
       let created: Parameters<NonNullable<typeof deps.onExportCreated>>[0] | undefined
       const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'media.process', params: { ...params, sessionId } }, tx => {
+        deps.assertOpen?.()
         const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
         let sourceAssetVersionId: string | null = null
         let params = p.params
@@ -572,6 +580,7 @@ export function createMediaTaskService(deps: { db: SpaceDb; assets: AssetStore; 
       const { roots, ...request } = p
       let lengthMs: number | undefined
       const { taskId } = runIdempotent(db, { requestId: p.requestId, method: 'timeline.exportInterchange', params: request }, tx => {
+        deps.assertOpen?.()
         const { node, slot } = sourceSlot(tx, p.nodeId, p.slotId)
         if (slot.content.type !== 'timeline') throw VisError.of('invalid_params', 'media.kind_mismatch', {}, 'Timeline export requires a timeline document slot')
         if (slot.revision !== p.expectedRevision) throw VisError.of('revision_conflict', 'media.revision_conflict', {}, 'The source slot changed; read it before retrying')

@@ -14,6 +14,8 @@ export type RpcClient = {
   onSkillsChanged?(listener: () => void): () => void
   onHabitsChanged?(listener: () => void): () => void
   onProvidersChanged?(listener: () => void): () => void
+  /** Requests without an answer yet */
+  pending?(): number
   close(): void
 }
 
@@ -108,6 +110,7 @@ export function connectRpc(opts: {
         socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
       })
     },
+    pending: () => pending.size,
     onProvidersChanged(listener) { providerListeners.add(listener); return () => providerListeners.delete(listener) },
     onSkillsChanged(listener) { skillListeners.add(listener); return () => skillListeners.delete(listener) },
     onHabitsChanged(listener) { habitListeners.add(listener); return () => habitListeners.delete(listener) },

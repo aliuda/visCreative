@@ -1,7 +1,7 @@
 import type { HandOverHost } from './hand-over-host'
 import { findSkill, skillKey, type HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
-import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
 import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
@@ -161,6 +161,8 @@ export function SessionPanel(p: SessionPanelProps) {
   }, [p.sessions])
   const [texts, setTexts] = useState<Record<string, string>>({})
   const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(() => new Set())
+  // Messages typed for any session of this project, not only the one on screen
+  useSaver(() => sendingIds.size === 0 && Object.values(texts).every(value => !value.trim()))
   const draftId = p.openSessionId ?? ''
   const text = texts[draftId] ?? ''
   const sending = sendingIds.has(draftId)

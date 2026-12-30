@@ -5,6 +5,7 @@ import { messages, shellMessages } from './messages'
 import { openSpace, useSpaceView } from './space'
 import { RpcError } from './rpc'
 import { useTelemetryChoice } from './Telemetry'
+import { useUpdateReadiness } from './updates'
 import type { MethodResult } from '@vis/protocol'
 
 export function initialLocale(): Locale {
@@ -33,6 +34,8 @@ export function LocaleApp({ token }: { token: string | null }) {
 
 function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof openSpace>; locale: Locale; setLocale(locale: Locale | null): void }) {
   const { status } = useSpaceView(conn)
+  const pending = useCallback(() => conn.rpc.pending?.() ?? 0, [conn])
+  useUpdateReadiness(pending)
   const [preference, setPreference] = useState<Locale | null>(null)
   const [error, setError] = useState<unknown>(null)
   const revision = useRef(0)

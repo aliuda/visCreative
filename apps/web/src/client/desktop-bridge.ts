@@ -1,5 +1,15 @@
-import type { MethodResult } from '@vis/protocol'
+import type { MethodResult, UpdateAction, UpdateReadiness, UpdateState } from '@vis/protocol'
 import type { RpcClient } from './rpc'
+
+/** RFC 0065: what the desktop app says about updates. The page names an action and never supplies an address or a version. */
+export type DesktopUpdates = {
+  /** null in builds and profiles that install no updates */
+  getState(): Promise<UpdateState | null>
+  act(action: UpdateAction): Promise<void>
+  onState(callback: (state: UpdateState) => void): () => void
+  onPrepare(handler: () => Promise<UpdateReadiness>): () => void
+  onResume(callback: () => void): () => void
+}
 
 type PickResult = MethodResult<'fs.pickDirectory'>
 
@@ -10,6 +20,8 @@ declare global {
       pickDirectory(defaultPath?: string): Promise<{ path?: string; cancelled: boolean }>
       /** Tells the shell that this page reached the daemon; absent in older apps */
       connected?(): void
+      /** Absent in older apps */
+      updates?: DesktopUpdates
     }
   }
 }

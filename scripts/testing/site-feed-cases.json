@@ -1,0 +1,370 @@
+[
+  {
+    "name": "a published release",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      }
+    },
+    "feed": {
+      "schemaVersion": 1,
+      "version": "0.2.0-preview.5",
+      "tag": "v0.2.0-preview.5",
+      "channel": "preview",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "retracted": false,
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "notes": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      }
+    }
+  },
+  {
+    "name": "a withdrawal with its reason",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      },
+      "withdrawn": true,
+      "withdrawnReason": {
+        "zh": "导出有问题",
+        "en": "Exports are broken"
+      }
+    },
+    "feed": {
+      "schemaVersion": 1,
+      "version": "0.2.0-preview.5",
+      "tag": "v0.2.0-preview.5",
+      "channel": "preview",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "retracted": true,
+      "reason": {
+        "zh": "导出有问题",
+        "en": "Exports are broken"
+      },
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "notes": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      }
+    }
+  },
+  {
+    "name": "evidence under a key of its own",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      },
+      "update": {
+        "publishedAt": "2026-12-30T02:50:27Z",
+        "artifacts": {
+          "darwin-arm64": {
+            "format": "dmg",
+            "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+            "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+            "size": 288233363
+          },
+          "win32-x64": {
+            "format": "nsis",
+            "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+            "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+            "size": 266481247
+          }
+        }
+      }
+    },
+    "problem": "unknown field \"update\""
+  },
+  {
+    "name": "a withdrawal that lost its time",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      },
+      "withdrawn": true,
+      "withdrawnReason": {
+        "zh": "导出有问题",
+        "en": "Exports are broken"
+      }
+    },
+    "problem": "publishedAt is not a UTC time"
+  },
+  {
+    "name": "a withdrawal that lost its files",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      },
+      "withdrawn": true,
+      "withdrawnReason": {
+        "zh": "导出有问题",
+        "en": "Exports are broken"
+      }
+    },
+    "problem": "artifacts"
+  },
+  {
+    "name": "a time with an offset",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-12-30T10:50:27+08:00",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      }
+    },
+    "problem": "publishedAt is not a UTC time"
+  },
+  {
+    "name": "a day that does not exist",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-02-30T00:00:00Z",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      }
+    },
+    "problem": "publishedAt is not a UTC time"
+  },
+  {
+    "name": "a summary too long for the notes",
+    "entry": {
+      "version": "0.2.0-preview.5",
+      "date": "2026-12-30",
+      "publishedAt": "2026-12-30T02:50:27Z",
+      "artifacts": {
+        "darwin-arm64": {
+          "format": "dmg",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-arm64.dmg",
+          "sha256": "07b7a3cb3194a8eba9b27ffe5bec3931d488945c4e91246f3f8902f33e608eab",
+          "size": 288233363
+        },
+        "win32-x64": {
+          "format": "nsis",
+          "url": "https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.5/visCreative-0.2.0-preview.5-win-x64-setup.exe",
+          "sha256": "c6292b947d99169a7cd1f38b57e49218a9686c22cc9c9a571da2e03680299296",
+          "size": 266481247
+        }
+      },
+      "headline": {
+        "zh": "从示例画布开始",
+        "en": "Start on a sample canvas"
+      },
+      "summary": {
+        "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+        "en": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "changes": {
+        "improved": [
+          {
+            "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+            "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+          }
+        ]
+      }
+    },
+    "problem": "280 characters"
+  }
+]

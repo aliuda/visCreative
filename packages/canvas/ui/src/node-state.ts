@@ -24,12 +24,18 @@ export type NodeStateStore = {
    */
   life(nodeId: string): object
   alive(nodeId: string, life: object): boolean
+  /** Whether the author typed something that is neither sent nor saved, on whichever card, also one that is out of view. */
+  unsaved(): boolean
   readonly size: number
 }
 
 const SEPARATOR = '\n'
 const keyOf = (nodeId: string, name: string) => `${nodeId}${SEPARATOR}${name}`
 const nodeOf = (key: string) => key.slice(0, key.indexOf(SEPARATOR))
+
+/** What useTextDraft keeps for a slot under `draft:<slot key>`, with what it knows of the stored text beside it. */
+export type SlotDraft = { text: string; baseRevision: number }
+const SLOT_DRAFT = /\ndraft:[^:]+$/
 
 export function createNodeStateStore(): NodeStateStore {
   const values = new Map<string, unknown>()
@@ -46,6 +52,18 @@ export function createNodeStateStore(): NodeStateStore {
     }
   }
   return {
+    unsaved: () => [...values].some(([key, value]) => {
+      if (SLOT_DRAFT.test(key)) {
+        // A save can fail and leave nothing but the draft, whose card may be out of view. Emptied on purpose is a change too.
+        // It is safe once the daemon has acknowledged exactly this draft, or stores the same text
+        const { current: saved } = refs.get(`${key}:saved`) ?? {}
+        const { current: latest } = refs.get(`${key}:latest`) ?? {}
+        return value !== null && saved !== value && (latest as { body: string } | undefined)?.body !== (value as SlotDraft).text
+      }
+      // Prompts and titles by the names their panels give them; a title is kept here only until it is saved
+      if (/(?::(?:prompt|text)|\n(?:title|frame-title))$/.test(key)) return typeof value === 'string' && value.trim() !== ''
+      return /:(?:sending|saving|conflict)$/.test(key) && Boolean(value)
+    }),
     has: key => values.has(key),
     get: key => values.get(key),
     set(key, value) {

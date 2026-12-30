@@ -2891,7 +2891,8 @@ describe('Agent', () => {
 
   it('runtime.activity counts active turns and generation jobs', async () => {
     const { ui: c, turn } = await startTurn()
-    expect(await c.call('runtime.activity')).toEqual({ activeTurns: 1, activeJobs: 0 })
+    // The request that asks is not work itself (RFC 0065)
+    expect(await c.call('runtime.activity')).toEqual({ activeTurns: 1, activeJobs: 0, activeMediaTasks: 0, activeScriptBatches: 0, activeHandOvers: 0, activeTransfers: 0, activeOperations: 0 })
     turn.end()
     await until(() => studiod.gateway.activity().activeTurns === 0)
   })

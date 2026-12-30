@@ -9,7 +9,7 @@ import { closeSearchPanel, getSearchQuery, openSearchPanel, searchPanelOpen } fr
 import { FindPanel, manuscriptSearch, replaceAfterFlush, type FindBridge } from './search'
 import { formattingKeymap, toggleBold, toggleItalic } from './formatting'
 import { applyTextEdits, textEditAnchor, writingChapters, writingWordCount, type SlotVersionView } from '@vis/protocol'
-import { CloseIcon, commandMessages, COVERS_APP_ATTRIBUTE, commandSynonyms, commandText, describeError, useCommands, useFormat, useLocale, useMessages, type Command } from '@vis/ui-kit'
+import { CloseIcon, commandMessages, COVERS_APP_ATTRIBUTE, commandSynonyms, commandText, describeError, useCommands, useFormat, useLocale, useMessages, type Command, useSaver } from '@vis/ui-kit'
 import { reviewDecorations, reviewEdits, type ReviewEdit } from './review'
 import { containDialogFocus } from './focus'
 import { blockInsert, useWritingDraft } from './draft'
@@ -131,6 +131,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     bindFlush?.(() => latest.current.flush())
     return () => bindFlush?.(null)
   }, [bindFlush])
+  useSaver(() => latest.current.flush())
   useEffect(() => {
     const leave = (event: BeforeUnloadEvent) => { if (latest.current.state !== 'saved') { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', leave)
@@ -282,7 +283,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     ...(host.turnIntoWork ? [command('turn-into-work', commandText(writingMessages, 'turnIntoWork', locale, commandSynonyms.newWork), startWork, { enabled: () => !locked && !busy })] : []),
     ...(host.embedded ? [] : [command('close', commandText(writingMessages, 'close', locale, commandSynonyms.close), () => void close(), { shortcut: 'Esc', enabled: () => !busy && (!locked || readOnly) })]),
   ])
-  return <section data-command-scope="writing" className={`vis-writing-editor${host.embedded ? ' is-embedded' : agentPanel ? ' is-beside' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', ...(agentPanel ? { [COVERS_APP_ATTRIBUTE]: '' } : { 'aria-modal': true }) })} aria-label={m.title} onKeyDown={event => {
+  return <section data-saves-itself="" data-command-scope="writing" className={`vis-writing-editor${host.embedded ? ' is-embedded' : agentPanel ? ' is-beside' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', ...(agentPanel ? { [COVERS_APP_ATTRIBUTE]: '' } : { 'aria-modal': true }) })} aria-label={m.title} onKeyDown={event => {
     event.stopPropagation()
     if (!host.embedded && !agentPanel) containDialogFocus(event)
     // Escape during composition cancels the candidate; it must not close the page.

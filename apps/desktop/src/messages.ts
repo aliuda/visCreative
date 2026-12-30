@@ -11,6 +11,8 @@ const zh = {
   uiMissing: '找不到界面文件。从源码运行时请先执行 pnpm build。',
   quit: '退出',
   pickFolder: '选择文件夹',
+  updateClosing: '正在准备更新',
+  updateClosingHint: '内容已保存。应用会退出，然后打开安装包。',
 }
 
 const en: typeof zh = {
@@ -22,6 +24,8 @@ const en: typeof zh = {
   uiMissing: 'The interface files are missing. When running from source, run pnpm build first.',
   quit: 'Quit',
   pickFolder: 'Choose a folder',
+  updateClosing: 'Getting ready to update',
+  updateClosingHint: 'Your work is saved. The app will quit and then open the installer.',
 }
 
 export function desktopMessages(locale: string): typeof zh {

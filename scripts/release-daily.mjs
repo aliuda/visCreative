@@ -7,7 +7,8 @@
 //                                                                           status, privacy and manifest; exits 1 with blockers
 //   node scripts/release-daily.mjs prepare --version <v> --manifest <path> [--ack-risk]      write the release files, uncommitted
 //   node scripts/release-daily.mjs publish --version <v> --run-id <id> [--ack-risk]          tag and publish the run's draft
-//   node scripts/release-daily.mjs sync-site --version <v> --site-repo <path> [--deploy]     update the website's release data
+//   node scripts/release-daily.mjs sync-site --version <v> --site-repo <path> --run-id <id> [--deploy]
+//                                                                           update the website's release data; a withdrawal needs no run
 //
 // Migrations, telemetry and any version but the next preview need --ack-risk, which only the maintainer decides to pass.
 // `publish` and `sync-site --deploy` change what users see: Agents run them only on the maintainer's explicit request.
@@ -17,11 +18,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { desktopVersion } from '../apps/desktop/packaging-helpers.mjs'
 import { ALL_OS } from './ci-matrix.mjs'
 import { evidenceName, FFMPEG_RECIPE, ffmpegProblems, PLATFORMS } from './release-assets.mjs'
-import { assetNames, manifestProblems, READMES, readManifest, renderReadmeBlock, REPO_URL, siteEntry, updateReadme } from './release-manifest.mjs'
+import { assetNames, manifestProblems, READMES, readManifest, renderReadmeBlock, REPO_URL, siteEntry, updateArtifacts, updateReadme } from './release-manifest.mjs'
 import { withoutGitEnv } from './shift-left-select.mjs'
 
 const REPO = new URL(REPO_URL).pathname.slice(1)
@@ -29,33 +30,43 @@ const SITE_URL = 'https://everythingviscreative.com'
 const PACKAGE = 'apps/desktop/package.json'
 const SITE_DATA = 'src/data/releases.json'
 const SITE_CANVAS = 'vendor/viscreative'
+/** Makes the update feed from SITE_DATA, and is the one place that decides what a valid feed is (RFC 0065) */
+const SITE_FEED = 'scripts/update-manifest.ts'
 const PROBE_ATTEMPTS = 5
 
 // ---- Pure rules ----
 
-/** Semantic version precedence: numbers compare as numbers, and a preview comes before the release it leads up to. */
+const NUMBER = '(?:0|[1-9]\\d*)'
+const PRE = `(?:${NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*)`
+const VERSION = new RegExp(`^(${NUMBER})\\.(${NUMBER})\\.(${NUMBER})(?:-(${PRE}(?:\\.${PRE})*))?$`)
+function parts(version) {
+  const match = typeof version === 'string' && version.length <= 64 ? VERSION.exec(version) : null
+  if (!match || match[0] !== version) throw new Error(`${JSON.stringify(version)} is not a strict version without build metadata`)
+  return { core: match.slice(1, 4), pre: match[4]?.split('.') ?? [] }
+}
+
+/**
+ * Semantic version precedence, as compareSemver in packages/protocol/src/update.ts. Numbers are compared as digits, because a
+ * long one loses precision as a double and two releases would then count as the same.
+ */
 export function compareVersions(a, b) {
-  const [x, y] = [a, b].map(version => {
-    const [, core, pre] = /^([^-+]+)(?:-([^+]+))?/.exec(version)
-    return { core: core.split('.'), pre: pre?.split('.') }
-  })
-  const compare = (p, q) => {
-    for (let i = 0; i < Math.max(p.length, q.length); i++) {
-      if (p[i] === undefined || q[i] === undefined) return p[i] === undefined ? -1 : 1
-      if (p[i] === q[i]) continue
-      const [m, n] = [p[i], q[i]].map(part => /^\d+$/.test(part))
-      if (m && n) return Number(p[i]) - Number(q[i])
-      return m !== n ? (m ? -1 : 1) : p[i] < q[i] ? -1 : 1
-    }
-    return 0
+  const text = (p, q) => p < q ? -1 : p > q ? 1 : 0
+  const part = (p, q) => {
+    const [m, n] = [p, q].map(value => /^\d+$/.test(value))
+    return m && n ? p.length - q.length || text(p, q) : m !== n ? (m ? -1 : 1) : text(p, q)
   }
-  return compare(x.core, y.core) || (x.pre && y.pre ? compare(x.pre, y.pre) : Number(!x.pre) - Number(!y.pre))
+  const [x, y] = [a, b].map(parts)
+  for (let i = 0; i < 3; i++) if (part(x.core[i], y.core[i])) return part(x.core[i], y.core[i])
+  // A release comes after its own previews
+  if (!x.pre.length || !y.pre.length) return y.pre.length - x.pre.length
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) if (part(x.pre[i], y.pre[i])) return part(x.pre[i], y.pre[i])
+  return x.pre.length - y.pre.length
 }
 
 /** The only version a release may take without --ack-risk; null after a version that is not a numbered preview. */
 export function nextPreview(version) {
-  const [, base, number] = /^(\d+\.\d+\.\d+-preview)\.(\d+)$/.exec(version) ?? []
-  return base ? `${base}.${Number(number) + 1}` : null
+  const { core, pre: [name, number, ...rest] } = parts(version)
+  return name === 'preview' && /^\d+$/.test(number ?? '') && !rest.length ? `${core.join('.')}-preview.${BigInt(number) + 1n}` : null
 }
 
 const TESTS = [/(^|\/)(e2e|testing|__snapshots__|agent-eval|perf)\//, /\.(test|e2e|eval-test|perf)\.[cm]?[jt]sx?$/, /-test-helpers\.[cm]?[jt]sx?$/, /(^|\/)vitest\.([\w-]+\.)*config\.ts$/]
@@ -141,10 +152,16 @@ export function releaseProblems(release, { version, commit, draft, expected }) {
   return problems
 }
 
-/** Put a release into the website's list, newest first. The captures the website adds to an entry stay. */
+/** What the website records about a published release and nobody may change afterwards; installed apps have acted on it. */
+const evidenceOf = ({ publishedAt, artifacts }) => ({ ...(publishedAt === undefined ? {} : { publishedAt }), ...(artifacts === undefined ? {} : { artifacts }) })
+
+/**
+ * Put a release into the website's list, newest first. What the website adds to an entry stays: its captures, and the
+ * recorded files and time, also when the release is withdrawn and GitHub no longer has them.
+ */
 export function upsertSiteEntry(entries, entry) {
   const known = entries.findIndex(({ version }) => version === entry.version)
-  if (known >= 0) return entries.with(known, { ...entry, ...(entries[known].media ? { media: entries[known].media } : {}) })
+  if (known >= 0) return entries.with(known, { ...entry, ...evidenceOf(entries[known]), ...(entries[known].media ? { media: entries[known].media } : {}) })
   const older = entries.findIndex(({ version }) => compareVersions(version, entry.version) < 0)
   return entries.toSpliced(older < 0 ? entries.length : older, 0, entry)
 }
@@ -162,7 +179,8 @@ const listReleases = ctx => pages(ctx, 'releases?per_page=100')
 const peel = (ctx, tag) => api(ctx, `commits/tags/${tag}`).sha
 
 function versionOf(tag) {
-  try { return tag.startsWith('v') ? desktopVersion(tag.slice(1)) : null } catch { return null }
+  if (!tag.startsWith('v')) return null
+  try { parts(tag.slice(1)); return tag.slice(1) } catch { return null }
 }
 
 /**
@@ -182,7 +200,8 @@ function assess(ctx, { commit, version }) {
   const used = [...new Set([...published, ...tags])]
   // Its own tag may already exist when an interrupted publish runs again
   const consumed = used.filter(name => name !== version).sort(compareVersions).at(-1)
-  const next = nextPreview(consumed)
+  // Nothing but the version itself may have been used so far
+  const next = consumed === undefined ? null : nextPreview(consumed)
   const since = peel(ctx, `v${latest}`)
   try { git(ctx, 'cat-file', '-e', `${since}^{commit}`) }
   catch { throw new Error(`the commit of v${latest} is not in this clone; fetch the public repository first`) }
@@ -203,7 +222,7 @@ const riskLines = risks => risks.map(({ kind, paths }) => `${kind}: ${paths.slic
 /** Why a version cannot be prepared. The workflow refuses to make a second draft, so an existing one has to go first. */
 const takenProblem = ({ used, consumed, drafts }, version) => used.includes(version) ? `v${version} is already used by a release or a tag`
   : drafts.includes(`v${version}`) ? `a draft of v${version} already exists`
-  : compareVersions(version, consumed) < 0 ? `v${version} is older than v${consumed}` : null
+  : consumed !== undefined && compareVersions(version, consumed) < 0 ? `v${version} is older than v${consumed}` : null
 
 function requireAck(ctx, risks, acknowledged) {
   if (!risks.length) return
@@ -375,7 +394,7 @@ export async function publish(ctx, { version, 'run-id': runId, 'ack-risk': ackno
   parseCandidate(`${described} at the commit of run ${runId}`, () => git(ctx, 'show', `${commit}:${described}`), version)
   // Judged again for the commit that ships: other pull requests may have merged since `prepare`
   const state = assess(ctx, { commit, version })
-  if (compareVersions(version, state.consumed) < 0) throw new Error(`${tag} is older than v${state.consumed}`)
+  if (state.consumed !== undefined && compareVersions(version, state.consumed) < 0) throw new Error(`${tag} is older than v${state.consumed}`)
   requireAck(ctx, state.risks, acknowledged)
 
   // The artifact names and their content tie the run to this version; the API does not list a run's inputs
@@ -421,7 +440,37 @@ export async function publish(ctx, { version, 'run-id': runId, 'ack-risk': ackno
   ctx.log('All five downloads answer with their exact size. Next: sync-site.')
 }
 
-export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
+/**
+ * What an installed app needs to update to this release (RFC 0065). Sizes and hashes come from the evidence of the run that
+ * built it, and only if the published release still matches; the time is the release's own, which the evidence cannot know.
+ */
+async function verifiedEvidence(ctx, version, runId, recorded) {
+  if (!/^\d+$/.test(runId ?? '')) throw new Error('--run-id must be the number of the Desktop preview run that built this release')
+  const release = api(ctx, `releases/tags/v${version}`)
+  await probeAssets(ctx, version, release.assets)
+  const commit = api(ctx, `actions/runs/${runId}`).head_sha
+  const expected = expectedAssets(readEvidence(ctx, runId, version), { version, commit })
+  const problems = releaseProblems(release, { version, commit, draft: false, expected })
+  if (problems.length) throw new Error(list(`the published v${version} is not what run ${runId} built:`, problems))
+  if (!isUtcTime(release.published_at)) throw new Error(`the published v${version} has no publication time in UTC`)
+  const evidence = { publishedAt: release.published_at, artifacts: updateArtifacts(version, expected) }
+  // By value and only the fields known here: the order means nothing, and the website may add its own, such as inPlace
+  const fixed = ({ artifacts = {}, publishedAt }) => ({ publishedAt, artifacts: Object.fromEntries(Object.keys(evidence.artifacts).map(platform => {
+    const { format, url, sha256, size } = artifacts[platform] ?? {}
+    return [platform, { format, url, sha256, size }]
+  })) })
+  if (Object.keys(recorded).length && !isDeepStrictEqual(fixed({ ...evidence, ...recorded }), fixed(evidence))) throw new Error(`the website already records other files or another time for v${version}; they are never replaced`)
+  return evidence
+}
+
+/** A real time in UTC, as the website's feed generator reads it. Date alone would accept 30 February. */
+function isUtcTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) return false
+  const time = new Date(value)
+  return !Number.isNaN(time.getTime()) && time.toISOString().slice(0, 19) === value.slice(0, 19)
+}
+
+export async function syncSite(ctx, { version, 'site-repo': path, 'run-id': runId, deploy }) {
   const site = resolve(path)
   const siteGit = (...args) => gitIn(ctx, site, ...args)
   // `-z` keeps odd names intact, and submodules are included, so a moved Canvas checkout shows as well
@@ -435,15 +484,29 @@ export async function syncSite(ctx, { version, 'site-repo': path, deploy }) {
   }
 
   const manifest = readManifest(ctx.root, version, { noPrRefs: true })
-  await probeAssets(ctx, version, api(ctx, `releases/tags/v${version}`).assets)
+  if (manifest.withdrawn && !manifest.withdrawnReason) throw new Error(`docs/releases/v${version}.json needs a withdrawnReason in both languages; installed apps show it`)
+  const file = join(site, SITE_DATA)
+  const before = readFileSync(file, 'utf8')
+  if (!existsSync(join(site, SITE_FEED))) throw new Error(`the website checkout has no ${SITE_FEED}; update it first`)
+  const recorded = evidenceOf(JSON.parse(before).find(entry => entry.version === version) ?? {})
+  // A withdrawal is urgent and its files may already be gone, so it uses what was recorded when the version was published
+  const evidence = manifest.withdrawn ? recorded : await verifiedEvidence(ctx, version, runId, recorded)
+  const entries = upsertSiteEntry(JSON.parse(before), siteEntry(manifest, evidence))
+  // The feed names the newest release. Without these the website could not tell installed apps about the withdrawal
+  if (entries[0].version === version && !(isUtcTime(evidence.publishedAt) && ['darwin-arm64', 'win32-x64'].every(platform => evidence.artifacts?.[platform]))) {
+    throw new Error(`the website has no recorded files and time for v${version}, so its withdrawal could not be published; nothing was written`)
+  }
   requireOnlyData()
   const position = () => `${siteGit('rev-parse', 'HEAD').trim()} ${gitlink('HEAD')}`
   const start = position()
 
-  const file = join(site, SITE_DATA)
-  const before = readFileSync(file, 'utf8')
-  const after = `${JSON.stringify(upsertSiteEntry(JSON.parse(before), siteEntry(manifest)), null, 2)}\n`
+  const after = `${JSON.stringify(entries, null, 2)}\n`
   if (after !== before) writeFileSync(file, after)
+  try { ctx.run(process.execPath, [SITE_FEED, 'generate'], { cwd: site }) }
+  catch (error) {
+    writeFileSync(file, before)
+    throw new Error(`the website cannot make an update feed from this entry, so it was taken back: ${error.message}`)
+  }
   ctx.run('pnpm', ['test'], { cwd: site, inherit: true })
   // The tests are the website's own code. A checkout they reset or moved would otherwise pass for one that needs no change
   if (readFileSync(file, 'utf8') !== after) throw new Error(`${SITE_DATA} changed during the tests`)
@@ -502,7 +565,7 @@ const OPTIONS = {
   'dry-run': { json: 'boolean', manifest: 'string', canary: 'string', 'words-sha256': 'string', 'ack-risk': 'boolean' },
   prepare: { version: 'string!', manifest: 'string!', 'ack-risk': 'boolean' },
   publish: { version: 'string!', 'run-id': 'string!', 'ack-risk': 'boolean' },
-  'sync-site': { version: 'string!', 'site-repo': 'string!', deploy: 'boolean' },
+  'sync-site': { version: 'string!', 'site-repo': 'string!', 'run-id': 'string', deploy: 'boolean' },
 }
 
 /** Returns the exit code. */

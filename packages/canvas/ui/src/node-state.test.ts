@@ -75,6 +75,33 @@ function saver(store: NodeStateStore | null, outcome: () => Promise<'ok' | 'conf
   return { seen, element: store ? createElement(NodeStateContext.Provider, { value: store }, createElement(Editor)) : createElement(Editor) }
 }
 
+describe('What an update would lose (RFC 0065)', () => {
+  const draft = { text: 'typed', baseRevision: 1 }
+  /** A slot's draft as useTextDraft keeps it, on a card that may be out of view */
+  function slot(change: { draft?: object | null; body?: string; saved?: object | null; saving?: boolean; conflict?: boolean }) {
+    const store = createNodeStateStore()
+    store.ref('a\ndraft:main:latest', () => ({ revision: 1, body: change.body ?? 'stored' }))
+    store.ref('a\ndraft:main:saved', () => change.saved ?? null)
+    if (change.draft !== null) store.set('a\ndraft:main', change.draft ?? draft)
+    if (change.saving) store.set('a\ndraft:main:saving', true)
+    if (change.conflict) store.set('a\ndraft:main:conflict', true)
+    return store.unsaved()
+  }
+  it.each<[string, Parameters<typeof slot>[0], boolean]>([
+    ['a draft whose save failed', {}, true], ['text emptied on purpose', { draft: { text: '', baseRevision: 1 } }, true], ['a save on its way', { saving: true }, true], ['a conflict', { conflict: true }, true],
+    ['typing that went on after a save', { saved: { ...draft } }, true],
+    ['an editor that was only opened', { draft: { text: 'stored', baseRevision: 1 } }, false], ['a draft the daemon acknowledged', { saved: draft }, false], ['no draft', { draft: null }, false], ['a draft that is stored by now', { body: 'typed' }, false],
+  ])('%s: %s', (_name, change, expected) => { expect(slot(change)).toBe(expected) })
+
+  it('covers the prompt slot, prompts of panels and titles, and nothing else', () => {
+    for (const [key, value, expected] of [['a\ndraft:prompt', draft, true], ['a\npanel:prompt', 'typed', true], ['a\npanel:prompt', ' ', false], ['a\ntitle', 'Name', true], ['a\npanel:choice', { model: 'x' }, false]] as const) {
+      const store = createNodeStateStore()
+      store.set(key, value)
+      expect([key, store.unsaved()]).toEqual([key, expected])
+    }
+  })
+})
+
 describe('Card state across viewport culling', () => {
   it('brings a draft back, unfocused, when its card mounts again', async () => {
     const store = createNodeStateStore()

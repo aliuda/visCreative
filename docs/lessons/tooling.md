@@ -685,3 +685,45 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** since [RFC 0064](../rfc/0064-first-run-onboarding.md) an empty directory is a first run, which opens the sample and gets no default project. The daemon tells by whether `app.db` existed before it started.
 - **Instead:** create an empty `app.db` before the first start to stand for an existing profile, as `spawnNodeFixture` in `apps/web/e2e/platform.ts` and the `verify` skill's `live-run.mjs` do, or create a project, which ends the first run.
 - **Found in:** `apps/web/e2e/platform.ts`, `apps/desktop/e2e/smoke.e2e.ts`.
+
+## A process missing from `ps` has not necessarily exited
+
+- **Symptom:** a script that waits for a process to disappear from a list goes on while the process still runs.
+- **Cause:** a truncated or failed listing looks exactly like an exit. Checking that the script's own row is there does not help, because other rows can still be missing.
+- **Instead:** wait on the process itself: `caffeinate -w <pid>` on macOS, or an open process handle on Windows. `caffeinate -w` also succeeds at once for a PID that is already gone, so look the process up by PID and start time before and after it starts waiting. Do not take a pause for its registration, which under load comes later: wait until `pmset -g assertions` lists the waiter's own PID, which happens only after it has begun to watch. Use lists only to confirm, and only when they show processes known to be alive.
+- **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/desktop/src/update/mac-handoff.ts`.
+
+## A remote command can report success for a failed test
+
+- **Symptom:** `ssh host '... | grep ...; exit ${PIPESTATUS[0]}'` returns 0 although the tests failed.
+- **Cause:** `ssh` runs the text in the login shell of the remote user. In zsh `PIPESTATUS` does not exist, so the exit status is that of an empty argument.
+- **Instead:** send the script to `ssh host 'bash -s'`, write the output to a file and keep the exit code of the test command itself.
+- **Found in:** the work on RFC 0065.
+
+## An empty `lsof` answer is not an unused file
+
+- **Symptom:** a script decides from `lsof` output that nobody uses a file, although the scan had failed or was cut off.
+- **Cause:** `lsof` exits with 1 both when it finds nobody and when something went wrong, so neither its status nor its silence says which it was.
+- **Instead:** make sure there is always an answer. Hold the file open in the script (`exec 9<"$file"`) and ask about that file only: a complete scan then exits with 0 and names the script. Tell users apart by the descriptor field: `txt` is a program that runs from the file, a number only has it open, which children of the script do as well.
+- **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/desktop/src/update/mac-handoff.ts`.
+
+## A new Electron session contacts Google before its first request
+
+- **Symptom:** on Linux and Windows an app whose locale is not English requests `redirector.gvt1.com/edgedl/chrome/dict/…` as soon as a session is created, also one in memory without a window.
+- **Cause:** Chromium creates a spell checker with each session and fetches the dictionary for the app's locale. `spellcheck: false` belongs to a window, `setSpellCheckerEnabled(false)` comes too late, and `webRequest` does not see the request.
+- **Instead:** call `setSpellCheckerLanguages([])` right after `session.fromPartition`. Check privacy claims on the wire, with `--host-resolver-rules` leading every name to a local server and a locale other than English, and not from the headers the code asks for.
+- **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/desktop/e2e/updater-wire.e2e.ts`.
+
+## `existsSync` says no when it may not look
+
+- **Symptom:** a cleanup reports that a file is gone although it is still there and works again later.
+- **Cause:** `existsSync` answers `false` for every failure, a directory without access included, and `rmSync` with `force` hides that a file was missing.
+- **Instead:** remove with `unlinkSync` and accept only success or `ENOENT`. Take the same care with a missing file that stands for something else: studiod's token is written after it listens, so only the endpoint shows whether it runs.
+- **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/desktop/src/update/windows-handoff.ts`, `apps/web/src/host/studiod-link.ts`.
+
+## A copied `node` may not run on macOS
+
+- **Symptom:** a test copies `process.execPath` to stand for another program, and passes or fails depending on how Node was installed.
+- **Cause:** the official build is one file, but Homebrew's is a small launcher that loads `libnode` by a path relative to itself. The copy ends with `dyld: Library not loaded`, unseen when its output is ignored. A copy of a system program is killed as well, because its signature only holds in its original place.
+- **Instead:** copy `/bin/sleep` and sign the copy with `codesign --force --sign -`. Check that the process is alive before testing what observes it.
+- **Found in:** `apps/desktop/src/update/mac-handoff.test.ts`, [RFC 0065](../rfc/0065-in-app-updates.md).

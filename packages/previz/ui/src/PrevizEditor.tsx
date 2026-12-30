@@ -1,5 +1,5 @@
 import { emptyPrevizPanel, PREVIZ_LIMITS, PrevizAspectRatio, type PrevizPanel } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { backdrop, createDraftAssets, flatten, loadImage } from './assets'
 import { usePrevizDraft } from './draft'
@@ -58,6 +58,7 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [])
+  useSaver(async () => !busyRef.current && await latest.current.flush())
   const update = (id: string, fields: Partial<PrevizPanel>, immediate = false) => {
     const current = latest.current
     current.edit({ ...current.doc, panels: current.doc.panels.map(panel => panel.id === id ? { ...panel, ...fields, rev: panel.rev + 1 } : panel) }, immediate)
@@ -147,7 +148,7 @@ export function PrevizEditor({ host }: { host: PrevizEditorHost }) {
     finally { setBusy(false) }
   }
   const menuIndex = menu ? draft.doc.panels.findIndex(panel => panel.id === menu.id) : -1
-  return <div ref={root} tabIndex={-1} className="vis-pv-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.previz}
+  return <div ref={root} data-saves-itself="" tabIndex={-1} className="vis-pv-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.previz}
     onKeyDown={event => {
       if (event.key === 'Tab') {
         const controls = [...root.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden]), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.getClientRects().length)

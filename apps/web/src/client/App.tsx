@@ -2,9 +2,11 @@ import { useSceneProposals, useSceneProposalsForNode, resolveSceneProposal } fro
 import { useOrganizeProposals } from './organize-proposals'
 import { useWritingProposals } from './writing-proposals'
 import { appCovered, commandMessages, CommandPaletteProvider, commandSynonyms, commandText, createCommandRegistry, describeError, useCommands, useLocale, useMessages, useFormat, type Command, type Locale } from '@vis/ui-kit'
-import { mySkillsMessages, messages, packageMessages } from './messages'
+import { mySkillsMessages, messages, packageMessages, updateMessages } from './messages'
 import { RpcError, type RpcClient } from './rpc'
 import { pickDirectory } from './desktop-bridge'
+import { UpdateNotice } from './UpdateSettings'
+import { useUpdates } from './updates'
 import { localizedProvider } from './providerLabels'
 import { CanvasView, GenerationSettingsContext, latestTimelineExport, previzMessages, timelineSummary } from '@vis/canvas-ui'
 import type { AgentKind, ApprovalDecision, CanvasOp, LibraryAsset, MediaKind, MethodParams, MethodResult, NodeView, SceneChangeRef, SceneProposal, TranscriptItem } from '@vis/protocol'
@@ -76,6 +78,8 @@ import { useOnboarding } from './onboarding/useOnboarding'
 const libraryDropTypes = [LIBRARY_ASSET_MIME]
 const statusLabels = (m: typeof messages['en']) => ({ connecting: m.connecting, open: m.connected, closed: m.reconnecting } as const)
 let noticeId = 0
+/** Not one of the numbered notices, which begin at 1 */
+const NOT_CALLED_OFF = 0
 const rid = () => `web-${crypto.randomUUID()}`
 
 /** RFC 0062: the panel only knows these four RPCs and where things open, never the daemon's hand-over implementation. */
@@ -139,7 +143,9 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
   const view = useSpaceView(conn)
   const viewError = view.error ? describeSpaceError(view.error, locale) : null
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsSection, setSettingsSection] = useState<'guardrails' | 'mySkills' | 'workingHabits' | 'hosting'>()
+  const updates = useUpdates()
+  const um = useMessages(updateMessages)
+  const [settingsSection, setSettingsSection] = useState<'general' | 'guardrails' | 'mySkills' | 'workingHabits' | 'hosting'>()
   const [settingsDraft, setSettingsDraft] = useState<string>()
   const [settingsHabitDraft, setSettingsHabitDraft] = useState<string>()
   const [settingsService, setSettingsService] = useState<{ providerId?: string; add?: boolean }>({})
@@ -1090,6 +1096,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
           {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
             onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
           {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button" aria-label={memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} title={`${memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{memorySuggestions.waiting ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(memorySuggestions.waiting)}</span> : null}</button> : null}
+          <UpdateNotice state={updates} open={() => openSettings({ section: 'general' })} dismiss={() => void window.visDesktop?.updates?.act({ type: 'dismiss' })} />
           <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => openSettings()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
         </div>
       </header>
@@ -1251,7 +1258,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings updates={updates} draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)
@@ -1286,7 +1293,9 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
         onChanged={() => { setRemovingSample(null); notify({ kind: 'info', text: om.removeChanged }) }}
         onRemove={async (target, everywhere) => { await conn.callOnboarding?.('onboarding.removeSample', { expectedRevision: target.revision, ...(everywhere ? { forceDetachPeers: true } : {}) }) }} /> : null}
       {telemetry?.ask && view.ready ? <TelemetryPrompt choose={telemetry.choose} onLater={telemetry.later} /> : null}
-      <NoticeStack notices={notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice} onDismiss={dismiss} />
+      {/* RFC 0065: comes from the app's state, so it is there again after the window was reopened and stays until it is closed or settled */}
+      <NoticeStack notices={updates?.notCalledOff ? [{ id: NOT_CALLED_OFF, key: 'update-not-called-off', kind: 'error', text: um.notCalledOff }, ...notices] : notices} copyLabel={m.copyDraft} closeLabel={m.close} closeName={m.closeNotice}
+        onDismiss={id => { if (id === NOT_CALLED_OFF) void window.visDesktop?.updates?.act({ type: 'acknowledge' }); else dismiss(id) }} />
     </div></CommandPaletteProvider></AgentModelsContext.Provider></AgentsContext.Provider>
   )
 }

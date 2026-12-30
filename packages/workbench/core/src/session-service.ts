@@ -123,6 +123,8 @@ export function readSessionSummary(t: SpaceTx, sessionId: string): SessionSummar
 
 export function createSessionService(deps: {
   db: SpaceDb
+  /** RFC 0065: the daemon has agreed to stop for an update, so no turn may begin. What waits is stored and starts next time. */
+  isFrozen?: () => boolean
   runtime: AgentRuntimePort
   agentLabel?: (kind: string) => string
   assertAgent?: (kind: string) => void
@@ -488,6 +490,8 @@ export function createSessionService(deps: {
 
   /** Make a message or command the session's active turn */
   function activateTurn(t: SpaceTx, sessionId: string, messageId: string, at: number) {
+    // Checked where the turn begins: any check before an await can be out of date by now
+    if (deps.isFrozen?.()) throw VisError.of('unavailable', 'runtime.upgrading', {}, 'The app is updating; try again after it restarts')
     const turnId = newId('turn', at)
     t.insert(s.turns).values({ id: turnId, sessionId, messageId, status: 'running' }).run()
     activity.set(turnId, at)
@@ -524,7 +528,8 @@ export function createSessionService(deps: {
   function pumpQueue(sessionId: string): void {
     if (disposed) return
     void enqueue(sessionId, async () => {
-      if (disposed) return
+      // Not now: the draft stays as it is
+      if (disposed || deps.isFrozen?.()) return
       const started = tx(t => {
         const session = t.select().from(s.sessions).where(eq(s.sessions.id, sessionId)).get()
         if (!session || session.archivedAt !== null || session.queuePaused || session.held || heldQueues.has(sessionId) || !canRunSession(t, session) || activeTurn(t, sessionId)) return null

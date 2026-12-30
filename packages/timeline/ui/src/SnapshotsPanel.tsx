@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { TIMELINE_SNAPSHOT_LIMITS, type TimelineDoc, type TimelineSnapshotSummary, type TimelineSnapshotView } from '@vis/protocol'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import type { TimelineEditorHost, TimelineSnapshotsHost } from './types'
 import { snapshotMessages } from './snapshot-messages'
 import { snapshotDiff, snapshotIssueSummary, type SnapshotDiff } from './model/snapshots'
@@ -65,11 +65,17 @@ export function SnapshotsPanel({ snapshots, list, current, comparingId, duration
   const format = useFormat()
   const { locale } = useLocale()
   const [name, setName] = useState(() => nextName(list.snapshots, m.defaultName))
+  // The name we put there ourselves is nobody's work
+  const [suggested, setSuggested] = useState(name)
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [editing, setEditing] = useState<{ snapshotId: string; name: string; note: string } | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
+  useSaver(() => {
+    const before = list.snapshots.find(snapshot => snapshot.snapshotId === editing?.snapshotId)
+    return !saving && !note.trim() && name === suggested && (!editing || (editing.name === before?.name && editing.note === (before.note ?? '')))
+  })
   // Snapshot documents never change after saving, so each is read once for its diff against the live draft.
   const [views, setViews] = useState<ReadonlyMap<string, TimelineSnapshotView>>(new Map())
   const requested = useRef(new Set<string>())
@@ -95,7 +101,9 @@ export function SnapshotsPanel({ snapshots, list, current, comparingId, duration
     try {
       const created = await snapshots.create({ name: trimmed, ...(note.trim() ? { note: note.trim() } : {}), doc: current })
       onSaved(created.name)
-      setName(nextName([...list.snapshots, created], m.defaultName))
+      const next = nextName([...list.snapshots, created], m.defaultName)
+      setName(next)
+      setSuggested(next)
       setNote('')
     } catch (cause) { setError(cause) }
     finally {

@@ -1,6 +1,6 @@
 import { SCENE_LIMITS, SceneAspectRatio, type SceneDoc, type SceneObjectSource, type SceneProposal } from '@vis/protocol'
 import { BUILTIN_BODIES, clampJointRotation, HUMAN_BODY, resetJointPose, sampleScene } from '@vis/scene-core'
-import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AddMenu } from './AddMenu'
 import { sceneConflictSummary } from './conflict'
@@ -87,6 +87,7 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
     window.addEventListener('beforeunload', warn)
     return () => { window.removeEventListener('beforeunload', warn); previous?.focus({ preventScroll: true }) }
   }, [])
+  useSaver(async () => !busyRef.current && await current.current.flush())
   const close = async () => {
     if (busyRef.current) return
     setBusy(true)
@@ -199,7 +200,7 @@ export function SceneEditor({ host }: { host: SceneEditorHost }) {
       setNotice(m.imageSaved)
     }
   })
-  return <div ref={root} className="vis-sc-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.scene} tabIndex={-1}
+  return <div ref={root} data-saves-itself="" className="vis-sc-editor" role="dialog" aria-modal="true" aria-label={host.node.title ?? m.scene} tabIndex={-1}
     onPointerDownCapture={event => {
       if (event.target instanceof Element && event.target.closest('.vis-sc-viewport')) {
         root.current?.focus({ preventScroll: true })

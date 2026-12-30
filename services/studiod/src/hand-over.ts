@@ -33,6 +33,8 @@ export type HandOverService = ReturnType<typeof createHandOverService>
 
 export function createHandOverService(deps: {
   db: SpaceDb
+  /** RFC 0065: throws once the daemon has agreed to stop for an update */
+  assertOpen?: () => void
   kind: SpaceKind
   sessions: Pick<SessionService, 'stop' | 'insertNote' | 'takenOver' | 'notifyWorkActivated'>
   generation: Pick<GenerationService, 'closeHandOver' | 'usage'>
@@ -258,6 +260,7 @@ export function createHandOverService(deps: {
     async start(params: MethodParams<'handOver.start'>): Promise<HandOverSummary> {
       const readiness = await deps.runtime.handOverReadiness!(params.sessionId)
       const summary = runIdempotent(db, { requestId: params.requestId, method: 'handOver.start', params }, (t): HandOverSummary => {
+        deps.assertOpen?.()
         // Everything is read again here: the session may have changed since the dialog opened
         const blocked = blockOf(t, params.sessionId) ?? (readiness.ready ? null : readiness.blocked)
         if (blocked) throw blockedError(blocked)

@@ -10,6 +10,8 @@ import { readJobReferences, readJobView, TERMINAL_STATUSES } from './view'
 
 export type GenerationServiceDeps = {
   db: SpaceDb
+  /** RFC 0065: throws once the daemon has agreed to stop for an update. Asked in the transaction that creates or wakes a job. */
+  assertOpen?: () => void
   assets: AssetStore
   delivery: CanvasDeliveryPort<SpaceTx>
   providers: ProviderAdapter[]
@@ -178,7 +180,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     let created: CreatedJob | undefined
     let result: MethodResult<'generation.submit'>
     try {
-      result = runIdempotent(db, request, tx => build(tx, {
+      result = runIdempotent(db, request, tx => (deps.assertOpen?.(), build(tx, {
         providers, defaults, now: now(), limits, delivery: deps.delivery, unsent: jobId => runner.unsent(jobId, tx),
         ...(deps.onJobCreated ? { onCreated: ({ jobId, kind, adapter }) => {
           created = { jobId, kind, providerType: adapter.type ?? adapter.configuration?.type, baseUrl: adapter.configuration?.baseUrl, regenerate: request.method === 'generation.regenerate' }
@@ -188,7 +190,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
           deps.quota!.reserve({ jobId, kind, now: now(), byAgent })
           reservedJobId = jobId
         } } : {}),
-      }), now)
+      })), now)
     } catch (error) {
       if (reservedJobId) deps.quota?.rollback(reservedJobId)
       if (selectedProvider !== undefined && deps.mapSubmitError) throw deps.mapSubmitError(selectedProvider, error)
@@ -238,6 +240,7 @@ export function createGenerationService(deps: GenerationServiceDeps): Generation
     recheck(caller, params) {
       ownedJob(caller, params.jobId)
       runIdempotent(db, { requestId: params.requestId, method: 'generation.recheck', params }, tx => {
+        deps.assertOpen?.()
         ownedJob(caller, params.jobId, tx)
         if (!runner.resumeQuery(tx, params.jobId)) throw VisError.of('invalid_params', 'generation.not_recheckable', {}, 'Only jobs with unknown outcomes and a generation service job ID can be rechecked')
         return { jobId: params.jobId }

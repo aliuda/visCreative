@@ -34,6 +34,14 @@ export type WebHost = {
   url: string
   port: number
   token: string
+  /**
+   * RFC 0065: refuses new uploads and downloads of exports from here on. When one is already running nothing changes, and the
+   * answer says how many. The page keeps its connection, because it still has to save.
+   */
+  pause(): { paused: true } | { paused: false; transfers: number }
+  /** Closes every connection to studiod, the cached ones included, and opens no other until resume. Resolves when none is left. */
+  releaseLinks(): Promise<void>
+  resume(): void
   close(): Promise<void>
 }
 
@@ -57,28 +65,51 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
   const maxUpload = opts.maxUploadBytes ?? MAX_UPLOAD_BYTES
   let port = 0
   const origin = () => `http://127.0.0.1:${port}`
-  const sockets = new Set<StudiodLink>()
+  const links = new Set<StudiodLink>()
+  const opening = new Set<Promise<unknown>>()
+  let paused = false
+  let released = false
+  let transfers = 0
+  const updating = () => new LinkError('unavailable', 'The app is updating', { code: 'unavailable', reason: 'runtime.upgrading' })
+  let linkGone = () => {}
+  /** Ends connections that wait for a greeting; a daemon that hangs would otherwise hold up releaseLinks for good */
+  let opened = new AbortController()
+
+  /** The one way to studiod, so releaseLinks can account for connections that are still being opened. */
+  function openLink(handlers: { onMessage?: (line: string) => void; onClose?: () => void } = {}): Promise<StudiodLink> {
+    if (released) return Promise.reject(updating())
+    let link: StudiodLink | undefined
+    const pending = openStudiodLink({
+      socketPath: opts.socketPath, tokenPath: opts.tokenPath, client: opts.client, signal: opened.signal, ...handlers,
+      onClose: () => { if (link) links.delete(link); handlers.onClose?.(); linkGone() },
+    }).then(ready => {
+      if (!ready.closed) links.add(link = ready)
+      if (released) { ready.close(); throw updating() }
+      return ready
+    })
+    opening.add(pending)
+    const settled = () => { opening.delete(pending) }
+    pending.then(settled, settled)
+    return pending
+  }
 
   // Assets and uploads access studiod through one host-owned connection per space
   const services = new Map<string, Promise<StudiodLink>>()
   let seriesLink: Promise<StudiodLink> | undefined
   function seriesService() {
-    seriesLink ??= openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, client: opts.client, onClose: () => { seriesLink = undefined } })
-      .then(link => { sockets.add(link); return link })
+    seriesLink ??= openLink({ onClose: () => { seriesLink = undefined } })
     seriesLink.catch(() => { seriesLink = undefined })
     return seriesLink
   }
   function service(spaceId: string): Promise<StudiodLink> {
     let link = services.get(spaceId)
     if (!link) {
-      link = openStudiodLink({ socketPath: opts.socketPath, tokenPath: opts.tokenPath, client: opts.client, onClose: () => services.delete(spaceId) })
+      link = openLink({ onClose: () => services.delete(spaceId) })
         .then(async l => {
-          sockets.add(l)
           try {
             await l.call('events.subscribe', { spaceId })
           } catch (error) {
             // For missing spaces and similar cases, close the handshaken connection so repeated requests do not accumulate connections and delay studiod idle exit
-            sockets.delete(l)
             l.close()
             throw error
           }
@@ -104,9 +135,25 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     })
   })
 
+  /** What an update must not cut: files on their way in, and exports on their way out. Previews and playback start again. */
+  const isTransfer = ({ pathname, searchParams }: URL) => pathname === '/upload' || /^\/(?:cloud-uploads|exports|writing-exports)\//.test(pathname)
+    || (pathname.startsWith('/assets/') && searchParams.get('download') === '1')
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!hostOk(req)) return sendError(res, 403, 'forbidden', 'Host mismatch', { reason: 'host.host_mismatch' })
     const url = new URL(req.url ?? '/', origin())
+    // A request without the token is refused below and is nobody's transfer
+    if (!isTransfer(url) || !tokenOk(url)) return route(req, res, url)
+    if (paused) {
+      if (url.pathname.startsWith('/cloud-uploads/')) return cloudFail(res, 503, 'unavailable', 'The app is updating')
+      return sendError(res, 503, 'unavailable', 'The app is updating', { reason: 'runtime.upgrading' })
+    }
+    // Counted from the first byte: studiod hears of an upload only after all of it has arrived
+    transfers++
+    try { return await route(req, res, url) } finally { transfers-- }
+  }
+
+  async function route(req: IncomingMessage, res: ServerResponse, url: URL) {
     const font = url.pathname.match(/^\/fonts\/([^/]+)$/)
     if (font) {
       if (!tokenOk(url)) return sendError(res, 403, 'forbidden', 'Invalid token', { reason: 'host.invalid_token' })
@@ -565,15 +612,11 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     if (!hostOk(req) || url.pathname !== '/ws' || !tokenOk(url) || req.headers.origin !== origin()) return reject(403, 'Forbidden')
     const buffered: string[] = []
     let ws: import('ws').WebSocket | undefined
-    openStudiodLink({
-      socketPath: opts.socketPath,
-      tokenPath: opts.tokenPath,
-      client: opts.client,
+    openLink({
       onMessage: line => { if (ws) ws.send(line); else buffered.push(line) },
       onClose: () => ws?.close(1011, 'studiod_closed'),
     }).then(
       link => {
-        sockets.add(link)
         wss.handleUpgrade(req, socket, head, client => {
           ws = client
           const { capabilities, people, userId } = link.server
@@ -592,7 +635,7 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
             }
             link.send(line)
           })
-          client.on('close', () => { link.close(); sockets.delete(link) })
+          client.on('close', () => link.close())
         })
       },
       () => reject(503, 'Service Unavailable'),
@@ -609,9 +652,29 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
     url: `${origin()}/#t=${token}`,
     port,
     token,
+    pause() {
+      if (transfers) return { paused: false, transfers }
+      paused = true
+      return { paused: true }
+    },
+    async releaseLinks() {
+      released = true
+      opened.abort(updating())
+      for (const client of wss.clients) client.terminate()
+      await Promise.allSettled(opening)
+      const gone = new Promise<void>(resolve => { linkGone = () => { if (!links.size) resolve() } })
+      for (const link of links) link.close()
+      linkGone()
+      await gone
+    },
+    resume() {
+      if (released) opened = new AbortController()
+      released = false
+      paused = false
+    },
     async close() {
       for (const client of wss.clients) client.terminate()
-      for (const link of sockets) link.close()
+      for (const link of links) link.close()
       await new Promise<void>(r => server.close(() => r()))
     },
   }

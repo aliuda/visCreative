@@ -208,6 +208,19 @@ export function openSpaceDbAtMigration(file: string, level: number): SpaceDb {
 }
 
 export type SqliteClient = Database.Database
+
+/**
+ * RFC 0065: move the WAL into the database file before an update. It is extra safety, never a condition: the next open reads
+ * a WAL that is left. A busy checkpoint does not throw, it says so in its row, so the row is read.
+ */
+export function checkpointWal(client: SqliteClient): 'done' | 'busy' | 'failed' {
+  try {
+    client.pragma('busy_timeout = 0')
+    const [row] = client.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+    return row?.busy === 0 ? 'done' : 'busy'
+  } catch { return 'failed' }
+}
+
 /** A bare SQLite connection without pragmas or migrations, for files that are not live project databases (RFC 0054). */
 export function openSqliteFile(file: string, options?: Database.Options): SqliteClient {
   return new Database(file, options)

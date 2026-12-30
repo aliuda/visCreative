@@ -11,7 +11,7 @@ type SlotSource = {
 }
 
 // Immediate app.db write transactions serialize reservations across all projects; project state remains in each space.db.
-export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
+export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now, isFrozen = () => false) {
   let draining = false
   const key = (spaceId: string) => `work.slotLimit.${spaceId}`
   function limit(spaceId: string): number | null {
@@ -58,7 +58,7 @@ export function createWorkSlots(db: AppDb, source: SlotSource, now = Date.now) {
     }
   }
   function drain() {
-    if (draining) return
+    if (draining || isFrozen()) return
     draining = true
     try {
       for (const queued of waiting()) {

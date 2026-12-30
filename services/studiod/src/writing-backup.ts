@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { newId, VisError } from '@vis/domain'
 import { BACKUP_LIMITS, WorkBackupManifest, type MethodParams, type MethodResult, type SpaceSummary } from '@vis/protocol'
 import { appSchema as a, eq, fingerprint, latestSpaceMigration, openSpaceDb, type AppDb } from '@vis/storage'
+import type { AdmissionGate } from './admission'
 import { PackageRefused, safeDirectoryName, snapshotSpaceDb, uniquePath, verifyWorkBackupDb } from './project-package'
 import { suffixedProjectName, type SpaceHost, type SpaceRegistry } from './space-host'
 import { readZip } from './zip'
@@ -44,7 +45,7 @@ function localDate(ms: number) {
  * whole space.db zipped with its manifest, written beside its final name and renamed into place. Restore always makes a
  * new work through a staged directory and never touches an existing space.
  */
-export function createWorkBackups(deps: { appDb: AppDb; spaces: SpaceRegistry; dataDir: string; now?: () => number; keep?: number; intervalMs?: number }) {
+export function createWorkBackups(deps: { appDb: AppDb; spaces: SpaceRegistry; dataDir: string; now?: () => number; keep?: number; intervalMs?: number; admission?: Pick<AdmissionGate, 'run' | 'isFrozen'> }) {
   const { appDb, spaces } = deps
   const now = deps.now ?? Date.now
   const keep = Math.max(1, Math.min(100, deps.keep ?? BACKUP_LIMITS.rollingKeep))
@@ -208,14 +209,15 @@ export function createWorkBackups(deps: { appDb: AppDb; spaces: SpaceRegistry; d
   let running: Promise<void> | undefined
   /** Snapshot every open work that changed; never two passes at once. */
   function rollingTick(): Promise<void> {
-    running ??= (async () => {
-      try {
-        for (const host of spaces.opened()) {
-          if (host.kind !== 'work') continue
-          try { await snapshotIfChanged(host) } catch { /* one work failing must not stop the others; the next pass retries */ }
-        }
-      } finally { running = undefined }
-    })()
+    if (deps.admission?.isFrozen()) return Promise.resolve()
+    const admitted = <T>(run: () => Promise<T>) => deps.admission ? deps.admission.run(run) : run()
+    // Cleared after the assignment: a pass that finds nothing to do ends before it, and would otherwise be the last one
+    running ??= admitted(async () => {
+      for (const host of spaces.opened()) {
+        if (host.kind !== 'work') continue
+        try { await snapshotIfChanged(host) } catch { /* one work failing must not stop the others; the next pass retries */ }
+      }
+    }).finally(() => { running = undefined })
     return running
   }
 

@@ -4,21 +4,26 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ALL_OS } from './ci-matrix.mjs'
 import { compareVersions, isReleasable, main, nextPreview, riskyChanges, runProgram, touchesTelemetry, upsertSiteEntry } from './release-daily.mjs'
+import { UpdateManifest, compareSemver, isStrictSemver } from '../packages/protocol/src/update'
 import { assetNames, REPO_URL } from './release-manifest.mjs'
 import { repo, temp, write } from './testing/git-repo'
+import cases from './testing/site-feed-cases.json'
 
 const REPO = new URL(REPO_URL).pathname.slice(1)
 const LAST = '0.2.0-preview.3'
 const NEXT = '0.2.0-preview.4'
 const RUN = '77'
 const SITE_DATA = 'src/data/releases.json'
+const SITE_FEED = 'scripts/update-manifest.ts'
+/** The website's own script when its checkout is given, else the stand-in; the cases below hold both to the same rules */
+const siteFeed = () => readFileSync(process.env.VIS_SITE_REPO ? join(process.env.VIS_SITE_REPO, SITE_FEED) : new URL('./testing/site-update-manifest.ts', import.meta.url), 'utf8')
 const text = (en: string) => ({ zh: `中文 ${en}`, en })
 const manifest = (version: string, extra: object = {}) => ({ version, date: '2026-02-28', headline: text('Headline'), summary: text('Summary.'), changes: [text('Smoother')], ...extra })
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 type Asset = { name: string, size: number, digest: string, state: string }
-type Release = { id: number, tag_name: string, draft: boolean, prerelease: boolean, target_commitish: string, html_url: string, assets: Asset[] }
+type Release = { id: number, tag_name: string, draft: boolean, prerelease: boolean, target_commitish: string, html_url: string, published_at: string | null, assets: Asset[] }
 
 /** The files of a release as GitHub lists them, and the evidence of the run that built them */
 function built(version: string, commit: string) {
@@ -34,7 +39,7 @@ function built(version: string, commit: string) {
   return { evidence, assets }
 }
 
-const release = (id: number, version: string, commit: string, draft = false): Release => ({ id, tag_name: `v${version}`, draft, prerelease: true, target_commitish: commit, html_url: `https://example.com/v${version}`, assets: built(version, commit).assets })
+const release = (id: number, version: string, commit: string, draft = false): Release => ({ id, tag_name: `v${version}`, draft, prerelease: true, target_commitish: commit, html_url: `https://example.com/v${version}`, published_at: draft ? null : '2026-02-28T12:00:00Z', assets: built(version, commit).assets })
 
 /**
  * A product repository with one release and then `changes`, real Git and a stand-in for everything outside of it: GitHub is
@@ -86,7 +91,7 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
     }
     const byId = /^releases\/(\d+)$/.exec(path)
     const found = world.releases.find(({ id }) => id === Number(byId?.[1]))
-    if (byId && args.includes('PATCH')) return Object.assign(found!, { draft: false })
+    if (byId && args.includes('PATCH')) return Object.assign(found!, { draft: false, published_at: '2026-02-28T12:00:00Z' })
     if (byId) return found
     if (path.startsWith('releases?')) return [world.releases]
     if (path.startsWith('releases/tags/')) return world.releases.find(({ draft, tag_name }) => !draft && path.endsWith(`/${tag_name}`))
@@ -124,6 +129,7 @@ function setup(changes: Record<string, string> = { 'apps/web/src/a.ts': 'new\n' 
         writeFileSync(join(value('--dir'), `evidence-${platform}.json`), JSON.stringify(world.evidence[platform]))
         return ''
       }
+      if (command === process.execPath && args[0] === SITE_FEED) return runProgram(command, args, options)
       calls.push([command === process.execPath ? 'node' : command.split(/[\\/]/).at(-1), ...args].join(' '))
       return ''
     },
@@ -179,6 +185,23 @@ describe('rules', () => {
     const header = 'diff --git a/telemetry.ts b/telemetry.ts\n'
     expect(touchesTelemetry(`${header}@@ -1,2 +1 @@ export function consent() {\n-old\n`)).toBe(false)
     expect(touchesTelemetry(`${header}@@ -1 +1 @@\n-old\n@@ -9,2 +9 @@\n const consent = read()\n-if (!granted) return\n`)).toBe(true)
+  })
+
+  // The vectors of packages/protocol/src/update.test.ts. The large numbers are the same value as a double
+  const ORDERED = ['0.1.0-preview.2', '0.1.0-preview-win.1', '0.2.0-preview.9', '0.2.0-preview.10', '0.2.0', '0.10.0-preview.1', '1.0.0-1', '1.0.0-a', '1.0.0-a.1',
+    '1.0.0-preview.9007199254740992', '1.0.0-preview.9007199254740993', '1.9.0', '1.10.0', '9007199254740992.0.0', '9007199254740993.0.0']
+
+  it('orders versions as the installed app does, also beyond the precision of a double', () => {
+    expect(ORDERED.toReversed().sort(compareVersions)).toEqual(ORDERED)
+    for (const a of ORDERED) for (const b of ORDERED) expect(Math.sign(compareVersions(a, b)), `${a} ${b}`).toBe(Math.sign(compareSemver(a, b)))
+    for (const bad of ['v1.0.0', '1.0', '01.0.0', '1.0.0-01', '1.0.0+build', '1.0.0-', '', '1.0.0\n', `1.0.0-${'a'.repeat(60)}`]) {
+      expect(isStrictSemver(bad)).toBe(false)
+      expect(() => compareVersions(bad, '1.0.0'), bad).toThrow('strict version')
+      expect(() => nextPreview(bad), bad).toThrow('strict version')
+    }
+    expect(nextPreview('1.0.0-preview.9007199254740992')).toBe('1.0.0-preview.9007199254740993')
+    const inserted = ORDERED.reduce<{ version: string }[]>((entries, version) => upsertSiteEntry(entries, { version }), [])
+    expect(inserted.map(({ version }) => version)).toEqual(ORDERED.toReversed())
   })
 
   it('keeps the website list newest first and the captures of a known entry', () => {
@@ -468,6 +491,18 @@ describe('publish', slow, () => {
   })
 })
 
+describe('the feed of the website', slow, () => {
+  it.each(cases)('$name', ({ entry, feed, problem }) => {
+    const dir = temp()
+    write(dir, SITE_FEED, siteFeed())
+    write(dir, SITE_DATA, json([entry]))
+    const generate = () => JSON.parse(runProgram(process.execPath, [SITE_FEED, 'generate'], { cwd: dir }))
+    if (problem) return expect(generate).toThrow(problem)
+    expect(generate()).toEqual(feed)
+    expect(UpdateManifest.parse(feed)).toEqual(feed)
+  })
+})
+
 describe('sync-site', slow, () => {
   function site() {
     const state = setup()
@@ -476,15 +511,17 @@ describe('sync-site', slow, () => {
     const { dir, git } = repo()
     const others = json([{ version: LAST, media: [{ name: 'shot' }] }])
     write(dir, SITE_DATA, others)
+    write(dir, SITE_FEED, siteFeed())
     git(['add', '.'])
     git(['update-index', '--add', '--cacheinfo', `160000,${'c'.repeat(40)},vendor/viscreative`])
     git(['commit', '-qm', 'site'])
     // An empty directory is a submodule that is not checked out
     mkdirSync(join(dir, 'vendor/viscreative'), { recursive: true })
     git(['update-ref', 'refs/remotes/origin/main', 'HEAD'])
-    const sync = (...extra: string[]) => state.run('sync-site', '--version', NEXT, '--site-repo', dir, ...extra)
+    const sync = (...extra: string[]) => state.run('sync-site', '--version', NEXT, '--site-repo', dir, '--run-id', RUN, ...extra)
     const data = () => readFileSync(join(dir, SITE_DATA), 'utf8')
-    return { ...state, site: dir, siteGit: git, others, sync, data }
+    const feed = () => JSON.parse(runProgram(process.execPath, [SITE_FEED, 'generate'], { cwd: dir }))
+    return { ...state, site: dir, siteGit: git, others, sync, data, feed }
   }
 
   it('adds the entry, runs the tests and does not deploy', async () => {
@@ -496,6 +533,106 @@ describe('sync-site', slow, () => {
     expect(siteGit(['status', '--porcelain'])).toBe(`M ${SITE_DATA}`.padStart(SITE_DATA.length + 3))
     // Again, for example after a test failed
     expect(await sync()).toBe(0)
+  })
+
+  it('records what the run built and when it was published, and the website makes its feed from that (RFC 0065)', async () => {
+    const { sync, data, feed } = site()
+    await sync()
+    const { macInstaller, windowsInstaller } = assetNames(NEXT)
+    const url = (name: string) => `${REPO_URL}/releases/download/v${NEXT}/${name}`
+    const artifacts = { 'darwin-arm64': { format: 'dmg', url: url(macInstaller), size: 11, sha256: hash(macInstaller) }, 'win32-x64': { format: 'nsis', url: url(windowsInstaller), size: 13, sha256: hash(windowsInstaller) } }
+    expect(JSON.parse(data())[0]).toMatchObject({ publishedAt: '2026-02-28T12:00:00Z', artifacts })
+    expect(feed()).toMatchObject({ version: NEXT, channel: 'preview', publishedAt: '2026-02-28T12:00:00Z', retracted: false, notes: text('Summary.'), artifacts })
+    // What the website publishes is what installed apps accept
+    expect(UpdateManifest.parse(feed())).toEqual(feed())
+  })
+
+  it.each<[string, (state: ReturnType<typeof site>) => void, string]>([
+    ['a file was replaced after publishing', ({ world }) => { world.releases[1]!.assets[0]!.digest = `sha256:${'0'.repeat(64)}` }, 'differs from what the run built'],
+    ['the run built another version', ({ world }) => { world.evidence = built(LAST, 'a'.repeat(40)).evidence }, 'evidence of this run has another'],
+    ['the release has no publication time', ({ world }) => { world.releases[1]!.published_at = null }, 'no publication time'],
+  ])('records nothing when %s', async (_name, arrange, message) => {
+    const state = site()
+    arrange(state)
+    await expect(state.sync()).rejects.toThrow(message)
+    expect([state.data(), state.calls]).toEqual([state.others, []])
+  })
+
+  /** Changes the recorded entry the way somebody else would: in the website's own main */
+  function edit({ site: dir, siteGit, data }: ReturnType<typeof site>, change: (entry: any) => void) {
+    const entries = JSON.parse(data())
+    change(entries[0])
+    write(dir, SITE_DATA, json(entries))
+    siteGit(['commit', '-qam', 'edit'])
+    siteGit(['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+  }
+
+  it('repeats a sync without a change, whatever the order of the recorded fields and what the website added', async () => {
+    const state = site()
+    await state.sync()
+    edit(state, entry => {
+      const { size, sha256, url, format } = entry.artifacts['darwin-arm64']
+      entry.artifacts = { 'win32-x64': entry.artifacts['win32-x64'], 'darwin-arm64': { size, sha256, inPlace: false, url, format } }
+      entry.media = [{ name: 'shot' }]
+    })
+    const recorded = state.data()
+    expect(await state.sync()).toBe(0)
+    expect(JSON.parse(state.data())[0]).toEqual(JSON.parse(recorded)[0])
+  })
+
+  it.each<[string, (entry: any) => void]>([
+    ['hash', entry => { entry.artifacts['win32-x64'].sha256 = '0'.repeat(64) }], ['size', entry => { entry.artifacts['darwin-arm64'].size++ }],
+    ['time', entry => { entry.publishedAt = '2026-02-27T12:00:00Z' }], ['file', entry => { delete entry.artifacts['darwin-arm64'] }],
+  ])('never replaces a recorded %s', async (_name, change) => {
+    const state = site()
+    await state.sync()
+    edit(state, change)
+    const recorded = state.data()
+    await expect(state.sync()).rejects.toThrow('never replaced')
+    expect(state.data()).toBe(recorded)
+  })
+
+  it('needs the run that built the release', async () => {
+    const { run, site: dir, data, others } = site()
+    await expect(run('sync-site', '--version', NEXT, '--site-repo', dir)).rejects.toThrow('--run-id')
+    expect(data()).toBe(others)
+  })
+
+  const withdrawal = { [`docs/releases/v${NEXT}.json`]: json(manifest(NEXT, { withdrawn: true, withdrawnReason: text('Broken exports') })) }
+
+  it('withdraws a version whose files are already gone, and keeps what was recorded', async () => {
+    const { sync, run, site: dir, data, feed, world, save } = site()
+    await sync()
+    const before = feed()
+    save({ [`docs/releases/v${NEXT}.json`]: json(manifest(NEXT, { withdrawn: true })) })
+    world.releases.pop()
+    const withdraw = () => run('sync-site', '--version', NEXT, '--site-repo', dir)
+    await expect(withdraw()).rejects.toThrow('withdrawnReason')
+    save(withdrawal)
+    expect(await withdraw()).toBe(0)
+    expect(feed()).toEqual({ ...before, retracted: true, reason: text('Broken exports') })
+    expect(UpdateManifest.parse(feed())).toEqual(feed())
+    expect(JSON.parse(data())[0]).toMatchObject({ withdrawn: true, publishedAt: before.publishedAt, artifacts: before.artifacts })
+  })
+
+  it.each(['publishedAt', 'artifacts'])('refuses to withdraw the newest version without its recorded %s, before it writes', async field => {
+    const state = site()
+    await state.sync()
+    edit(state, entry => { delete entry[field] })
+    state.save(withdrawal)
+    const recorded = state.data()
+    const ran = state.calls.length
+    await expect(state.run('sync-site', '--version', NEXT, '--site-repo', state.site)).rejects.toThrow('nothing was written')
+    expect([state.data(), state.calls.length]).toEqual([recorded, ran])
+  })
+
+  it('takes the entry back when the website cannot make a feed from it', async () => {
+    const state = site()
+    write(state.site, SITE_FEED, 'console.error("another rule"); process.exitCode = 1\n')
+    state.siteGit(['commit', '-qam', 'stricter'])
+    state.siteGit(['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    await expect(state.sync()).rejects.toThrow('another rule')
+    expect([state.data(), state.calls]).toEqual([state.others, []])
   })
 
   it('deploys only with --deploy, and only what is merged', async () => {
