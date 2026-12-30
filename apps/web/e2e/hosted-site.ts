@@ -13,7 +13,8 @@ import { PROTOCOL_VERSION, type NodeView, type TimelineDoc } from '../../../pack
 
 const web = fileURLToPath(new URL('../', import.meta.url))
 export const COMMIT = '0123456789abcdef0123456789abcdef01234567'
-const PROJECT = 'c'.repeat(64)
+// A short fragment of the project ID must never occur in a random event UUID.
+export const PROJECT = 'p'.repeat(64)
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' }
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'none'"
 const cut: TimelineDoc = { version: 1, tracks: [{ id: 'main', kind: 'video', muted: false, volume: 1, clips: [

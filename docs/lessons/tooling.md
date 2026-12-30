@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A random event ID can resemble part of a project ID
+
+The [hosted telemetry test](../../apps/web/e2e/browser-host-telemetry.e2e.ts) flagged a project ID leak when a random event UUID contained `cccc`. Use a [project ID](../../apps/web/e2e/hosted-site.ts) with a character outside the hexadecimal alphabet so the test can still catch four-character fragments anywhere in the payload.
+
 ## A pending scan can still be checking the source files
 
 The [relink gateway test](../../services/studiod/src/source-relink-gateway.test.ts) sometimes read an undefined abort signal. With `waitMs: 0`, the [pending reply](../../services/studiod/src/owned-flights.ts) can arrive before [the scan](../../services/studiod/src/source-relink.ts) reaches the file reader. Wait for the reader’s signal to report `aborted === false` before closing the connection, then check that it becomes true.
