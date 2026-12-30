@@ -12,7 +12,7 @@ import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
 import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
-import { appSchema, openAppDb, currentSeq, eq, spaceSchema as s } from '@vis/storage'
+import { appSchema, openAppDb, currentSeq, eq, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
 import type { AgentRuntimeFactory } from './space-host'
@@ -3806,7 +3806,8 @@ describe('Agent scene gateway permissions', () => {
     const set = (next: SceneDoc): CanvasOp => ({ op: 'scene.set', slotId: main().slotId, expectedRevision: main().revision, doc: next })
     const write = (next: SceneDoc, caller = a) => caller.call('canvas.apply', { requestId: rid(), ops: [set(next)] })
     const refuse = async (ops: CanvasOp[], reason: string, params = {}, hint?: string) => {
-      const seq = currentSeq(host.db)
+      // A fresh subscription settles work cards deferred by earlier edits before taking the cursor.
+      const { seq } = await c.call('events.subscribe', { spaceId })
       const before = host.canvas.get({})
       await expect(a.call('canvas.apply', { requestId: rid(), ops })).rejects.toMatchObject({ code: 'forbidden', rpc: { data: { reason, params, ...(hint === undefined ? {} : { hint }) } } })
       expect(currentSeq(host.db)).toBe(seq)
@@ -3927,6 +3928,18 @@ describe('Agent scene gateway permissions', () => {
       expect(f.main().content).toEqual({ type: 'scene', doc: { ...edited, views: [{ ...edited.views[0], still: null }, doc.views[0]] } })
       await f.write({ ...doc, objects: [doc.objects[0]!], views: [doc.views[0]!] })
       expect(f.main().content).toEqual({ type: 'scene', doc: { ...doc, objects: [doc.objects[0]], views: [doc.views[0]] } })
+    } finally { f.close() }
+  })
+
+  it('keeps a pending work card from an earlier Agent edit separate from a refused duration change', async () => {
+    const doc: SceneDoc = { ...EMPTY_SCENE, durationS: 5, objects: [object({ createdBy: 'user', tracks: { hidden: [{ t: 4, value: true }] } })] }
+    const f = await setup(doc)
+    try {
+      // A direct edit leaves its work card pending without relying on a slow gateway poll.
+      f.host.canvas.apply({ kind: 'agent', sessionId: f.session.sessionId }, { requestId: rid(), ops: [f.set({ ...doc, durationS: 6 })] })
+      const editSeq = currentSeq(f.host.db)
+      await f.refuse([f.set({ ...doc, durationS: 3, objects: [object({ createdBy: 'user' })] })], 'scene.duration_protected')
+      expect(readEventsAfter(f.host.db, editSeq)).toMatchObject([{ type: 'work.itemChanged', payload: { lastChangeSeq: editSeq } }])
     } finally { f.close() }
   })
 

@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A refused RPC can flush a previous edit's work card
+
+The [scene permission tests](../../services/studiod/src/gateway.test.ts) saw the project event sequence advance by one on Windows even though the canvas stayed unchanged. The [gateway](../../services/studiod/src/gateway.ts) can defer a slow work card refresh until another request finishes, including a refusal. Take the baseline cursor from a fresh `events.subscribe` snapshot, which settles pending cards first. Keep the exact sequence and canvas comparisons after the refusal.
+
 ## Private evaluation bundles can outlive a run
 
 A killed evaluation can leave a daemon containing local fixture paths in the distribution directory. The [evaluation build](../../apps/web/agent-eval/alignment-build.mjs) needs the daemon’s runtime assets beside it. Share [the bundle settings](../../services/studiod/build-options.mjs) for version and channel metadata and [exclude evaluation bundles during staging](../../apps/desktop/stage.mjs) even when cleanup never ran.
