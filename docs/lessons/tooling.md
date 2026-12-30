@@ -767,3 +767,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the test set `scrollTop` and waited 50 ms. Chromium could still be waiting to deliver the scroll event when React rendered the next message, so the panel was still following the end.
 - **Instead:** wait for the expected content to render, listen for the scroll event before moving the viewport, and verify the position it reports before adding content. Check the position again after the new content has gone through layout.
 - **Found in:** [the hand-over conversation tests](../../apps/web/src/client/App.hand-over.test.ts), [RFC 0062](../rfc/0062-hand-over.md).
+
+## The Claude catalog timeout starts before the query
+
+- **Symptom:** the first query was missing on macOS CI, and the retry failed with `Cannot read the Claude model catalog` on Ubuntu CI. The process cleanup test can also reach its exit check before a child exists.
+- **Cause:** each attempt starts its timer before reading `settings.json`. A slow read can exhaust the 10 ms or 50 ms test budget before the fake SDK runs.
+- **Instead:** fake only `setTimeout` and `clearTimeout`. Wait for the fake query to finish setup before advancing the clock, and keep it paused through the retry.
+- **Found in:** [Claude adapter tests](../../packages/workbench/claude/src/adapter.test.ts), [macOS CI](https://github.com/aliuda/visCreative/actions/runs/53085961978/job/164386309442).
