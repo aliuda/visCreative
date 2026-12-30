@@ -2,7 +2,9 @@
 // directory. No Agents, models or paid services are used.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,12 +22,19 @@ const ready = existsSync(electronBinary) && existsSync(join(desktop, 'dist', 'ma
 
 let dataDir: string
 let electronApp: ElectronApplication | undefined
+// Chromium's dictionary downloads bypass webRequest. Catch HTTPS tunnels locally before any can leave the machine.
+const tunnels: string[] = []
+const proxy = createServer((_request, response) => response.writeHead(403).end()).on('connect', (request, socket) => {
+  tunnels.push(request.url!)
+  socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+})
+const args = () => ['--lang=de', `--proxy-server=127.0.0.1:${(proxy.address() as AddressInfo).port}`, desktop]
 const env = () => ({ ...process.env, VIS_DATA_DIR: dataDir, VIS_PROJECTS_DIR: join(dataDir, 'projects') } as Record<string, string>)
 const tokenPath = () => join(dataDir, 'run', 'studiod.token')
 const link = () => openStudiodLink({ socketPath: studiodEndpoint(dataDir), tokenPath: tokenPath() })
 
 async function launch(): Promise<Page> {
-  electronApp = await _electron.launch({ executablePath: electronBinary, args: [desktop], env: env() })
+  electronApp = await _electron.launch({ executablePath: electronBinary, args: args(), env: env() })
   const page = await electronApp.firstWindow()
   const admin = await link()
   let projects = (await admin.call('space.list')).spaces as SpaceSummary[]
@@ -42,9 +51,13 @@ async function launch(): Promise<Page> {
 }
 
 describe.runIf(ready)('desktop shell', () => {
-  beforeAll(() => { dataDir = mkdtempSync(join(tmpdir(), 'vis-desktop-smoke-')) })
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), 'vis-desktop-smoke-'))
+    await new Promise<void>(resolve => { proxy.listen(0, '127.0.0.1', resolve) })
+  })
   afterAll(async () => {
     await electronApp?.close().catch(() => {})
+    proxy.close()
     // studiod outlives the app by design; stop it before removing its data.
     const admin = await link().catch(() => undefined)
     if (admin) {
@@ -78,7 +91,7 @@ describe.runIf(ready)('desktop shell', () => {
     expect(new URL(page.url()).origin).toBe(origin)
 
     // A second launch defers to the running app instead of opening another.
-    const second = spawn(electronBinary, [desktop], { env: env(), stdio: 'ignore' })
+    const second = spawn(electronBinary, args(), { env: env(), stdio: 'ignore' })
     expect(await new Promise(resolve => second.once('exit', resolve))).toBe(0)
     expect(app.windows()).toHaveLength(1)
 
@@ -94,5 +107,13 @@ describe.runIf(ready)('desktop shell', () => {
     expect(readFileSync(tokenPath(), 'utf8')).toBe(token)
     expect(new URL(again.url()).origin).toBe(origin)
     expect(await again.evaluate(() => localStorage.getItem('vis.smoke'))).toBe('kept')
+
+    if (process.platform !== 'darwin') {
+      expect(await electronApp!.evaluate(({ app }) => app.getLocale())).toBe('de')
+      // Prove the proxy saw traffic from the default session, including any dictionary lookup on either launch.
+      await electronApp!.evaluate(({ session }) => session.defaultSession.fetch('https://control.invalid/').catch(() => {}))
+      expect(tunnels).toEqual(['control.invalid:443'])
+      expect(await electronApp!.evaluate(({ session }) => session.defaultSession.getSpellCheckerLanguages())).toEqual([])
+    }
   }, 90_000)
 })

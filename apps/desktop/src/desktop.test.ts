@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startOnStablePort } from './host-port'
 import { appLayout, type LayoutInput } from './layout'
 import { describeStudiodStartError, desktopMessages } from './messages'
-import { navigationTarget, permissionAllowed } from './navigation'
+import { disableDictionaryDownloads, navigationTarget, permissionAllowed } from './navigation'
 import { ensureStudiod, startStudiodProcess, studiodLogPath, StudiodStartError, windowsStartScript } from './studiod-process'
 import { InvalidStudiodProxyError } from '../../../runtime/studiod-env'
 
@@ -231,6 +231,18 @@ describe('startOnStablePort', () => {
 
 describe('navigation', () => {
   const origin = 'http://127.0.0.1:51234'
+
+  it.each(['linux', 'win32'] as const)('clears Chromium dictionary languages on %s', platform => {
+    const session = { setSpellCheckerLanguages: vi.fn() }
+    disableDictionaryDownloads(session, platform)
+    expect(session.setSpellCheckerLanguages).toHaveBeenCalledExactlyOnceWith([])
+  })
+
+  it('leaves the macOS system spell checker alone', () => {
+    const session = { setSpellCheckerLanguages: vi.fn() }
+    disableDictionaryDownloads(session, 'darwin')
+    expect(session.setSpellCheckerLanguages).not.toHaveBeenCalled()
+  })
 
   it('keeps the host origin in the app, sends web links to the browser and drops everything else', () => {
     expect(navigationTarget(`${origin}/#t=abc`, origin)).toBe('app')
