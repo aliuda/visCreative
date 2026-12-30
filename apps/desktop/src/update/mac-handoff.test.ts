@@ -1,7 +1,7 @@
 // The helper is a shell script, so these run it. The app is a real process; the system's tools are stand-ins that can lie.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -254,11 +254,12 @@ describe.skipIf(process.platform === 'win32')('macOS handoff', () => {
 
   it.runIf(process.platform === 'darwin')('sees a second copy with the real tools of the system', async () => {
     app.kill('SIGKILL')
-    // Not a copy of this Node: Homebrew's loads its library from beside itself, so a copy elsewhere ends at once. A copied system
-    // program needs a signature of its own, or macOS kills it.
-    copyFileSync('/bin/sleep', exe())
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', exe()], { stdio: 'ignore' })
-    const copy = () => spawn(exe(), ['60'], { stdio: 'ignore' })
+    // A re-signed copy of /bin/sleep crashed on macOS 15. Build the executable in place and let it expire if the test runner dies.
+    root = realpathSync(root)
+    execFileSync('/usr/bin/cc', ['-x', 'c', '-', '-o', exe()], {
+      input: '#include <unistd.h>\nint main(void) { sleep(180); return 0; }\n',
+    })
+    const copy = () => spawn(exe(), { stdio: 'ignore' })
     app = copy()
     const other = copy()
     try {
@@ -270,6 +271,10 @@ describe.skipIf(process.platform === 'win32')('macOS handoff', () => {
       handoff.authorize()
       await quit()
       await new Promise(resolve => setTimeout(resolve, 2000))
+      const pid = String(other.pid)
+      expect(execFileSync(MAC_TOOLS.ps, ['-ww', '-p', pid, '-o', 'comm='], { encoding: 'utf8' }).trim()).toBe(exe())
+      const files = execFileSync(MAC_TOOLS.lsof, ['-nPw', '-a', '-p', pid, '-Fpf', '--', exe()], { encoding: 'utf8' })
+      expect(files.split('\n')).toEqual(expect.arrayContaining([`p${pid}`, 'ftxt']))
       expect([handoff.result(), opened()]).toEqual([undefined, undefined])
       other.kill('SIGKILL')
       await expect.poll(() => handoff!.result(), { timeout: PATIENCE }).toBe('handed_to_author')

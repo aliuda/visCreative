@@ -721,11 +721,11 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Instead:** remove with `unlinkSync` and accept only success or `ENOENT`. Take the same care with a missing file that stands for something else: studiod's token is written after it listens, so only the endpoint shows whether it runs.
 - **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/desktop/src/update/windows-handoff.ts`, `apps/web/src/host/studiod-link.ts`.
 
-## A copied `node` may not run on macOS
+## A copied executable may not run on macOS
 
-- **Symptom:** a test copies `process.execPath` to stand for another program, and passes or fails depending on how Node was installed.
-- **Cause:** the official build is one file, but Homebrew's is a small launcher that loads `libnode` by a path relative to itself. The copy ends with `dyld: Library not loaded`, unseen when its output is ignored. A copy of a system program is killed as well, because its signature only holds in its original place.
-- **Instead:** copy `/bin/sleep` and sign the copy with `codesign --force --sign -`. Check that the process is alive before testing what observes it.
+- **Symptom:** a process in the handoff test died before the helper started. A copy of Node failed on some machines, and a re-signed copy of `/bin/sleep` exited with `SIGSEGV` on macOS 15.
+- **Cause:** Homebrew's Node launcher loads `libnode` relative to itself. A copy elsewhere ends with `dyld: Library not loaded`, unseen when its output is ignored. The signal alone did not explain the crash of the copied system program.
+- **Instead:** compile a small program with `/usr/bin/cc` in the temporary app bundle. Start both copies from that executable and check that `ps` and `lsof` still identify the second one after the first exits.
 - **Found in:** `apps/desktop/src/update/mac-handoff.test.ts`, [RFC 0065](../rfc/0065-in-app-updates.md).
 
 ## Windows needs a named pipe for local studiod tests
