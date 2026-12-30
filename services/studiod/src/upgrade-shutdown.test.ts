@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '@vis/generation'
 import { PROTOCOL_VERSION, type ActivityCounts } from '@vis/protocol'
 import { checkpointWal, openSqliteFile, spaceSchema as s } from '@vis/storage'
+import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { createAdmissionGate } from './admission'
 import { listenCloudUploads } from './cloud-upload-server'
 import { openSpaceHost, type AgentRuntimeFactory } from './space-host'
@@ -207,9 +208,10 @@ describe('Starts that come from inside', () => {
     const id = '3f2b8c1e-5a4d-4e6f-8a9b-0c1d2e3f4a5b'
     let received!: () => void
     const receiving = new Promise<void>(resolve => { received = resolve })
-    let counted = 0
-    const socketPath = join(dir, 'up.sock')
-    const server = await listenCloudUploads(socketPath, 'secret', { async receive() { counted = admission.operations(); await receiving } }, admission)
+    let counted!: (operations: number) => void
+    const started = new Promise<number>(resolve => { counted = resolve })
+    const socketPath = studiodEndpoint(dir)
+    const server = await listenCloudUploads(socketPath, 'secret', { async receive() { counted(admission.operations()); await receiving } }, admission)
     const post = () => new Promise<number>((resolve, reject) => {
       const req = request({ socketPath: `${socketPath}.uploads`, path: `/cloud-uploads/${id}`, method: 'POST', headers: { Authorization: 'Bearer secret' } }, res => { res.resume(); resolve(res.statusCode!) })
       req.on('error', reject)
@@ -217,7 +219,7 @@ describe('Starts that come from inside', () => {
     })
     try {
       const first = post()
-      await vi.waitFor(() => expect(counted).toBe(1))
+      expect(await Promise.race([started, first])).toBe(1)
       expect(admission.freezeIfIdle(() => ({ ...ZERO, activeOperations: admission.operations() }))).toMatchObject({ frozen: false })
       received()
       expect(await first).toBe(204)

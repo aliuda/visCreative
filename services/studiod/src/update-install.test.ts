@@ -12,6 +12,7 @@ import { ensureStudiod } from '../../../apps/desktop/src/studiod-process'
 import { createDaemonOwner } from '../../../apps/desktop/src/update/daemon-owner'
 import { createShellEvents } from '../../../apps/desktop/src/update/shell-events'
 import { createInstallSteps, type StepDeps } from '../../../apps/desktop/src/update/steps'
+import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 import { startStudiod, type Studiod } from './studiod'
 
 let dir: string
@@ -410,7 +411,8 @@ describe('A second start while the app closes (RFC 0063)', () => {
     })
 
     it('does not believe that nobody is there while the daemon is connected', async () => {
-      const { stopped, arrived } = await stopping(launch => launch(), () => openStudiodLink({ socketPath: join(dir, 'nobody.sock'), tokenPath: studiod.tokenPath }).then(link => link.close()))
+      const socketPath = studiodEndpoint(join(dir, 'nobody'))
+      const { stopped, arrived } = await stopping(launch => launch(), () => openStudiodLink({ socketPath, tokenPath: studiod.tokenPath }).then(link => link.close()))
       await expect(stopped).rejects.toMatchObject({ code: 'service_unconfirmed' })
       expect(arrived).toEqual(['allowed'])
     })

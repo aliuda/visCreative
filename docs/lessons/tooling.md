@@ -727,3 +727,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the official build is one file, but Homebrew's is a small launcher that loads `libnode` by a path relative to itself. The copy ends with `dyld: Library not loaded`, unseen when its output is ignored. A copy of a system program is killed as well, because its signature only holds in its original place.
 - **Instead:** copy `/bin/sleep` and sign the copy with `codesign --force --sign -`. Check that the process is alive before testing what observes it.
 - **Found in:** `apps/desktop/src/update/mac-handoff.test.ts`, [RFC 0065](../rfc/0065-in-app-updates.md).
+
+## Windows needs a named pipe for local studiod tests
+
+- **Symptom:** the upgrade test failed with `listen EACCES` on Windows before its first upload.
+- **Cause:** the test passed a temporary file path to Node's local listener. Windows expects a named pipe even when the temporary directory is writable.
+- **Instead:** use [`studiodEndpoint(dataDir)`](../../runtime/studiod-endpoint.ts) for both the listener and the client. It also reserves space for the `.uploads` suffix on POSIX. Use a different data directory to probe an absent daemon.
+- **Found in:** [the upgrade shutdown test](../../services/studiod/src/upgrade-shutdown.test.ts), [RFC 0065](../rfc/0065-in-app-updates.md).
