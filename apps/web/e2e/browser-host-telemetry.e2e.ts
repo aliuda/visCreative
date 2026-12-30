@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type FrameLocator, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { HostedTelemetryRow, HostedTelemetrySender } from '../../../packages/protocol/src/index'
-import { buildHostedBundle, hostedSite, routeHostedCanvas, type HostedSite } from './hosted-site'
+import { buildHostedBundle, hostedSite, PROJECT, routeHostedCanvas, type HostedSite } from './hosted-site'
 import { chromePath, removeTempDir } from './platform'
 
 const artifacts = join(tmpdir(), 'vis-0063-hosted')
@@ -165,7 +165,9 @@ describe.skipIf(!existsSync(chromePath()))('RFC 0063 usage data on the hosted ca
     await child.getByRole('alert').first().waitFor()
     await hide(child)
     await expect.poll(() => site.rows('connect_finished')).toMatchObject([{ outcome: 'failed', stage: 'ticket', error_code: 'other' }])
-    expect(JSON.stringify(site.appRequests.map(({ sender, rows }) => ({ sender, rows })))).not.toMatch(/Harbour|too long|cccc/)
+    const payload = JSON.stringify(site.appRequests.map(({ sender, rows }) => ({ sender, rows })))
+    expect(payload).not.toMatch(/Harbour|too long/)
+    expect(payload).not.toContain(PROJECT.slice(0, 4))
     // The refused ticket is the browser's own network message, not an error of the page
   })
 
