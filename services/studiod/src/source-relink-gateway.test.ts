@@ -148,8 +148,10 @@ it('stops a scan when the connection that asked for it closes', async () => {
     signal = opts.signal
     opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true })
   }))
-  expect(await c.call('media.relinkScan', { ...requests['media.relinkScan'], waitMs: 0 })).toMatchObject({ status: 'pending' })
-  expect(signal!.aborted).toBe(false)
-  c.close()
-  await expect.poll(() => signal!.aborted).toBe(true)
+  try {
+    expect(await c.call('media.relinkScan', { ...requests['media.relinkScan'], waitMs: 0 })).toMatchObject({ status: 'pending' })
+    // The reply can arrive while the scan is still checking which sources are offline.
+    await expect.poll(() => signal?.aborted).toBe(false)
+  } finally { c.close() }
+  await expect.poll(() => signal?.aborted).toBe(true)
 })

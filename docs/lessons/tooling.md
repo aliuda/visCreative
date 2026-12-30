@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A pending scan can still be checking the source files
+
+The [relink gateway test](../../services/studiod/src/source-relink-gateway.test.ts) sometimes read an undefined abort signal. With `waitMs: 0`, the [pending reply](../../services/studiod/src/owned-flights.ts) can arrive before [the scan](../../services/studiod/src/source-relink.ts) reaches the file reader. Wait for the reader’s signal to report `aborted === false` before closing the connection, then check that it becomes true.
+
 ## Chromium can request a dictionary before a window opens
 
 Disabling spell checking on a window still lets Chromium request a dictionary for the session’s locale. Clear the session’s languages immediately outside macOS. The request bypasses `webRequest`, so the [desktop smoke test](../../apps/desktop/e2e/smoke.e2e.ts) starts with a fresh German profile and checks HTTPS connections at a loopback proxy.
