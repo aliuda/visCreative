@@ -685,3 +685,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** since [RFC 0064](../rfc/0064-first-run-onboarding.md) an empty directory is a first run, which opens the sample and gets no default project. The daemon tells by whether `app.db` existed before it started.
 - **Instead:** create an empty `app.db` before the first start to stand for an existing profile, as `spawnNodeFixture` in `apps/web/e2e/platform.ts` and the `verify` skill's `live-run.mjs` do, or create a project, which ends the first run.
 - **Found in:** `apps/web/e2e/platform.ts`, `apps/desktop/e2e/smoke.e2e.ts`.
+
+## A tiny timeout set for one call also limits the retry
+
+- **Symptom:** the Claude catalog timeout test failed once on `ubuntu-24.04`. The retry, which should succeed, was rejected with `Cannot read the Claude model catalog`.
+- **Cause:** the test set a real 10 ms timeout to make the first read time out, and the retry ran under it too. The timeout starts before the settings file is read, so on a loaded runner that read alone used it up and the retry stopped before its query began.
+- **Instead:** fake only `setTimeout` and `clearTimeout`, wait until the first query has started, then advance the clock by the timeout. The retry keeps the same limit, but no real time counts against it.
+- **Found in:** `packages/workbench/claude/src/adapter.test.ts`, 2026-12-30.

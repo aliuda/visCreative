@@ -288,16 +288,28 @@ describe('Claude model catalog', () => {
   })
 
   it('times out, closes the query and ignores its late catalog before retrying', async () => {
-    runtimeOptions.catalogTimeoutMs = 10
-    let release!: (models: ModelInfo[]) => void
-    nextQuery = q => { q.readModels.mockReturnValue(new Promise<ModelInfo[]>(resolve => { release = resolve })) }
-    await expect(runtime.agentOptions('claude', {})).rejects.toMatchObject({ code: 'unavailable' })
-    expect(calls[0]!.closed).toBe(true)
-    expect(calls[0]!.options.abortController!.signal.aborted).toBe(true)
-    release(catalogModels)
-    nextQuery = undefined
-    expect((await runtime.agentOptions('claude', {}))[0]!.label).toBe('Default model')
-    expect(calls).toHaveLength(2)
+    // The timeout also covers the real settings read, which can outlast 10 ms on a loaded runner, so only the test moves the clock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      runtimeOptions.catalogTimeoutMs = 10
+      let release!: (models: ModelInfo[]) => void
+      const started = new Promise<void>(resolve => {
+        nextQuery = q => {
+          q.readModels.mockReturnValue(new Promise<ModelInfo[]>(resolve => { release = resolve }))
+          resolve()
+        }
+      })
+      const timedOut = expect(runtime.agentOptions('claude', {})).rejects.toMatchObject({ code: 'unavailable' })
+      await started
+      await vi.advanceTimersByTimeAsync(10)
+      await timedOut
+      expect(calls[0]!.closed).toBe(true)
+      expect(calls[0]!.options.abortController!.signal.aborted).toBe(true)
+      release(catalogModels)
+      nextQuery = undefined
+      expect((await runtime.agentOptions('claude', {}))[0]!.label).toBe('Default model')
+      expect(calls).toHaveLength(2)
+    } finally { vi.useRealTimers() }
   })
 
   it('disposal closes an in-flight catalog query and rejects later reads', async () => {
