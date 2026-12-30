@@ -1,0 +1,44 @@
+{
+  "version": "0.2.0-preview.5",
+  "date": "2026-12-30",
+  "headline": {
+    "zh": "从示例画布开始",
+    "en": "Start on a sample canvas"
+  },
+  "summary": {
+    "zh": "第一次使用时，会打开一个可以随意编辑的示例画布，并用四个简短步骤带你上手。工作项较多的项目也更流畅。",
+    "en": "Your first launch opens a sample canvas you can edit freely, with a guide in four short steps. Projects with many work items also respond better."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "示例画布：全新安装后首次启动，会看到一个雨夜霓虹巷的小场景，有画面、提示词卡片和一段只读的示例会话。它只在本地供你体验，不能生成，也不会运行 Agent。",
+      "en": "Sample canvas: a brand-new setup opens on a small rainy neon alley scene with pictures, a prompt card and a read-only demo session. It is local and for exploring only, so it cannot generate or run Agents."
+    },
+    {
+      "category": "added",
+      "zh": "四步新手引导：浏览画布、检查生成服务和 Agent、放置素材、新建项目。随时可以跳过。",
+      "en": "A first-run guide in four steps: look around, check generation services and Agents, place an asset and create a project. You can skip it at any point."
+    },
+    {
+      "category": "added",
+      "zh": "已有数据的用户不会被引导打断。想看看的话，可以在左上角的项目切换器中打开示例画布与引导。",
+      "en": "If you already have projects, the guide does not interrupt you. To take a look, open the sample and guide from the project switcher at the top left."
+    },
+    {
+      "category": "added",
+      "zh": "示例和你在其中的编辑会一直保留，直到你选择“离开并移除示例”并确认。移除后无法恢复，但可以重新打开一份新的示例，真实项目不受影响。",
+      "en": "The sample and your edits stay until you choose Leave & remove sample and confirm. Removal is permanent, but you can open a new sample later, and your real projects are not affected."
+    },
+    {
+      "category": "improved",
+      "zh": "工作项较多的项目在 Agent 忙碌时响应更及时：更新工作卡片占用的时间更少，密集的变化会合并刷新。",
+      "en": "Projects with many work items respond better while Agents are busy, because refreshing work cards takes less time and rapid changes are combined."
+    },
+    {
+      "category": "fixed",
+      "zh": "渲染 3D 场景时，如果浏览器启动后暂时无法使用 3D 图形，会自动重新启动再试，不再立即失败。",
+      "en": "If the browser that renders a 3D scene starts without 3D graphics, the app now restarts it and tries again instead of failing right away."
+    }
+  ]
+}
