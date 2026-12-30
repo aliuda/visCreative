@@ -2,7 +2,7 @@ import { delimiter, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { and, eq, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { VisError } from '@vis/domain'
 import { AUTHOR_RULES, createSessionService, TurnClock, type AgentEvent, type SessionService } from '@vis/workbench-core'
@@ -287,11 +287,28 @@ describe('Claude model catalog', () => {
     } finally { log.mockRestore() }
   })
 
-  it('times out, closes the query and ignores its late catalog before retrying', async () => {
+  async function expectCatalogTimeout() {
+    // The deadline includes the settings read on every attempt, including a retry.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
     runtimeOptions.catalogTimeoutMs = 10
+    const setup = nextQuery
+    const started = new Promise<void>(resolve => {
+      nextQuery = q => {
+        setup?.(q)
+        resolve()
+      }
+    })
+    const timedOut = expect(runtime.agentOptions('claude', {})).rejects.toMatchObject({ code: 'unavailable' })
+    await started
+    await vi.advanceTimersByTimeAsync(runtimeOptions.catalogTimeoutMs)
+    await timedOut
+  }
+
+  it('times out, closes the query and ignores its late catalog before retrying', async () => {
     let release!: (models: ModelInfo[]) => void
     nextQuery = q => { q.readModels.mockReturnValue(new Promise<ModelInfo[]>(resolve => { release = resolve })) }
-    await expect(runtime.agentOptions('claude', {})).rejects.toMatchObject({ code: 'unavailable' })
+    await expectCatalogTimeout()
     expect(calls[0]!.closed).toBe(true)
     expect(calls[0]!.options.abortController!.signal.aborted).toBe(true)
     release(catalogModels)
@@ -312,7 +329,6 @@ describe('Claude model catalog', () => {
   })
 
   it.each(['success', 'timeout', 'close failure'] as const)('waits for the catalog process to exit after %s', async state => {
-    runtimeOptions.catalogTimeoutMs = state === 'timeout' ? 50 : 2000
     let child!: ReturnType<NonNullable<Options['spawnClaudeCodeProcess']>>
     nextQuery = q => {
       child = q.options.spawnClaudeCodeProcess!({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: q.options.cwd!, env: q.options.env!, signal: q.options.abortController!.signal })
@@ -322,7 +338,7 @@ describe('Claude model catalog', () => {
         q.asQuery = () => Object.assign(asQuery(), { close: () => { throw new Error('test-close-failure') } })
       }
     }
-    if (state === 'timeout') await expect(runtime.agentOptions('claude', {})).rejects.toMatchObject({ code: 'unavailable' })
+    if (state === 'timeout') await expectCatalogTimeout()
     else await runtime.agentOptions('claude', {})
     expect(child.exitCode !== null || child.signalCode !== null).toBe(true)
     expect(existsSync(calls[0]!.options.cwd!)).toBe(false)
