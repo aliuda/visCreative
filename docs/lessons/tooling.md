@@ -685,3 +685,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** since [RFC 0064](../rfc/0064-first-run-onboarding.md) an empty directory is a first run, which opens the sample and gets no default project. The daemon tells by whether `app.db` existed before it started.
 - **Instead:** create an empty `app.db` before the first start to stand for an existing profile, as `spawnNodeFixture` in `apps/web/e2e/platform.ts` and the `verify` skill's `live-run.mjs` do, or create a project, which ends the first run.
 - **Found in:** `apps/web/e2e/platform.ts`, `apps/desktop/e2e/smoke.e2e.ts`.
+
+## A scroll event comes with the next frame, not with `scrollTop`
+
+- **Symptom:** the hand-over test of an ordinary session failed once on `macos-15` with `expected 1180 to be 30`: a new message took the reader back to the end.
+- **Cause:** the panel stops following the end when it gets the scroll event. The browser sends that event with the next frame. The test set `scrollTop`, waited 50 ms and added a message; on a loaded runner no frame came in that time, so the panel still followed the end.
+- **Instead:** add a `scroll` listener, set `scrollTop` in the same `evaluate` and wait for the event. React listens on the element from its mount, so its handler has run by then. To reproduce the failure, set `scrollTop` and add the message in one `evaluate`.
+- **Found in:** `apps/web/src/client/App.hand-over.test.ts`, 2026-12-30.
