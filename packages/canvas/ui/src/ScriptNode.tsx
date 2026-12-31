@@ -132,17 +132,21 @@ export function ScriptNodeContent({ view, slot, doc, deco, nodes, actions, selec
   return <>
     {selected && !expanded ? <NodeToolbar nodeId={view.nodeId} isVisible position={Position.Top} offset={40}>
       <div className="vis-script-node-toolbar nodrag nopan" role="toolbar" aria-label={m.script}>
-        <button aria-label={m.openEditor} onClick={() => setExpanded(true)}><Icon kind="script" size={16} />{m.openEditor}</button>
-        <span title={usableShots ? m.assembleTimeline : m.noTimelineShots}><button aria-label={m.assembleTimeline} title={usableShots ? m.assembleTimeline : m.noTimelineShots} disabled={!usableShots || assembling || busy || !actions.onAssembleScriptTimeline} onClick={() => void assemble()}><Icon kind="timeline" size={16} />{m.assembleTimeline}</button></span>
-        {actions.onPlanScriptBatch && actions.onStartScriptBatch ? (['frames', 'video'] as const).map(media => <button key={media} disabled={!currentDoc.shots.length} onClick={() => setBatchMedia(media)}>{bm[media]}</button>) : null}
-        <button aria-label={m.exportCsv} onClick={() => exportDoc('csv')}>{m.csv}</button>
-        <button aria-label={m.exportMarkdown} onClick={() => exportDoc('md')}>{m.markdown}</button>
+        <button className="is-lead" aria-label={m.openEditor} onClick={() => setExpanded(true)}><Icon kind="script" size={14} />{m.openEditor}</button>
+        <span title={usableShots ? m.assembleTimeline : m.noTimelineShots}><button aria-label={m.assembleTimeline} title={usableShots ? m.assembleTimeline : m.noTimelineShots} disabled={!usableShots || assembling || busy || !actions.onAssembleScriptTimeline} onClick={() => void assemble()}><Icon kind="timeline" size={14} />{m.assembleTimeline}</button></span>
+        {actions.onPlanScriptBatch && actions.onStartScriptBatch ? <>
+          <span className="vis-toolbar-divider" aria-hidden="true" />
+          {(['frames', 'video'] as const).map(media => <button key={media} disabled={!currentDoc.shots.length} onClick={() => setBatchMedia(media)}>{bm[media]}</button>)}
+        </> : null}
+        <span className="vis-toolbar-divider" aria-hidden="true" />
+        <button className="is-export" aria-label={m.exportCsv} onClick={() => exportDoc('csv')}>{m.csv}</button>
+        <button className="is-export" aria-label={m.exportMarkdown} onClick={() => exportDoc('md')}>{m.markdown}</button>
       </div>
     </NodeToolbar> : null}
     <div className="vis-script-card" onDoubleClick={event => { event.stopPropagation(); setExpanded(true) }}>
       <div className="vis-script-card-summary"><Icon kind="script" size={22} /><strong>{m.summary(format.number(currentDoc.shots.length), format.number(currentDoc.shots.reduce((total, shot) => total + (shot.durationSec ?? 0), 0)), currentDoc.shots.length)}</strong></div>
       {currentDoc.shots.length ? <ol>{currentDoc.shots.slice(0, 3).map((shot, index) => <li key={shot.id}><span>{format.number(index + 1)}</span><p><AssetText text={shot.description} assets={currentDoc.assets} /></p></li>)}</ol> : <p className="vis-script-card-empty">{m.empty}</p>}
-      <footer><span>{m.assetCount(format.number(currentDoc.assets.length), currentDoc.assets.length)}</span><button ref={expand} aria-label={m.openEditor} onClick={() => setExpanded(true)}>{m.openEditor}</button></footer>
+      <footer><span>{m.assetCount(format.number(currentDoc.assets.length), currentDoc.assets.length)}</span><button ref={expand} aria-label={m.openEditor} onClick={() => setExpanded(true)}>{m.openEditor}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg></button></footer>
       {agent?.running ? <button className="vis-script-agent-badge" onClick={() => actions.onOpenSession?.(agent.sessionId)}>{working(agent.title)}</button> : null}
       {!expanded ? <ScriptBatchSummary batches={parts.batches ?? []} actions={actions} jobs={parts.batchJobs ?? []} /> : null}
       {!expanded ? notice : null}

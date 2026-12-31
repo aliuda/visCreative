@@ -180,7 +180,7 @@ describe.skipIf(!ready)('The Agent sessions beside the writing page', () => {
     await dock(page).getByRole('listitem', { name: /^Editor,/ }).click()
     await composer(page).fill('Not sent yet')
     await openWriting(page)
-    expect(await composer(page).inputValue()).toBe('Not sent yet')
+    expect(await composer(page).textContent()).toBe('Not sent yet')
     // Edge to edge: the page above the header, the dock beside it from top to bottom
     const boxes = async () => [(await editor(page).boundingBox())!, (await dock(page).boundingBox())!]
     await expect.poll(boxes).toEqual([{ x: 0, y: 0, width: 1040, height: 900 }, { x: 1040, y: 0, width: 400, height: 900 }])
@@ -192,7 +192,7 @@ describe.skipIf(!ready)('The Agent sessions beside the writing page', () => {
     expect(await toggle(page).getAttribute('aria-expanded')).toBe('false')
     await toggle(page).click()
     await expect.poll(() => width(editor(page))).toBe(1020)
-    expect(await composer(page).inputValue()).toBe('Not sent yet')
+    expect(await composer(page).textContent()).toBe('Not sent yet')
     // Another tab in front counts as closed, so one press always brings the sessions
     await dock(page).getByRole('tab', { name: 'Library', exact: true }).click()
     await expect.poll(() => toggle(page).getAttribute('aria-expanded')).toBe('false')
@@ -200,7 +200,7 @@ describe.skipIf(!ready)('The Agent sessions beside the writing page', () => {
     await composer(page).waitFor()
     await editor(page).getByRole('button', { name: 'Close writing page', exact: true }).click()
     await editor(page).waitFor({ state: 'detached' })
-    expect(await composer(page).inputValue()).toBe('Not sent yet')
+    expect(await composer(page).textContent()).toBe('Not sent yet')
     await expect.poll(() => width(dock(page))).toBe(420)
     expect(await page.locator('.app-header').evaluate(element => element.inert)).toBe(false)
   })

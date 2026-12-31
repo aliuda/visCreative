@@ -27,13 +27,110 @@
 .vis-script-card li { display: flex; gap: 10px; align-items: baseline; min-height: 26px; }
 .vis-script-card li > span { flex: none; color: var(--vis-text-faint); font-variant-numeric: tabular-nums; font-size: 11px; }
 .vis-script-card li p { margin: 0; font-size: 12px; line-height: 1.8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vis-script-card footer { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--vis-text-dim); font-size: 11px; }
-.vis-script-card footer button { padding: 4px 8px; font-size: 11px; }
+.vis-script-card footer { margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.07); display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--vis-text-faint); font-size: 11px; }
+.vis-script-card footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 9px 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.05));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10), 0 1px 2px rgba(0, 0, 0, 0.22);
+  color: var(--vis-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+  letter-spacing: 0.01em;
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out, transform 120ms ease-out;
+}
+.vis-script-card footer button:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.08));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.vis-script-card footer button:active:not(:disabled) { transform: scale(0.97); }
+.vis-script-card footer button svg { opacity: 0.72; transition: transform 140ms ease-out, opacity 140ms ease-out; }
+.vis-script-card footer button:hover:not(:disabled) svg { opacity: 1; transform: translateX(1.5px); }
 .vis-script-card-empty { flex: 1; font-size: 12px; line-height: 1.8; color: var(--vis-text-faint); }
-.vis-script-agent-badge { width: 100%; text-align: left; color: var(--vis-accent-text); background: var(--vis-accent-soft); font-size: 11px; }
-.vis-script-node-toolbar { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; gap: 4px; padding: 4px; border: 1px solid var(--vis-panel-border); background: var(--vis-panel); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
-.vis-script-node-toolbar button { display: flex; gap: 6px; align-items: center; font-size: 12px; }
-.vis-script-input-panel { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; flex-direction: column; gap: 10px; padding: 14px; box-sizing: border-box; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); box-shadow: var(--vis-shadow); }
+.vis-script-agent-badge { width: 100%; text-align: left; color: var(--vis-accent-text); background: var(--vis-accent-soft); font-size: 11px; border-radius: 999px; }
+.vis-script-node-toolbar {
+  --vis-panel: var(--vis-surface-hud);
+  --vis-panel-border: var(--vis-border-hud);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.025) 100%), color-mix(in srgb, var(--vis-surface-hud) 78%, transparent);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.vis-script-node-toolbar button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(235, 235, 245, 0.74);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  transition: background-color 140ms ease-out, color 140ms ease-out, box-shadow 140ms ease-out, transform 120ms ease-out;
+}
+.vis-script-node-toolbar button.is-lead {
+  color: var(--vis-text);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.07));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.26);
+}
+.vis-script-node-toolbar button.is-export {
+  padding: 0 9px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(235, 235, 245, 0.54);
+}
+.vis-script-node-toolbar button:hover:enabled {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.07));
+  color: var(--vis-text);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+}
+.vis-script-node-toolbar button.is-lead:hover:enabled {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.10));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 6px rgba(0, 0, 0, 0.30);
+}
+.vis-script-node-toolbar button:active:enabled { transform: scale(0.97); }
+.vis-script-node-toolbar button:disabled { opacity: 0.36; color: rgba(235, 235, 245, 0.45); }
+.vis-script-node-toolbar .vis-toolbar-divider { width: 1px; height: 14px; margin: 0 4px; background: rgba(255, 255, 255, 0.13); }
+.vis-script-input-panel {
+  --vis-panel: var(--vis-surface-hud);
+  --vis-panel-border: var(--vis-border-hud);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.015) 100%), color-mix(in srgb, var(--vis-surface-hud) 84%, transparent);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 0.5px rgba(255, 255, 255, 0.11), 0 18px 44px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.26);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vis-script-card footer button, .vis-script-card footer button svg, .vis-script-node-toolbar button { transition: none; }
+  .vis-script-card footer button:active:not(:disabled), .vis-script-node-toolbar button:active:enabled { transform: none; }
+}
 .vis-script-input-panel .vis-prompt-ref-input { max-height: 180px; }
 .vis-script-editor { --vis-panel: var(--vis-surface-modal); --vis-panel-border: var(--vis-border-modal); --vis-surface-hud: var(--vis-surface-modal); --vis-border-hud: var(--vis-border-modal); position: fixed; inset: 16px; width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: none; max-height: none; margin: 0; padding: 0; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-panel); color: var(--vis-text); box-shadow: var(--vis-shadow-modal); overflow: hidden; }
 .vis-script-editor[open] { display: flex; flex-direction: column; }

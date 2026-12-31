@@ -544,7 +544,7 @@ describe.skipIf(!ready)('Hand over', () => {
       expect(await page.getByRole('button', { name: w.permissions }).count()).toBe(0)
       const box = page.getByRole('textbox', { name: w.composer, exact: true })
       await expect.poll(() => box.evaluate(element => element === document.activeElement)).toBe(true)
-      expect(await box.getAttribute('placeholder')).toBe(w.task)
+      expect(await box.getAttribute('aria-placeholder')).toBe(w.task)
       await shot('4-started')
 
       await send(sessionId, 'Finish the trailer: five shots, rain at the harbour, then the fog', { scenario: 'hand-over', pictures: ['Rain', 'Harbour', 'Refused: too bright', 'One more', 'And another'], clips: ['Fog'], reply: 'The trailer is on the canvas. I left out the last two pictures, and suggested a new first line for your text.',

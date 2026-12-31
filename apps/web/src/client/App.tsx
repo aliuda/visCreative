@@ -849,7 +849,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
     requestAnimationFrame(() => {
       const pane = document.querySelector('[data-dock-pane="sessions"]')
       // One lookup each: the create button comes before the sessions in the document
-      const target = ['.vis-composer textarea', '.vis-work-card', '.vis-workspace-new'].map(selector => pane?.querySelector<HTMLElement>(selector)).find(element => element)
+      const target = ['.vis-composer-editor', '.vis-composer textarea', '.vis-work-card', '.vis-workspace-new'].map(selector => pane?.querySelector<HTMLElement>(selector)).find(element => element)
       target?.focus()
     })
   }

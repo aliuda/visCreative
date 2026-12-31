@@ -292,7 +292,7 @@ describe.skipIf(!ready)('Right dock', () => {
     expect(await search().inputValue()).toBe('harbor')
     expect(await scroll()).toBe(180)
     await tab('Sessions').click()
-    expect(await composer().inputValue()).toBe('Warmer lanterns, please')
+    expect(await composer().textContent()).toBe('Warmer lanterns, please')
     expect(errors).toEqual([])
   })
 

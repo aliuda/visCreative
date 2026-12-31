@@ -13,7 +13,7 @@ export function mentionQuery(text: string, cursor: number): { query: string; sta
 }
 
 export function slashSkillQuery(text: string, cursor: number): { query: string; start: number; end: number } | null {
-  const match = /(?:^|\s)\/([^\s/]*)$/.exec(text.slice(0, cursor))
+  const match = /(?:^|\s|\uFFFC)\/([^\s/]*)$/.exec(text.slice(0, cursor))
   return match ? { query: match[1]!, start: cursor - match[1]!.length - 1, end: cursor } : null
 }
 

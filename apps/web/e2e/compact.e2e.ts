@@ -73,7 +73,7 @@ describe.skipIf(!ready)('/compact in a Codex session', () => {
     await input().fill('/compact')
     await input().press('Enter')
     await panel().getByRole('alert').filter({ hasText: 'This session has no conversation to compact yet' }).waitFor()
-    expect(await input().inputValue()).toBe('/compact')
+    expect(await input().textContent()).toBe('/compact')
   })
 
   it('is offered after /, completes with one Enter, runs with the next, and shows progress and Stop', async () => {
@@ -86,14 +86,14 @@ describe.skipIf(!ready)('/compact in a Codex session', () => {
     await option().waitFor()
     await shot('picker.png')
     await input().press('Enter')
-    expect(await input().inputValue()).toBe('/compact')
+    expect(await input().textContent()).toBe('/compact')
     expect(await panel().locator('.is-user').count()).toBe(1)
 
     outcome('hang')
     await input().press('Enter')
     const block = panel().locator('.vis-work-block.is-running')
     await block.getByRole('status').filter({ hasText: 'Compacting context…' }).waitFor()
-    await expect.poll(() => input().inputValue()).toBe('')
+    await expect.poll(() => input().textContent()).toBe('')
     await expect.poll(() => agentCalls().some(call => call.method === 'thread/compact/start')).toBe(true)
     await shot('running.png')
 
@@ -140,7 +140,7 @@ describe.skipIf(!ready)('/compact in a Codex session', () => {
     await input().fill('/compact keep the shot list')
     await input().press('Enter')
     await panel().getByRole('alert').filter({ hasText: '/compact takes no extra text' }).waitFor()
-    expect(await input().inputValue()).toBe('/compact keep the shot list')
+    expect(await input().textContent()).toBe('/compact keep the shot list')
     expect(await panel().locator('.is-user').count()).toBe(sent)
     expect(errors).toEqual([])
   })

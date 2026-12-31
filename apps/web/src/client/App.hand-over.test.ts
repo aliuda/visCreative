@@ -658,9 +658,9 @@ describeChrome('hand-over interface in a real browser', () => {
     it('asks for the task only while it waits for one, and until the author sends it', async () => {
       await openPanel(talk(2), { summary: handOverSummary({ awaitingTask: true }) })
       const box = page.getByRole('textbox', { name: 'Message the Agent' })
-      expect(await box.getAttribute('placeholder')).toMatch(/Send the task/)
+      expect(await box.getAttribute('aria-placeholder')).toMatch(/Send the task/)
       await set({ summary: handOverSummary({ awaitingTask: false }) })
-      await expect.poll(() => box.getAttribute('placeholder')).not.toMatch(/Send the task/)
+      await expect.poll(() => box.getAttribute('aria-placeholder')).not.toMatch(/Send the task/)
     })
 
     it('leaves an ordinary session as it was: at the end, following new messages, still while reading', async () => {

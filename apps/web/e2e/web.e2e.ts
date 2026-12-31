@@ -434,7 +434,7 @@ describe.skipIf(!ready)('Web UI', () => {
     await createCodexSession('Codex 1')
     await page.click('.react-flow__node:has(.vis-node-text) .vis-node-label')
     // Typing @ opens canvas nodes with selected nodes first; Enter references the node and removes @ from the input
-    await page.locator('.vis-composer textarea').fill('@')
+    await page.locator('.vis-composer-editor').fill('@')
     const mention = page.getByRole('listbox', { name: '画布节点', exact: true })
     await mention.waitFor()
     const first = mention.getByRole('option').first()
@@ -444,10 +444,10 @@ describe.skipIf(!ready)('Web UI', () => {
     expect(await page.locator('.vis-mention-preview').textContent()).toBe('别人改的')
     await page.keyboard.press('Enter')
     await expect.poll(() => page.locator('.vis-composer .vis-ref-thumb').count()).toBe(1)
-    expect(await page.locator('.vis-composer textarea').inputValue()).toBe('')
+    expect(await page.locator('.vis-composer-editor').textContent()).toBe('')
     expect(await mention.count()).toBe(0)
     expect(await page.locator('.vis-composer .vis-ref-text').textContent()).toBe('别人改的')
-    await page.fill('.vis-composer textarea', '你好')
+    await page.fill('.vis-composer-editor', '你好')
     const streaming = page.waitForSelector('.vis-item.is-streaming', { timeout: 10_000 })
     await page.keyboard.press('Enter')
     await page.waitForSelector('.vis-item.is-user')
@@ -463,13 +463,13 @@ describe.skipIf(!ready)('Web UI', () => {
   })
 
   it('can stop an active turn', async () => {
-    await page.fill('.vis-composer textarea', '慢一点')
+    await page.fill('.vis-composer-editor', '慢一点')
     await page.keyboard.press('Enter')
     await page.getByRole('button', { name: '停止', exact: true }).waitFor({ timeout: 10_000 })
-    await page.locator('.vis-composer textarea').fill('下一条消息')
+    await page.locator('.vis-composer-editor').fill('下一条消息')
     expect(await page.getByRole('button', { name: '发送', exact: true }).isVisible()).toBe(true)
     expect(await page.locator('.vis-composer-hint').textContent()).toContain('本回合结束后发出')
-    await page.locator('.vis-composer textarea').fill('')
+    await page.locator('.vis-composer-editor').fill('')
     await page.getByRole('button', { name: '停止', exact: true }).click()
     await expect.poll(async () => (await admin.call('session.list')).sessions[0].queuePaused, { timeout: 10_000 }).toBe(true)
     await expect.poll(async () => (await admin.call('session.list')).sessions[0].activeTurnId, { timeout: 10_000 }).toBeNull()
@@ -486,7 +486,7 @@ describe.skipIf(!ready)('Web UI', () => {
 
   /** Makes fake Codex submit generation jobs through vis CLI (the same path as real agents); returns jobId, space-separated for multiple jobs */
   async function agentGenerate(params: object | object[]): Promise<string> {
-    if (!(await page.locator('.vis-composer textarea').isVisible())) {
+    if (!(await page.locator('.vis-composer-editor').isVisible())) {
       const { sessions } = await admin.call('session.list')
       await openSession(sessions.at(-1).title)
     }
@@ -496,7 +496,7 @@ describe.skipIf(!ready)('Web UI', () => {
     const { items } = await admin.call('session.getTranscript', { sessionId: session.sessionId, limit: 100 })
     const before = items.filter((item: any) => item.kind === 'assistant_text').length
     await expect.poll(() => page.locator('.vis-item.is-assistant').count()).toBe(before)
-    await page.fill('.vis-composer textarea', `生成 ${JSON.stringify(params)}`)
+    await page.fill('.vis-composer-editor', `生成 ${JSON.stringify(params)}`)
     await page.keyboard.press('Enter')
     await expect.poll(() => page.locator('.vis-item.is-assistant').count(), { timeout: 10_000 }).toBe(before + 1)
     const text = (await page.locator('.vis-item.is-assistant').last().locator('.vis-message-markdown').textContent())!
@@ -970,17 +970,17 @@ describe.skipIf(!ready)('Web UI', () => {
 
   it('the collapse shortcut in the input preserves drafts; streaming replies complete while hidden', async () => {
     await createCodexSession('Codex 3')
-    const composer = page.locator('.vis-composer textarea')
+    const composer = page.locator('.vis-composer-editor')
     await composer.fill('保留草稿')
     await composer.press('Backslash')
-    expect(await composer.inputValue()).toBe('保留草稿\\')
+    expect(await composer.textContent()).toBe('保留草稿\\')
     await composer.press('Control+Backslash')
     await page.locator('.vis-session-rail').waitFor()
     expect(await page.getByRole('button', { name: '展开 Dock', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
     await page.keyboard.press('Meta+Backslash')
     await composer.waitFor()
     expect(await page.getByRole('button', { name: '收起 Dock', exact: true }).evaluate(el => el === document.activeElement)).toBe(true)
-    expect(await composer.inputValue()).toBe('保留草稿\\')
+    expect(await composer.textContent()).toBe('保留草稿\\')
     const text = '收起之后流式回复仍会继续，完整内容应当保留在会话里'
     await composer.fill(text)
     await composer.press('Enter')
@@ -991,7 +991,7 @@ describe.skipIf(!ready)('Web UI', () => {
     await expect.poll(() => page.locator('.vis-session-rail .vis-session-icon').count()).toBe(0)
     await page.getByRole('button', { name: '展开 Dock', exact: true }).click()
     await expect.poll(() => page.locator('.vis-item.is-assistant:not(.is-streaming)').locator('.vis-message-markdown').textContent()).toBe(`收到：${text}`)
-    expect(await composer.inputValue()).toBe('')
+    expect(await composer.textContent()).toBe('')
     await page.reload()
     await openSession('Codex 3')
     await page.locator('.vis-item.is-assistant').waitFor()
@@ -1032,14 +1032,14 @@ describe.skipIf(!ready)('Web UI', () => {
         for (const id of [uploadedId, video.nodeId, inputTextId]) {
           await page.locator(`.react-flow__node[data-id="${id}"] .vis-node-label`).click()
           // Type @ after the existing draft to reference a node; @ is removed afterward, then restore the draft for the later persistence check
-          const textarea = page.locator('.vis-composer textarea')
-          const draftBefore = await textarea.inputValue()
+          const textarea = page.locator('.vis-composer-editor')
+          const draftBefore = (await textarea.textContent()) ?? ''
           await textarea.fill(draftBefore ? `${draftBefore} @` : '@')
           await page.getByRole('listbox', { name: '画布节点', exact: true }).waitFor()
           // Image nodes have list thumbnails and a larger image above when highlighted
           if (id === uploadedId) await expect.poll(() => page.locator('.vis-mention-preview img').count()).toBe(1)
           await page.keyboard.press('Enter')
-          await expect.poll(() => textarea.inputValue()).toBe(draftBefore ? `${draftBefore} ` : '')
+          await expect.poll(() => textarea.textContent()).toBe(draftBefore ? `${draftBefore} ` : '')
           await textarea.fill(draftBefore)
         }
         await expect.poll(() => page.locator('.vis-composer .vis-ref-thumb').count()).toBe(3)
@@ -1052,8 +1052,8 @@ describe.skipIf(!ready)('Web UI', () => {
       expect(await videoPoster.getAttribute('src')).toContain('/poster?t=')
       expect(await page.locator('.vis-composer video').count()).toBe(0)
       const message = '工具检查：根据这些参考素材整理分镜'
-      await page.locator('.vis-composer textarea').fill(message)
-      await page.locator('.vis-composer textarea').press('Enter')
+      await page.locator('.vis-composer-editor').fill(message)
+      await page.locator('.vis-composer-editor').press('Enter')
       await expect.poll(() => page.locator('.vis-item.is-assistant:not(.is-streaming)').last().locator('.vis-message-markdown').textContent(), { timeout: 10_000 }).toBe(`收到：${message}（引用 3 个节点）`)
       const user = page.locator('.vis-item.is-user').last()
       expect(await user.locator('.vis-user-text').textContent()).toBe(message)
@@ -1091,20 +1091,20 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.screenshot({ path: join(tmpdir(), 'vis-k/tools-expanded.png'), animations: 'disabled' })
 
       const draft = '保持画面风格，继续补充下一镜。'
-      await page.locator('.vis-composer textarea').fill(draft)
+      await page.locator('.vis-composer-editor').fill(draft)
       await openSession('Codex 1')
       await expect.poll(() => page.locator('.vis-session-heading strong').textContent()).toBe('Codex 1')
       expect(await page.locator('.vis-session-card.is-expanded').count()).toBe(1)
       await openSession('Codex 3')
       await expect.poll(() => page.locator('.vis-session-heading strong').textContent()).toBe('Codex 3')
-      expect(await page.locator('.vis-composer textarea').inputValue()).toBe(draft)
+      expect(await page.locator('.vis-composer-editor').textContent()).toBe(draft)
       await showWorkspaces()
       expect(await page.locator('.vis-session-card.is-expanded').count()).toBe(0)
       expect(await page.locator('.vis-composer').count()).toBe(0)
       await page.screenshot({ path: join(tmpdir(), 'vis-k/sessions-all-collapsed.png'), animations: 'disabled' })
 
       await openSession('Codex 3')
-      expect(await page.locator('.vis-composer textarea').inputValue()).toBe(draft)
+      expect(await page.locator('.vis-composer-editor').textContent()).toBe(draft)
       await addReferences()
       await page.screenshot({ path: join(tmpdir(), 'vis-k/composer-three-references.png'), animations: 'disabled' })
       await showWorkspaces()
@@ -1122,11 +1122,11 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.keyboard.press('Escape')
       expect(await dialog.count()).toBe(0)
       await openSession('Codex 3')
-      expect(await page.locator('.vis-composer textarea').inputValue()).toBe(draft)
+      expect(await page.locator('.vis-composer-editor').textContent()).toBe(draft)
       expect(await page.locator('.vis-composer .vis-ref-thumb').count()).toBe(3)
       for (let i = 0; i < 3; i++) await page.locator('.vis-composer').getByRole('button', { name: '移除引用', exact: true }).first().click()
-      await page.locator('.vis-composer textarea').fill('慢一点：折叠后停止')
-      await page.locator('.vis-composer textarea').press('Enter')
+      await page.locator('.vis-composer-editor').fill('慢一点：折叠后停止')
+      await page.locator('.vis-composer-editor').press('Enter')
       await page.getByRole('button', { name: '停止', exact: true }).waitFor()
       await showWorkspaces()
       await (await workspaceCard('Codex 3')).getByText(/Codex 正在/).waitFor()
@@ -1672,8 +1672,8 @@ describe.skipIf(!ready)('Web UI', () => {
       await expect.poll(() => page.locator('.vis-composer .vis-ref-thumb').count()).toBe(1)
       expect(await page.locator('.vis-composer .vis-ref-text').textContent()).toBe('右键发送的参考')
       const before = await page.locator('.vis-item.is-assistant').count()
-      await page.fill('.vis-composer textarea', '右键引用')
-      await page.locator('.vis-composer textarea').press('Enter')
+      await page.fill('.vis-composer-editor', '右键引用')
+      await page.locator('.vis-composer-editor').press('Enter')
       await expect.poll(() => page.locator('.vis-item.is-assistant:not(.is-streaming)').count(), { timeout: 10_000 }).toBe(before + 1)
       expect(await page.locator('.vis-item.is-assistant').last().locator('.vis-message-markdown').textContent()).toBe('收到：右键引用（引用 1 个节点）')
     })
@@ -1751,7 +1751,7 @@ describe.skipIf(!ready)('Web UI', () => {
     })
 
     it('text, prompt, and session inputs do not intercept Ctrl/Cmd C/V/D', async () => {
-      if (!(await page.locator('.vis-composer textarea').isVisible())) {
+      if (!(await page.locator('.vis-composer-editor').isVisible())) {
         const { sessions } = await admin.call('session.list')
         await openSession(sessions.at(-1).title)
       }
@@ -1774,7 +1774,7 @@ describe.skipIf(!ready)('Web UI', () => {
         }, true)
       })
       await node(idMap.text).locator('.vis-node-text-body').dblclick()
-      const editors = [page.getByRole('textbox', { name: '文本内容', exact: true }), page.getByRole('textbox', { name: '提示词', exact: true }), page.locator('.vis-composer textarea')]
+      const editors = [page.getByRole('textbox', { name: '文本内容', exact: true }), page.getByRole('textbox', { name: '提示词', exact: true }), page.locator('.vis-composer-editor')]
       for (const [index, editor] of editors.entries()) {
         if (index === 1) {
           await page.keyboard.press('Escape')
@@ -1834,8 +1834,8 @@ describe.skipIf(!ready)('Web UI', () => {
         const { items: previousItems } = await admin.call('session.getTranscript', { sessionId, limit: 100 })
         const before = previousItems.filter((item: any) => item.kind === 'assistant_text').length
         await expect.poll(() => card.locator('.vis-item.is-assistant:not(.is-streaming)').count()).toBe(before)
-        await card.locator('.vis-composer textarea').fill(message)
-        await card.locator('.vis-composer textarea').press('Enter')
+        await card.locator('.vis-composer-editor').fill(message)
+        await card.locator('.vis-composer-editor').press('Enter')
         await expect.poll(() => card.locator('.vis-item.is-assistant:not(.is-streaming)').count(), { timeout: 10_000 }).toBe(before + 1)
         await expect.poll(() => card.locator('.vis-item.is-assistant:not(.is-streaming)').last().locator('.vis-message-markdown').textContent(), { timeout: 10_000 }).toBe(`收到：${message}`)
         await expect.poll(async () => (await readSession()).activeTurnId).toBeNull()
@@ -1915,8 +1915,8 @@ describe.skipIf(!ready)('Web UI', () => {
       const approvalSession = (await admin.call('session.list')).sessions.at(-1)
       const card = page.locator('.vis-session-card.is-expanded')
       const sendApproval = async () => {
-        await card.locator('.vis-composer textarea').fill('审批检查')
-        await card.locator('.vis-composer textarea').press('Enter')
+        await card.locator('.vis-composer-editor').fill('审批检查')
+        await card.locator('.vis-composer-editor').press('Enter')
         await card.getByRole('region', { name: '待审批：执行命令', exact: true }).waitFor()
       }
       await sendApproval()
@@ -1980,8 +1980,10 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.waitForSelector('.react-flow__pane')
     }
     const sendAndCheckCwd = async (text: string, workDir: string) => {
-      await page.locator('.vis-composer textarea').fill(text)
-      await page.locator('.vis-composer textarea').press('Enter')
+      const editor = page.locator('.vis-composer-editor')
+      await editor.focus()
+      await page.keyboard.type(text)
+      await editor.press('Enter')
       await expect.poll(() => agentEvidence(workDir).find(entry => entry.method === 'turn/start' && entry.prompt?.startsWith(text))).toMatchObject({ cwd: realpathSync(workDir) })
       expect(agentEvidence(workDir).find(entry => entry.method === 'thread/start' && entry.threadCwd === workDir)).toMatchObject({ cwd: realpathSync(workDir) })
       await expect.poll(() => page.locator('.vis-session-card.is-expanded .vis-item.is-assistant:not(.is-streaming)').last().locator('.vis-message-markdown').textContent(), { timeout: 10_000 }).toBe(`收到：${text}`)
@@ -2095,7 +2097,7 @@ describe.skipIf(!ready)('Web UI', () => {
 
     it('selecting a Skill with slash shows a message chip and passes its SKILL.md path to the agent prompt', async () => {
       const skillPath = realpathSync(join(project.rootPath, 'skills', 'e2e-story', 'SKILL.md'))
-      const composer = page.locator('.vis-composer textarea')
+      const composer = page.locator('.vis-composer-editor')
       await composer.fill('/e2e')
       const list = page.getByRole('listbox', { name: 'Skill', exact: true })
       await list.waitFor()
@@ -2103,12 +2105,11 @@ describe.skipIf(!ready)('Web UI', () => {
       expect(await list.getByRole('option').textContent()).toContain('整理清晨街道的三镜分镜')
       await page.screenshot({ path: join(tmpdir(), 'vis-m/slash-skill-list.png'), animations: 'disabled' })
       await composer.press('Enter')
-      expect(await composer.inputValue()).toBe('')
-      expect(await page.locator('.vis-composer .vis-skill-chip').getAttribute('title')).toBe(skillPath)
+      expect(await composer.locator('.vis-skill-chip').getAttribute('title')).toBe(skillPath)
       const session = (await admin.call('session.list')).sessions.find((session: any) => session.title === '连续创建的工作区')
       const text = '用技能整理清晨三镜'
       await sendAndCheckCwd(text, session.workDir)
-      expect(await page.locator('.vis-item.is-user .vis-skill-chip').textContent()).toBe('/e2e-story')
+      expect(await page.locator('.vis-item.is-user .vis-skill-chip').textContent()).toBe('e2e-story')
       expect(await page.locator('.vis-composer .vis-skill-chip').count()).toBe(0)
       expect(agentEvidence(session.workDir).find(entry => entry.method === 'turn/start' && entry.prompt?.startsWith(text)).prompt).toContain(JSON.stringify(skillPath))
       const { items } = await admin.call('session.getTranscript', { sessionId: session.sessionId })
@@ -2116,7 +2117,7 @@ describe.skipIf(!ready)('Web UI', () => {
       await page.reload()
       await openSession(session.title)
       await page.locator('.vis-item.is-user .vis-skill-chip').waitFor()
-      expect(await page.locator('.vis-item.is-user .vis-skill-chip').textContent()).toBe('/e2e-story')
+      expect(await page.locator('.vis-item.is-user .vis-skill-chip').textContent()).toBe('e2e-story')
       console.info('Projects and workspaces screenshot (1600x1000, 2x); agent cwd / prompt: agent-evidence.jsonl:', join(tmpdir(), 'vis-m'))
     })
 
@@ -2127,17 +2128,18 @@ describe.skipIf(!ready)('Web UI', () => {
       const title = '连续创建的工作区'
       await openSession(title)
       const session = (await admin.call('session.list')).sessions.find((session: any) => session.title === title)
-      const composer = page.locator('.vis-composer textarea')
+      const composer = page.locator('.vis-composer-editor')
       await composer.fill('/ground')
       await page.getByRole('listbox', { name: 'Skill' }).getByRole('option').filter({ hasText: 'ground' }).click()
-      expect(await composer.inputValue()).toBe('')
+      expect(await composer.locator('.vis-skill-chip').textContent()).toBe('ground')
       const send = page.getByRole('button', { name: '发送', exact: true })
       expect(await send.isDisabled()).toBe(true)
-      await composer.fill('   ')
+      await page.keyboard.type('   ')
       expect(await send.isDisabled()).toBe(true)
+      for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace')
       const body = 'Check the brief'
       await sendAndCheckCwd(body, session.workDir)
-      await page.locator('.vis-item.is-user .vis-skill-chips').getByText('/ground', { exact: true }).waitFor()
+      await page.locator('.vis-item.is-user .vis-skill-chip').getByText('ground', { exact: true }).waitFor()
       const prompt = agentEvidence(session.workDir).find(item => item.method === 'turn/start' && item.prompt?.startsWith(body)).prompt
       expect(prompt).toMatch(/<selected-skills>[\s\S]*"name":"ground"[\s\S]*<\/selected-skills>/)
     })

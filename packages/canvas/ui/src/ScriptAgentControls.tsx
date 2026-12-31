@@ -79,7 +79,7 @@ export function useScriptAgent(props: ScriptPartProps) {
           {(actions.agents ?? []).map(agent => <option key={agent.kind} value={agent.kind} disabled={!agent.available}>{agent.label}{agent.available ? '' : ` · ${agent.install.hint[locale === 'zh-CN' ? 'zh' : 'en']}`}</option>)}
         </select></label> : null}
         {error ? <p role="alert">{describeError(error, locale)}</p> : null}
-        <footer><button disabled={busy} onClick={() => setChooser(null)}>{m.cancel}</button><button disabled={busy || !selection || selectionUnavailable || selection === 'new' && (!actions.onCreateScriptSession || !actions.agents?.some(agent => agent.kind === agentKind && agent.available))} onClick={() => void confirm()}>{m.confirm}</button></footer>
+        <footer><button disabled={busy} onClick={() => setChooser(null)}>{m.cancel}</button><button className="is-primary" disabled={busy || !selection || selectionUnavailable || selection === 'new' && (!actions.onCreateScriptSession || !actions.agents?.some(agent => agent.kind === agentKind && agent.available))} onClick={() => void confirm()}>{m.confirm}</button></footer>
       </dialog> : null}
     </>,
   }
@@ -95,11 +95,11 @@ export function ScriptAgentControls(props: ScriptPartProps & { tasks: readonly S
   const text = props.requestText ?? (input?.type === 'text' ? input.body : '')
   return <div className="vis-script-agent-bar">
     {props.showOwner !== false ? <div className="vis-script-owner">
-      {agent.owner ? <button onClick={() => actions.onOpenSession?.(agent.owner!.sessionId)}>{m.owner(agent.owner.title)}</button> : <span>{m.noOwner}</span>}
-      <button disabled={agent.busy} onClick={() => agent.choose()}>{m.change}</button>
-      {state?.running ? <button role="status" onClick={() => actions.onOpenSession?.(state.sessionId)}>{state.task === 'breakdown' ? m.breakingDown : state.task === 'prompts' ? m.writingPrompts : m.working}{` · ${state.title}`}</button> : null}
+      {agent.owner ? <button className="vis-script-owner-link" onClick={() => actions.onOpenSession?.(agent.owner!.sessionId)}>{m.owner(agent.owner.title)}</button> : <span>{m.noOwner}</span>}
+      <button className="vis-script-owner-change" disabled={agent.busy} onClick={() => agent.choose()}>{m.change}</button>
+      {state?.running ? <button className="vis-script-owner-running" role="status" onClick={() => actions.onOpenSession?.(state.sessionId)}>{state.task === 'breakdown' ? m.breakingDown : state.task === 'prompts' ? m.writingPrompts : m.working}{` · ${state.title}`}</button> : null}
     </div> : null}
-    <div className="vis-script-agent-tasks">{props.tasks.map(task => <button key={task} disabled={agent.busy || agent.ownerUnavailable || !actions.onScriptAgent || task === 'custom' && !text.trim()} onClick={() => void agent.run({ task, text, ...(props.shotIds ? { shotIds: props.shotIds } : {}) })}>{m[task]}</button>)}</div>
+    {props.tasks.length ? <div className="vis-script-agent-tasks">{props.tasks.map(task => <button key={task} className={task === 'custom' ? 'is-primary' : 'vis-script-task-secondary'} disabled={agent.busy || agent.ownerUnavailable || !actions.onScriptAgent || task === 'custom' && !text.trim()} onClick={() => void agent.run({ task, text, ...(props.shotIds ? { shotIds: props.shotIds } : {}) })}>{m[task]}</button>)}</div> : null}
     {agent.feedback}
   </div>
 }
