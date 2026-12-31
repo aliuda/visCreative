@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0-preview.6",
+  "date": "2026-12-31",
+  "headline": {
+    "zh": "有新版本会提醒你",
+    "en": "Know when to update"
+  },
+  "summary": {
+    "zh": "从这个版本起，有新的预览版时，应用会在顶部栏安静地提示，并带你前往发布页面。下载和安装仍需手动完成。",
+    "en": "From this version on, the app quietly tells you in the header when a new preview is out and links to its release page. You still download and install it by hand."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "新版本提示：应用会定期检查更新，有新版本时在顶部栏显示一行文字，不弹窗。不想看到时，可以隐藏这个版本的提示。",
+      "en": "New version notice: the app checks for updates from time to time and shows a short text in the header, with no pop-ups. You can hide it for that version."
+    },
+    {
+      "category": "added",
+      "zh": "设置 → 通用中新增“版本与更新”：查看当前版本、立即检查更新、打开发布页面，也可以关闭自动检查。",
+      "en": "Version and updates in Settings → General: see your current version, check right away, open the release page or turn automatic checks off."
+    },
+    {
+      "category": "fixed",
+      "zh": "Windows 版启动时，不再向 Google 请求下载拼写检查词典。",
+      "en": "On Windows, the app no longer requests a spell-check dictionary from Google when it starts."
+    }
+  ]
+}
