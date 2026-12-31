@@ -1022,6 +1022,26 @@ it.each(['session/new', 'session/prompt'])('closes exactly once on an early %s r
   expect(terminal()).toBeUndefined()
 })
 
+it('keeps tool results and text received after Stop until prompt settlement without measuring them', async () => {
+  const { turn, clock } = measuredTurn()
+  const text = vi.spyOn(clock, 'text')
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  server.update({ sessionUpdate: 'tool_call', toolCallId: 'save', status: 'in_progress' })
+  await runtime.interruptTurn(turn)
+  server.update({ sessionUpdate: 'tool_call_update', toolCallId: 'save', status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'Saved' } }] })
+  server.update(chunk('Done'))
+  server.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ status: 'interrupted' })
+  expect(events.filter(event => event.type === 'item')).toMatchObject([
+    { kind: 'tool_call', payload: { toolUseId: 'save' } },
+    { kind: 'tool_result', payload: { toolUseId: 'save', isError: false, text: 'Saved' } },
+    { kind: 'assistant_text', payload: { text: 'Done' } },
+  ])
+  expect(text).not.toHaveBeenCalled()
+})
+
 it.each(['interrupt', 'terminate', 'exit', 'dispose', 'failure'] as const)('closes once and omits timing on %s', async ending => {
   const { turn, clock, at, close } = measuredTurn()
   const text = vi.spyOn(clock, 'text')

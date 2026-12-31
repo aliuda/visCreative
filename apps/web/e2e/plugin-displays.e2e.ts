@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page, type WebSocketRoute } from 'playwright-core'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '../../../packages/generation/src/index'
 import { codexRuntime } from '../../../services/studiod/src/codex'
 import { deepseekRuntime } from '../../../services/studiod/src/deepseek'
@@ -42,7 +42,7 @@ describe.skipIf(!ready)('Plugin displays', () => {
   let workDir: string
   const errors: string[] = []
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'vis-plugin-displays-'))
     vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
     const dataDir = join(dir, 'data')
@@ -62,9 +62,6 @@ describe.skipIf(!ready)('Plugin displays', () => {
     workDir = item.workDir
     host = await createWebHost({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath, staticDir: join(root, 'apps/web/dist/client') })
     browser = await chromium.launch({ executablePath: chromePath(), headless: true })
-  }, 60_000)
-  beforeEach(async () => {
-    await page?.context().close()
     const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1600, height: 1000 }, reducedMotion: 'reduce' })
     page = await context.newPage()
     page.setDefaultTimeout(10_000)
@@ -75,8 +72,8 @@ describe.skipIf(!ready)('Plugin displays', () => {
     url.searchParams.set('space', spaceId)
     await page.goto(url.href)
     await page.locator('.react-flow__node').first().waitFor()
-  })
-  afterAll(async () => {
+  }, 60_000)
+  afterEach(async () => {
     await browser?.close(); admin?.close(); await host?.close(); await daemon?.stop('user_quit')
     vi.unstubAllEnvs(); if (dir) removeTempDir(dir)
   })
@@ -97,13 +94,7 @@ describe.skipIf(!ready)('Plugin displays', () => {
     await action(dialog)
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click()
   }
-  const activeTurn = async () => (await admin.call('session.list') as { sessions: { sessionId: string; activeTurnId: string | null }[] }).sessions.find(session => session.sessionId === sessionId)!.activeTurnId
-  const measure = (turnId: string, live: number | null) => socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'events.turnSpeed', params: { sessionId, turnId, live, firstOutputMs: 900 } }))
-
-  it('places a view from Settings and shows one session’s speed in chat, on the canvas and in the sidebar', async () => {
-    expect([await sidebar().count(), await header().count(), await page.locator('.vis-canvas-hud').count()]).toEqual([0, 0, 0])
-    // Between the sidebar and the dock the canvas needs 951px for its own display
-    await page.setViewportSize({ width: 1800, height: 1000 })
+  const placeView = async () => {
     await settings(async dialog => {
       for (const place of ['Chat', 'Canvas', 'Sidebar']) {
         await dialog.getByRole('checkbox', { name: place, exact: true }).click()
@@ -111,6 +102,15 @@ describe.skipIf(!ready)('Plugin displays', () => {
       }
       await dialog.getByText('Open a session to see its output speed.', { exact: true }).waitFor()
     })
+  }
+  const activeTurn = async () => (await admin.call('session.list') as { sessions: { sessionId: string; activeTurnId: string | null }[] }).sessions.find(session => session.sessionId === sessionId)!.activeTurnId
+  const measure = (turnId: string, live: number | null) => socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'events.turnSpeed', params: { sessionId, turnId, live, firstOutputMs: 900 } }))
+
+  it('places a view from Settings and shows one session’s speed in chat, on the canvas and in the sidebar', async () => {
+    expect([await sidebar().count(), await header().count(), await page.locator('.vis-canvas-hud').count()]).toEqual([0, 0, 0])
+    // Between the sidebar and the dock the canvas needs 951px for its own display
+    await page.setViewportSize({ width: 1800, height: 1000 })
+    await placeView()
     await expect.poll(width).toBe(280)
     await panel().getByText('Open a session to see its output speed.', { exact: true }).waitFor()
     await page.getByRole('complementary', { name: 'Sessions', exact: true }).getByText('Harbor shots', { exact: true }).click()
@@ -151,6 +151,7 @@ describe.skipIf(!ready)('Plugin displays', () => {
   })
 
   it('keeps the sidebar through a reload, beside the writing page, under the timeline and as a popover without room', async () => {
+    await placeView()
     await expect.poll(width).toBe(280)
     const edge = (await page.getByRole('separator', { name: 'Resize plugin sidebar', exact: true }).boundingBox())!
     await page.mouse.move(edge.x + 4, 500)

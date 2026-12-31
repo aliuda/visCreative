@@ -5,13 +5,13 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
 
-type Setup = { width?: number; locale?: 'en' | 'zh-CN'; tabs?: number; popover?: boolean; config?: Record<string, boolean>; broken?: boolean }
+type Setup = { canvas?: boolean; width?: number; locale?: 'en' | 'zh-CN'; tabs?: number; popover?: boolean; config?: Record<string, boolean>; broken?: boolean }
 let browser: Browser
 let page: Page
 let js: string
 let css: string
 const errors: string[] = []
-const usage = { source: 'sdk', inputTokens: 10, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 3100, totalTokens: 3110 }
+const usage = { source: 'app-server', inputTokens: 10, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 3100, totalTokens: 3110 }
 
 // The real panel, chip and store on a stand-in connection. The dock clips its panes as in the app.
 describe.skipIf(!existsSync(chromePath()))('measured speed in the session heading', () => {
@@ -39,13 +39,13 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
         window.end = (turnId, payload) => { flush(listeners.event, { seq: ++seq, type: 'turn.stateChanged', payload: { turnId, status: 'completed', ...payload } }); window.turn(null) }
 
         const switches = ['show-live', 'show-average'].map(key => ({ key, type: 'boolean', label: { en: key }, default: true }))
-        const catalog = ({ popover = true, config = {}, broken = false }, revision) => ({
+        const catalog = ({ canvas = false, popover = true, config = {}, broken = false }, revision) => ({
           revision, config: { 'vis.output-speed': config },
           plugins: [{ granted: true, manifest: { id: 'vis.output-speed', settings: switches, contributes: { views: [{ id: 'speed',
             // A name that is not text breaks the display while it renders
             name: { en: broken ? { not: 'text' } : 'Output speed' },
-            surfaces: { 'chat.statusChip': { live: 'speed.live', idle: 'speed.average' }, ...(popover ? { 'chat.popover': { rows: ['speed.average', 'latency.firstOutput', 'usage.outputTokens', 'time.active'] } } : {}) } }] } } }],
-          placement: { theme: null, surfaces: { 'chat.statusChip': [{ plugin: 'vis.output-speed', view: 'speed' }], 'canvas.hudChip': [], 'sidebar.panel': [] } },
+            surfaces: { 'canvas.hudChip': { live: 'speed.live', idle: 'speed.average' }, 'chat.statusChip': { live: 'speed.live', idle: 'speed.average' }, ...(popover ? { 'chat.popover': { rows: ['speed.average', 'latency.firstOutput', 'usage.outputTokens', 'time.active'] } } : {}) } }] } } }],
+          placement: { theme: null, surfaces: { 'chat.statusChip': [{ plugin: 'vis.output-speed', view: 'speed' }], 'canvas.hudChip': canvas ? [{ plugin: 'vis.output-speed', view: 'speed' }] : [], 'sidebar.panel': [] } },
         })
         const nothing = async () => {}
         const props = { projects: [], projectsDir: '/', projectId: 'a', transcript: [], drafts: new Map(), messageStates: new Map(), generationJobs: new Map(), attachments: [], refs: [], skills: [], selectedSkills: [], mentionNodes: [], hasMore: false,
@@ -57,13 +57,14 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
           const { tabs = 1, width = 320 } = setup
           const runtime = usePluginRuntime(conn, chosen)
           const monitor = usePluginChip(runtime, chosen, 'chat.statusChip', 'codex', suspended)
+          const hud = usePluginChip(runtime, chosen, 'canvas.hudChip', 'codex', suspended)
           window.failures = useSlotFailures(runtime, 'vis.output-speed', chosen.revision)
           const item = { workItemId: 'work', spaceId: 'a', parentId: null, childIds: [], title: 'Harbor at dawn, act two of the storyboard', brief: '', status: 'in_progress', pinned: false, reviewBy: 'user', workDir: '/', createdBy: { kind: 'user' }, revision: 1, activationSeq: null, waitingSlotSince: null,
             pendingFeedback: false, reviewReportId: null, activity: 'idle', unreadCount: 0, unresolvedCount: 0, waitingOn: null, todayGenerations: 0, changeCount: 0, lastChangeSeq: null, statusChangedAt: 1, createdAt: 1, archivedAt: null,
             sessions: agents.slice(0, tabs).map(({ kind }) => ({ ...session(kind), archived: false, doing: null, lastActivityAt: null, silentSince: null })) }
           return <div style={{ width, height: 600, display: 'flex', overflow: 'clip' }}><Profiler id="panel" onRender={() => { window.renders++ }}>
             <SessionPanel {...props} sessions={[session('codex')]} openSessionId="codex" workTree={{ items: [item], onSession() {}, onSelect() {} }} monitor={monitor} />
-          </Profiler></div>
+          </Profiler>{hud}</div>
         }
         const root = createRoot(document.getElementById('root'))
         let revision = 0
@@ -223,6 +224,28 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
     expect(await chip().evaluate(element => element.tagName)).toBe('SPAN')
     await show({ config: { 'show-average': false } })
     expect(await chip().count()).toBe(0)
+  })
+
+  it('keeps both chips empty throughout a second active turn when live speed is disabled', async () => {
+    await show({ canvas: true, config: { 'show-live': false } })
+    await turn('t1')
+    await end('t1', { usage, timing: { activeMs: 100_000 } })
+    expect(await chip().locator('.vis-monitor-amount').allTextContents()).toEqual(['31', '31'])
+    await turn('t2')
+    expect(await chip().count()).toBe(0)
+    await speed('t2', 75)
+    expect(await chip().count()).toBe(0)
+    await end('t2', { usage, timing: { activeMs: 50_000 } })
+    expect(await chip().locator('.vis-monitor-amount').allTextContents()).toEqual(['62', '62'])
+  })
+
+  it('labels SDK timing as elapsed time including startup', async () => {
+    await show({})
+    await turn('t1')
+    await end('t1', { usage: { ...usage, source: 'sdk' }, timing: { activeMs: 100_000 } })
+    await chip().click()
+    await popover().getByText('Last turn SDK elapsed time (includes startup)', { exact: true }).waitFor()
+    expect(await popover().getByText('Last turn active time', { exact: true }).count()).toBe(0)
   })
 
   it('loses only the broken display, tells the host once and tries again after a change', async () => {

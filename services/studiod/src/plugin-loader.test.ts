@@ -178,6 +178,27 @@ describe('plugin catalog and consent', () => {
     expect(loader.list().placement.surfaces['sidebar.panel'].at(-1)).toEqual({ plugin: 'other.views', view: 'one' })
   })
 
+  it('ignores desktop metadata during discovery and admission of the final local plugin', () => {
+    for (const root of [local, bundledRoot]) {
+      for (const file of ['.DS_Store', 'Thumbs.db', 'desktop.ini']) writeFileSync(join(root, file), '')
+    }
+    for (let index = 0; index < 63; index++) put(local, manifest(`a.plugin-${index}`))
+    put(source)
+    reload()
+    expect(loader.list().problems).toEqual([])
+    loader.commitImport(confirm(preview()))
+    expect(loader.list().plugins).toHaveLength(64)
+    expect(entry().manifest.id).toBe(id)
+    expect(loader.list().problems).toEqual([])
+  })
+
+  it('still discovers a plugin folder named desktop.ini', () => {
+    put(local, manifest('desktop.ini'))
+    reload()
+    expect(entry('desktop.ini').manifest.id).toBe('desktop.ini')
+    expect(loader.list().problems).toEqual([])
+  })
+
   it.each([64, 300])('keeps bundled and granted entries ahead of %i broken folders', count => {
     put(bundledRoot, manifest(included))
     put(local)
@@ -596,6 +617,18 @@ describe('Output speed consent', () => {
     execFileSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { cwd: dataDir, stdio: 'pipe' })
     expect(readdirSync(dist)).toEqual(['vis.output-speed'])
     expect(readFileSync(join(dist, 'vis.output-speed', 'plugin.json'))).toEqual(bytes)
+  })
+
+  it('localizes the bundled names, descriptions and controls in both languages', () => {
+    const catalog = createPluginLoader({ dataDir, appDb, onChange() {} }).list()
+    for (const { manifest } of catalog.plugins.filter(entry => entry.source === 'bundled')) {
+      const { themes = [], views = [] } = manifest.contributes
+      for (const copy of [manifest.name, manifest.description, ...themes.map(t => t.name),
+        ...views.map(v => v.name), ...(manifest.settings ?? []).map(field => field.label)]) {
+        expect(copy?.['zh-CN']).toBeTruthy()
+        expect(copy?.['zh-CN']).not.toBe(copy?.en)
+      }
+    }
   })
 
   it('ships one disabled view with all destinations and four default-on controls', () => {

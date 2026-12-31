@@ -264,6 +264,8 @@ export type CanvasViewProps = CanvasActions & {
   versionAuthor?: ((userId: string) => string) | undefined
   /** One small display of the host's at the lower left, at most 160px wide. Pass a stable element: a new one renders the canvas. */
   hudSlot?: ReactNode
+  /** Lets the host suspend its popovers while media preview covers the workspace. */
+  onPreviewOpenChange?(open: boolean): void
   /** Renders asset tagging controls inside the Lightbox details panel for the shown media version. */
   renderPreviewTags?: ((props: { assetVersionId: string; kind: MediaKind }) => ReactNode) | undefined
 }
@@ -399,7 +401,7 @@ export function CanvasView({ histories, historySource, versionAuthor, ...props }
   )
 }
 
-const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, hudSlot, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
+const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, hudSlot, onPreviewOpenChange, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
   const actions = useShallowValue(actionProps)
   const m = useMessages(messages)
   const cm = useMessages(controlMessages)
@@ -881,6 +883,12 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     try { return localStorage.getItem('vis.canvas.minimap') !== 'hidden' } catch { return true }
   })
   const [previewId, setPreviewId] = useState<string | null>(null)
+  const previewOpen = !!previewId && !suspended
+  useLayoutEffect(() => {
+    if (!previewOpen || !onPreviewOpenChange) return
+    onPreviewOpenChange(true)
+    return () => onPreviewOpenChange(false)
+  }, [previewOpen, onPreviewOpenChange])
   const previewOrigin = useRef<DOMRect | undefined>(undefined)
   const selectPreview = (id: string) => {
     setFlowNodes(prev => selectFlowNodes(prev, new Set([id])))
@@ -2347,7 +2355,8 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
     // Behind the board the panel keeps its settings, and Escape belongs to what is on screen
     if (!active || busy || suspended || hidden) return
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      // Capture runs before the top layer can consume Escape and return focus to its trigger.
+      if (event.key !== 'Escape' || document.querySelector(':popover-open')) return
       event.preventDefault()
       event.stopImmediatePropagation()
       closeLocal()

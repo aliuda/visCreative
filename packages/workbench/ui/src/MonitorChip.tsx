@@ -16,7 +16,6 @@ export function MonitorChip({ label, value, placement, suspended = false, childr
   const id = useId()
   const popover = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  useEffect(() => { if (suspended) popover.current?.hidePopover() }, [suspended])
   useEffect(() => {
     if (!open) return
     const close = () => popover.current?.hidePopover()
@@ -34,7 +33,7 @@ export function MonitorChip({ label, value, placement, suspended = false, childr
     <button type="button" className={className} title={label} aria-label={value ? `${label}: ${value.amount} ${value.unit}`.trim() : label}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={id} popoverTarget={id}
       onClick={event => { if (popover.current) placeMonitorPopover(boxed ? event.currentTarget.parentElement! : event.currentTarget, popover.current, placement) }}>{text}</button>
-    <MonitorPopover ref={popover} id={id} label={label} onOpenChange={setOpen}>
+    <MonitorPopover ref={popover} suspended={suspended} id={id} label={label} onOpenChange={setOpen}>
       <strong className="vis-monitor-title">{label}</strong>
       {children}
     </MonitorPopover>

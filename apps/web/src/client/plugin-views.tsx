@@ -71,7 +71,7 @@ export function SpeedRows({ store, sessionId, metrics, hidden }: { store: SpeedS
   const speed = useSessionSpeed(store, sessionId)
   const shown = metrics.filter(metric => !hidden.has(metric))
   if (!shown.length) return <MonitorRows rows={[]} notes={[m.noRows]} />
-  const labels: Record<SpeedMetric, string> = { 'speed.live': m.live, 'speed.average': m.average, 'latency.firstOutput': m.firstOutput, 'usage.outputTokens': m.outputTokens, 'time.active': m.activeTime }
+  const labels: Record<SpeedMetric, string> = { 'speed.live': m.live, 'speed.average': m.average, 'latency.firstOutput': m.firstOutput, 'usage.outputTokens': m.outputTokens, 'time.active': speed?.last?.usage?.source === 'sdk' ? m.sdkTime : m.activeTime }
   return <MonitorRows notes={sessionId === null ? [m.noSession] : missingReasons(speed, shown).map(reason => m[reason])}
     rows={shown.map(metric => {
       const value = readMetric(speed, metric)
@@ -87,7 +87,7 @@ function SpeedChip({ store, placed, surface, sessionId, suspended }: { store: Sp
   const { view, hidden } = placed
   const { live, idle } = view.surfaces[surface]!
   // Live speed and an average are never mixed: while a turn runs without a live number, the chip is away
-  const metric = speed?.active && !hidden.has(live) ? live : idle
+  const metric = speed?.active ? live : idle
   const value = hidden.has(metric) ? null : readMetric(speed, metric)
   const rows = view.surfaces[PLUGIN_SURFACES[surface].popover]?.rows
   return <MonitorChip label={view.name[locale] ?? view.name.en} value={value === null ? null : text(metric, value)}

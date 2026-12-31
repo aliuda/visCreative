@@ -2,13 +2,13 @@
   "apiVersion": "vis.plugin/1",
   "id": "vis.deep-sea",
   "version": "1.0.0",
-  "name": { "en": "Deep Sea" },
-  "description": { "en": "Dark blue surfaces with a cyan accent." },
+  "name": { "en": "Deep Sea", "zh-CN": "深海" },
+  "description": { "en": "Dark blue surfaces with a cyan accent.", "zh-CN": "深蓝色界面，搭配青色强调色。" },
   "capabilities": ["theme"],
   "contributes": {
     "themes": [{
       "id": "deep-sea",
-      "name": { "en": "Deep Sea" },
+      "name": { "en": "Deep Sea", "zh-CN": "深海" },
       "base": "dark",
       "colors": {
         "surface-canvas": "#0c131d",

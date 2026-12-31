@@ -113,7 +113,6 @@ export function PluginSidebar({ sidebar, space, owner, suspended, children }: {
     if (open) root.current?.querySelector<HTMLElement>('.plugin-sidebar-collapse')?.focus()
     else visibleToggle()?.focus()
   }, [open, docked])
-  useEffect(() => { if (suspended) popover.current?.hidePopover() }, [suspended, popover])
   useEffect(() => {
     if (docked) return
     const close = () => popover.current?.hidePopover()
@@ -121,7 +120,7 @@ export function PluginSidebar({ sidebar, space, owner, suspended, children }: {
     return () => window.removeEventListener('resize', close)
   }, [docked, popover])
 
-  if (!docked) return <MonitorPopover ref={popover} id={sidebar.id} label={m.plugins} className="plugin-sidebar-popover" onOpenChange={sidebar.setPopoverOpen}>{children}</MonitorPopover>
+  if (!docked) return <MonitorPopover ref={popover} suspended={suspended} id={sidebar.id} label={m.plugins} className="plugin-sidebar-popover" onOpenChange={sidebar.setPopoverOpen}>{children}</MonitorPopover>
   return <aside ref={root} className={`plugin-sidebar${open ? '' : ' is-collapsed'}${resize.width === null ? '' : ' is-resizing'}`} style={{ width: open ? shown : 0 }} aria-label={m.plugins}>
     <div className="plugin-sidebar-clip">
       <div className="plugin-sidebar-surface" style={{ width: shown }}>

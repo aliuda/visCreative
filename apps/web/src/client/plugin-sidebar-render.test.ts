@@ -163,6 +163,22 @@ describe.skipIf(!existsSync(chromePath()))('plugin sidebar', () => {
     expect([await width(), (await saves()).length]).toEqual([340, 1])
   })
 
+  it('ignores a second pointer until the pointer that took the edge finishes', async () => {
+    await mount()
+    await pull(60)
+    const other = { pointerId: 7, pointerType: 'touch', button: 0, clientX: 600 }
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+      await edge().dispatchEvent(type, other)
+    }
+    expect(await saves()).toEqual([])
+    expect(await width()).toBe(340)
+    await page.mouse.move(390, 400)
+    const finalWidth = await width()
+    expect(finalWidth).toBeGreaterThan(340)
+    await page.mouse.up()
+    await expect.poll(saves).toEqual([{ open: true, width: finalWidth }])
+  })
+
   it('ends a dock drag in the same three ways', async () => {
     await mount({ panels: 0 })
     const dock = page.getByRole('separator', { name: 'Resize dock', exact: true })

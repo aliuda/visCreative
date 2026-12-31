@@ -5,7 +5,7 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
 
-type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean; hud?: string }
+type Setup = { monitors?: boolean; width?: number; height?: number; nodes?: ('image' | 'sourced' | 'audio' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean; hud?: string }
 type Box = { left: number; top: number; right: number; bottom: number }
 const BREAKPOINTS = [400, 485, 486, 724, 725, 950, 951, 992, 993, 1200]
 let browser: Browser
@@ -57,7 +57,9 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         import { LocaleProvider } from '@vis/ui-kit'
         import '@vis/ui-kit/theme.css'
         import './app.css'
-        import { CanvasView } from '@vis/canvas-ui'
+        import { CanvasView, openPreview } from '@vis/canvas-ui'
+        import { MonitorChip } from '@vis/workbench-ui'
+        import { PluginSidebar, PluginSidebarButton, usePluginSidebar } from './PluginSidebar'
         import { RightDock } from './RightDock'
         const root = createRoot(document.getElementById('root'))
         const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="teal"/></svg>')
@@ -68,6 +70,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         const all = {
           image: node('image', 'image', 0, 0, { type: 'empty' }),
           sourced: node('sourced', 'image', 0, 0, asset),
+          audio: node('audio', 'audio', 0, 0, { type: 'asset', assetVersionId: 'sound', kind: 'audio', mime: 'audio/wav' }),
           script: node('script', 'script', 0, 0, { type: 'script', doc }),
           neighbor: node('neighbor', 'image', 420, 0, { type: 'empty' }),
           far: node('far', 'image', 4000, 3000, { type: 'empty' }),
@@ -98,8 +101,25 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
             <RightDock layout={layout} owner="project" onLayoutChange={patch => setLayout(current => ({ ...current, ...patch }))} reserved={reserved} library={<p>Library</p>} sessions={<input aria-label="Session search" style={{ margin: 200 }} />} />
           </main>
         }
-        window.mount = ({ width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false, hud }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
-          {dock ? <Docked nodes={nodes} dock={dock} hud={hud} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
+        // Use actual top-layer controls alongside the canvas, with the same preview signal as the app.
+        const Monitors = ({ nodes }) => {
+          const [preview, setPreview] = React.useState(false)
+          const space = { dock: { open: true, split: false, width: 400 }, reserved: 0 }
+          const sidebar = usePluginSidebar({ space, stepAside: true })
+          const chip = (label, placement) => <MonitorChip label={label} placement={placement} value={{ amount: '42', unit: 'tok/s' }} suspended={preview}>Details</MonitorChip>
+          return <>
+            <header>{chip('Chat speed', 'below-end')}<PluginSidebarButton sidebar={sidebar} className="app-toolbar-button" /></header>
+            <PluginSidebar sidebar={sidebar} space={space} owner="project" suspended={preview}>Panel</PluginSidebar>
+            <div data-canvas-surface style={{ position: 'relative', display: 'flex', width: 1200, height: 700 }}>
+              <CanvasView nodes={nodes.map(name => all[name])} {...actions} histories={histories} assetUrl={id => id === 'sound' ? 'data:audio/wav;base64,' : picture} posterUrl={() => picture}
+                onMediaAnalyze={async () => ({ durationMs: 5000, pointsMs: [1000, 2500] })}
+                onPreviewOpenChange={setPreview} hudSlot={chip('Canvas speed', 'above-start')} />
+            </div>
+          </>
+        }
+        window.openPreview = openPreview
+        window.mount = ({ monitors, width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false, hud }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
+          {monitors ? <Monitors nodes={nodes} /> : dock ? <Docked nodes={nodes} dock={dock} hud={hud} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
             <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} hudSlot={slot(hud)} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
           </div>}</LocaleProvider>)
       ` }, bundle: true, write: false, outdir: '/tmp/vis-hud-bundle', format: 'iife', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
@@ -120,6 +140,50 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await page.addScriptTag({ content: js })
   })
   afterAll(async () => { await browser?.close() }, 30_000)
+
+  it('gives Escape to the chat popover and preserves unsaved audio split edits behind it', async () => {
+    await mount({ monitors: true, nodes: ['audio'] })
+    await select('audio')
+    await page.getByRole('button', { name: 'Smart split', exact: true }).click()
+    const point = page.getByRole('slider', { name: 'Split point 1', exact: true })
+    await point.press('ArrowRight')
+    expect(await point.getAttribute('aria-valuenow')).toBe('1100')
+
+    const trigger = page.getByRole('button', { name: 'Chat speed: 42 tok/s' })
+    await trigger.press('Enter')
+    const popover = page.getByRole('dialog', { name: 'Chat speed' })
+    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    expect(await trigger.evaluate(el => el === document.activeElement)).toBe(true)
+    expect(await point.getAttribute('aria-valuenow')).toBe('1100')
+    await page.keyboard.press('Escape')
+    await point.waitFor({ state: 'detached' })
+  })
+
+  it.each(['Chat speed: 42 tok/s', 'Canvas speed: 42 tok/s', 'Plugin sidebar'])('keeps Space inside %s and suspends the popover for a separate media preview', async name => {
+    await mount({ monitors: true, nodes: ['sourced'] })
+    await select('sourced')
+    const trigger = page.getByRole('button', { name, exact: true })
+    await trigger.click()
+    const popover = page.locator('.vis-monitor-popover:popover-open')
+    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
+    const preview = page.getByRole('dialog', { name: 'Media preview' })
+    await page.keyboard.press('Space')
+    expect(await popover.isVisible()).toBe(true)
+    expect(await preview.count()).toBe(0)
+
+    // Another command can open the preview without clicking outside the popover first.
+    await page.evaluate(() => (window as any).openPreview('sourced'))
+    await preview.waitFor()
+    await popover.waitFor({ state: 'hidden' })
+    await trigger.evaluate(el => (el as HTMLButtonElement).click())
+    expect(await popover.count()).toBe(0)
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await trigger.click()
+    await popover.waitFor()
+  })
 
   it('keeps the toolbar and zoom bar at least 12px apart from 400 to 1200px', async () => {
     await mount({ nodes: ['image'] })

@@ -1,15 +1,13 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import { TurnUsage, type PluginManifest, type PluginCatalog, type SpaceEvent } from '@vis/protocol'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { Id, TurnSpeed, TurnTiming, TurnUsage, type PluginManifest, type PluginCatalog, type SpaceEvent } from '@vis/protocol'
 import type { SpaceConnection } from './space'
 
 // RFC 0067 §6: what the daemon measured, kept outside the app's view so that a new number redraws only the displays that show it.
 
 export type SpeedMetric = 'speed.live' | 'speed.average' | 'latency.firstOutput' | 'usage.outputTokens' | 'time.active'
 /** Why a figure is missing, said only when it is known */
-export type SpeedReason = 'waiting' | 'unfinished' | 'noUsage' | 'partialUsage' | 'uncertainTiming' | 'shortTurn' | 'noLive'
+export type SpeedReason = 'waiting' | 'unfinished' | 'noUsage' | 'partialUsage' | 'uncertainTiming' | 'shortTurn' | 'noLive' | 'noTokens'
 
-type TurnSpeed = { sessionId: string; turnId: string; live: number | null; firstOutputMs?: number }
-type TurnTiming = { activeMs?: number; firstOutputMs?: number }
 type RunningTurn = {
   turnId: string
   live: number | null
@@ -24,28 +22,11 @@ export type SessionSpeed = { active?: RunningTurn; last?: FinishedTurn }
 /** The daemon sends one value a second and ends it itself; this covers a message that never came */
 export const LIVE_EXPIRY_MS = 2500
 const SHORT_TURN_MS = 500
+const FINISHED_LIMIT = 32
 
 const record = (value: unknown) => typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
-const id = (value: unknown) => typeof value === 'string' && value ? value : undefined
-const wholeMs = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min ? value as number : undefined
-
-/** An older or newer daemon may send another shape. What cannot be read is dropped, never shown. */
-export function parseTurnSpeed(value: unknown): TurnSpeed | undefined {
-  const message = record(value)
-  const sessionId = id(message?.sessionId), turnId = id(message?.turnId)
-  if (!message || !sessionId || !turnId) return
-  const { live } = message
-  if (live !== null && !(typeof live === 'number' && Number.isFinite(live) && live > 0)) return
-  const firstOutputMs = wholeMs(message.firstOutputMs, 0)
-  if (message.firstOutputMs !== undefined && firstOutputMs === undefined) return
-  return { sessionId, turnId, live, ...(firstOutputMs === undefined ? {} : { firstOutputMs }) }
-}
-
-export function parseTurnTiming(value: unknown): TurnTiming {
-  const timing = record(value)
-  const activeMs = wholeMs(timing?.activeMs, 1), firstOutputMs = wholeMs(timing?.firstOutputMs, 0)
-  return { ...(activeMs === undefined ? {} : { activeMs }), ...(firstOutputMs === undefined ? {} : { firstOutputMs }) }
-}
+export const parseTurnSpeed = (value: unknown) => TurnSpeed.safeParse(value).data
+export const parseTurnTiming = (value: unknown) => TurnTiming.safeParse(value).data ?? {}
 
 type Connection = Pick<SpaceConnection, 'getView' | 'subscribe' | 'onEvent' | 'onTurnSpeed'>
 
@@ -56,8 +37,22 @@ export function createSpeedStore(conn: Connection) {
   let running = false
   let speeds = new Map<string, SessionSpeed>()
   const expiry = new Map<string, ReturnType<typeof setTimeout>>()
-  const listeners = new Set<() => void>()
-  const publish = () => { for (const listener of [...listeners]) listener() }
+  const listeners = new Map<() => void, string | null>()
+  const publish = () => { for (const listener of [...listeners.keys()]) listener() }
+
+  // Completed entries are ordered by the most recent result. Keep any session a display still reads.
+  function trimFinished() {
+    if (speeds.size <= FINISHED_LIMIT) return
+    const idle = [...speeds].filter(([, speed]) => !speed.active)
+    let excess = idle.length - FINISHED_LIMIT
+    if (excess <= 0) return
+    const displayed = new Set(listeners.values())
+    for (const [sessionId] of idle) {
+      if (displayed.has(sessionId)) continue
+      speeds.delete(sessionId)
+      if (--excess === 0) break
+    }
+  }
 
   function hold(sessionId: string) {
     clearTimeout(expiry.get(sessionId))
@@ -90,25 +85,31 @@ export function createSpeedStore(conn: Connection) {
     project = view.space.spaceId
     sessions = view.state.sessions
     let changed = false
+    for (const sessionId of speeds.keys()) {
+      if (sessions.has(sessionId)) continue
+      hold(sessionId)
+      speeds.delete(sessionId)
+      changed = true
+    }
     for (const { sessionId, activeTurnId } of sessions.values()) {
       const { active, last } = speeds.get(sessionId) ?? {}
       if (activeTurnId === (active?.turnId ?? null)) continue
       // The event that ends a turn comes before the session says that it is idle again
       if (activeTurnId && activeTurnId === last?.turnId) continue
       hold(sessionId)
-      speeds.set(sessionId, {
-        ...(last ? { last } : {}),
-        ...(activeTurnId ? { active: { turnId: activeTurnId, live: null, sawLive: false, whole: !first } } : {}),
-      })
+      if (activeTurnId) speeds.set(sessionId, { ...(last ? { last } : {}), active: { turnId: activeTurnId, live: null, sawLive: false, whole: !first } })
+      else if (last) speeds.set(sessionId, { last })
+      else speeds.delete(sessionId)
       changed = true
     }
-    if (changed) publish()
+    if (changed) { trimFinished(); publish() }
   }
 
   function onSpeed(params: unknown) {
     const message = parseTurnSpeed(params)
-    const active = message && speeds.get(message.sessionId)?.active
-    if (!message || !active || active.turnId !== message.turnId) return
+    if (!message || !sessions?.has(message.sessionId)) return
+    const active = speeds.get(message.sessionId)?.active
+    if (!active || active.turnId !== message.turnId) return
     const { sessionId, live, firstOutputMs } = message
     setLive(sessionId, firstOutputMs === undefined ? active : { ...active, firstOutputMs }, live)
     publish()
@@ -118,14 +119,17 @@ export function createSpeedStore(conn: Connection) {
     if (event.type !== 'turn.stateChanged' || event.seq <= lastSeq) return
     lastSeq = event.seq
     const payload = record(event.payload)
-    const turnId = id(payload?.turnId), status = payload?.status
+    const turnId = Id.safeParse(payload?.turnId).data, status = payload?.status
     if (!turnId || (status !== 'completed' && status !== 'failed' && status !== 'interrupted')) return
-    const sessionId = id(payload?.sessionId) ?? [...speeds].find(([, speed]) => speed.active?.turnId === turnId)?.[0]
-    if (!sessionId) return
-    const entry = speeds.get(sessionId)
-    const active = entry?.active?.turnId === turnId ? entry.active : undefined
+    const sessionId = payload?.sessionId === undefined
+      ? [...speeds].find(([, speed]) => speed.active?.turnId === turnId)?.[0]
+      : Id.safeParse(payload.sessionId).data
+    if (!sessionId || !sessions?.has(sessionId)) return
+    const active = speeds.get(sessionId)?.active
+    if (active && active.turnId !== turnId) return
     const usage = TurnUsage.safeParse(payload?.usage)
     hold(sessionId)
+    speeds.delete(sessionId)
     speeds.set(sessionId, { last: {
       turnId, completed: status === 'completed',
       ...(usage.success ? { usage: usage.data } : {}),
@@ -133,6 +137,7 @@ export function createSpeedStore(conn: Connection) {
       ...parseTurnTiming(payload?.timing),
       live: active?.sawLive ? 'seen' : active?.whole ? 'none' : 'unknown',
     } })
+    trimFinished()
     publish()
   }
 
@@ -149,9 +154,9 @@ export function createSpeedStore(conn: Connection) {
         clear()
       }
     },
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
+    subscribe(listener: () => void, sessionId: string | null = null) {
+      listeners.set(listener, sessionId)
+      return () => { listeners.delete(listener); trimFinished() }
     },
     getSession: (sessionId: string | null) => sessionId === null ? undefined : speeds.get(sessionId),
   }
@@ -164,7 +169,10 @@ export function useSpeedStore(conn: Connection, enabled: boolean): SpeedStore {
   return store
 }
 
-export const useSessionSpeed = (store: SpeedStore, sessionId: string | null) => useSyncExternalStore(store.subscribe, () => store.getSession(sessionId))
+export function useSessionSpeed(store: SpeedStore, sessionId: string | null) {
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener, sessionId), [store, sessionId])
+  return useSyncExternalStore(subscribe, () => store.getSession(sessionId))
+}
 
 const outputTokens = (last: FinishedTurn | undefined) => last?.usage && !last.usage.partial && last.usage.outputTokens > 0 ? last.usage.outputTokens : null
 
@@ -192,11 +200,12 @@ export function readMetric(speed: SessionSpeed | undefined, metric: SpeedMetric)
 /** Reasons for the figures among these that are missing, in the order an author would ask */
 export function missingReasons(speed: SessionSpeed | undefined, metrics: readonly SpeedMetric[]): SpeedReason[] {
   const { active, last } = speed ?? {}
-  if (!last) return active?.live && metrics.every(metric => metric === 'speed.live') ? [] : ['waiting']
+  if (!last) return metrics.some(metric => readMetric(speed, metric) === null) ? ['waiting'] : []
   const reasons: SpeedReason[] = []
   const problem = averageProblem(last)
   if (metrics.includes('speed.live') && last.completed && last.live === 'none' && !active?.sawLive) reasons.push('noLive')
-  if (problem && (metrics.includes('speed.average') || (metrics.includes('usage.outputTokens') && (problem === 'noUsage' || problem === 'partialUsage')))) reasons.push(problem)
+  if (problem && metrics.includes('speed.average')) reasons.push(problem)
+  else if (metrics.includes('usage.outputTokens') && outputTokens(last) === null) reasons.push('noTokens')
   return reasons
 }
 

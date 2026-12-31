@@ -246,7 +246,8 @@ export function createAcpRuntime(
   }
 
   function receiveUpdate(run: Run, params: any) {
-    if (disposed || run.ended || run.interrupted || !run.promptSent || runs.get(run.sessionId) !== run ||
+    // Stop closes the clock immediately, but the Agent can still send tool results until the prompt settles.
+    if (disposed || run.ended || !run.promptSent || runs.get(run.sessionId) !== run ||
       params?.sessionId !== run.acpSessionId || !run.translate) return
     const update = params.update
     const { clock } = run

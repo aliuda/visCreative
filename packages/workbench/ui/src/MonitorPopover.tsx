@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react'
+import { type ReactNode, type RefObject, useLayoutEffect } from 'react'
 import './monitor.css'
 
 /** Under the trigger and ending where it ends, or above it and starting where it starts */
@@ -25,19 +25,25 @@ export function placeMonitorPopover(trigger: Element, popover: HTMLElement, plac
 }
 
 /** In the top layer, so no panel it opens from can clip it. The browser closes it on Escape and gives focus back to the trigger. */
-export function MonitorPopover({ ref, id, label, className = '', onOpenChange, children }: {
-  ref: Ref<HTMLDivElement>
+export function MonitorPopover({ ref, id, label, className = '', suspended, onOpenChange, children }: {
+  ref: RefObject<HTMLDivElement | null>
+  suspended: boolean
   id: string
   label: string
   className?: string
   onOpenChange(open: boolean): void
   children: ReactNode
 }) {
+  useLayoutEffect(() => { if (suspended) ref.current?.hidePopover() }, [suspended, ref])
   return <div ref={ref} id={id} popover="auto" role="dialog" aria-label={label} tabIndex={-1} className={`vis-popover vis-monitor-popover ${className}`}
     // An Escape spent on this popover must not also act on what lies behind it
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     // The toggle event comes a task later. A value that ends in between would take the popover away as it opens
-    onBeforeToggle={event => { if (event.target === event.currentTarget && event.newState === 'open') onOpenChange(true) }}
+    onBeforeToggle={event => {
+      if (event.target !== event.currentTarget || event.newState !== 'open') return
+      if (suspended) event.preventDefault()
+      else onOpenChange(true)
+    }}
     onToggle={event => {
       if (event.target !== event.currentTarget) return
       const open = event.newState === 'open'

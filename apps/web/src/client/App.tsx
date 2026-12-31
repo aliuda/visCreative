@@ -814,9 +814,10 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
     ? (props: { assetVersionId: string; kind: MediaKind }) => <PreviewAssetMetadata host={assetLibraryHost} {...props} />
     : undefined, [assetLibraryHost, isSample])
   const writingOpen = !!writingNode && writingNode.format !== 'code' && view.ready
-  // RFC 0067: these editors cover the dock too; the writing page leaves it in use
-  const editorOpen = !!timelineHost || !!previzNode || !!sceneNode
-  const chatMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'chat.statusChip', openSessionId, editorOpen)
+  const [mediaPreviewOpen, setMediaPreviewOpen] = useState(false)
+  // RFC 0067: these overlays cover the dock too. The writing page leaves it in use.
+  const monitorsSuspended = mediaPreviewOpen || !!timelineHost || !!previzNode || !!sceneNode
+  const chatMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'chat.statusChip', openSessionId, monitorsSuspended)
   const leaveWriting = useRef<() => void>(() => {})
   leaveWriting.current = () => {
     if (!writingOpen) return
@@ -836,7 +837,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   const dockHasLibrary = !isWork && view.error?.kind !== 'empty'
   const sidebarSpace = useMemo(() => ({ dock: { open: dock.open, width: dock.width, split: dock.split && dockHasLibrary }, reserved: dockReserved, contentMin }), [dock, dockHasLibrary, dockReserved, contentMin])
   const pluginPanels = usePluginPanels(pluginRuntime, plugins?.catalog, openSessionId)
-  const hudMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'canvas.hudChip', openSessionId, editorOpen || writingOpen || work.mainView !== 'canvas')
+  const hudMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'canvas.hudChip', openSessionId, monitorsSuspended || writingOpen || work.mainView !== 'canvas')
   const libraryVisible = dock.open && (dockSplit || dock.tab === 'library')
   const sessionsVisible = dock.open && (dockSplit || dock.tab === 'sessions')
   const showAgentPanel = useRef<() => void>(() => {})
@@ -1122,7 +1123,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
         </div>
       </header>
       <main className={`app-main${writingOpen ? ' is-writing' : ''}`}>
-        {pluginPanels ? <PluginSidebar sidebar={pluginSidebar} space={sidebarSpace} owner={dockOwner} suspended={editorOpen}>{pluginPanels}</PluginSidebar> : null}
+        {pluginPanels ? <PluginSidebar sidebar={pluginSidebar} space={sidebarSpace} owner={dockOwner} suspended={monitorsSuspended}>{pluginPanels}</PluginSidebar> : null}
         {/* Everything but the dock, so the writing page can cover all of it and still sit beside the sessions */}
         <div className="app-stage">
         <div className="app-stage-content" inert={writingOpen}>
@@ -1144,7 +1145,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
               <GenerationSettingsContext.Provider value={generationSettings}>
               <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onSourceCopy={onSourceCopy} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} history={canvasHistory} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
                 organizeProposals={organizeSuggestions.pending} organizeProposalsLoaded={organizeSuggestions.loaded} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
-                renderScriptSettingPicker={renderScriptSettingPicker} renderPreviewTags={renderPreviewTags}
+                renderScriptSettingPicker={renderScriptSettingPicker} renderPreviewTags={renderPreviewTags} onPreviewOpenChange={setMediaPreviewOpen}
                 hudSlot={hudMonitor} collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
               </GenerationSettingsContext.Provider>
               </div>

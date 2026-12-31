@@ -12,6 +12,7 @@ import { appSchema as a, eq, fingerprint, type AppDb } from '@vis/storage'
 import { PluginFolder, refuse, safeFiles } from './plugin-files'
 
 const MAX_LOCAL = 64
+const DESKTOP_METADATA = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 const PREVIEW_MS = 10 * 60_000
 type Entry = PluginCatalog['plugins'][number]
 type Scan = { catalog: PluginCatalog; folders: Map<string, PluginFolder> }
@@ -173,7 +174,7 @@ export function createPluginLoader({ appDb, dataDir, onChange, bundledRoot = fil
     for (const id of review) add('recovery', id)
     try {
       if (!bundled) refuse({ code: 'unsafe_root' })
-      for (const id of bundled.names(MAX_LOCAL).slice(0, MAX_LOCAL)) load(bundled, id, 'bundled')
+      for (const id of bundled.names(MAX_LOCAL, DESKTOP_METADATA).slice(0, MAX_LOCAL)) load(bundled, id, 'bundled')
       bundled.check()
     } catch {
       bundled = undefined
@@ -186,7 +187,7 @@ export function createPluginLoader({ appDb, dataDir, onChange, bundledRoot = fil
       const root = local().local
       const reserved = reservedIds(state)
       for (const id of reserved) load(root, id, 'local')
-      const names = root.names(256)
+      const names = root.names(256, DESKTOP_METADATA)
       const candidates = names.filter(name => !reserved.has(name))
       const room = Math.max(0, MAX_LOCAL - reserved.size)
       if (names.length > 256 || candidates.length > room) problems.unshift({ problems: [{ code: 'overflow' }] })
@@ -321,7 +322,7 @@ export function createPluginLoader({ appDb, dataDir, onChange, bundledRoot = fil
       const room = MAX_LOCAL - reserved.size
       if (room <= 0) refuse({ code: 'overflow' })
       if (!installed) {
-        const names = paths.local.names(256)
+        const names = paths.local.names(256, DESKTOP_METADATA)
         const candidates = [...names.filter(name => !reserved.has(name)), id].sort()
         if (names.length >= 256 || candidates.indexOf(id) >= room) refuse({ code: 'overflow' })
       }

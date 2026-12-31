@@ -1467,6 +1467,7 @@ export const pluginMessages = defineMessages({
 // RFC 0067 §6: measured figures and why one is missing. The last turn's figures say so, because they stay while the next one runs.
 export const pluginViewMessages = defineMessages({
   live: '实时速度', average: '上一轮平均', firstOutput: '首次输出', outputTokens: '上一轮输出', activeTime: '上一轮用时',
+  sdkTime: '上一轮 SDK 用时（含启动）', noTokens: '上一轮没有可用的输出词元数。',
   perSecond: 'tok/s', tokens: 'tok',
   approximate: (value: string) => `≈ ${value}`,
   milliseconds: (value: string) => `${value} 毫秒`, seconds: (value: string) => `${value} 秒`, minutes: (minutes: string, seconds: string) => `${minutes} 分 ${seconds} 秒`,
@@ -1481,6 +1482,7 @@ export const pluginViewMessages = defineMessages({
   noLive: '没有实时速度：上一轮的文字一次性到达，或时间太短，无法测量。',
 }, {
   live: 'Live speed', average: 'Last turn average', firstOutput: 'First output', outputTokens: 'Last turn output', activeTime: 'Last turn active time',
+  sdkTime: 'Last turn SDK elapsed time (includes startup)', noTokens: 'No output token count is available for the last turn.',
   perSecond: 'tok/s', tokens: 'tok',
   approximate: (value: string) => `≈ ${value}`,
   milliseconds: (value: string) => `${value} ms`, seconds: (value: string) => `${value} s`, minutes: (minutes: string, seconds: string) => `${minutes} min ${seconds} s`,

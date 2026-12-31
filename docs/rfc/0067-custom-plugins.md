@@ -24,19 +24,19 @@ The included [Output speed](../../services/studiod/src/plugins/vis.output-speed/
   "apiVersion": "vis.plugin/1",
   "id": "vis.output-speed",
   "version": "1.0.0",
-  "name": { "en": "Output speed" },
-  "description": { "en": "Show estimated live output speed and reported turn statistics." },
+  "name": { "en": "Output speed", "zh-CN": "输出速度" },
+  "description": { "en": "Show estimated live output speed and reported turn statistics.", "zh-CN": "显示实时输出速度的估算值和上报的回合统计。" },
   "capabilities": ["metrics.outputSpeed"],
   "settings": [
-    { "key": "show-live", "type": "boolean", "label": { "en": "Show live speed" }, "default": true },
-    { "key": "show-average", "type": "boolean", "label": { "en": "Show turn average" }, "default": true },
-    { "key": "show-first-output", "type": "boolean", "label": { "en": "Show time to first output" }, "default": true },
-    { "key": "show-tokens-time", "type": "boolean", "label": { "en": "Show output tokens and active time" }, "default": true }
+    { "key": "show-live", "type": "boolean", "label": { "en": "Show live speed", "zh-CN": "显示实时速度" }, "default": true },
+    { "key": "show-average", "type": "boolean", "label": { "en": "Show turn average", "zh-CN": "显示上一轮平均" }, "default": true },
+    { "key": "show-first-output", "type": "boolean", "label": { "en": "Show time to first output", "zh-CN": "显示首次输出耗时" }, "default": true },
+    { "key": "show-tokens-time", "type": "boolean", "label": { "en": "Show output tokens and active time", "zh-CN": "显示输出 Token 和活跃用时" }, "default": true }
   ],
   "contributes": {
     "views": [{
       "id": "speed",
-      "name": { "en": "Output speed" },
+      "name": { "en": "Output speed", "zh-CN": "输出速度" },
       "surfaces": {
         "chat.statusChip": { "live": "speed.live", "idle": "speed.average" },
         "chat.popover": { "rows": ["speed.average", "latency.firstOutput", "usage.outputTokens", "time.active"] },
@@ -93,7 +93,7 @@ The data folders are siblings on one volume, so moves are renames. The daemon re
 
 ### 2.3 Discovery
 
-The daemon scans at startup and on `plugins.rescan`, which runs when Settings > Plugins opens or the author presses **Reload**. There is no `fs.watch`.
+The daemon scans at startup and on `plugins.rescan`, which runs when Settings > Plugins opens or the author presses **Reload**. It skips regular desktop metadata files (`.DS_Store`, `Thumbs.db` and `desktop.ini`) before counting entries. A directory named `desktop.ini` is still a candidate. There is no `fs.watch`.
 
 1. Load bundled plugins. They have their own capacity.
 2. Load local plugins that hold a grant (§2.5), directly by ID.
@@ -282,14 +282,14 @@ Also use popover mode during onboarding step 4. Its arrow tracks the workspace b
 
 **Reliable dragging.** The right dock and the sidebar share `useEdgeResize`.
 
-- Pointer capture, so the drag continues outside the window or over media.
+- Pointer capture keeps the drag active outside the window or over media. Only the initiating pointer can move or end it.
 - Reverse drag and arrow directions for the left edge. Keep the right dock’s split-pane drag division. Width stays inside the component until the pointer lifts, then saves once.
 - A project switch or closing the panel drops the drag.
 - Window blur, a cancelled pointer, or a move with no button pressed also ends it. The last width is saved.
 
 **Persistence.** `localStorage` key `vis.pluginSidebar` holds only `open` and `width`. It is one value for all projects, because plugins are global. It holds no plugin content. Invalid values fall back to open at 280 px.
 
-**Other views.** The writing overlay keeps the underlying canvas budget unchanged. It makes the app header inert. The writing toolbar accepts an optional generic `sideControl` from the host, so the web app can supply the same sidebar toggle there and return focus to it. The timeline, preview and other modal editors cover the sidebar and suspend plugin popovers. The hosted browser app and cloud canvas have no sidebar.
+**Other views.** The writing overlay keeps the underlying canvas budget unchanged. It makes the app header inert. The writing toolbar accepts an optional generic `sideControl` from the host, so the web app can supply the same sidebar toggle there and return focus to it. The timeline, media preview and other modal editors cover the sidebar and suspend plugin popovers. Escape dismisses an open popover before the canvas handles it. Space inside a popover cannot open a canvas preview. The hosted browser app and cloud canvas have no sidebar.
 
 **Rejected movements.** Dragging to the right edge would affect the dock, the Team panel, the floating-dock inset and the split threshold. Free floating would cover nodes and compete with every canvas obstacle.
 
@@ -312,7 +312,7 @@ The two-level Plugin Center occupies the existing Settings content pane. Its ins
 ```json
 {
   "id": "deep-sea",
-  "name": { "en": "Deep Sea" },
+  "name": { "en": "Deep Sea", "zh-CN": "深海" },
   "base": "dark",
   "colors": {
     "surface-canvas": "#0c131d", "surface-chrome": "#131c29", "surface-card": "#1a2534",
@@ -399,7 +399,7 @@ ACP support covers the shared runtime, so all four agents use one path. How fine
 
 At dispatch, `SessionService` asks an injected `isSpeedMonitorActive()` callback whether to pass a monotonic clock to the adapter. Studiod checks for any granted, placed view using `metrics.outputSpeed`. Placing the first view enables measurement from the next dispatch. Removing the last placement closes current monitors. The workbench core has no plugin dependency.
 
-- **Start** for Codex and ACP at prompt send, excluding process startup, session loading and history replay. Claude passes prompt and resume options to the SDK before initialization. For Claude, active time therefore measures **SDK elapsed time**, including startup, less measured pauses. The adapter supplies timing only with complete usage and a positive output count. Stop at the result before cleanup.
+- **Start** for Codex and ACP at prompt send, excluding process startup, session loading and history replay. Claude passes prompt and resume options to the SDK before initialization. For Claude, the display labels the interval **SDK elapsed time**, including startup, less measured pauses. The adapter supplies timing only with complete usage and a positive output count. Stop at the result before cleanup.
 - **Pauses** are keyed `tool:<id>` or `approval:<id>`. Active time is elapsed time minus the **union** of pauses, so overlaps are subtracted once. Approvals pause from entry into the pending map until any resolution; automatic replies never enter it.
 - **Close** exactly once: on result, rejection, interruption or termination, and before any session cleanup. Late callbacks are ignored.
 - **Reset only on redispatch.** A retry inside one dispatch keeps the clock running, so elapsed time matches the reported usage.
@@ -436,7 +436,7 @@ ACP text still reaches the chat only as durable entries. Sending it as `events.t
 
 - **Live** covers the last 3 seconds of the current segment. It counts text after the first piece and divides by the time since it. It needs at least 3 pieces and 500 ms. Each Han, hiragana, katakana or Hangul code point counts as one estimated token. Each other code point counts as a quarter. The clock preserves fractions across pieces and stores only timestamps and counts. This estimate is independent of the Agent’s tokenizer.
 - **Expiry:** after 2 seconds without text the number disappears. A tool or approval hides it at once.
-- **Average** needs a completed turn, an output count the agent actually sent that is above zero, no `partial` mark, and `activeMs` of at least 500. The Output speed chips use live speed while a turn runs and the average when idle. If live speed is switched off, the chips can keep showing the previous average. The rows keep the last turn’s average, output tokens and active time separate from current live speed and first output.
+- **Average** needs a completed turn, an output count the agent actually sent that is above zero, no `partial` mark, and `activeMs` of at least 500. The Output speed chips use live speed while a turn runs and the average when idle. If live speed is switched off, the chips stay hidden during the turn. The rows keep the last turn’s average, output tokens and active time separate from current live speed and first output.
 
 ### 6.5 Data added
 
@@ -456,7 +456,7 @@ export const TurnTiming = z.strictObject({
 
 - The gateway validates `events.turnSpeed` and routes it only to subscribed UI clients in the project, before the transcript fallback. `TransientEvent` stays unchanged. Live values bypass activity recording, persistence and draft merging.
 - The daemon sends at most one positive update per second per turn. A segment boundary or turn end cancels any queued positive update and clears a visible rate immediately with one null.
-- The client validates incoming values against the active session and turn in the connected project. It clears the store on project change, disconnect or disable, and drops a stale live value after 2.5 seconds even if the clearing event never arrives.
+- The client validates incoming values against the shared protocol and ignores unknown sessions. A new snapshot prunes removed sessions and their timers. The cache retains up to 32 completed sessions, protecting displayed sessions from eviction and tracking active turns separately. It clears the store on project change, disconnect or disable, and drops a stale live value after 2.5 seconds even if the clearing event never arrives.
 - The daemon validates terminal `timing` independently of strict `TurnUsage`. A monitored terminal `turn.stateChanged` can also carry `sessionId`. The client deduplicates by `seq`.
 - The project’s SQLite event log keeps `usage` and `timing`. Displayed rates are temporary. Telemetry does not change.
 

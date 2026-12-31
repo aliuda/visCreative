@@ -57,9 +57,12 @@ export function useEdgeResize({ edge, open, owner, onCommit }: {
 
   const handle = ({ width: start, min, max, share = 1 }: EdgeBounds): HTMLAttributes<HTMLElement> => {
     const clamp = (value: number) => Math.max(min, Math.min(max, value))
+    const endPointer = (event: PointerEvent) => {
+      if (drag.current?.pointer === event.pointerId) finish.current()
+    }
     return {
       onPointerDown: (event: PointerEvent) => {
-        if (event.button !== 0) return
+        if (drag.current || event.button !== 0) return
         event.preventDefault()
         event.currentTarget.setPointerCapture(event.pointerId)
         drag.current = { x: event.clientX, start, width: null, owner, pointer: event.pointerId, handle: event.currentTarget }
@@ -73,9 +76,9 @@ export function useEdgeResize({ edge, open, owner, onCommit }: {
         current.width = clamp(Math.round(current.start + outward * (event.clientX - current.x) / share))
         setWidth(current.width)
       },
-      onPointerUp: () => finish.current(),
-      onPointerCancel: () => finish.current(),
-      onLostPointerCapture: () => finish.current(),
+      onPointerUp: endPointer,
+      onPointerCancel: endPointer,
+      onLostPointerCapture: endPointer,
       onDoubleClick: () => onCommit(null),
       onKeyDown: (event: KeyboardEvent) => {
         if (event.key === 'Enter') { event.preventDefault(); onCommit(null); return }

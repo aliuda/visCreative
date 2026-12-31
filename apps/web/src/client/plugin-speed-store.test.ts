@@ -34,15 +34,17 @@ describe('messages from the daemon', () => {
     const message = { sessionId: 'one', turnId: 't', live: 42.5, firstOutputMs: 0 }
     expect(parseTurnSpeed(message)).toEqual(message)
     expect(parseTurnSpeed({ sessionId: 'one', turnId: 't', live: null })).toEqual({ sessionId: 'one', turnId: 't', live: null })
-    for (const patch of [{ live: 0 }, { live: -1 }, { live: Infinity }, { live: '42' }, { live: undefined }, { turnId: '' }, { sessionId: 1 }, { firstOutputMs: -1 }, { firstOutputMs: 1.5 }]) {
+    for (const patch of [{ live: 0 }, { live: -1 }, { live: Infinity }, { live: '42' }, { live: undefined }, { turnId: '' }, { turnId: 't'.repeat(65) }, { sessionId: 's'.repeat(65) }, { text: 'extra' }, { sessionId: 1 }, { firstOutputMs: -1 }, { firstOutputMs: 1.5 }]) {
       expect(parseTurnSpeed({ ...message, ...patch }), JSON.stringify(patch)).toBeUndefined()
     }
     for (const value of [undefined, null, 'speed', []]) expect(parseTurnSpeed(value)).toBeUndefined()
   })
 
-  it('reads timing field by field, so one bad figure does not cost the other', () => {
+  it('accepts only complete protocol timing shapes, independently of usage', () => {
     expect(parseTurnTiming({ activeMs: 1200, firstOutputMs: 0 })).toEqual({ activeMs: 1200, firstOutputMs: 0 })
-    expect(parseTurnTiming({ activeMs: 0, firstOutputMs: 80 })).toEqual({ firstOutputMs: 80 })
+    expect(parseTurnTiming({ firstOutputMs: 80 })).toEqual({ firstOutputMs: 80 })
+    expect(parseTurnTiming({ activeMs: 0, firstOutputMs: 80 })).toEqual({})
+    expect(parseTurnTiming({ activeMs: 1200, extra: true })).toEqual({})
     expect(parseTurnTiming({ activeMs: '9' })).toEqual({})
     expect(parseTurnTiming(undefined)).toEqual({})
   })
@@ -147,6 +149,69 @@ describe('speed store', () => {
     // A late number of the old turn changes nothing
     speed({ sessionId: 'two', turnId: 't5', live: 21 })
     expect(store.getSession('two')).toBeUndefined()
+  })
+
+  it('prunes finished and live sessions on a same-project snapshot and rejects late delivery', () => {
+    const { store, set, speed, event } = host({ one: 't1', two: 't2' })
+    store.start()
+    const redraw = vi.fn()
+    store.subscribe(redraw, 'two')
+    event({ sessionId: 'one', turnId: 't1', status: 'completed', usage, timing: { activeMs: 500 } })
+    speed({ sessionId: 'two', turnId: 't2', live: 33 })
+    expect(store.getSession('one')?.last?.completed).toBe(true)
+    expect(vi.getTimerCount()).toBe(1)
+    set({ state: { sessions: new Map() } })
+    expect(vi.getTimerCount()).toBe(0)
+    redraw.mockClear()
+    speed({ sessionId: 'two', turnId: 't2', live: 44 })
+    event({ sessionId: 'two', turnId: 't2', status: 'completed', usage, timing: { activeMs: 500 } })
+    expect([store.getSession('one'), store.getSession('two')]).toEqual([undefined, undefined])
+    expect(redraw).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps 32 recent completed sessions, protecting visible figures and running turns through churn', () => {
+    const { store, session, event, speed } = host({ one: null, running: 'current' })
+    store.start()
+    const hide = store.subscribe(() => {}, 'one')
+    speed({ sessionId: 'running', turnId: 'current', live: 42 })
+    const finish = (sessionId: string) => {
+      session(sessionId, null)
+      event({ sessionId, turnId: 't-' + sessionId, status: 'completed', usage, timing: { activeMs: 500 } })
+    }
+    finish('one')
+    const churn = Array.from({ length: 80 }, (_, i) => 'session-' + i)
+    churn.forEach(finish)
+    const retained = () => churn.filter(id => store.getSession(id)?.last)
+    expect(retained()).toEqual(churn.slice(-31))
+    expect(store.getSession('one')?.last?.turnId).toBe('t-one')
+    expect(store.getSession('running')?.active?.live).toBe(42)
+    hide()
+    finish('next')
+    expect(store.getSession('one')).toBeUndefined()
+    expect(store.getSession('next')?.last?.completed).toBe(true)
+    expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('drops stale completions and invalid timing without losing independently valid token counts', () => {
+    const { store, event, speed, read } = host({ one: 't2' })
+    store.start()
+    speed({ sessionId: 'one', turnId: 't2', live: 50 })
+    event({ sessionId: 'one', turnId: 't1', status: 'completed', usage })
+    expect(read('speed.live')).toBe(50)
+    event({ sessionId: 'one', turnId: 't2', status: 'completed', usage, timing: { activeMs: 500, extra: 1 } })
+    expect([read('speed.average'), read('usage.outputTokens')]).toEqual([null, 300])
+  })
+
+  it('explains only missing figures in the requested rows', () => {
+    const { store, session, speed, end, why } = host()
+    store.start()
+    session('one', 't1')
+    speed({ sessionId: 'one', turnId: 't1', live: 12, firstOutputMs: 0 })
+    expect(why(['speed.live', 'latency.firstOutput'])).toEqual([])
+    end('t1')
+    expect(why(['usage.outputTokens'])).toEqual(['noTokens'])
+    expect(why(['speed.average', 'usage.outputTokens'])).toEqual(['noUsage'])
   })
 
   it('listens only while a display is placed, and forgets when the last one is turned off', () => {

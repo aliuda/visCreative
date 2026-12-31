@@ -99,7 +99,7 @@ export class PluginFolder {
     })
   }
 
-  names(limit: number) {
+  names(limit: number, ignoredFiles?: ReadonlySet<string>) {
     return this.use(() => {
       const names: string[] = []
       const dir = opendirSync(this.path)
@@ -107,6 +107,7 @@ export class PluginFolder {
         while (names.length <= limit) {
           const entry = dir.readSync()
           if (!entry) break
+          if (entry.isFile() && ignoredFiles?.has(entry.name)) continue
           names.push(entry.name)
         }
       } finally { dir.closeSync() }
