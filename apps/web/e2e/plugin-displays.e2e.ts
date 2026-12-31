@@ -6,6 +6,7 @@ import { chromium, type Browser, type Page, type WebSocketRoute } from 'playwrig
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockProvider } from '../../../packages/generation/src/index'
 import { codexRuntime } from '../../../services/studiod/src/codex'
+import { deepseekRuntime } from '../../../services/studiod/src/deepseek'
 import { createMemorySecretStore } from '../../../services/studiod/src/secret-store'
 import { startStudiod, type Studiod } from '../../../services/studiod/src/studiod'
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
@@ -27,7 +28,7 @@ const manifest = {
   } }] },
 }
 
-// The real daemon, plugin loader and app. Only the measured numbers are sent by the test, because a fake Agent writes no steady text.
+// Inject a fixed value only for the layout and lost-connection checks. The streaming cases below use native Agent messages.
 describe.skipIf(!ready)('Plugin displays', () => {
   let dir: string
   let daemon: Studiod
@@ -44,10 +45,11 @@ describe.skipIf(!ready)('Plugin displays', () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'vis-plugin-displays-'))
     vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
-    mkdirSync(join(dir, 'plugins', manifest.id), { recursive: true })
-    writeFileSync(join(dir, 'plugins', manifest.id, 'plugin.json'), JSON.stringify(manifest))
-    daemon = await startStudiod({ dataDir: dir, studiodVersion: 'plugin-displays-e2e', secretStore: createMemorySecretStore(), providers: [createMockProvider({ latencyMs: 0 })], defaults: { image: { provider: 'mock' } },
-      runtimes: { codex: codexRuntime({ dataDir: dir, socketPath: studiodEndpoint(dir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) } })
+    const dataDir = join(dir, 'data')
+    mkdirSync(join(dataDir, 'plugins', manifest.id), { recursive: true })
+    writeFileSync(join(dataDir, 'plugins', manifest.id, 'plugin.json'), JSON.stringify(manifest))
+    daemon = await startStudiod({ dataDir, studiodVersion: 'plugin-displays-e2e', secretStore: createMemorySecretStore(), providers: [createMockProvider({ latencyMs: 0 })], defaults: { image: { provider: 'mock' } },
+      runtimes: { codex: codexRuntime({ dataDir, socketPath: studiodEndpoint(dataDir), codexPath: join(root, 'apps/web/e2e/fake-codex.mjs'), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }) } })
     admin = await openStudiodLink({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath })
     spaceId = daemon.spaces.create('Harbor').spaceId
     await admin.call('events.subscribe', { spaceId })
@@ -204,4 +206,121 @@ describe.skipIf(!ready)('Plugin displays', () => {
     expect([await sidebar().count(), await header().count(), await page.locator('.vis-canvas-hud').count()]).toEqual([0, 0, 0])
     expect(errors).toEqual([])
   })
+})
+
+// This path only observes the browser socket. Both the live notifications and the terminal timing come from studiod.
+describe.skipIf(!ready).each(['codex', 'deepseek'] as const)('Bundled Output speed via %s', agentKind => {
+  let dir: string
+  let daemon: Studiod
+  let host: WebHost
+  let admin: StudiodLink
+  let browser: Browser
+
+  afterAll(async () => {
+    await browser?.close()
+    admin?.close()
+    await host?.close()
+    await daemon?.stop('user_quit')
+    removeTempDir(dir)
+  })
+
+  it('streams through the gateway, clears on tools and completion, and applies display settings without reloading', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'vis-speed-'))
+    const dataDir = join(dir, 'data')
+    const options = { dataDir, socketPath: studiodEndpoint(dataDir), visMcp: { command: process.execPath, args: [cli, 'mcp'] } }
+    const fake = join(root, 'apps/web/e2e/fake-speed-agent.mjs')
+    daemon = await startStudiod({ dataDir, studiodVersion: 'speed-e2e', secretStore: createMemorySecretStore(), providers: [], defaults: {},
+      runtimes: { codex: codexRuntime({ ...options, codexPath: fake }), deepseek: deepseekRuntime({ ...options, dshPath: fake }) } })
+    const { spaceId } = daemon.spaces.create({ requestId: crypto.randomUUID(), name: 'Harbor', rootPath: join(dir, 'project') })
+    admin = await openStudiodLink({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath })
+    await admin.call('events.subscribe', { spaceId })
+    const { item } = await admin.call('work.create', { requestId: crypto.randomUUID(), title: 'River crossing', chat: { agentKind } })
+    const release = (phase: string) => writeFileSync(join(item.workDir, phase), '')
+    host = await createWebHost({ socketPath: daemon.socketPath, tokenPath: daemon.tokenPath, staticDir: join(root, 'apps/web/dist/client') })
+    browser = await chromium.launch({ executablePath: chromePath(), headless: true })
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1800, height: 1000 }, reducedMotion: 'reduce' })
+    page.setDefaultTimeout(10_000)
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const sessionId = item.sessions[0].sessionId
+    const rates: (number | null)[] = []
+    let activeMs = 0
+    page.on('websocket', ws => ws.on('framereceived', ({ payload }) => {
+      const { method, params } = JSON.parse(String(payload))
+      if (method === 'events.turnSpeed' && params.sessionId === sessionId) rates.push(params.live)
+      if (method === 'events.event' && params.type === 'turn.stateChanged' && params.payload.sessionId === sessionId && params.payload.status === 'completed') {
+        activeMs = params.payload.timing?.activeMs
+      }
+    }))
+    const url = new URL(host.url)
+    url.searchParams.set('space', spaceId)
+    await page.goto(url.href)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+    async function detail() {
+      await button('Settings').click()
+      await settings.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await settings.getByRole('button', { name: 'Output speed', exact: true }).click()
+    }
+    await detail()
+    for (const name of ['Chat', 'Canvas', 'Sidebar']) {
+      const place = settings.getByRole('checkbox', { name, exact: true })
+      await place.click()
+      await expect.poll(() => place.isChecked()).toBe(true)
+    }
+    await button('Close settings').click()
+    await page.getByRole('complementary', { name: 'Sessions', exact: true }).getByText('River crossing', { exact: true }).click()
+    const panel = page.getByRole('region', { name: 'Output speed', exact: true })
+    const chat = page.locator('.vis-session-heading .vis-monitor-chip')
+    const hud = page.locator('.vis-canvas-hud .vis-monitor-chip')
+    const live = /^≈ [\d.]+\s*tok\/s$/
+    await page.getByRole('textbox', { name: 'Message the Agent', exact: true }).fill('Describe the crossing.')
+    await button('Send').click()
+    await panel.getByText(live).waitFor()
+    expect(await chat.innerText()).toMatch(live)
+    expect(await hud.innerText()).toMatch(live)
+    expect(rates[0]).toBeGreaterThan(0)
+    await button('Collapse plugin sidebar').click()
+    await expect.poll(() => page.locator('.plugin-sidebar').evaluate(el => el.clientWidth)).toBe(0)
+    expect((await page.locator('.app-canvas').boundingBox())!.width).toBeGreaterThanOrEqual(951)
+    expect(await hud.innerText()).toMatch(live)
+    release('start-tool')
+    await expect.poll(() => rates.at(-1)).toBeNull()
+    await expect.poll(async () => [await chat.count(), await hud.count()]).toEqual([0, 0])
+    await page.locator('.app-header').getByRole('button', { name: 'Plugin sidebar', exact: true }).click()
+    await panel.waitFor()
+    expect(await panel.getByText(live).count()).toBe(0)
+    release('end-tool')
+    await panel.getByText(live).waitFor()
+    expect(rates.at(-1)).toBeGreaterThan(0)
+    release('finish-turn')
+    await panel.getByText('80 tok', { exact: true }).waitFor()
+    expect(rates.filter(value => value === null)).toHaveLength(2)
+    expect(rates.at(-1)).toBeNull()
+    expect(activeMs).toBeGreaterThanOrEqual(500)
+    const rate = 80_000 / activeMs
+    const average = String(rate < 10 ? Math.round(rate * 10) / 10 : Math.round(rate))
+    await panel.getByText(average + ' tok/s', { exact: true }).waitFor()
+    expect(await panel.getByText(live).count()).toBe(0)
+    for (const chip of [chat, hud]) expect(await chip.getAttribute('aria-label')).toBe('Output speed: ' + average + ' tok/s')
+
+    const popover = page.getByRole('dialog', { name: 'Output speed', exact: true })
+    const labels = ['Last turn average', 'First output', 'Last turn output', 'Last turn active time']
+    await chat.click()
+    await popover.waitFor()
+    expect(await popover.locator('dt').allTextContents()).toEqual(labels)
+    await page.keyboard.press('Escape')
+    await detail()
+    for (const name of ['Show time to first output', 'Show output tokens and active time']) {
+      const field = settings.getByRole('switch', { name, exact: true })
+      await field.click()
+      await expect.poll(() => field.isChecked()).toBe(false)
+    }
+    await button('Close settings').click()
+    await expect.poll(() => panel.locator('dt').allTextContents()).toEqual(['Live speed', 'Last turn average'])
+    await chat.click()
+    await popover.waitFor()
+    expect(await popover.locator('dt').allTextContents()).toEqual(['Last turn average'])
+    expect(errors).toEqual([])
+  }, 45_000)
 })

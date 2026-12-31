@@ -1,43 +1,38 @@
 # RFC 0067: Custom plugins
 
-Status: accepted. Slices 1 and 2 implement the loader, catalog, Settings and dark themes. The metric displays in slices 3 and 4 are specified below. See the [author guide](../plugins.md).
-Baseline: `public/main` at `defddd0bf`. All paths refer to that commit.
+Status: Implemented (Phase 1, slices 1–4). See the [author guide](../plugins.md).
 
 ## 1. Summary
 
-A plugin is a folder with one `plugin.json` in `<dataDir>/plugins/<id>/`. The app checks it and lists it in Settings > Plugins. No app source changes and no restart.
+**Settings → Plugins** is the local Plugin Center. Its first page lists installed plugins. The detail page for each plugin shows its settings, permissions, source and diagnostics. Changes apply across local projects without a restart.
 
-Phase 1 plugins contain **declarative data only**. A plugin can contribute the following.
+The app ships with two plugins, both off by default. They use the same manifest and loader as local plugins.
 
-- **Themes**: colors for 18 fixed keys, checked for readable text and visible lines before they apply.
-- **Views**: small displays of numbers the app measures. The author chooses where each one shows: chat, canvas or the plugin sidebar.
+- **Deep Sea** (`vis.deep-sea`) supplies a dark theme. Authors can customize 18 color keys. The host checks the result for readable text, visible lines and distinct surfaces.
+- **Output speed** (`vis.output-speed`) shows the open session’s numbers in chat, on the canvas and in a resizable left sidebar. Authors choose the locations and figures. Codex and ACP can show live estimates and time to first output. Claude sends complete blocks. A turn average requires complete usage and reliable timing.
 
-Two reference plugins, `vis.output-speed` and `vis.deep-sea`, ship with the app, off by default, and use the same loader as user plugins.
-
-**Limits to accept**
-
-- Plugins choose which speed metrics appear. They cannot invent one; that needs code, so it needs Phase 2.
-- Codex and ACP agents can show live speed and first output. Claude sends complete blocks, so it can show only a turn average.
-- An average needs complete usage and reliable timing. An agent without them may still show live speed.
+The app reads one `plugin.json` per folder. Version 1 is permanently declarative. Only the host can measure new metrics, render controls or define behavior.
 
 ## 2. Package and lifecycle contract: `vis.plugin/1`
 
 ### 2.1 Manifest
+
+The included [Output speed](../../services/studiod/src/plugins/vis.output-speed/plugin.json) manifest declares all five active surfaces. To use it locally, change the ID and folder name to an unreserved name such as `example.speed`.
 
 ```json
 {
   "apiVersion": "vis.plugin/1",
   "id": "vis.output-speed",
   "version": "1.0.0",
-  "name": { "en": "Output speed", "zh-CN": "<localized name>" },
-  "description": { "en": "Shows how fast the Agent writes." },
+  "name": { "en": "Output speed" },
+  "description": { "en": "Show estimated live output speed and reported turn statistics." },
   "capabilities": ["metrics.outputSpeed"],
-  "settings": [{
-    "key": "show-live",
-    "type": "boolean",
-    "label": { "en": "Show live speed" },
-    "default": true
-  }],
+  "settings": [
+    { "key": "show-live", "type": "boolean", "label": { "en": "Show live speed" }, "default": true },
+    { "key": "show-average", "type": "boolean", "label": { "en": "Show turn average" }, "default": true },
+    { "key": "show-first-output", "type": "boolean", "label": { "en": "Show time to first output" }, "default": true },
+    { "key": "show-tokens-time", "type": "boolean", "label": { "en": "Show output tokens and active time" }, "default": true }
+  ],
   "contributes": {
     "views": [{
       "id": "speed",
@@ -76,7 +71,14 @@ The host renders each field. No callback, expression, URL, arbitrary input, CSS 
 - A `boolean` field uses a checkbox or switch and a Boolean default.
 - A `select` field declares 1–16 strict `{ value, label }` options. Values are unique nonempty strings of up to 64 characters without control or bidirectional characters. Its default must equal one of them. The host shows the localized labels.
 
-Missing values use the declared defaults. Values are local to the plugin. A setting cannot grant a capability, place a view or define new behavior. The host alone can attach meaning to the values, including which measured rows to display in a later slice.
+Missing values use the declared defaults. Values are local to the plugin. A setting cannot grant a capability, place a view or define new behavior. The host recognizes four Boolean keys for speed views. Each defaults to true in Output speed. A false value hides the corresponding metrics across that plugin’s chips, popovers, panels and runtime status. An undeclared key hides nothing. Other keys and select values are stored without affecting these displays.
+
+| Boolean key | Metrics |
+|---|---|
+| `show-live` | `speed.live` |
+| `show-average` | `speed.average` |
+| `show-first-output` | `latency.firstOutput` |
+| `show-tokens-time` | `usage.outputTokens`, `time.active` |
 
 ### 2.2 Roots
 
@@ -99,7 +101,7 @@ The daemon scans at startup and on `plugins.rescan`, which runs when Settings > 
 
 Manifests open read-only, without following links or blocking on special files. The open handle must be a regular file with one hard link, and the read stops at 64 KiB plus one byte whatever size the file reports. Where the platform lacks those flags, as on Windows, identity is compared before and after opening.
 
-One bad plugin never breaks another. A problem is a fixed code plus a path of known field names and indices. Unknown field names, file contents and absolute paths are not echoed. Lists stop at 8 problems per plugin and 64 plugins.
+One bad plugin never breaks another. A problem is a fixed code plus a path of known field names and indices. Unknown field names, file contents and absolute paths are not echoed. Diagnostics stop at 8 problems per entry and 64 entries.
 
 ### 2.4 Import, replace and remove
 
@@ -121,7 +123,7 @@ Changes run one at a time: write and flush to staging; record `pending` (ID, old
 | Nothing, and this was a first install | Clear `pending`; the author imports again |
 | Anything else | **Leave it untouched**, deactivate that ID, and ask the author to review it |
 
-Clean up daemon-created staging folders after recovery. Preserve any unexpected content. **Remove** checks the digest the author saw, moves the folder to recovery, and clears its grant and placement. A pending removal with an empty destination and a matching backup finishes the removal. A pending removal with the old folder still present leaves it installed. Zip import waits for the marketplace and will feed the same preview.
+Clean up daemon-created staging folders after recovery. Preserve any unexpected content. **Remove** checks the digest the author saw, moves the folder to recovery, and clears its grant, placements and configuration. A pending removal with an empty destination and a matching backup finishes the removal. A pending removal with the old folder still present leaves it installed.
 
 ### 2.5 State, grants and placement
 
@@ -172,7 +174,7 @@ All methods are UI-only, listed in `GLOBAL_METHODS` and dispatched before projec
 
 - Changes, including rescans, carry `requestId` and `expectedRevision` and return the committed revision. A repeated request returns its first result; an outdated revision is refused and the client rereads.
 - After each new revision, `events.pluginsChanged { revision }` goes to every UI connection. Clients reread on it and on reconnect, and discard older results.
-- **Availability is positive and daemon-controlled.** Local `preferences.get` gains optional `plugins: { available: true }`. If it is missing, there is no Settings entry, no `plugins.*` call, no plugin surface, and the default theme. Hosted web and remote project connections never send it.
+- **Availability is positive and daemon-controlled.** Local `preferences.get` can return `plugins: { available: true }`. If it is missing, there is no Settings entry, no `plugins.*` call, no plugin surface, and the default theme. Hosted web has no Plugin Center. The client also suppresses plugins while the cloud canvas is open.
 
 ### 2.7 Path to a marketplace
 
@@ -222,12 +224,12 @@ In progress   [Codex] [Claude]                          ≈ 42 tok/s
 ```
 
 - **Chip:** right end of the second `.vis-session-heading-row`. Faint text, tabular figures, stable width, no box at rest, no animation, at most one update per second.
-  With no value there is no chip and no gap. Width is measured before the agent tabs wrap, and the chip hides first. Check both languages at the 320 px dock minimum.
+  The chip yields space to the session tabs, including at the 320 px dock minimum. A missing value leaves no gap. If a popover is already open when the value disappears, the chip shows a dash until the reader closes it.
 - **Popover:** top layer, so the panel cannot clip it. Escape closes it and focus returns to the chip. No header icon is needed.
 
 ### 4.3 Canvas
 
-Every other position is already used on `public/main`:
+The canvas reserves space for its existing controls.
 
 | Position | Occupied by |
 |---|---|
@@ -237,8 +239,8 @@ Every other position is already used on `public/main`:
 
 - `canvas.hudChip` sits at the **bottom left**, at most 160 px wide, in the existing island style, and shows the open session's value.
 - It hides when the canvas is narrower than 951 px, when a floating dock sets `data-canvas-room`, or when it would touch another `[data-canvas-obstacle]` such as the onboarding card.
-- Measure the proposed chip rectangle against sibling obstacles across the nearest `[data-canvas-surface]`, excluding the chip itself. Keep its `data-canvas-obstacle="bottom"` element mounted at zero size while hidden. A floating toolbar already open observes only obstacles that existed when it opened. Remeasure when obstacles or the workspace move.
-- `CanvasView` gains one optional `hudSlot` prop and knows nothing about plugins.
+- Measure the proposed chip rectangle against sibling obstacles across the nearest `[data-canvas-surface]`, excluding the chip itself and selected content. Allow an 8 px gap. Keep its `data-canvas-obstacle="bottom"` element mounted at zero size while hidden. A floating toolbar already open observes only obstacles that existed when it opened. Remeasure when obstacles or the workspace move.
+- `CanvasView` accepts one optional `hudSlot` prop and knows nothing about plugins.
 
 ### 4.4 Plugin sidebar
 
@@ -278,22 +280,22 @@ Also use popover mode during onboarding step 4. Its arrow tracks the workspace b
 - Less than that: the sidebar is not docked. The header button opens the same panels in a popover, and the saved open state is kept for when room returns. The dock's split view already works this way.
 - While the right dock is being dragged, the canvas may briefly fall below its minimum. The sidebar adjusts when the pointer lifts.
 
-**Reliable dragging.** The right dock already has a tested handle in `RightDock.tsx`. Its logic moves into one shared hook, `useEdgeResize`, used by both:
+**Reliable dragging.** The right dock and the sidebar share `useEdgeResize`.
 
 - Pointer capture, so the drag continues outside the window or over media.
 - Reverse drag and arrow directions for the left edge. Keep the right dock’s split-pane drag division. Width stays inside the component until the pointer lifts, then saves once.
 - A project switch or closing the panel drops the drag.
-- New for both: window blur, a cancelled pointer, or a move with no button pressed also ends it. The last width is saved.
+- Window blur, a cancelled pointer, or a move with no button pressed also ends it. The last width is saved.
 
 **Persistence.** `localStorage` key `vis.pluginSidebar` holds only `open` and `width`. It is one value for all projects, because plugins are global. It holds no plugin content. Invalid values fall back to open at 280 px.
 
-**Other views.** The writing overlay keeps the underlying canvas budget unchanged. Its header is inert, so provide a writing-toolbar toggle and return focus there. Close plugin popovers and suspend their shortcuts under timeline, preview and other modal editors. Keep the sidebar below those layers. The hosted browser app and cloud canvas have no sidebar.
+**Other views.** The writing overlay keeps the underlying canvas budget unchanged. It makes the app header inert. The writing toolbar accepts an optional generic `sideControl` from the host, so the web app can supply the same sidebar toggle there and return focus to it. The timeline, preview and other modal editors cover the sidebar and suspend plugin popovers. The hosted browser app and cloud canvas have no sidebar.
 
 **Rejected movements.** Dragging to the right edge would affect the dock, the Team panel, the floating-dock inset and the split threshold. Free floating would cover nodes and compete with every canvas obstacle.
 
 ### 4.5 Settings > Plugins
 
-The Plugin Center occupies the existing Settings content pane. Its installed catalog and detail page share selection and revision state. All buttons are non-submitting. Search and other inputs cannot submit the surrounding form. Copy lives in both languages in `messages.ts`.
+The two-level Plugin Center occupies the existing Settings content pane. Its installed catalog and detail page share selection and revision state. All buttons are non-submitting. Search and other inputs cannot submit the surrounding form. Copy lives in both languages in `messages.ts`.
 
 **Installed catalog.** Show one card per plugin, including a plugin that offers several themes or views. Search locally and filter by All, Themes or Views. Each card identifies source, version and contribution types, previews theme swatches, summarizes active placements and offers a quick toggle. Import folder and Reload remain in the header. A future marketplace can sit beside the installed catalog. There is no inactive tab or link for it today.
 
@@ -301,7 +303,7 @@ The Plugin Center occupies the existing Settings content pane. Its installed cat
 
 **Choice.** A quick enable can place an unambiguous contribution. Offer the detail page when the author needs to choose a contribution or destination. Before replacing a single-view placement, name the displaced view. A checkbox changes only its surface and preserves all others. Refuse a fifth sidebar panel in both client and daemon. Disabling clears only this plugin's placements. Author approval of a changed plugin is explicit.
 
-**Diagnostics.** Show a broken plugin as its own card with a diagnostic detail. A local invalid manifest can still be removed if the daemon could safely identify its folder and digest. An unsafe file, untrusted name or changed destination cannot be removed using stale or unverified information. Show the first failed contrast pair. Once metrics are available, also explain missing usage, partial usage, uncertain timing, short turns and missing live text.
+**Diagnostics.** Show a broken plugin as its own card with a diagnostic detail. A local invalid manifest can still be removed if the daemon could safely identify its folder and digest. An unsafe file, untrusted name or changed destination cannot be removed using stale or unverified information. Show the first failed contrast pair. For enabled views, Runtime status shows the open session’s figures and explains missing or partial usage, uncertain timing, short turns and missing live text.
 
 ## 5. Capability 1: custom themes
 
@@ -330,7 +332,7 @@ Values are six-digit hex. The app parses them into numbers and writes its own st
 
 **Derived when a theme is active.** Without a theme, each keeps its current value, so the default look does not change.
 
-| Color | Derived from | Today |
+| Color | Derived from | Default appearance |
 |---|---|---|
 | Accent fill, focus, selected node border | `accent`; the soft accent is `accent` at 18% | Tokens |
 | Canvas dot | `surface-card` | `#242424` |
@@ -340,12 +342,12 @@ Values are six-digit hex. The app parses them into numbers and writes its own st
 | Prompt input remove button | `surface-modal` with 7% white | `#404040` in `canvas.css` |
 | Minimap outline | `accent-text` | `#a5a8ff` in `canvas.css` |
 
-The last four become named tokens. `SceneViewport.tsx` already redraws when the root style changes; it will read the grid token and also redraw when forced-colors mode changes. The grid stays opaque because Three.js ignores alpha.
+The last four use named tokens. `SceneViewport.tsx` reads the grid token and redraws when the root style or forced-colors mode changes. The grid stays opaque because Three.js ignores alpha.
 
 **Protected**
 
 - Media: alpha checkerboard, `on-media`, `scrim`, media backing, minimap mask and media fills.
-- Meaning: `sovereign`, `person-*`, and all eight canvas frame colors. Four frame colors (`gray`, `green`, `amber`, `red`) originally pointed at `text-dim`, `ok`, `warn` and `danger` in `app.css:1-10`. Pin those four to the same default values in the base stylesheet so theme changes cannot alter them.
+- Meaning: `sovereign`, `person-*`, and all eight canvas frame colors. The base stylesheet fixes `gray`, `green`, `amber` and `red` at their original values so theme changes cannot alter them.
 - Structure: shadows, white-alpha borders and fills, fonts, radii, `color-scheme`.
 
 ### 5.3 Gate
@@ -371,7 +373,7 @@ The gate checks the **merged** palette: theme over pristine defaults, then deriv
 | `text-dim` against `text-faint`; `text` lighter than `text-dim` | 1.3 | 1.36 | 1.33 | 1.33 |
 | Luminance of every surface, maximum | 0.06 | 0.032 | 0.035 | 0.034 |
 
-The counterexample is Deep Sea with surfaces `#303030` to `#343434`, `edge` `#909090` and `input-edge` `#303030`. It becomes a fixed test and must fail for the four bold reasons.
+The counterexample is Deep Sea with surfaces `#303030` to `#343434`, `edge` `#909090` and `input-edge` `#303030`. The regression test requires all four failures in bold.
 
 Only the hover floor promises no regression relative to the shipped theme. Compute it without rounding (approximately 3.7833). Input links and dots use floors of 2.00 and 1.15 against shipped ratios of 2.05 and 1.21. These floors do not establish WCAG AA compliance.
 
@@ -395,9 +397,9 @@ ACP support covers the shared runtime, so all four agents use one path. How fine
 
 ### 6.2 `TurnClock`
 
-One monotonic clock per **dispatch**, created by `SessionService` in `workbench-core` and passed to the adapter with the turn. It exists only while a view that uses `metrics.outputSpeed` is placed; studiod injects that answer, so core knows nothing about plugins.
+At dispatch, `SessionService` asks an injected `isSpeedMonitorActive()` callback whether to pass a monotonic clock to the adapter. Studiod checks for any granted, placed view using `metrics.outputSpeed`. Placing the first view enables measurement from the next dispatch. Removing the last placement closes current monitors. The workbench core has no plugin dependency.
 
-- **Start** for Codex and ACP at prompt send, excluding process startup, session loading and history replay. Claude passes prompt and resume options to the SDK before initialization. Start at that call and label the interval **SDK elapsed time**, including startup. Omit the average if this boundary is uncertain. Stop at the result before cleanup.
+- **Start** for Codex and ACP at prompt send, excluding process startup, session loading and history replay. Claude passes prompt and resume options to the SDK before initialization. For Claude, active time therefore measures **SDK elapsed time**, including startup, less measured pauses. The adapter supplies timing only with complete usage and a positive output count. Stop at the result before cleanup.
 - **Pauses** are keyed `tool:<id>` or `approval:<id>`. Active time is elapsed time minus the **union** of pauses, so overlaps are subtracted once. Approvals pause from entry into the pending map until any resolution; automatic replies never enter it.
 - **Close** exactly once: on result, rejection, interruption or termination, and before any session cleanup. Late callbacks are ignored.
 - **Reset only on redispatch.** A retry inside one dispatch keeps the clock running, so elapsed time matches the reported usage.
@@ -432,9 +434,9 @@ ACP text still reaches the chat only as durable entries. Sending it as `events.t
 | `latency.firstOutput` | Prompt sent to first non-blank text or reasoning |
 | `usage.outputTokens`, `time.active` | Reported output tokens; `activeMs` |
 
-- **Live** covers the last 3 seconds of the current segment. It counts text after the first piece and divides by the time since it. It needs at least 3 pieces and 500 ms. The token estimate uses a fixed rule for CJK and other scripts, checked against recorded samples before release.
+- **Live** covers the last 3 seconds of the current segment. It counts text after the first piece and divides by the time since it. It needs at least 3 pieces and 500 ms. Each Han, hiragana, katakana or Hangul code point counts as one estimated token. Each other code point counts as a quarter. The clock preserves fractions across pieces and stores only timestamps and counts. This estimate is independent of the Agent’s tokenizer.
 - **Expiry:** after 2 seconds without text the number disappears. A tool or approval hides it at once.
-- **Average** needs a completed turn, an output count the agent actually sent that is above zero, no `partial` mark, and `activeMs` of at least 500. Live and average are never combined.
+- **Average** needs a completed turn, an output count the agent actually sent that is above zero, no `partial` mark, and `activeMs` of at least 500. The Output speed chips use live speed while a turn runs and the average when idle. If live speed is switched off, the chips can keep showing the previous average. The rows keep the last turn’s average, output tokens and active time separate from current live speed and first output.
 
 ### 6.5 Data added
 
@@ -452,28 +454,28 @@ export const TurnTiming = z.strictObject({
 }).refine(t => t.activeMs !== undefined || t.firstOutputMs !== undefined)
 ```
 
-- Register `events.turnSpeed` separately, widen the host transient union and branch in the gateway before the transcript fallback. Bypass activity recording, persistence and draft merging. Leave `TransientEvent` unchanged. Validate the payload before updating the client store keyed by project, session and active turn. Send at most one positive update per second. On pause, end or two seconds of silence, cancel queued positives and immediately send one null. Clear on switch or disable. Drop stale values after 2.5 seconds even if the connection fails.
-- `timing` is separate from `usage` because `TurnUsage` is strict. Each is validated on its own, only at terminal states. The `turn.stateChanged` payload also gains optional `sessionId`; the client deduplicates by `seq`.
-- **Retention:** `usage` and `timing` stay in the project's SQLite event log. Live values and displayed rates are temporary. Telemetry does not change.
+- The gateway validates `events.turnSpeed` and routes it only to subscribed UI clients in the project, before the transcript fallback. `TransientEvent` stays unchanged. Live values bypass activity recording, persistence and draft merging.
+- The daemon sends at most one positive update per second per turn. A segment boundary or turn end cancels any queued positive update and clears a visible rate immediately with one null.
+- The client validates incoming values against the active session and turn in the connected project. It clears the store on project change, disconnect or disable, and drops a stale live value after 2.5 seconds even if the clearing event never arrives.
+- The daemon validates terminal `timing` independently of strict `TurnUsage`. A monitored terminal `turn.stateChanged` can also carry `sessionId`. The client deduplicates by `seq`.
+- The project’s SQLite event log keeps `usage` and `timing`. Displayed rates are temporary. Telemetry does not change.
 
 ## 7. Implementation
 
-### 7.1 Slices
+### 7.1 Implemented slices
 
-No new workspace package, dependency, migration or boundary rule.
+No new workspace package, dependency, migration or boundary rule is required.
 
-| Slice | Files | Done when |
-|---|---|---|
-| **1. Loader, catalog, settings** | `protocol`: `plugins.ts`, `methods.ts`, `method-scopes.ts`, `events.ts`, `runtime.ts`. `studiod`: `plugin-loader.ts`, `src/plugins/<id>/plugin.json`, `gateway.ts`, `main.ts`, `build.mjs`. `web`: `Plugins.tsx`, `plugins.css`, `SettingsNav.tsx`, `ProviderSettings.tsx`, `LocaleApp.tsx`, `settings-icons.tsx`, `messages.ts` | Every recovery row in §2.4 and two-window updates pass; Agents, disabled daemons and reserved surfaces are refused |
-| **2. Themes** | `ui-kit`: `theme-contract.ts`, `theme.css`, `theme-contrast.test.ts`. `web`: `plugin-theme.ts`, `app.css`. `canvas/ui`: `canvas.css`. `scene/ui`: `scene.css`, `SceneViewport.tsx` | The counterexample is refused; switching works with a scene open; the default look is unchanged |
-| **3. Speed and chat** | `protocol`: `usage.ts`, `events.ts`. `workbench/core`: `turn-clock.ts`, `runtime-port.ts`, `session-service.ts`, `acp/runtime.ts`. Codex and Claude adapters. `studiod`: `space-host.ts`, `gateway.ts`. `ui-kit`: `SlotErrorBoundary.tsx`. `workbench/ui`: `SessionPanel.tsx`, `session.css`. `web`: `plugin-views.tsx`, `space.ts` | Fake Codex, Claude and ACP agents produce every row of §6.1 and each missing-value reason |
-| **4. Canvas and sidebar** | `canvas/ui`: `CanvasView.tsx`, `canvas.css`. `web`: `PluginSidebar.tsx`, `plugin-sidebar.css`, `use-edge-resize.ts`, `dock-layout.ts`, `RightDock.tsx`, `App.tsx`, `app.css` | Existing dock tests pass unchanged; resize, collapse, blur, project switch and no-room cases pass |
+| Slice | Implementation |
+|---|---|
+| **1. Loader and Plugin Center** | `packages/protocol/src/plugins.ts` defines the manifest, state and RPC shapes. The daemon handles validation, recovery and consent in `plugin-files.ts` and `plugin-loader.ts`. The web app shares `plugin-catalog.ts` across Settings and the workspace. `Plugins.tsx` renders the catalog and detail page. |
+| **2. Dark themes** | `packages/ui-kit/src/theme-contract.ts` holds pure color math and pristine defaults verified against `theme.css`. The web app applies the palette through `plugin-theme.ts`. Canvas and scene controls use derived tokens. |
+| **3. Output speed and chat** | `packages/protocol/src/usage.ts` and `events.ts` define timing and the speed channel. The daemon connects the adapters and the clock in `packages/workbench/core` to subscribed clients. The web app’s `space.ts`, `plugin-speed-store.ts` and `plugin-views.tsx` supply the `SessionPanel` monitor. `packages/workbench/ui` provides `MonitorChip` and `MonitorPopover`. |
+| **4. Canvas and sidebar** | `packages/canvas/ui` provides `CanvasHud` through the canvas slot. The web app owns `PluginSidebar.tsx`, `dock-layout.ts` and `useEdgeResize.ts`. `packages/writing/ui` accepts the generic `sideControl` through `types.ts` and `WritingEditor.tsx`. |
 
-- **Layering:** `ui-kit` stays free of `protocol`, and holds plain color math plus a defaults table that a test keeps equal to `theme.css`. `web` renders every view and passes it to chat and canvas as a slot. The host already imports the CSS in `apps/web/src/client/main.tsx:1`.
-- **Packaging:** the daemon build copies `src/plugins` to `studiod/dist/plugins`, which ships outside the ASAR archive. Check source and packaged layouts.
-- **Screenshots for the owner before merge**, in both languages: Settings; chat chip and popover; canvas chip; sidebar at 240, 280 and its widest; collapsed; beside the open right dock; the no-room popover at 1280 px; Deep Sea with a scene open.
-- **Docs in the same changes:** the RFC, both READMEs, `docs/plugins.md` for authors, and `docs/lessons/` for any trap found.
-- **Before release**, with maintainer approval, check how finely each real ACP agent splits its text.
+The web app owns the placement logic and wraps each display in `SlotErrorBoundary`. The daemon build copies `src/plugins` to `dist/plugins` outside the desktop ASAR archive.
+
+[Browser coverage](../../apps/web/e2e/plugin-displays.e2e.ts) exercises the displays and their settings with an isolated daemon and fake Agents. Checking real ACP chunk sizes or calibrating estimates against real Agent runs requires separate maintainer approval.
 
 ### 7.2 Out of scope
 
@@ -510,7 +512,7 @@ Impact: local plugin files, one settings row, durable turn timing, root theme va
 
 ### 8.3 Rollback
 
-- **Author:** choose Default and clear "Show in". Files stay in place.
+- **Author:** use **Reset to default theme** or **Disable** on the plugin’s detail page. Files stay in place.
 - **Operator:** `VIS_PLUGINS=off`, read in `studiod/src/main.ts` before the daemon initializes. Both roots are skipped, `plugins.*` is refused, and availability is not sent. A running daemon keeps its earlier setting, so **restart the daemon**.
 - **Release:** revert the slices in reverse order. The settings row, folders, sidebar preference and optional fields need no cleanup.
 
@@ -523,4 +525,4 @@ Impact: local plugin files, one settings row, durable turn timing, root theme va
 | 3 | **ACP agents show live speed and first output in Phase 1**, alongside Codex | §6 |
 | 4 | **Display surfaces are designed together:** chat, canvas, a dedicated plugin sidebar that resizes by dragging and collapses, and popover or modal overlays | §4 |
 
-**How decision 4 was applied:** dragging changes the sidebar's width only, and the sidebar stays on the left. Moving it to another side or floating it was evaluated and rejected in §4.4. The modal stays reserved. No open question blocks implementation.
+**How decision 4 was applied:** dragging changes the sidebar's width only, and the sidebar stays on the left. Moving it to another side or floating it was evaluated and rejected in §4.4. The modal stays reserved.
