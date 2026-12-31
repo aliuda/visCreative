@@ -151,7 +151,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
-    expect(await trigger.evaluate(el => el === document.activeElement)).toBe(true)
+    await expect.poll(() => trigger.evaluate(el => el === document.activeElement)).toBe(true)
   }
 
   it('keeps the typed operation prompt until the second Escape dismisses its panel', async () => {
@@ -199,6 +199,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await page.evaluate(() => (window as any).openPreview('sourced'))
     await preview.waitFor()
     await popover.waitFor({ state: 'hidden' })
+    await expect.poll(() => trigger.getAttribute('aria-expanded')).toBe('false')
     await trigger.evaluate(el => (el as HTMLButtonElement).click())
     expect(await popover.count()).toBe(0)
     await page.keyboard.press('Escape')

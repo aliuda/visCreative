@@ -38,17 +38,15 @@ export function MonitorPopover({ ref, id, label, className = '', suspended, onOp
   return <div ref={ref} id={id} popover="auto" role="dialog" aria-label={label} tabIndex={-1} className={`vis-popover vis-monitor-popover ${className}`}
     // An Escape spent on this popover must not also act on what lies behind it
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
-    // The toggle event comes a task later. A value that ends in between would take the popover away as it opens
+    // The queued toggle can arrive after a measurement ends or an editor hides the popover.
+    // Track both transitions here so an empty chip stays mounted only while its popover is open.
     onBeforeToggle={event => {
-      if (event.target !== event.currentTarget || event.newState !== 'open') return
-      if (suspended) { event.preventDefault(); return }
-      // Native autofocus runs as the popover opens. Waiting for toggle leaves Escape on the trigger.
-      event.currentTarget.autofocus = true
-      onOpenChange(true)
-    }}
-    onToggle={event => {
       if (event.target !== event.currentTarget) return
-      onOpenChange(event.newState === 'open')
+      const open = event.newState === 'open'
+      if (open && suspended) { event.preventDefault(); return }
+      // Native autofocus runs as the popover opens. Waiting for toggle leaves Escape on the trigger.
+      if (open) event.currentTarget.autofocus = true
+      onOpenChange(open)
     }}>{children}</div>
 }
 

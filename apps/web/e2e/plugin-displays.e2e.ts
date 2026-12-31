@@ -141,8 +141,7 @@ describe.skipIf(!ready)('Plugin displays', () => {
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
     // Nothing more arrives, so the number does not outlive its 2.5 seconds
-    await expect.poll(() => chat().count(), { timeout: 5000 }).toBe(0)
-    expect(await canvas().count()).toBe(0)
+    await Promise.all([chat(), canvas()].map(chip => chip.waitFor({ state: 'detached', timeout: 5000 })))
 
     await button('Stop').click()
     await expect.poll(activeTurn).toBeNull()
@@ -191,8 +190,10 @@ describe.skipIf(!ready)('Plugin displays', () => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await expect.poll(() => sidebar().count()).toBe(0)
     await header().click()
-    await page.getByRole('dialog', { name: 'Plugins', exact: true }).getByRole('region', { name: 'Test speed', exact: true }).waitFor()
+    const compact = page.getByRole('dialog', { name: 'Plugins', exact: true })
+    await compact.getByRole('region', { name: 'Test speed', exact: true }).waitFor()
     await page.keyboard.press('Escape')
+    await compact.waitFor({ state: 'hidden' })
     await page.setViewportSize({ width: 1600, height: 1000 })
     await expect.poll(width).toBe(320)
 
@@ -311,6 +312,7 @@ describe.skipIf(!ready).each(['codex', 'deepseek'] as const)('Bundled Output spe
     await popover.waitFor()
     expect(await popover.locator('dt').allTextContents()).toEqual(labels)
     await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
     await detail()
     for (const name of ['Show time to first output', 'Show output tokens and active time']) {
       const field = settings.getByRole('switch', { name, exact: true })

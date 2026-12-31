@@ -192,10 +192,10 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
     const box = (await popover().boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(8)
     expect(await popover().evaluate((element, { x, y, width, height }) => [[x + 4, y + 4], [x + width - 4, y + height - 4]].every(([left, top]) => element.contains(document.elementFromPoint(left!, top!))), box)).toBe(true)
-    expect(await chip().getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(() => chip().getAttribute('aria-expanded')).toBe('true')
     await page.keyboard.press('Escape')
     await popover().waitFor({ state: 'hidden' })
-    expect(await chip().evaluate(element => element === document.activeElement)).toBe(true)
+    await expect.poll(() => chip().evaluate(element => element === document.activeElement)).toBe(true)
     expect(await page.evaluate(() => (window as any).escapes)).toBe(0)
   })
 
@@ -217,7 +217,7 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
     await popover().waitFor({ state: 'hidden' })
     expect(await page.evaluate(() => (window as any).escapes)).toBe(0)
     expect(focusedOnOpen).toBe(true)
-    expect(await chip().evaluate(element => element === document.activeElement)).toBe(true)
+    await expect.poll(() => chip().evaluate(element => element === document.activeElement)).toBe(true)
     // Once dismissed the next Escape belongs to the page again.
     await page.keyboard.press('Escape')
     expect(await page.evaluate(() => (window as any).escapes)).toBe(1)
@@ -232,10 +232,15 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
     await popover().getByText('Figures appear after the Agent finishes a turn.', { exact: true }).waitFor()
     await end('t1', { timing: { activeMs: 9000 } })
     await popover().getByText('No average: this Agent did not report token usage.', { exact: true }).waitFor()
+    // Closing must release the empty chip even if the queued toggle has not reached React.
+    await popover().evaluate((dialog: HTMLDivElement) => {
+      dialog.addEventListener('toggle', event => {
+        if (event.newState === 'closed') event.stopImmediatePropagation()
+      }, { capture: true })
+    })
     await page.evaluate(() => (window as any).show('same', true))
     await popover().waitFor({ state: 'hidden' })
-    // Nothing measured and nothing open: the chip is gone too
-    expect(await chip().count()).toBe(0)
+    await chip().waitFor({ state: 'detached' })
   })
 
   it('follows the declared switches and is plain text without a declared popover', async () => {

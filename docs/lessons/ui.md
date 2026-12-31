@@ -1023,9 +1023,9 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Instead:** before a decision that would lose input, stop further input (`inert`), let the page settle, and only then ask. Use a timer rather than `requestAnimationFrame`, which does not run in a hidden window.
 - **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/web/src/client/updates.ts`.
 
-## An open popover can still leave Escape on its trigger
+## A popover changes visibility before its toggle notification
 
-- **Symptom:** Escape closed a monitor popover and returned focus to the chip, but a page shortcut also received Escape.
-- **Cause:** the browser shows a popover before it delivers `toggle`. Until that handler moved focus, the key targeted the trigger and skipped the popover's key handler.
-- **Instead:** set the native `autofocus` property in `beforetoggle` so the browser moves focus during opening. Check focus in the same task and test Escape with the queued opening notification withheld.
+- **Symptom:** Escape reached a page shortcut while a monitor popover was open. Closing the popover under an editor could leave its empty chip mounted.
+- **Cause:** the browser delivers `toggle` in a later task. On opening, Escape could still target the trigger. On closing, the popover could be hidden while React still considered it open.
+- **Instead:** set native `autofocus` when opening and track both transitions in `beforetoggle`. Test with the queued notifications withheld. Wait for the empty chip to detach independently of the popover becoming hidden.
 - **Found in:** [MonitorPopover](../../packages/workbench/ui/src/MonitorPopover.tsx) and its [render test](../../apps/web/src/client/plugin-views-render.test.ts).

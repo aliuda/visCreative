@@ -260,18 +260,19 @@ describe.skipIf(!existsSync(chromePath()))('plugin sidebar', () => {
     expect(await header().getAttribute('aria-expanded')).toBe('false')
     await header().click()
     await popover().getByRole('region', { name: 'View 1' }).waitFor()
-    expect(await header().getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(() => header().getAttribute('aria-expanded')).toBe('true')
     const box = (await popover().boundingBox())!, trigger = (await header().boundingBox())!
     expect([Math.round(box.width), Math.round(box.x + box.width)]).toEqual([280, Math.round(trigger.x + trigger.width)])
     expect(box.y).toBeGreaterThan(trigger.y + trigger.height)
     // Pressed again it closes, and Escape gives the focus back
     await header().click()
     await popover().waitFor({ state: 'hidden' })
+    await expect.poll(() => header().getAttribute('aria-expanded')).toBe('false')
     await header().press('Enter')
     await popover().waitFor()
     await page.keyboard.press('Escape')
     await popover().waitFor({ state: 'hidden' })
-    expect(await focused()).toContain('app-toolbar-button')
+    await expect.poll(focused).toContain('app-toolbar-button')
     // The saved layout waits untouched until there is room again
     expect(await saves()).toEqual([])
     await set({ step4: false })
@@ -334,5 +335,6 @@ describe.skipIf(!existsSync(chromePath()))('plugin sidebar', () => {
     await popover().waitFor()
     await set({ editor: true })
     await popover().waitFor({ state: 'hidden' })
+    await expect.poll(() => header().getAttribute('aria-expanded')).toBe('false')
   })
 })
