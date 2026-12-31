@@ -2,7 +2,9 @@
 
 ## A session can be renamed before its first work card arrives
 
-The [gateway test](../../services/studiod/src/gateway.test.ts) saw the new title at revision 1. After a slow scan the [gateway](../../services/studiod/src/gateway.ts) can combine creation and rename in one refresh, as [RFC 0003](../rfc/0003-core-contracts.md) allows. When testing a revision change, wait for the original card before sending the rename.
+The [gateway test](../../services/studiod/src/gateway.test.ts) saw the new title at revision 1, and a final activity card missed the test deadline on slow scans. After a scan takes at least 50 ms, the [gateway](../../services/studiod/src/gateway.ts) waits four times its duration before the next regular scan. That pause can combine creation and rename in one refresh (as [RFC 0003](../rfc/0003-core-contracts.md) allows) or delay delivery beyond the one-second activity limit.
+
+When testing a revision change, wait for the original card before sending the rename. To test throttling, advance the daemon clock separately from socket polling, let a scan see the last update inside the window, and check delivery on the subscribed connection.
 
 ## A public author override can flag existing README links
 
