@@ -96,6 +96,20 @@ function SpeedChip({ store, placed, surface, sessionId, suspended }: { store: Sp
   </MonitorChip>
 }
 
+/** One section for each view in the sidebar, or null when the author put none there */
+export function usePluginPanels(runtime: PluginRuntime, catalog: PluginCatalog | undefined, sessionId: string | null): ReactNode {
+  const { locale } = useLocale()
+  return useMemo(() => {
+    const views = placedViews(catalog, 'sidebar.panel')
+    return catalog && views.length ? views.map(placed => <PluginSlot key={`${placed.plugin}/${placed.view.id}`} runtime={runtime} placed={placed} surface="sidebar.panel" revision={catalog.revision}>
+      <section className="plugin-panel" aria-label={placed.view.name[locale] ?? placed.view.name.en}>
+        <h3>{placed.view.name[locale] ?? placed.view.name.en}</h3>
+        <SpeedRows store={runtime.speed} sessionId={sessionId} metrics={placed.view.surfaces['sidebar.panel']!.rows} hidden={placed.hidden} />
+      </section>
+    </PluginSlot>) : null
+  }, [runtime, catalog, sessionId, locale])
+}
+
 /** One stable element per surface, so the host around it renders only when the author's choices or the open session change. */
 export function usePluginChip(runtime: PluginRuntime, catalog: PluginCatalog | undefined, surface: 'chat.statusChip' | 'canvas.hudChip', sessionId: string | null, suspended: boolean): ReactNode {
   return useMemo(() => {

@@ -1,7 +1,8 @@
 import { ChevronRightIcon, useMessages } from '@vis/ui-kit'
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { canvasUnderDock, DOCK_MIN_WIDTH, DOCK_RAIL_WIDTH, dockMetrics, splitFits, useViewportWidth, type DockLayout, type DockTab } from './dock-layout'
 import { messages } from './messages'
+import { useEdgeResize } from './useEdgeResize'
 import './right-dock.css'
 
 const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
@@ -59,12 +60,11 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
 }) {
   const m = useMessages(messages)
   const viewport = useViewportWidth()
-  const [dragWidth, setDragWidth] = useState<number | null>(null)
-  const drag = useRef<{ x: number; pane: number; width: number | null; owner: string | undefined } | null>(null)
   const dock = useRef<HTMLDivElement>(null)
   const hasLibrary = library !== undefined
   const { open } = layout
-  const metrics = dockMetrics({ width: dragWidth ?? layout.width, split: layout.split && hasLibrary }, viewport, reserved, contentMin)
+  const resize = useEdgeResize({ edge: 'left', open, owner, onCommit: width => onLayoutChange({ width }) })
+  const metrics = dockMetrics({ width: resize.width ?? layout.width, split: layout.split && hasLibrary }, viewport, reserved, contentMin)
   const { split, overlay, pane, maxPane, total } = metrics
   const panes = split ? 2 : 1
   const canSplit = splitFits(viewport, reserved)
@@ -72,16 +72,6 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
   const shows = (tab: DockTab) => open && (split || active === tab)
   const libraryShown = hasLibrary && shows('library')
   const labels = { library: m.dockLibrary, sessions: m.dockSessions }
-  const setWidth = (value: number) => onLayoutChange({ width: Math.max(DOCK_MIN_WIDTH, Math.min(maxPane, value)) })
-
-  // Another project can open under a held pointer, and closing the dock takes the handle away without an event. Either ends the
-  // drag before anything is drawn. A drag from before any project was known goes to the first one, like every early change.
-  useLayoutEffect(() => {
-    const from = drag.current?.owner
-    if (!drag.current || (open && (from === undefined || from === owner))) return
-    drag.current = null
-    setDragWidth(null)
-  }, [owner, open])
 
   // The canvas keeps its full width under a floating dock, so its controls need to know how much of it is covered. It is written on
   // the parent, not passed through the host, for the same reason a drag stays in here: resizing must not re-render the app.
@@ -145,38 +135,12 @@ export function RightDock({ layout, owner, onLayoutChange, reserved = 0, content
   })
   const splitLabel = canSplit ? m.dockSplit : m.dockSplitUnavailable
   return (
-    <div ref={dock} className={`right-dock${open ? '' : ' is-collapsed'}${split ? ' is-split' : ''}${overlay ? ' is-overlay' : ''}${dragWidth === null ? '' : ' is-resizing'}`}
+    <div ref={dock} className={`right-dock${open ? '' : ' is-collapsed'}${split ? ' is-split' : ''}${overlay ? ' is-overlay' : ''}${resize.width === null ? '' : ' is-resizing'}`}
       style={{ width: open && !overlay ? total : DOCK_RAIL_WIDTH }}>
       <div className="right-dock-surface" style={open && overlay ? { width: total } : undefined}>
         {open ? <div className="right-dock-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={m.dockResize} title={m.dockResizeHint}
           aria-valuemin={DOCK_MIN_WIDTH * panes} aria-valuemax={maxPane * panes} aria-valuenow={total}
-          onPointerDown={event => {
-            if (event.button !== 0) return
-            event.preventDefault()
-            event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { x: event.clientX, pane, width: null, owner }
-          }}
-          onPointerMove={event => {
-            const current = drag.current
-            if (!current || (current.width === null && event.clientX === current.x)) return
-            // Side by side both panes share the change, so the divider stays under the pointer
-            current.width = Math.max(DOCK_MIN_WIDTH, Math.min(maxPane, Math.round(current.pane + (current.x - event.clientX) / panes)))
-            setDragWidth(current.width)
-          }}
-          onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)}
-          onLostPointerCapture={() => {
-            const width = drag.current?.width ?? null
-            drag.current = null
-            setDragWidth(null)
-            if (width !== null) onLayoutChange({ width })
-          }}
-          onDoubleClick={() => onLayoutChange({ width: null })}
-          onKeyDown={event => {
-            if (event.key === 'Enter') { event.preventDefault(); onLayoutChange({ width: null }); return }
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-            event.preventDefault()
-            setWidth(pane + (event.key === 'ArrowLeft' ? 20 : -20))
-          }} /> : null}
+          {...resize.handle({ width: pane, min: DOCK_MIN_WIDTH, max: maxPane, share: panes })} /> : null}
         <div className="right-dock-rail" hidden={open}>
           <button type="button" className="right-dock-icon right-dock-expand" aria-label={m.dockExpand} title={`${m.dockExpand} (${DOCK_SHORTCUT})`} aria-expanded={false} onClick={toggle}><ExpandIcon /></button>
           {(hasLibrary ? ['library', 'sessions'] as const : ['sessions'] as const).map(tab => {

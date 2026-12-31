@@ -199,6 +199,13 @@
 @media (prefers-reduced-motion: reduce) { .vis-minimap-slot { transition: none; } }
 .vis-canvas-navigation { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); box-shadow: var(--vis-island-shadow); }
 .vis-canvas-navigation .vis-zoom-value { width: 46px; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* The host's display at the lower left, an island as high as the zoom bar. CanvasHud hides it from script when a control needs the corner */
+.vis-canvas-hud { --vis-panel-border: var(--vis-border-hud); }
+.vis-canvas-hud-content { box-sizing: border-box; display: flex; max-width: 160px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); box-shadow: var(--vis-island-shadow); }
+.vis-canvas-hud-content:empty { display: none; }
+.vis-canvas-hud-content > :is(button, span) { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 8px; color: var(--vis-text-dim); overflow: hidden; }
+.vis-canvas-hud .vis-canvas-hud-content > button:is(:hover, [aria-expanded=true]) { color: var(--vis-text); }
+:is([data-canvas-room] .vis-canvas-hud, .vis-canvas-hud[data-yields]) > .vis-canvas-hud-content { position: absolute; visibility: hidden; }
 /* Above the zoom bar and the minimap, which come later in the document and can stand where the menu opens */
 .react-flow__panel.vis-canvas-toolbar:has(.vis-toolbar-menu) { z-index: 6; }
 .vis-toolbar-more { display: none; }
@@ -214,6 +221,7 @@
 }
 @container (max-width: 950.98px) {
   .react-flow__panel.vis-canvas-toolbar.bottom.center { left: 0; transform: none; }
+  .vis-canvas-hud > .vis-canvas-hud-content { position: absolute; visibility: hidden; }
 }
 @container (max-width: 724.98px) {
   .react-flow__panel.vis-canvas-toolbar { gap: 4px; }

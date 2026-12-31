@@ -5,7 +5,7 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
 
-type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean }
+type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean; hud?: string }
 type Box = { left: number; top: number; right: number; bottom: number }
 const BREAKPOINTS = [400, 485, 486, 724, 725, 950, 951, 992, 993, 1200]
 let browser: Browser
@@ -80,24 +80,27 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
           onImportWriting() {}, onCreateScript: nothing, onCreatePreviz: nothing, onCreateScene: nothing, onCreateTimeline: nothing, library: { label: 'Library', open: false, toggle() { window.ran = 'library' } } }
         let mounts = 0
         // The offset stands in for the project sidebar: fixed popovers must still land at the pointer.
-        const canvas = nodes => <CanvasView nodes={nodes.map(name => all[name])} {...actions} history={{ undo() {}, redo() {} }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+        // A host's display that may have nothing to say, as a chip without a value
+        const slot = hud => hud === undefined ? undefined : <Hud key="hud" text={hud} />
+        const Hud = ({ text }) => { const [shown, setShown] = React.useState(text); window.setHud = setShown; return shown ? <button type="button">{shown}</button> : null }
+        const canvas = (nodes, hud) => <CanvasView hudSlot={slot(hud)} nodes={nodes.map(name => all[name])} {...actions} history={{ undo() {}, redo() {} }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
         // The page around a dock, as App.tsx lays it out: the Team inbox stands between the canvas and the dock
-        const Docked = ({ nodes, dock: { width, reserved } }) => {
+        const Docked = ({ nodes, dock: { width, reserved }, hud }) => {
           const [layout, setLayout] = React.useState({ open: true, tab: 'sessions', width, split: false })
           return <main className="app-main" style={{ height: '100vh' }}>
             <div className="app-stage"><div className="app-stage-content">
               <div className="app-workspace" data-canvas-surface>
                 <div className="app-view-switch" data-canvas-obstacle="top"><div role="tablist"><button role="tab" aria-selected>Canvas</button><button role="tab">Board</button></div></div>
-                {canvas(nodes)}
+                {canvas(nodes, hud)}
               </div>
               {reserved ? <aside className="app-team-panel">Team</aside> : null}
             </div></div>
             <RightDock layout={layout} owner="project" onLayoutChange={patch => setLayout(current => ({ ...current, ...patch }))} reserved={reserved} library={<p>Library</p>} sessions={<input aria-label="Session search" style={{ margin: 200 }} />} />
           </main>
         }
-        window.mount = ({ width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
-          {dock ? <Docked nodes={nodes} dock={dock} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
-            <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+        window.mount = ({ width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false, hud }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
+          {dock ? <Docked nodes={nodes} dock={dock} hud={hud} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
+            <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} hudSlot={slot(hud)} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
           </div>}</LocaleProvider>)
       ` }, bundle: true, write: false, outdir: '/tmp/vis-hud-bundle', format: 'iife', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     })
@@ -450,5 +453,91 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
       })
       expect(state).toEqual({ bg: 'rgba(123, 127, 255, 0.18)', bgImage: 'none', border: 'rgb(123, 127, 255)', shadow: 'none' })
     }
+  })
+
+  describe('the display of the host at the lower left', () => {
+    const chip = () => page.evaluate(() => {
+      const panel = document.querySelector<HTMLElement>('.vis-canvas-hud'), content = panel?.firstElementChild
+      if (!panel || !content) return null
+      const { width, height } = panel.getBoundingClientRect(), { left, top, right, bottom } = content.getBoundingClientRect()
+      return { obstacle: panel.dataset.canvasObstacle, size: [width, height], shown: content.getClientRects().length > 0 && getComputedStyle(content).visibility === 'visible', box: { left, top, right, bottom } }
+    })
+    const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    /** A fixed control of the host, as the first-run card is */
+    const obstruct = (style: string) => page.evaluate(async style => {
+      document.querySelector('#obstacle')?.remove()
+      if (style) {
+        const card = Object.assign(document.createElement('div'), { id: 'obstacle' })
+        card.dataset.canvasObstacle = 'bottom'
+        card.style.cssText = `position: absolute; width: 300px; height: 120px; left: 16px; ${style}`
+        document.querySelector('[data-canvas-surface]')!.append(card)
+      }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }, style)
+
+    it('shows from 951px in at most 160px, clear of the tools, and keeps an empty obstacle below that', async () => {
+      await mount({ width: 951, nodes: ['image'], hud: 'A display with far more words than fit' })
+      const { canvas, toolbar, navigation } = await hud()
+      const wide = (await chip())!
+      expect(wide).toMatchObject({ obstacle: 'bottom', shown: true })
+      expect(wide.size[0]).toBe(160)
+      expect(wide.box.left - canvas.left).toBe(15)
+      expect(toolbar.left - wide.box.right).toBeGreaterThanOrEqual(12)
+      // As high as the zoom bar, on the same line
+      expect([wide.box.top, wide.box.bottom]).toEqual([navigation.top, navigation.bottom])
+      await resize(950)
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      expect((await hud()).toolbar.left - (await hud()).canvas.left).toBe(15)
+      await resize(1200)
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('has no box without a value and none without a host display', async () => {
+      await mount({ hud: '' })
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      await page.evaluate(() => (window as any).setHud('≈ 42 tok/s'))
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+      await mount({})
+      expect(await chip()).toBeNull()
+    })
+
+    it('gives way to a control that comes, moves or goes, and to nothing else', async () => {
+      await mount({ nodes: ['image'], hud: '≈ 42 tok/s' })
+      await obstruct('bottom: 16px')
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      // Moved without a new size
+      await page.evaluate(() => { document.querySelector<HTMLElement>('#obstacle')!.style.bottom = '72px' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+      await page.evaluate(() => { document.querySelector<HTMLElement>('#obstacle')!.style.bottom = '20px' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: false })
+      await obstruct('')
+      expect(await chip()).toMatchObject({ shown: true })
+      // Hidden controls have empty boxes, and a selected card is the author's work
+      await obstruct('bottom: 16px; display: none')
+      expect(await chip()).toMatchObject({ shown: true })
+      await page.evaluate(() => { const card = document.querySelector<HTMLElement>('#obstacle')!; card.dataset.canvasObstacle = 'selection'; card.style.display = 'block' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('leaves while a floating dock covers part of the canvas', async () => {
+      await page.setViewportSize({ width: 1030, height: 760 })
+      await mount({ nodes: ['image'], dock: { width: 320 }, hud: '≈ 42 tok/s' })
+      expect(await page.locator('.app-main').getAttribute('data-canvas-room')).not.toBeNull()
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      await page.setViewportSize({ width: 1360, height: 760 })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('stays clear of a prompt panel', async () => {
+      await mount({ width: 1000, height: 420, nodes: ['image'], hud: '≈ 42 tok/s' })
+      await select('image')
+      await page.locator('.vis-prompt-panel').waitFor()
+      await expect.poll(async () => { const { panel } = await hud(); return !!panel && overlaps(panel, (await chip())!.box) }).toBe(false)
+    })
   })
 })

@@ -24,7 +24,8 @@ import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
 import { activePluginTheme, usePlugins } from './plugin-catalog'
 import { usePluginTheme } from './plugin-theme'
-import { usePluginChip, usePluginRuntime } from './plugin-views'
+import { usePluginChip, usePluginPanels, usePluginRuntime } from './plugin-views'
+import { PluginSidebar, PluginSidebarButton, usePluginSidebar } from './PluginSidebar'
 import { ProviderSettings } from './ProviderSettings'
 import { TelemetryPrompt, type TelemetryChoice } from './Telemetry'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
@@ -830,6 +831,12 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   const dockReserved = cloud && cloudSignedIn && teamOpen ? TEAM_PANEL_WIDTH : 0
   const dockSplitFits = useSplitFits(dockReserved)
   const dockSplit = dock.split && dockSplitFits
+  // RFC 0067 §4.4: the dock comes first, and the plugin sidebar uses what it leaves. A page without a Library never splits the dock
+  const contentMin = isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined
+  const dockHasLibrary = !isWork && view.error?.kind !== 'empty'
+  const sidebarSpace = useMemo(() => ({ dock: { open: dock.open, width: dock.width, split: dock.split && dockHasLibrary }, reserved: dockReserved, contentMin }), [dock, dockHasLibrary, dockReserved, contentMin])
+  const pluginPanels = usePluginPanels(pluginRuntime, plugins?.catalog, openSessionId)
+  const hudMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'canvas.hudChip', openSessionId, editorOpen || writingOpen || work.mainView !== 'canvas')
   const libraryVisible = dock.open && (dockSplit || dock.tab === 'library')
   const sessionsVisible = dock.open && (dockSplit || dock.tab === 'sessions')
   const showAgentPanel = useRef<() => void>(() => {})
@@ -863,6 +870,9 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   const { guide } = onboarding
   const workspace = useRef<HTMLDivElement>(null)
   const guideLayout = useGuideLayout(workspace, guide.visible)
+  // The last step points at the project switcher in the header, which stays where it is while the sidebar moves the canvas
+  const pluginSidebar = usePluginSidebar({ space: sidebarSpace, stepAside: guide.visible && guide.step === 4 })
+  const writingSideControl = useMemo(() => pluginPanels ? <PluginSidebarButton sidebar={pluginSidebar} className="plugin-sidebar-toggle" text /> : undefined, [pluginSidebar, pluginPanels !== null])
   const guideInDock = guide.visible && guideLayout?.place === 'dock' && dock.open
   // The guide starts beside the Library it talks about. The last step points at the canvas side of the window, so a dock that
   // leaves no room there makes way once.
@@ -914,6 +924,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
     ...(cloudCanvas ? [] : [
       command('sessions', commandText(messages, 'dockOpenSessions', locale, commandSynonyms.sessions), showSessions, { covered: writingOpen }),
       command('dock', commandText(messages, dock.open ? 'dockCollapse' : 'dockExpand', locale, commandSynonyms.dock), () => updateDock({ open: !dock.open }), { shortcut: 'Mod \\', covered: writingOpen }),
+      ...(pluginPanels ? [command('plugin-sidebar', commandText(messages, 'pluginSidebar', locale, commandSynonyms.pluginSidebar), pluginSidebar.toggle, { covered: writingOpen })] : []),
       command('new-work', commandText(workMessages, 'newWork', locale, commandSynonyms.newWork), () => setNewWork({})),
     ]),
     command('import-project', commandText(packageMessages, 'importTitle', locale, commandSynonyms.importProject), () => setPackageDialog({ kind: 'import' })),
@@ -1104,12 +1115,14 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
             onClick={() => { if (view.space) setCloudPackage({ kind: 'upload', spaceId: view.space.spaceId, name: view.space.name }) }}>{m.moveToCloud}</button> : null}
           {cloud && cloudSignedIn && cloudCanvas ? <CloudDownloadButton key={cloudCanvasConnId(cloudCanvas.conn)} conn={cloudCanvas.conn} projectId={cloudCanvas.projectId} label={m.downloadFromCloud} title={m.downloadFromCloudLabel(cloudCanvas.name)}
             onOpen={() => setCloudPackage({ kind: 'download', projectId: cloudCanvas.projectId, name: cloudCanvas.name })} /> : null}
+          {pluginPanels ? <PluginSidebarButton sidebar={pluginSidebar} className="app-toolbar-button" /> : null}
           {view.ready && !cloudCanvas && !isWork ? <button className="app-toolbar-button" aria-label={memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} title={`${memorySuggestions.waiting ? libraryMessages.libraryWaiting(format.number(memorySuggestions.waiting)) : libraryMessages.library} (${LIBRARY_SHORTCUT})`} aria-expanded={libraryVisible} onClick={toggleLibrary}><LibraryIcon />{memorySuggestions.waiting ? <span className="app-toolbar-badge" aria-hidden="true">{format.number(memorySuggestions.waiting)}</span> : null}</button> : null}
           <UpdateNotice state={updates} open={() => openSettings({ section: 'general' })} dismiss={() => void window.visDesktop?.updates?.act({ type: 'dismiss' })} />
           <button className="app-toolbar-button" aria-label={m.settings} title={m.settingsShortcut} onClick={() => openSettings()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.5 3-2 1-2.8-1-2.5 4.3L4 12l-2.3 1.7L4.2 18 7 17l2 1 .5 3h5l.5-3 2-1 2.8 1 2.5-4.3L20 12l2.3-1.7L19.8 6 17 7l-2-1-.5-3Z" /><circle cx="12" cy="12" r="3" /></svg></button>
         </div>
       </header>
       <main className={`app-main${writingOpen ? ' is-writing' : ''}`}>
+        {pluginPanels ? <PluginSidebar sidebar={pluginSidebar} space={sidebarSpace} owner={dockOwner} suspended={editorOpen}>{pluginPanels}</PluginSidebar> : null}
         {/* Everything but the dock, so the writing page can cover all of it and still sit beside the sessions */}
         <div className="app-stage">
         <div className="app-stage-content" inert={writingOpen}>
@@ -1132,7 +1145,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
               <CanvasView key={spaceId} hidden={work.mainView !== 'canvas'} suspended={!!timelineHost || !!previzNode || !!sceneNode || !!writingNode || !!writingImportAt} nodes={nodes} historySource={historySource} decorations={writingDecorations} onSourceCopy={onSourceCopy} onDismissJobs={conn.dismissJobs} onDismissMediaTask={conn.dismissMediaTask} assetUrl={assetUrl} posterUrl={posterUrl} thumbnailUrl={thumbnailUrl} focusRequest={focusRequest} {...actions} history={canvasHistory} onDropData={dropLibraryMedia} dropDataTypes={libraryDropTypes} scriptSessions={scriptSessions} {...(openSessionId ? { currentScriptSessionId: openSessionId } : {})} generationOperations={operations}
                 organizeProposals={organizeSuggestions.pending} organizeProposalsLoaded={organizeSuggestions.loaded} organizeSessionTitles={organizeSessionTitles} organizePreviewRequest={organizePreviewRequest}
                 renderScriptSettingPicker={renderScriptSettingPicker} renderPreviewTags={renderPreviewTags}
-                collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
+                hudSlot={hudMonitor} collaboration={collaboration.canvas} versionAuthor={collaboration.versionAuthor} />
               </GenerationSettingsContext.Provider>
               </div>
               {work.mainView === 'board' ? work.board : null}
@@ -1149,12 +1162,12 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
           <TeamInbox connection={cloud} onClose={() => setTeamOpen(false)} />
         </aside> : null}
         </div>
-        {writingNode && writingOpen ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { showWriting(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} agentPanel={cloudCanvas ? undefined : agentPanel} bindFlush={bindWritingFlush} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update}
+        {writingNode && writingOpen ? <WritingEditorMount key={writingNode.nodeId} conn={conn} node={writingNode} nodes={nodes} sourceQuote={writingQuote} openShot={async shot => { showWriting(null); setScriptShot(previous => ({ nodeId: shot.scriptNodeId, shotId: shot.shotId, seq: (previous?.seq ?? 0) + 1 })); setFocusRequest(previous => ({ nodeId: shot.scriptNodeId, seq: (previous?.seq ?? 0) + 1 })) }} close={closeWriting} agentPanel={cloudCanvas ? undefined : agentPanel} sideControl={writingSideControl} bindFlush={bindWritingFlush} proposals={writing.proposals.filter(proposal => proposal.nodeId === writingNode.nodeId)} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})} update={writing.update}
           {...(writingNode.source
             ? { readOnly: { reason: srcM.readOnly(String(writingNode.source.revision)), ...(sourceStatus.copies.get(writingNode.nodeId)?.state === 'current' || sourceStatus.copies.get(writingNode.nodeId)?.state === 'newer' ? { action: { label: srcM.editInWork, run: () => { const id = writingNode.nodeId; closeWriting(); openSourceWork(id, writingQuote) } } } : {}) } }
             : { turnIntoWork: (body: string, revision: number) => { if (spaceId) setNewWork({ manuscript: { name: writingNode.title ?? '', body, spaceId, nodeId: writingNode.nodeId, revision } }) } })} /> : null}
         </div>
-        {cloudCanvas ? null : <RightDock layout={dock} owner={dockOwner} onLayoutChange={updateDock} reserved={dockReserved} contentMin={isWork || work.mainView === 'board' ? PAGE_MIN_WIDTH : undefined} library={isWork || view.error?.kind === 'empty' ? undefined : libraryPanel}
+        {cloudCanvas ? null : <RightDock layout={dock} owner={dockOwner} onLayoutChange={updateDock} reserved={dockReserved} contentMin={contentMin} library={dockHasLibrary ? libraryPanel : undefined}
           rail={isSample ? undefined : <SessionPanel.Rail workTree={work.tree} openSessionId={openSessionId} onOpen={showSessions} />}
           banner={guideInDock ? <OnboardingDockBanner guide={guide} actions={guideActions} /> : undefined}
           sessions={isSample ? <SampleSession onCreateProject={() => setCreatingProject(true)} /> : <SelectedMentions store={selection} nodes={mentionNodes}>{mentionNodes => <SessionPanel sceneProposalHost={sceneProposalHost} timelineReviewHost={timelineReviewCardHost} organizeProposalHost={organizeProposalHost} skillDraftHost={skillDraftHost} habitDraftHost={habitDraftHost} memoryProposalHost={memoryProposalHost}

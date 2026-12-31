@@ -24,6 +24,7 @@ import { createContext, memo, type CSSProperties, type DependencyList, type Drag
 import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
+import { CanvasHud } from './CanvasHud'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import { CanvasHistoryControls, type CanvasHistoryActions } from './CanvasHistoryControls'
 import { CanvasToolbar, type CanvasTool } from './CanvasToolbar'
@@ -261,6 +262,8 @@ export type CanvasViewProps = CanvasActions & {
   collaboration?: CanvasCollaboration | undefined
   /** RFC 0053: names the host user behind a slot version; omitted for local projects. */
   versionAuthor?: ((userId: string) => string) | undefined
+  /** One small display of the host's at the lower left, at most 160px wide. Pass a stable element: a new one renders the canvas. */
+  hudSlot?: ReactNode
   /** Renders asset tagging controls inside the Lightbox details panel for the shown media version. */
   renderPreviewTags?: ((props: { assetVersionId: string; kind: MediaKind }) => ReactNode) | undefined
 }
@@ -396,7 +399,7 @@ export function CanvasView({ histories, historySource, versionAuthor, ...props }
   )
 }
 
-const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
+const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, hudSlot, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
   const actions = useShallowValue(actionProps)
   const m = useMessages(messages)
   const cm = useMessages(controlMessages)
@@ -1637,6 +1640,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}><Icon kind="plus" /></button>
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={() => fitCanvas()}><Icon kind="fit" /></button>
           </Panel>
+          {hudSlot ? <CanvasHud>{hudSlot}</CanvasHud> : null}
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
           {collaboration && !hidden ? <CollaborationLayer {...collaboration} placing={collaboration.placing && !suspended} /> : null}
         </ReactFlow>

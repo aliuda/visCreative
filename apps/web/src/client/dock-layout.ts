@@ -83,6 +83,22 @@ export function canvasUnderDock(total: number, viewport: number, reserved = 0): 
   return { inset: Math.max(0, total - DOCK_RAIL_WIDTH - reserved), room: ROOM.filter(([, below]) => visible < below).map(([name]) => name).join(' ') }
 }
 
+/** The plugin sidebar on the left edge (RFC 0067 §4.4) */
+export const SIDEBAR_MIN_WIDTH = 240
+export const SIDEBAR_MAX_WIDTH = 420
+export const SIDEBAR_WIDTH = 280
+
+type SidebarSpace = { dock: Pick<DockLayout, 'open' | 'width' | 'split'>; reserved: number; contentMin: number | undefined }
+/**
+ * What the right dock and the content's own minimum leave for the plugin sidebar. The dock is sized first, by its own rules.
+ * Beside an open dock that floats there is nothing to give: it covers part of the canvas already.
+ */
+export function sidebarRoom({ dock, reserved, contentMin = CANVAS_MIN_WIDTH }: SidebarSpace, viewport: number): number {
+  const { overlay, total } = dockMetrics(dock, viewport, reserved, contentMin)
+  if (dock.open && overlay) return 0
+  return Math.max(0, viewport - (dock.open ? total : DOCK_RAIL_WIDTH) - reserved - contentMin)
+}
+
 const onResize = (listener: () => void) => {
   window.addEventListener('resize', listener)
   return () => window.removeEventListener('resize', listener)
@@ -90,6 +106,8 @@ const onResize = (listener: () => void) => {
 export const useViewportWidth = () => useSyncExternalStore(onResize, () => window.innerWidth)
 /** Renders its caller only when the answer changes, not on every pixel of a window resize. */
 export const useSplitFits = (reserved: number) => useSyncExternalStore(onResize, () => splitFits(window.innerWidth, reserved))
+
+export const useSidebarFits = (space: SidebarSpace) => useSyncExternalStore(onResize, () => sidebarRoom(space, window.innerWidth) >= SIDEBAR_MIN_WIDTH)
 
 /** The project this page is about to open, in the order space.ts picks it, so a cold start does not flash another layout. */
 function startingProject(): string | undefined {

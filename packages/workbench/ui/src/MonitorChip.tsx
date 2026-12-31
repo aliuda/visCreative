@@ -26,11 +26,14 @@ export function MonitorChip({ label, value, placement, suspended = false, childr
   // A tool call takes the value away. The popover someone is reading stays until they close it.
   if (!value && !open) return null
   const text = value ? <><span className="vis-monitor-amount">{value.amount}</span>{value.unit ? <span>{value.unit}</span> : null}</> : <span className="vis-monitor-amount">—</span>
-  if (!children) return <span className="vis-monitor-chip" title={label}>{text}</span>
+  // Above its trigger the chip stands in a box of the host's: the number is centered there, and the popover keeps clear of the box
+  const boxed = placement === 'above-start'
+  const className = `vis-monitor-chip${boxed ? ' is-boxed' : ''}`
+  if (!children) return <span className={className} title={label}>{text}</span>
   return <>
-    <button type="button" className="vis-monitor-chip" title={label} aria-label={value ? `${label}: ${value.amount} ${value.unit}`.trim() : label}
+    <button type="button" className={className} title={label} aria-label={value ? `${label}: ${value.amount} ${value.unit}`.trim() : label}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={id} popoverTarget={id}
-      onClick={event => { if (popover.current) placeMonitorPopover(event.currentTarget, popover.current, placement) }}>{text}</button>
+      onClick={event => { if (popover.current) placeMonitorPopover(boxed ? event.currentTarget.parentElement! : event.currentTarget, popover.current, placement) }}>{text}</button>
     <MonitorPopover ref={popover} id={id} label={label} onOpenChange={setOpen}>
       <strong className="vis-monitor-title">{label}</strong>
       {children}

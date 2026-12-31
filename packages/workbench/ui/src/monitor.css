@@ -1,6 +1,9 @@
 /* RFC 0067: measured values. A chip is text until it is pointed at, and never moves by itself. */
 .vis-monitor-chip { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border: 0; border-radius: var(--vis-radius-sm); background: transparent; color: var(--vis-text-faint); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vis-monitor-amount { min-width: 5ch; text-align: right; }
+/* In a box the empty side of a short number would show, so the box keeps the width and the number its middle */
+.vis-monitor-chip.is-boxed { justify-content: center; min-width: 84px; }
+.vis-monitor-chip.is-boxed > .vis-monitor-amount { min-width: 0; }
 button.vis-monitor-chip:is(:hover, [aria-expanded=true]) { background: var(--vis-fill-hover); color: var(--vis-text-dim); }
 button.vis-monitor-chip:active { background: var(--vis-fill-active); }
 button.vis-monitor-chip:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
