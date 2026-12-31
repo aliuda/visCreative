@@ -1,0 +1,14 @@
+/* RFC 0067: measured values. A chip is text until it is pointed at, and never moves by itself. */
+.vis-monitor-chip { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border: 0; border-radius: var(--vis-radius-sm); background: transparent; color: var(--vis-text-faint); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vis-monitor-amount { min-width: 5ch; text-align: right; }
+button.vis-monitor-chip:is(:hover, [aria-expanded=true]) { background: var(--vis-fill-hover); color: var(--vis-text-dim); }
+button.vis-monitor-chip:active { background: var(--vis-fill-active); }
+button.vis-monitor-chip:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+
+.vis-monitor-popover { position: fixed; inset: auto; margin: 0; padding: 12px 14px; overflow-y: auto; outline: none; }
+.vis-monitor-title { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
+.vis-monitor-rows { margin: 0; font-size: 12px; line-height: 18px; }
+.vis-monitor-rows > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 3px 0; }
+.vis-monitor-rows dt { min-width: 0; color: var(--vis-text-dim); }
+.vis-monitor-rows dd { flex: none; margin: 0; color: var(--vis-text); font-variant-numeric: tabular-nums; }
+.vis-monitor-note { margin: 6px 0 0; color: var(--vis-text-faint); font-size: 11px; line-height: 16px; }

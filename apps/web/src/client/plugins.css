@@ -1,42 +1,60 @@
+/* RFC 0067: the Plugin Center keeps the rows of every Settings page: label left, control right, hairlines between. */
 .plugin-settings { container-type: inline-size; overflow-wrap: anywhere; }
-.plugin-actions, .plugin-meta, .plugin-placement, .plugin-tools, .plugin-palette, .plugin-setting { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.plugin-actions > button, .plugin-settings label { display: inline-flex; align-items: center; gap: 6px; }
-.plugin-settings label { min-height: 26px; }
+.plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plugin-actions > button { display: inline-flex; align-items: center; gap: 6px; height: 30px; }
+.plugin-settings label { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; }
 .provider-settings .plugin-settings input:is([type="radio"], [type="checkbox"]):not(.vis-switch) { flex: none; width: auto; margin: 0; padding: 0; align-self: center; accent-color: var(--vis-accent); }
 .plugin-settings summary { cursor: pointer; color: var(--vis-text-dim); font-size: 12px; }
+.plugin-summary { color: var(--vis-text-dim); font-size: 12px; }
+.plugin-hint { color: var(--vis-warn); font-size: 12px; line-height: 1.5; }
+.provider-settings .settings-card-body > :first-child { margin-top: 0; }
+.plugin-settings .settings-card-body > p:last-child { margin-bottom: 0; }
 
-.plugin-tools { justify-content: space-between; margin-bottom: 14px; gap: 10px 16px; }
-.plugin-tools input[type="search"] { flex: 1 1 168px; }
-.plugin-filters { display: inline-flex; padding: 3px; gap: 2px; background: var(--vis-track); border-radius: var(--vis-radius); box-shadow: var(--vis-track-shadow); }
-.plugin-filters button { color: var(--vis-text-dim); border: 0; background: transparent; padding: 5px 12px; }
-.plugin-filters button:hover { color: var(--vis-text); }
-.plugin-filters button[aria-pressed="true"] { color: var(--vis-text); background: var(--vis-thumb); box-shadow: var(--vis-thumb-shadow); }
-.plugin-card { display: flex; width: 100%; align-items: center; gap: 14px; margin-bottom: 10px; padding-right: 16px; background: var(--vis-surface-card); border: 1px solid var(--vis-border-card); border-radius: var(--vis-radius); }
-.plugin-card:has(.plugin-open:hover), .plugin-card.plugin-open:hover { background: var(--vis-surface-hud); }
-.plugin-card .vis-switch, .plugin-open svg { flex: none; }
-.plugin-open { display: flex; align-items: center; flex: 1; gap: 12px; text-align: left; min-width: 0; padding: 14px 16px; white-space: normal; }
-.plugin-card > button.plugin-open { background: transparent; padding-right: 0; border: 0; box-shadow: none; }
-.plugin-card-info { display: grid; gap: 6px; flex: 1; min-width: 0; }
-.plugin-meta { gap: 6px; }
-.plugin-meta strong { margin-right: 4px; font-size: 14px; }
-.plugin-tag { display: inline-block; padding: 2px 6px; color: var(--vis-text-dim); border-radius: var(--vis-radius-sm); background: var(--vis-fill-hover); font-size: 11px; }
-.plugin-summary, .plugin-open svg, .plugin-hero code { color: var(--vis-text-dim); font-size: 12px; }
-.plugin-hint, .plugin-open .settings-icon { color: var(--vis-warn); font-size: 12px; }
-.plugin-swatches { display: inline-flex; overflow: hidden; border-radius: var(--vis-radius-sm); border: 1px solid var(--vis-border-hud); }
-.plugin-swatches > span { width: 18px; height: 24px; }
-.plugin-hero { margin: 10px 0; }
-.plugin-hero .plugin-meta { margin-top: 8px; }
-.plugin-columns { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 20px; }
+/* Search and filter share one height, so the row reads as one bar */
+.plugin-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.provider-settings .plugin-tools input[type="search"] { flex: 1 1 168px; width: auto; height: 32px; }
+.plugin-filters { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--vis-track); box-shadow: var(--vis-track-shadow); }
+.plugin-filters button { height: 28px; padding: 0 12px; border: 0; border-radius: var(--vis-radius-sm); background: transparent; color: var(--vis-text-dim); font-size: 12px; font-weight: 500; }
+.plugin-filters button:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.plugin-filters button[aria-pressed="true"] { background: var(--vis-thumb); color: var(--vis-text); box-shadow: var(--vis-thumb-shadow); }
+
+/* The whole row opens the plugin. Its button stretches over the row, and the switch stays above it */
+.plugin-card { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px 8px 14px; }
+.plugin-card > * { flex: none; }
+.plugin-card > button.plugin-open { display: grid; flex: 1; gap: 2px; min-width: 0; padding: 0; border: 0; background: none; text-align: left; white-space: normal; }
+.plugin-open::after { content: ''; position: absolute; inset: 0; }
+.plugin-list > :first-child .plugin-open::after { border-start-start-radius: calc(var(--vis-radius) - 1px); border-start-end-radius: calc(var(--vis-radius) - 1px); }
+.plugin-list > :last-child .plugin-open::after { border-end-start-radius: calc(var(--vis-radius) - 1px); border-end-end-radius: calc(var(--vis-radius) - 1px); }
+.plugin-open:hover:not(:disabled)::after { background: var(--vis-fill-hover); }
+.plugin-open:active:not(:disabled)::after { background: var(--vis-fill-active); }
+.provider-settings .plugin-open:focus-visible { outline: none; }
+.plugin-open:focus-visible::after { outline: 2px solid var(--vis-focus); outline-offset: -2px; }
+.plugin-open strong { font-weight: 500; }
+.plugin-card > .plugin-summary { flex: 0 1 auto; max-width: 40%; text-align: right; }
+.plugin-card > .vis-switch { position: relative; z-index: 1; }
+.plugin-card > svg:last-child { color: var(--vis-text-faint); }
+.plugin-card > .settings-icon { color: var(--vis-warn); }
+
+.plugin-meta { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--vis-text-faint); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.plugin-meta > * + *::before { content: '·'; margin: 0 6px; }
+/* A hairline around the strip keeps the darkest color apart from the card */
+.plugin-swatches { display: inline-flex; overflow: hidden; border-radius: 5px; box-shadow: 0 0 0 1px var(--vis-border-hud); }
+.plugin-swatches > span { width: 14px; height: 18px; }
+
+.plugin-hero { align-items: flex-start; margin-bottom: 8px; }
+.plugin-hero .plugin-meta { margin-top: 2px; }
+.provider-settings .plugin-description { max-width: 64ch; margin: 0; color: var(--vis-text-dim); }
+.plugin-columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; }
 .plugin-columns > * { min-width: 0; }
-.plugin-columns .settings-card-body > p:last-child { margin-bottom: 0; }
-.plugin-placement { margin-top: 8px; align-items: baseline; gap: 4px 16px; }
+.plugin-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
+.plugin-row .settings-select { flex: 0 1 48%; }
+.plugin-placement { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .plugin-placement > div { max-width: 100%; }
 .plugin-placement .plugin-hint { display: block; }
-.plugin-palette, .plugin-setting { justify-content: space-between; }
-.plugin-setting .settings-select { flex: 0 1 48%; }
+.plugin-facts { display: grid; gap: 6px; margin: 0 0 10px; font-size: 12px; line-height: 18px; }
+.plugin-facts > div { display: flex; justify-content: space-between; gap: 16px; }
+.plugin-facts dt { flex: none; color: var(--vis-text-dim); }
+.plugin-facts dd { min-width: 0; margin: 0; text-align: right; }
 @container (max-width: 550px) {
   .plugin-columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .plugin-open { flex-wrap: wrap; padding: 12px; }
-  .plugin-card-info { flex-basis: 100%; }
-  .plugin-open > svg:last-child { margin-left: auto; }
 }

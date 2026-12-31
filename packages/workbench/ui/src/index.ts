@@ -1,5 +1,7 @@
 // Session area and project / task board. Communicate with the backend only through protocol.
 export { type MentionAssets, type MentionNode, type RefChip, type RefPreview, SessionPanel, type SessionPanelProps } from './SessionPanel'
+export { MonitorChip, type MonitorValue } from './MonitorChip'
+export { MonitorPopover, MonitorRows, placeMonitorPopover, type MonitorRow } from './MonitorPopover'
 export type { WorkspaceInput, ProjectOption, SkillOption } from './WorkspaceDialog'
 export { ProjectDialog } from './WorkspaceDialog'
 export { DirectoryPickerButton } from './DirectoryPickerButton'

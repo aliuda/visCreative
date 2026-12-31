@@ -24,6 +24,7 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         import './app.css'
         import { ProviderSettings } from './ProviderSettings'
         import { usePlugins } from './plugin-catalog'
+        import { usePluginRuntime } from './plugin-views'
         const type = (id, extra = {}) => ({ type: id.toLowerCase(), label: { zh: id, en: id }, needsKey: true, kinds: ['image'], regions: [], allowCustomBaseUrl: true, knownModels: [], help: { consoleUrl: 'https://example.invalid', key: { zh: '', en: 'Get a key.' } }, verified: true, ...extra })
         const service = (name, kind, extra = {}, id = name.toLowerCase()) => ({ id, type: kind.toLowerCase(), label: name, baseUrl: 'https://' + id + '.example.test', needsKey: true, hasKey: true, canTestConnection: true, available: true, models: [{ id: id + '-model', label: id + ' model', kind: 'image', paramsSchema: {} }], ...extra })
         window.service = service
@@ -84,13 +85,22 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         const root = createRoot(document.getElementById('root'))
         const local = { rpc }
         const hosted = { rpc, mediaUrl: () => '' }
+        // One session whose turns begin and end when the test says so
+        const views = new Set(), turns = new Set()
+        const speedView = activeTurnId => ({ status: 'open', ready: true, space: { spaceId: 'p1' }, state: { sessions: new Map([['one', { sessionId: 'one', activeTurnId }]]) } })
+        let measured = speedView(null), seq = 0
+        const setTurn = id => { measured = speedView(id); for (const listener of views) listener() }
+        const session = { getView: () => measured, subscribe: listener => { views.add(listener); return () => views.delete(listener) }, onEvent: listener => { turns.add(listener); return () => turns.delete(listener) } }
+        window.endTurn = payload => flushSync(() => { const turnId = 'turn-' + ++seq; setTurn(turnId); for (const listener of turns) listener({ seq, type: 'turn.stateChanged', payload: { turnId, status: 'completed', ...payload } }); setTurn(null) })
         function Host({ props }) {
           const [catalog, setCatalog] = useState(window.initial)
           const [open, setOpen] = useState(true)
           const plugins = usePlugins(props.hosted ? hosted : local, props.pluginsAvailable === true)
+          const runtime = usePluginRuntime(session, plugins?.catalog)
+          window.breakDisplay = (plugin, surface) => flushSync(() => runtime.failures.report(plugin, surface, plugins.catalog.revision))
           window.setCatalog = next => flushSync(() => setCatalog(next))
           const providerCatalog = { list: async () => catalog, update: async config => { window.calls.push(['providers.update', config]); const next = window.saved(merge(catalog, config)); setCatalog(next); return next } }
-          return <><button id="opener" onClick={() => setOpen(true)}>Open</button>{open ? <ProviderSettings plugins={plugins} catalog={catalog} rpc={rpc} providerCatalog={providerCatalog} localePreference={null} onLocaleChange={async () => {}} onClose={() => { window.closedTimes = (window.closedTimes ?? 0) + 1; setOpen(false) }} onUpdated={setCatalog}
+          return <><button id="opener" onClick={() => setOpen(true)}>Open</button>{open ? <ProviderSettings plugins={plugins && props.monitored ? { ...plugins, monitor: { runtime, sessionId: 'one' } } : plugins} catalog={catalog} rpc={rpc} providerCatalog={providerCatalog} localePreference={null} onLocaleChange={async () => {}} onClose={() => { window.closedTimes = (window.closedTimes ?? 0) + 1; setOpen(false) }} onUpdated={setCatalog}
             projects={[{ spaceId: 'p1', name: 'First' }]} slots={{ used: 0, queue: [], bySpace: [{ spaceId: 'p1', used: 0, limit: 2 }] }} telemetry={{ consent: { choice: false }, choose: async () => {} }} {...props} /> : null}</>
         }
         window.show = (props = {}) => flushSync(() => root.render(<LocaleProvider locale="en" setLocale={() => {}}><Host key={Math.random()} props={props} /></LocaleProvider>))
@@ -153,12 +163,13 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
     }
   })
 
-  async function openPlugins(invalid = false) {
+  async function openPlugins(invalid = false, props = {}) {
     await page.evaluate(invalid => {
       const manifest = (id: string, text: string) => ({
         apiVersion: 'vis.plugin/1', id, version: '1.0.0', name: { en: text }, capabilities: ['metrics.outputSpeed'],
         settings: [
           { key: 'round', type: 'boolean', label: { en: 'Round speed' }, default: true },
+          { key: 'show-average', type: 'boolean', label: { en: 'Show turn average' }, default: true },
           { key: 'units', type: 'select', label: { en: 'Units' }, default: 'seconds', options: [
             { value: 'seconds', label: { en: 'Seconds' } }, { value: 'minutes', label: { en: 'Minutes' } },
           ] },
@@ -190,7 +201,7 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         digest: 'sha256:' + 'b'.repeat(64), installedVersion: null, installedDigest: null,
       }
     }, invalid)
-    await show({ pluginsAvailable: true })
+    await show({ pluginsAvailable: true, ...props })
     await nav('Plugins').click()
     await button('Harbor').waitFor()
   }
@@ -283,6 +294,47 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
       ['plugins.setConfig', { ...base, key: 'units', value: 'minutes', expectedRevision: 8 }],
     ])
     expect(await page.evaluate(() => (window as any).submits)).toBe(0)
+  })
+
+  it('says why a speed is missing in the open session, follows the switches and names a display that broke', async () => {
+    await openPlugins(false, { monitored: true })
+    await button('first').click()
+    const status = dialog().locator('aside')
+    await status.getByText('Chat · Sidebar').waitFor()
+    await status.getByText('Figures appear after the Agent finishes a turn.', { exact: true }).waitFor()
+    await page.evaluate(() => (window as any).endTurn({}))
+    await status.getByText('No average: this Agent did not report token usage.', { exact: true }).waitFor()
+    await page.evaluate(() => (window as any).endTurn({ usage: { source: 'sdk', inputTokens: 1, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 300, totalTokens: 301 }, timing: { activeMs: 10_000 } }))
+    await status.getByText('30 tok/s', { exact: true }).waitFor()
+    expect(await status.getByText(/^No average/).count()).toBe(0)
+    await dialog().getByRole('switch', { name: 'Show turn average' }).click()
+    await expect.poll(() => status.getByText('Last turn average', { exact: true }).count()).toBe(0)
+    await page.evaluate(() => (window as any).breakDisplay('test.first', 'chat.statusChip'))
+    await status.getByText('The Chat display stopped after an error. Disable and enable the plugin to try again.', { exact: true }).waitFor()
+    // Another plugin's page says nothing of it, and a plugin without displays has no figures
+    await button('Back to Plugins').click()
+    await button('Harbor').click()
+    expect(await status.getByRole('definition').count()).toBe(2)
+    expect(await page.evaluate(() => (window as any).submits)).toBe(0)
+  })
+
+  it('opens a plugin from anywhere on its row, keeps the switch apart and shows focus around the row', async () => {
+    await openPlugins()
+    const row = dialog().getByRole('article').filter({ has: page.getByRole('button', { name: 'Harbor', exact: true }) })
+    const box = (await row.boundingBox())!
+    const heights = await dialog().locator('.plugin-list').first().getByRole('article').evaluateAll(items => new Set(items.map(item => Math.round(item.getBoundingClientRect().height))).size)
+    expect([box.height <= 64, heights]).toEqual([true, 1])
+    // Every row starts, ends and stands its switch on the same lines
+    const edges = await dialog().locator('.plugin-list').first().getByRole('switch').evaluateAll(items => new Set(items.map(item => Math.round(item.getBoundingClientRect().left))).size)
+    expect(edges).toBe(1)
+    await row.getByRole('switch').click()
+    await expect.poll(() => row.getByRole('switch').isChecked()).toBe(true)
+    await button('Harbor').focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    expect(await button('Harbor').evaluate(element => getComputedStyle(element, '::after').outlineStyle)).toBe('solid')
+    await page.mouse.click(box.x + box.width - 8, box.y + box.height / 2)
+    await dialog().getByText('Theme palette').waitFor()
   })
 
   it('asks where to place a view, warns before a chip change and blocks a fifth panel without submitting Settings', async () => {

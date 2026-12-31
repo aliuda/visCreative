@@ -339,6 +339,11 @@
 .vis-session-heading-row > span { display: inline-flex; align-items: center; font-size: 12px; line-height: 18px; color: var(--vis-text-dim); }
 .vis-session-heading-row > .vis-slim-status:empty { display: none; }
 .vis-session-heading-row .vis-agent-icon { width: 14px; height: 14px; }
+/* The chip's text ends where the row ends and its hover fill reaches past the row on every side, so a value that comes or goes moves
+   nothing. Hidden, it leaves no gap but can still be measured */
+.vis-heading-monitor { display: flex; flex: none; margin: -4px -6px -4px auto; }
+.vis-heading-monitor:empty { display: none; }
+.vis-heading-monitor[data-yields] { position: absolute; visibility: hidden; }
 .vis-session-heading-actions { display: flex; gap: 8px; margin-top: 8px; }
 .vis-session-heading-actions:empty { display: none; }
 .vis-agent-tabs { display: flex; flex-wrap: wrap; gap: 4px; }

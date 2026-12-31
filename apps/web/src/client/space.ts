@@ -100,6 +100,8 @@ export type SpaceConnection = {
   subscribe(listener: () => void): () => void
   /** Persistent project events, after sequence deduplication. */
   onEvent?(listener: (event: SpaceEvent) => void): () => void
+  /** RFC 0067: each measured speed as it arrived, unchecked. It never enters the view, so it redraws neither canvas nor conversation. */
+  onTurnSpeed?(listener: (params: unknown) => void): () => void
   onSeriesChanged?(listener: () => void): () => void
   refreshProjects(): Promise<void>
   /** Only for a caller that opens a project next: brings its own list even when a later read overtakes it. */
@@ -162,6 +164,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   let closed = false
   let helloSent = false
   const eventListeners = new Set<(event: SpaceEvent) => void>()
+  const speedListeners = new Set<(params: unknown) => void>()
   const seriesListeners = new Set<() => void>()
   const requestedHistories = new Set<string>()
   const historyLoads = new Map<string, Promise<void>>()
@@ -669,6 +672,8 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     } : {}),
     onNotification(method, params) {
       if (closed) return
+      // Up to one a second for every running turn: apart from drafts, the view and everyone who follows other notifications
+      if (method === 'events.turnSpeed') { for (const listener of speedListeners) listener(params); return }
       handleNotification(method, params)
       for (const listener of notificationListeners) listener(method)
     },
@@ -774,6 +779,10 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     onEvent(listener) {
       eventListeners.add(listener)
       return () => eventListeners.delete(listener)
+    },
+    onTurnSpeed(listener) {
+      speedListeners.add(listener)
+      return () => speedListeners.delete(listener)
     },
     onSeriesChanged(listener) {
       seriesListeners.add(listener)

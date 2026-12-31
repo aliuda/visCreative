@@ -24,6 +24,7 @@ import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
 import { activePluginTheme, usePlugins } from './plugin-catalog'
 import { usePluginTheme } from './plugin-theme'
+import { usePluginChip, usePluginRuntime } from './plugin-views'
 import { ProviderSettings } from './ProviderSettings'
 import { TelemetryPrompt, type TelemetryChoice } from './Telemetry'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
@@ -267,6 +268,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   const [cloudCanvas, setCloudCanvas] = useState<{ conn: SpaceConnection; projectId: string; name: string } | null>(null)
   const plugins = usePlugins(conn, pluginsAvailable && !cloudCanvas)
   usePluginTheme(activePluginTheme(plugins?.catalog)?.colors)
+  const pluginRuntime = usePluginRuntime(conn, plugins?.catalog)
   const cloudCanvasRef = useRef(cloudCanvas)
   cloudCanvasRef.current = cloudCanvas
   const cloudRef = useRef<CloudConnection>(undefined)
@@ -811,6 +813,9 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
     ? (props: { assetVersionId: string; kind: MediaKind }) => <PreviewAssetMetadata host={assetLibraryHost} {...props} />
     : undefined, [assetLibraryHost, isSample])
   const writingOpen = !!writingNode && writingNode.format !== 'code' && view.ready
+  // RFC 0067: these editors cover the dock too; the writing page leaves it in use
+  const editorOpen = !!timelineHost || !!previzNode || !!sceneNode
+  const chatMonitor = usePluginChip(pluginRuntime, plugins?.catalog, 'chat.statusChip', openSessionId, editorOpen)
   const leaveWriting = useRef<() => void>(() => {})
   leaveWriting.current = () => {
     if (!writingOpen) return
@@ -1225,6 +1230,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
             ...[...view.state.scriptBatches.values()].flatMap(batch => batch.origin === 'agent' && batch.sessionId && ['pending_approval', 'running', 'paused'].includes(batch.status) ? [batch.sessionId] : []),
           ])}
           onRespondApproval={onRespondApproval}
+          monitor={chatMonitor}
           scriptBatches={view.state.scriptBatches}
           onGetBatch={batchId => conn.rpc.call<MethodResult<'script.batch.get'>>('script.batch.get', { batchId })}
           onRespondBatch={(batchId, decision, requestId) => conn.rpc.call<MethodResult<'script.batch.approve'>>(`script.batch.${decision}`, { batchId, requestId })}
@@ -1262,7 +1268,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings plugins={plugins} updates={updates} draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings plugins={plugins && { ...plugins, monitor: { runtime: pluginRuntime, sessionId: openSessionId } }} updates={updates} draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)

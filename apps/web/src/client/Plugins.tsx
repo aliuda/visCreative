@@ -7,6 +7,8 @@ import { ChevronRightIcon, resolveTheme, Switch, useFormat, useLocale, useMessag
 import { pickDirectory } from './desktop-bridge'
 import { pluginMessages } from './messages'
 import { activePluginTheme, type PluginSettingsState } from './plugin-catalog'
+import { hiddenMetrics, type SpeedMetric } from './plugin-speed-store'
+import { SpeedRows, useSlotFailures } from './plugin-views'
 import { RpcError, type RpcClient } from './rpc'
 import { BackIcon, NoticeIcon, RefreshIcon } from './settings-icons'
 import { SettingsSelect } from './SettingsSelect'
@@ -76,7 +78,6 @@ function Placement({ view, entry, catalog, busy, activate }: {
   const { m, name, surfaces } = usePluginLabels()
   const prefix = useId()
   return <div className="plugin-placement" role="group" aria-label={name(view.name)}>
-    <span className="provider-settings-hint">{m.showIn}</span>
     {PluginSurface.options.map(surface => {
       if (!view.surfaces[surface]) return null
       const placed = catalog.placement.surfaces[surface]
@@ -225,7 +226,7 @@ export function Plugins({ state, rpc }: { state: PluginSettingsState; rpc: Pick<
         <header className="settings-pane-head plugin-hero">
           <div>
             <h2 ref={heading} tabIndex={-1} id={prefix}>{title}</h2>
-            <div className="plugin-meta"><code>{id}</code><Badges entry={entry} /></div>
+            <Facts entry={entry} detail />
           </div>
           <div className="plugin-actions">
             {source === 'local' && <button type="button" disabled={busy} onClick={() => remove(id, digest, title)}>{m.remove}</button>}
@@ -233,7 +234,7 @@ export function Plugins({ state, rpc }: { state: PluginSettingsState; rpc: Pick<
               onClick={() => quick ? activate(quick) : setChoosing(true)}>{enabled ? m.disable : m.enable}</button>}
           </div>
         </header>
-        {manifest.description && <p className="provider-settings-hint">{name(manifest.description)}</p>}
+        {manifest.description && <p className="plugin-description">{name(manifest.description)}</p>}
         {notice}
         <div className="plugin-columns">
           <div>
@@ -247,17 +248,24 @@ export function Plugins({ state, rpc }: { state: PluginSettingsState; rpc: Pick<
           </div>
           <aside>
             <h3 className="settings-group-title">{m.status}</h3>
-            <div className="settings-group"><div className="settings-card-body">
-              <strong>{current.summary}</strong>
-              {current.issues.map((issue, i) => <p key={i} className="plugin-hint">{issue}</p>)}
-            </div></div>
+            <div className="settings-group">
+              <div className="settings-card-body plugin-row">
+                <span>{enabled ? m.on : m.off}</span>
+                {enabled && <span className="plugin-summary">{current.summary}</span>}
+              </div>
+              {current.issues.length > 0 && <div className="settings-card-body">{current.issues.map((issue, i) => <p key={i} className="plugin-hint">{issue}</p>)}</div>}
+              {enabled && state.monitor && <Runtime entry={entry} catalog={catalog} monitor={state.monitor} />}
+            </div>
             <h3 className="settings-group-title">{m.permissions}</h3>
-            <div className="settings-group"><div className="settings-card-body">
-              <strong>{entry.granted ? m.granted : m.requested}</strong>
-              <p>{labels.capabilities(manifest.capabilities)}</p>
-              <p className="provider-settings-hint">{m.dataOnly}</p>
-              {source === 'bundled' ? m.included : <code>{m.pluginPath(id)}</code>}
-            </div></div>
+            <div className="settings-group">
+              <div className="settings-card-body">
+                <dl className="plugin-facts">
+                  <div><dt>{entry.granted ? m.granted : m.requested}</dt><dd>{labels.capabilities(manifest.capabilities)}</dd></div>
+                  <div><dt>{m.source}</dt><dd>{source === 'bundled' ? m.included : <code>{m.pluginPath(id)}</code>}</dd></div>
+                </dl>
+                <p className="provider-settings-hint">{m.dataOnly}</p>
+              </div>
+            </div>
           </aside>
         </div>
       </>
@@ -301,47 +309,66 @@ export function Plugins({ state, rpc }: { state: PluginSettingsState; rpc: Pick<
             {(['all', 'themes', 'views'] as const).map(key => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{m[key]}</button>)}
           </div>
         </div>
-        {visible.map(card => {
+        {visible.length > 0 && <div className="settings-group plugin-list">{visible.map(card => {
           const { entry, id, title, summary, quick, enabled, themes, issues } = card
           return <article className="plugin-card" key={id}>
             <button type="button" className="plugin-open" id={prefix + id} aria-label={title} disabled={disabled} onClick={() => open(id)}>
-              <span className="plugin-card-info">
-                <span className="plugin-meta"><strong>{title}</strong><Badges entry={entry} /></span>
-                <span className="plugin-summary">{summary}</span>
-                {issues.length > 0 && <span className="plugin-hint">{issues[0]}</span>}
-              </span>
-              {themes[0] && <Swatches colors={themes[0].colors} />}
-              <ChevronRightIcon />
+              <strong>{title}</strong>
+              <Facts entry={entry} />
+              {issues.length > 0 && <span className="plugin-hint">{issues[0]}</span>}
             </button>
+            {enabled && <span className="plugin-summary">{summary}</span>}
+            {themes[0] && <Swatches colors={themes[0].colors} />}
             <Switch aria-label={m.toggle(title)} checked={enabled} disabled={disabled || card.blocked}
               onChange={() => quick ? activate(quick) : open(id, true)} />
+            <ChevronRightIcon />
           </article>
-        })}
-        {errors.length > 0 && <h3 className="settings-group-title">{m.attention}</h3>}
-        {errors.map(item => <button key={item.key} type="button" className="plugin-card plugin-open" id={prefix + item.key}
-          disabled={disabled} aria-label={item.id ?? m.attention} onClick={() => open(item.key)}>
-          <NoticeIcon />
-          <span className="plugin-card-info">
-            <strong>{item.id ?? m.attention}</strong>
-            <span className="plugin-hint">{item.problems[0] && describeProblem(m, item.problems[0])}</span>
-          </span>
-          <ChevronRightIcon />
-        </button>)}
+        })}</div>}
+        {errors.length > 0 && <>
+          <h3 className="settings-group-title">{m.attention}</h3>
+          <div className="settings-group plugin-list">{errors.map(item => <article className="plugin-card" key={item.key}>
+            <NoticeIcon />
+            <button type="button" className="plugin-open" id={prefix + item.key} disabled={disabled} aria-label={item.id ?? m.attention} onClick={() => open(item.key)}>
+              <strong>{item.id ?? m.attention}</strong>
+              <span className="plugin-hint">{item.problems[0] && describeProblem(m, item.problems[0])}</span>
+            </button>
+            <ChevronRightIcon />
+          </article>)}</div>
+        </>}
         {!visible.length && !errors.length && <p className="settings-empty">{query || filter !== 'all' ? m.noMatch : m.empty}</p>}
       </section> : state.failed ? null : <p role="status">{m.loading}</p>}
     </>}
   </section>
 }
 
-function Badges({ entry }: { entry: Entry }) {
+/** Version, source and what it adds, in one quiet line. The plugin's own name stays the only strong text. */
+function Facts({ entry, detail = false }: { entry: Entry; detail?: boolean }) {
   const m = useMessages(pluginMessages)
-  const { version, contributes } = entry.manifest
-  return <>
-    <span className="plugin-tag">{version}</span>
-    <span className="plugin-tag">{entry.source === 'bundled' ? m.included : m.local}</span>
-    {!!contributes.themes?.length && <span className="plugin-tag">{m.theme}</span>}
-    {!!contributes.views?.length && <span className="plugin-tag">{m.view}</span>}
-  </>
+  const { id, version, contributes } = entry.manifest
+  return <span className="plugin-meta">
+    {detail && <code>{id}</code>}
+    <span>{version}</span>
+    <span>{entry.source === 'bundled' ? m.included : m.local}</span>
+    {!!contributes.themes?.length && <span>{m.theme}</span>}
+    {!!contributes.views?.length && <span>{m.view}</span>}
+  </span>
+}
+
+/** What the plugin's displays show for the open session, why a figure is missing, and which display broke */
+function Runtime({ entry, catalog, monitor }: { entry: Entry; catalog: PluginCatalog; monitor: NonNullable<PluginSettingsState['monitor']> }) {
+  const { m, surfaces } = usePluginLabels()
+  const { manifest } = entry
+  const failures = useSlotFailures(monitor.runtime, manifest.id, catalog.revision)
+  // Only views on show are measured; a theme has nothing to report
+  const placed = (manifest.contributes.views ?? []).filter(view => PluginSurface.options.some(surface =>
+    catalog.placement.surfaces[surface].some(target => target.plugin === manifest.id && target.view === view.id)))
+  const metrics = [...new Set(placed.flatMap(view => Object.values(view.surfaces).flatMap((surface): SpeedMetric[] =>
+    !surface ? [] : 'rows' in surface ? surface.rows : [surface.live, surface.idle])))]
+  if (!metrics.length) return null
+  return <div className="settings-card-body">
+    {failures.map(surface => <p key={surface} role="status" className="plugin-hint">{m.slotFailed(surfaces[surface])}</p>)}
+    <SpeedRows store={monitor.runtime.speed} sessionId={monitor.sessionId} metrics={metrics} hidden={hiddenMetrics(manifest, catalog.config)} />
+  </div>
 }
 
 // Palette rendering belongs to the host. Never pass manifest strings through to CSS.
@@ -413,7 +440,7 @@ function Configuration({ card, catalog, disabled, activate, configure }: {
       <h3 className="settings-group-title">{m.palette}</h3>
       <div className="settings-group" role="radiogroup" aria-label={m.theme}>
         {themes.map(({ theme, change, colors, issue, passed }) => <div key={theme.id} className="settings-card-body">
-          <div className="plugin-palette">
+          <div className="plugin-row">
             <label><input type="radio" name={group} checked={!issue && active === theme} disabled={disabled || !!issue}
               onChange={() => activate(change)} />{name(theme.name)}</label>
             <Swatches colors={colors} />
@@ -428,8 +455,8 @@ function Configuration({ card, catalog, disabled, activate, configure }: {
     </>}
     {views.length > 0 && <>
       <h3 className="settings-group-title">{m.placements}</h3>
-      <div className="settings-group">{views.map(view => <div key={view.id} className="settings-card-body">
-        <strong>{name(view.name)}</strong>
+      <div className="settings-group">{views.map(view => <div key={view.id} className="settings-card-body plugin-row">
+        <span>{name(view.name)}</span>
         <Placement view={view} entry={entry} catalog={catalog} busy={disabled} activate={activate} />
       </div>)}</div>
     </>}
@@ -440,7 +467,7 @@ function Configuration({ card, catalog, disabled, activate, configure }: {
         const value = config && Object.hasOwn(config, setting.key) ? config[setting.key] : setting.default
         const field = group + setting.key
         return <div className="settings-card-body" key={setting.key}>
-          <div className="plugin-setting">
+          <div className="plugin-row">
             <label htmlFor={field}>{name(setting.label)}</label>
             {setting.type === 'boolean'
               ? <Switch id={field} disabled={disabled} checked={value === true} onChange={event => configure(entry, setting.key, event.currentTarget.checked)} />
