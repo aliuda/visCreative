@@ -750,3 +750,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the test passed a temporary file path to Node's local listener. Windows expects a named pipe even when the temporary directory is writable.
 - **Instead:** use [`studiodEndpoint(dataDir)`](../../runtime/studiod-endpoint.ts) for both the listener and the client. It also reserves space for the `.uploads` suffix on POSIX. Use a different data directory to probe an absent daemon.
 - **Found in:** [the upgrade shutdown test](../../services/studiod/src/upgrade-shutdown.test.ts), [RFC 0065](../rfc/0065-in-app-updates.md).
+
+## Setting `scrollTop` can precede the scroll event by a frame
+
+- **Symptom:** the conversation tests sometimes jumped to the report or the last message while reading earlier messages.
+- **Cause:** the test set `scrollTop` and waited 50 ms. Chromium could still be waiting to deliver the scroll event when React rendered the next message, so the panel was still following the end.
+- **Instead:** wait for the expected content to render, listen for the scroll event before moving the viewport, and verify the position it reports before adding content. Check the position again after the new content has gone through layout.
+- **Found in:** [the hand-over conversation tests](../../apps/web/src/client/App.hand-over.test.ts), [RFC 0062](../rfc/0062-hand-over.md).
