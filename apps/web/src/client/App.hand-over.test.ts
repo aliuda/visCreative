@@ -558,6 +558,17 @@ describeChrome('hand-over interface in a real browser', () => {
     const report = handOverReport([made('Platform', 'image'), film(), note('Shot notes')], { waiting: [waits('suggestion', 'Scene three')] })
     const list = () => page.locator('.vis-transcript')
     const fromBottom = () => list().evaluate(element => Math.round(element.scrollHeight - element.clientHeight - element.scrollTop))
+    // Give the transcript's ResizeObserver a layout cycle to follow newly rendered content.
+    const afterLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const readAt = async (top: number) => {
+      await afterLayout()
+      // Setting scrollTop moves the viewport immediately, but only the scroll event turns off following.
+      const position = await list().evaluate((element, target) => new Promise<number>(resolve => {
+        element.addEventListener('scroll', () => resolve(element.scrollTop), { once: true })
+        element.scrollTop = target
+      }), top)
+      expect(position).toBe(top)
+    }
     /** Where the report starts, seen from the top of the conversation */
     const reportTop = () => region().evaluate(card => Math.round(card.getBoundingClientRect().top - card.closest('.vis-transcript')!.getBoundingClientRect().top))
     const openPanel = async (transcript: object[], config: Record<string, unknown> = {}) => {
@@ -610,11 +621,11 @@ describeChrome('hand-over interface in a real browser', () => {
       // Reading further up: nothing moves, and the report still opens at its top the next time
       await page.evaluate(() => localStorage.clear())
       await openPanel(talk(8), { summary: handOverSummary() })
-      await list().evaluate(element => { element.scrollTop = 40 })
-      await page.waitForTimeout(50)
+      await region().waitFor({ state: 'detached' })
+      await readAt(40)
       await set({ transcript: [...talk(8), ended], summary })
       await region().locator('header').waitFor({ state: 'attached' })
-      await page.waitForTimeout(100)
+      await afterLayout()
       expect(await list().evaluate(element => element.scrollTop)).toBe(40)
       expect(await seen()).toBeNull()
     })
@@ -656,11 +667,12 @@ describeChrome('hand-over interface in a real browser', () => {
       await openPanel(talk(8), { summary: undefined })
       expect(await fromBottom()).toBe(0)
       await set({ transcript: talk(9) })
+      await list().getByText(/^Message 8\./).waitFor({ state: 'attached' })
       await expect.poll(fromBottom).toBe(0)
-      await list().evaluate(element => { element.scrollTop = 30 })
-      await page.waitForTimeout(50)
+      await readAt(30)
       await set({ transcript: talk(10) })
-      await page.waitForTimeout(100)
+      await list().getByText(/^Message 9\./).waitFor({ state: 'attached' })
+      await afterLayout()
       expect(await list().evaluate(element => element.scrollTop)).toBe(30)
       expect(await seen()).toBeNull()
       expect(await calls()).toEqual([])
