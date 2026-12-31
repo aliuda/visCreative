@@ -153,8 +153,8 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
     }
   })
 
-  async function openPlugins() {
-    await page.evaluate(() => {
+  async function openPlugins(invalid = false) {
+    await page.evaluate(invalid => {
       const manifest = (id: string, text: string) => ({
         apiVersion: 'vis.plugin/1', id, version: '1.0.0', name: { en: text }, capabilities: ['metrics.outputSpeed'],
         settings: [
@@ -178,10 +178,10 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         ],
         plugins: [...plugins, {
           manifest: { apiVersion: 'vis.plugin/1', id: 'vis.harbor', version: '1.0.0', name: { en: 'Harbor' },
-            capabilities: ['theme'], contributes: { themes: [{ id: 'night', name: { en: 'Harbor Night' }, base: 'dark', colors: {} }] } },
+            capabilities: ['theme'], contributes: { themes: [{ id: 'night', name: { en: 'Harbor Night' }, base: 'dark', colors: invalid ? { 'input-edge': '#121212' } : {} }] } },
           source: 'bundled', granted: true, digest: 'sha256:' + 'd'.repeat(64),
         }],
-        placement: { theme: null, surfaces: { 'chat.statusChip': [refs[0]], 'canvas.hudChip': [], 'sidebar.panel': refs.slice(0, 4) } },
+        placement: { theme: invalid ? { plugin: 'vis.harbor', theme: 'night' } : null, surfaces: { 'chat.statusChip': [refs[0]], 'canvas.hudChip': [], 'sidebar.panel': refs.slice(0, 4) } },
       }
       w.submits = 0
       document.addEventListener('submit', () => w.submits++, true)
@@ -189,7 +189,7 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         manifest: manifest('test.speed', 'Newest'), handle: crypto.randomUUID(), added: ['metrics.outputSpeed'], removed: [],
         digest: 'sha256:' + 'b'.repeat(64), installedVersion: null, installedDigest: null,
       }
-    })
+    }, invalid)
     await show({ pluginsAvailable: true })
     await nav('Plugins').click()
     await button('Harbor').waitFor()
@@ -202,6 +202,7 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
     expect(await button('fifth').count()).toBe(0)
     await button('Harbor').click()
     await dialog().getByText('Theme palette').waitFor()
+    await dialog().getByText('16/16 contrast and brightness checks passed').waitFor()
     expect(await button('Remove plugin').count()).toBe(0)
     await button('Back to Plugins').click()
     expect(await button('Themes').getAttribute('aria-pressed')).toBe('true')
@@ -227,6 +228,22 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
       id: 'test.broken', digest: 'sha256:' + 'c'.repeat(64), requestId: expect.any(String), expectedRevision: 7,
     }])
     expect(await page.evaluate(() => (window as any).submits)).toBe(0)
+  })
+
+  it('disables a failed palette before saving, names the pair and offers a reset for an invalidated theme', async () => {
+    await openPlugins(true)
+    const toggle = dialog().getByRole('switch', { name: 'Enable or disable Harbor' })
+    expect(await toggle.isChecked()).toBe(false)
+    expect(await toggle.isDisabled()).toBe(true)
+    await button('Harbor').click()
+    expect(await button('Enable').isDisabled()).toBe(true)
+    expect(await dialog().getByRole('radio', { name: 'Harbor Night' }).isDisabled()).toBe(true)
+    await dialog().getByText('15/16 contrast and brightness checks passed').waitFor()
+    await dialog().getByText(/input-edge and surface-canvas/).first().waitFor()
+    expect((await calls()).map(([method]) => method)).toEqual(['plugins.rescan'])
+    await button('Reset to default theme').click()
+    await expect.poll(() => button('Reset to default theme').count()).toBe(0)
+    expect((await calls()).at(-1)?.[1].change).toEqual({ kind: 'theme', target: null })
   })
 
   it('uses the switch directly for one unoccupied choice and clears that plugin alone', async () => {

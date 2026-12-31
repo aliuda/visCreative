@@ -26,7 +26,7 @@ Create a folder named `example.harbor` and save this as its `plugin.json`.
 
 1. Open **Settings → Plugins → Import folder** and pick `example.harbor`. Review the name, version and requested capabilities. The publisher prefix is a label anyone can choose.
 2. Install the preview. Only the reviewed manifest is copied. If the original changes, preview it again to install the new bytes.
-3. Search by name or filter the installed cards by **Themes** or **Views**. Open a card to see its source, permissions, settings and diagnostics. Choose a theme or tick a view's destination to grant access. The current slice saves choices. Rendering follows in later slices.
+3. Search by name or filter the installed cards by **Themes** or **Views**. Open a card to see its source, permissions, settings and diagnostics. Choose a theme or tick a view's destination to grant access. Themes apply immediately. Try the included **Deep Sea** theme without importing anything. A refused theme names the first pair to check. Forced colors temporarily override your choice. View placements are saved for the upcoming metric displays.
 
 To install by hand, put the folder under `<dataDir>/plugins/` and choose **Reload**. Editing an installed file suspends the plugin on the next scan. Review the capabilities before choosing **Use this version**. Restoring the original bytes also restores the grant. Disable a plugin to clear its placements and keep its settings. Removing a local plugin revokes its grant and moves the folder to `<dataDir>/plugins-recovery/`.
 

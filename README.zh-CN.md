@@ -692,7 +692,7 @@ RFC 0010 升级保留历史事件与请求记录：旧游标重取当前快照�
 - [x] RFC 0064 [新手引导](docs/rfc/0064-first-run-onboarding.md)（第一阶段已实现）：全新的数据目录首次启动时打开本地示例画布，并用四个简短步骤介绍：浏览画布、检查生成服务与 Agent、放置素材、新建项目。任何一步都可以跳过；示例和你的编辑会一直保留，直到你在项目切换器中选择**离开并移除示例**，也可以随时从那里重新打开。示例不能生成、启动 Agent、导出或加入系列。已有数据的用户不会看到任何变化，引导也不发送使用数据。
 - [ ] RFC 0065 [应用内更新](docs/rfc/0065-in-app-updates.md)（应用内已实现；网站尚未发布更新信息，应用内安装在打包版本验证通过前保持关闭）。打包的预览版会检查新版本，在顶部栏和设置 → **通用**中安静地提示，并给出发布页面的链接。开启应用内安装后，只有你点了才会下载，并用两个来源校验；安装前会等所有工作结束、内容全部保存，然后退出应用并打开磁盘映像或安装程序。还没有更新功能的旧预览版需要最后一次手动安装。
 - [x] RFC 0066 [渐进式 MCP 工具列表](docs/rfc/0066-progressive-mcp.md)。`studiod` 按适配器自动选择 MCP 列表模式（Codex、Claude 等原生延迟加载 CLI 默认 `wide`，保留全量原生检索并将超长 schema 压至 ≤ 5 KB；DeepSeek 等全量加载及未探测 CLI 默认 `c2` 极简核心与中英意图检索；Antigravity 以 `c2` 搭配 `eagerMcpServers` 保留自动审批），已通过 Codex 0.180 / `dsh` 0.4.0-rc.1 / `agy` 1.6.4 零模型 loopback 探针、12 轮真实 Codex pilot、6 轮真实 DeepSeek `dsh` pilot、每回合 Token/缓存用量采集及 `agent-eval/compare-modes.ts` 验证。设置 `VIS_MCP_MODE` 可全局覆写（`VIS_MCP_MODE=flat` 恢复完整列表）。
-- [ ] RFC 0067 [自定义插件](docs/rfc/0067-custom-plugins.md)。在设置 → **插件**中搜索已安装的插件、检查文件夹并为每个插件调整选项和显示位置。参见[编写指南](docs/plugins.md)。主题渲染和指标视图将在后续阶段提供。
+- [ ] RFC 0067 [自定义插件](docs/rfc/0067-custom-plugins.md)。在设置 → **插件**中搜索已安装的插件、检查文件夹并为每个插件调整选项和显示位置。参见[编写指南](docs/plugins.md)。可选择内置的 **Deep Sea** 深色主题或自定义配色。指标视图将在后续阶段提供。
 - [x] RFC 0005 [Codex 和 Claude 的 `/compact`](docs/rfc/0005-agent-adapters-and-mcp.md#compacting-on-request-compact-2026-12-25)：会话变长时，在 Codex 或 Claude 会话里发送 `/compact` 即可压缩 Agent 的上下文，聊天记录和画布都会保留。过程中显示进度，可以随时停止，失败时会说明原因。
 - [ ] 已知问题：Windows 上的测试稳定性和一些 UI 小问题，清单见 [docs/known-issues.md](docs/known-issues.md)
 - [ ] 负载下的性能：Windows 上机器负载高时，单测和浏览器测试会超时（页面加载超过 5 秒、每个测试文件各自启动 studiod 和 Chrome）；浏览器 e2e 已改为同时跑 4 个文件，准备阶段的超时消失、总时长不变；下一步测量启动、首屏加载和单测并行度，并确认应用本身是否也会变慢

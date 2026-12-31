@@ -1,11 +1,12 @@
 :root {
-  --vis-frame-gray: var(--vis-text-dim);
+  /* Frame colors label the author's groups and stay fixed across themes. */
+  --vis-frame-gray: #b4b4b4;
   --vis-frame-blue: #6ea5ff;
   --vis-frame-teal: #4cc3b0;
-  --vis-frame-green: var(--vis-ok);
-  --vis-frame-amber: var(--vis-warn);
+  --vis-frame-green: #4cc38a;
+  --vis-frame-amber: #e8b04b;
   --vis-frame-orange: #ef965a;
-  --vis-frame-red: var(--vis-danger);
+  --vis-frame-red: #f17474;
   --vis-frame-violet: #b48cf2;
 }
 

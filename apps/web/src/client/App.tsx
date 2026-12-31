@@ -22,7 +22,8 @@ import { describeSpaceError, isSampleOpen, openSpace, type SpaceConnection, useS
 import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
 import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
-import { usePlugins } from './plugin-catalog'
+import { activePluginTheme, usePlugins } from './plugin-catalog'
+import { usePluginTheme } from './plugin-theme'
 import { ProviderSettings } from './ProviderSettings'
 import { TelemetryPrompt, type TelemetryChoice } from './Telemetry'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
@@ -265,6 +266,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   cm.current = cmNow
   const [cloudCanvas, setCloudCanvas] = useState<{ conn: SpaceConnection; projectId: string; name: string } | null>(null)
   const plugins = usePlugins(conn, pluginsAvailable && !cloudCanvas)
+  usePluginTheme(activePluginTheme(plugins?.catalog)?.colors)
   const cloudCanvasRef = useRef(cloudCanvas)
   cloudCanvasRef.current = cloudCanvas
   const cloudRef = useRef<CloudConnection>(undefined)

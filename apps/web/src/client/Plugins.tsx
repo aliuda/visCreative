@@ -3,7 +3,7 @@ import {
   LocalPluginId, PLUGIN_SURFACES, PluginPreview, PluginProblem, PluginSurface,
   type MethodParams, type PluginCapability, type PluginCatalog, type PluginManifest, type PluginTheme, type PluginView,
 } from '@vis/protocol'
-import { ChevronRightIcon, Switch, useLocale, useMessages } from '@vis/ui-kit'
+import { ChevronRightIcon, resolveTheme, Switch, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { pickDirectory } from './desktop-bridge'
 import { pluginMessages } from './messages'
 import { activePluginTheme, type PluginSettingsState } from './plugin-catalog'
@@ -52,6 +52,10 @@ function ReviewImport({ review, busy, cancel, commit }: {
     <p><code>{manifest.id}</code></p>
     {manifest.description && <p>{name(manifest.description)}</p>}
     <p>{m.access(capabilities(manifest.capabilities))}</p>
+    {manifest.contributes.themes?.map(theme => {
+      const { issue } = palette(theme, m)
+      return issue && <p className="plugin-hint" key={theme.id}>{name(theme.name)} · {issue}</p>
+    })}
     {installedDigest && added.length > 0 && <p>{m.added(capabilities(added))}</p>}
     {removed.length > 0 && <p>{m.removed(capabilities(removed))}</p>}
     <details className="provider-settings-hint"><summary>{m.fileDetails}</summary>
@@ -341,10 +345,15 @@ function Badges({ entry }: { entry: Entry }) {
 }
 
 // Palette rendering belongs to the host. Never pass manifest strings through to CSS.
-function palette(theme: PluginTheme): { colors: string[]; issue?: string } {
-  const colors = Object.values(theme.colors).filter(value => value !== undefined).slice(0, 5).map(value =>
-    '#' + Number.parseInt(value.slice(1), 16).toString(16).padStart(6, '0'))
-  return { colors }
+function palette(theme: PluginTheme, m: Copy) {
+  const { variables, problems } = resolveTheme(theme.colors)
+  const first = problems[0]
+  const colors = variables ? ['surface-canvas', 'surface-card', 'surface-modal', 'accent', 'text']
+    .map(key => variables['--vis-' + key]!) : []
+  return {
+    colors, passed: 16 - problems.length,
+    issue: first && m.contrast(first.foreground, first.background),
+  }
 }
 
 function Swatches({ colors }: { colors: string[] }) {
@@ -361,7 +370,7 @@ function pluginInfo(entry: Entry, catalog: PluginCatalog, { m, name, surfaces }:
   const { id, contributes } = manifest
   const active = activePluginTheme(catalog)
   const themes = (contributes.themes ?? []).map(theme => ({
-    theme, ...palette(theme), change: { kind: 'theme', target: { plugin: id, theme: theme.id, digest } } as const,
+    theme, ...palette(theme, m), change: { kind: 'theme', target: { plugin: id, theme: theme.id, digest } } as const,
   }))
   const views = contributes.views ?? []
   const review = !entry.granted && !!catalog.grants[id]
@@ -398,16 +407,18 @@ function Configuration({ card, catalog, disabled, activate, configure }: {
   const { settings } = entry.manifest
   const active = activePluginTheme(catalog)
   const group = useId()
+  const format = useFormat()
   return <>
     {themes.length > 0 && <>
       <h3 className="settings-group-title">{m.palette}</h3>
       <div className="settings-group" role="radiogroup" aria-label={m.theme}>
-        {themes.map(({ theme, change, colors, issue }) => <div key={theme.id} className="settings-card-body">
+        {themes.map(({ theme, change, colors, issue, passed }) => <div key={theme.id} className="settings-card-body">
           <div className="plugin-palette">
             <label><input type="radio" name={group} checked={!issue && active === theme} disabled={disabled || !!issue}
               onChange={() => activate(change)} />{name(theme.name)}</label>
             <Swatches colors={colors} />
           </div>
+          <p className="provider-settings-hint">{m.checks(format.number(passed), format.number(16))}</p>
           {issue ? <p className="plugin-hint">{issue}</p> : active && active !== theme ? <p className="plugin-hint">{m.replaces(name(active.name))}</p> : null}
         </div>)}
         {catalog.placement.theme?.plugin === id && <div className="settings-card-body">

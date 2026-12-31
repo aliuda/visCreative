@@ -173,7 +173,7 @@ export function createPluginLoader({ appDb, dataDir, onChange, bundledRoot = fil
     for (const id of review) add('recovery', id)
     try {
       if (!bundled) refuse({ code: 'unsafe_root' })
-      for (const id of bundled.names(MAX_LOCAL).filter(name => name !== '.gitkeep').slice(0, MAX_LOCAL)) load(bundled, id, 'bundled')
+      for (const id of bundled.names(MAX_LOCAL).slice(0, MAX_LOCAL)) load(bundled, id, 'bundled')
       bundled.check()
     } catch {
       bundled = undefined

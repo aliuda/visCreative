@@ -247,10 +247,9 @@ export function SceneViewport(props: SceneViewportProps) {
         style.getPropertyValue('--vis-danger').trim(), style.getPropertyValue('--vis-ok').trim(),
         style.getPropertyValue('--vis-accent').trim(), style.getPropertyValue('--vis-warn').trim(),
       )
-      const colours = [style.getPropertyValue('--vis-text-faint').trim(), style.getPropertyValue('--vis-panel-border').trim()]
       const attribute = grid.geometry.getAttribute('color')
-      const major = new Color(colours[0]!)
-      const minor = new Color(colours[1]!)
+      const major = new Color(style.getPropertyValue('--vis-text-faint').trim())
+      const minor = new Color(style.getPropertyValue('--vis-scene-grid-minor').trim())
       for (let index = 0; index < attribute.count; index++) {
         const original = grid.geometry.userData.majorIndices as Set<number> | undefined
         const colour = original?.has(index) ? major : minor
@@ -557,6 +556,8 @@ export function SceneViewport(props: SceneViewportProps) {
     const resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(element)
     const themeObserver = new MutationObserver(theme)
+    const forcedColors = window.matchMedia('(forced-colors: active)')
+    forcedColors.addEventListener('change', theme)
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
     runtime.current = { updateDoc, updateInteraction: applyState, retryModels }
@@ -570,6 +571,7 @@ export function SceneViewport(props: SceneViewportProps) {
       cancelAnimationFrame(frame)
       resizeObserver.disconnect()
       themeObserver.disconnect()
+      forcedColors.removeEventListener('change', theme)
       unsubscribe()
       binding.connect(null)
       interaction.removeEventListener('pointerdown', pointerDown)

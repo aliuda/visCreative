@@ -1,6 +1,6 @@
 # RFC 0067: Custom plugins
 
-Status: accepted. Slice 1 implements the loader, catalog and Settings. The remaining slices are specified below. See the [author guide](../plugins.md).
+Status: accepted. Slices 1 and 2 implement the loader, catalog, Settings and dark themes. The metric displays in slices 3 and 4 are specified below. See the [author guide](../plugins.md).
 Baseline: `public/main` at `defddd0bf`. All paths refer to that commit.
 
 ## 1. Summary
@@ -345,7 +345,7 @@ The last four become named tokens. `SceneViewport.tsx` already redraws when the 
 **Protected**
 
 - Media: alpha checkerboard, `on-media`, `scrim`, media backing, minimap mask and media fills.
-- Meaning: `sovereign`, `person-*`, and all eight canvas frame colors. Four frame colors (`gray`, `green`, `amber`, `red`) currently point at `text-dim`, `ok`, `warn` and `danger` in `app.css:1-10`. An active theme sets those four to their default values.
+- Meaning: `sovereign`, `person-*`, and all eight canvas frame colors. Four frame colors (`gray`, `green`, `amber`, `red`) originally pointed at `text-dim`, `ok`, `warn` and `danger` in `app.css:1-10`. Pin those four to the same default values in the base stylesheet so theme changes cannot alter them.
 - Structure: shadows, white-alpha borders and fills, fonts, radii, `color-scheme`.
 
 ### 5.3 Gate

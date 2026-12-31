@@ -1391,6 +1391,8 @@ export const packageMessages = defineMessages({
 })
 
 export const pluginMessages = defineMessages({
+  checks: (passed: string, total: string) => `对比度与亮度检查通过 ${passed}/${total} 项`,
+  contrast: (first: string, second: string) => `此主题无法使用。请检查 ${first} 和 ${second} 的亮度或对比度。`,
   title: '插件', loading: '正在读取插件…', importFolder: '导入文件夹', reload: '重新加载', cancel: '取消',
   installed: '已安装的插件', search: '搜索插件', filter: '按类型筛选', all: '全部', themes: '主题', views: '视图',
   theme: '主题', view: '视图', included: '内置', local: '本地', speed: '读取输出速度',
@@ -1422,6 +1424,8 @@ export const pluginMessages = defineMessages({
   changed: '插件已更改，已暂停使用。请查看此版本的功能。', missing: '找不到插件。请恢复文件夹后重新加载。',
   recovery: '上次安装未完成。请检查插件文件夹后重新加载。',
 }, {
+  checks: (passed: string, total: string) => `${passed}/${total} contrast and brightness checks passed`,
+  contrast: (first: string, second: string) => `Theme unavailable. Check the contrast or brightness of ${first} and ${second}.`,
   title: 'Plugins', loading: 'Loading plugins…', importFolder: 'Import folder', reload: 'Reload', cancel: 'Cancel',
   installed: 'Installed plugins', search: 'Search plugins', filter: 'Filter by type', all: 'All', themes: 'Themes', views: 'Views',
   theme: 'Theme', view: 'View', included: 'Included', local: 'Local', speed: 'Reads output speed',
