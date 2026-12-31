@@ -43,7 +43,7 @@ const openSession = async () => {
 const send = async (text: string) => {
   await composer().fill(text)
   await page.getByRole('button', { name: 'Send', exact: true }).click()
-  await expect.poll(() => composer().inputValue()).toBe('')
+  await expect.poll(() => composer().textContent()).toBe('')
   await expect.poll(async () => (await admin.call('session.list')).sessions.find(session => session.sessionId === sessionId)?.activeTurnId, { timeout: 30_000 }).toBeNull()
 }
 

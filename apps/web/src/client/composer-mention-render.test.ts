@@ -113,8 +113,14 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     // end-of-text keyboard shortcuts, then make a type/delete pair to trigger
     // the same input path the composer uses for a real edit.
     await page.evaluate(() => {
-      const input = document.querySelector('textarea')!
-      input.setSelectionRange(input.value.length, input.value.length)
+      const input = document.querySelector<HTMLElement>('.vis-composer-editor')!
+      input.focus()
+      const range = document.createRange()
+      range.selectNodeContents(input)
+      range.collapse(false)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
     })
     await page.keyboard.type('x')
     await page.keyboard.press('Backspace')
@@ -122,7 +128,7 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
     await page.keyboard.press('Enter')
     expect(await page.evaluate('window.calls.refs')).toEqual(['titled'])
-    expect(await textarea().inputValue()).toBe('@Ima\n')
+    expect(await textarea().textContent()).toBe('@Ima\n')
     expect(await page.evaluate('window.calls.sent')).toEqual([])
   })
 
@@ -133,7 +139,10 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await page.keyboard.press('ArrowUp')
     await expect.poll(() => options().allTextContents()).toEqual(['@Imagehero-shot.png'])
     await page.keyboard.press('Meta+ArrowDown')
-    expect(await textarea().evaluate(el => [(el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd])).toEqual([9, 9])
+    expect(await page.evaluate(() => {
+      const sel = window.getSelection()
+      return sel ? [sel.focusNode?.textContent?.length, sel.focusOffset] : null
+    })).toEqual([9, 9])
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
   })
 
@@ -142,7 +151,7 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
     await page.keyboard.press('Shift+ArrowUp')
     // The caret end stays put and the anchor moves up a line: the textarea selected text, the list did not swallow the key
-    expect(await textarea().evaluate(el => [(el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd])).toEqual([4, 9])
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('\n@Vid')
   })
 
   it('keeps an @ dismissed with Escape before any match closed when a late library answer matches', async () => {
@@ -205,7 +214,7 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await page.keyboard.press('Enter')
     expect(await page.evaluate('window.calls.assets')).toEqual(['ver-mood:moodboard.png'])
     expect(await page.evaluate('window.calls.refs')).toEqual([])
-    expect(await textarea().inputValue()).toBe('参照')
+    expect(await textarea().innerText()).toBe('参照')
     expect(await page.evaluate('window.calls.sent')).toEqual([])
   })
 
@@ -225,6 +234,6 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     expect(await list().count()).toBe(0)
     await cdp.send('Input.insertText', { text: '＠' })
     await list().waitFor()
-    expect(await textarea().inputValue()).toBe('＠')
+    expect(await textarea().innerText()).toBe('＠')
   })
 })

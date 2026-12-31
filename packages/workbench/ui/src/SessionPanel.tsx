@@ -1,9 +1,11 @@
 import type { HandOverHost } from './hand-over-host'
 import { findSkill, skillKey, type HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
-import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
+import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ComposerInput, type ComposerInputHandle } from './ComposerInput'
+import { parseSentMessageSegments } from './composerModel'
 import { AgentMarkdown } from './AgentMarkdown'
 import { NodePreview, RefThumbs, type RefPreview } from './RefThumb'
 import { ApprovalCard } from './ApprovalCard'
@@ -193,7 +195,7 @@ export function SessionPanel(p: SessionPanelProps) {
           {p.showProjectSwitcher !== false ? <ProjectSwitcher {...p} /> : null}
           <div className="vis-workspace-create"><button className="vis-workspace-new" disabled={!project} aria-label={m.startCreating} aria-describedby={createTooltipId} onClick={() => setDialog('workspace')}><PlusIcon /></button><span id={createTooltipId} role="tooltip" className="vis-create-tooltip">{m.startCreating}</span></div>
         </div> : <header className="vis-session-heading">
-          <div className="vis-session-heading-row"><button type="button" className="vis-session-back" aria-label={m.backToList} title={m.backToList} onClick={() => p.onSelect(null)}><BackIcon /></button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLTextAreaElement>('.vis-composer textarea')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
+          <div className="vis-session-heading-row"><button type="button" className="vis-session-back" aria-label={m.backToList} title={m.backToList} onClick={() => p.onSelect(null)}><BackIcon /></button><strong>{expandedWork?.title ?? activeSession?.title ?? m.session}</strong>{activeSession && !workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived) ? <button type="button" className="vis-session-save-skill" onClick={() => { setText(current => [current, sm.request].filter(Boolean).join('\n\n')); requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('.vis-composer-editor')?.focus()) }}>{sm.saveAs}</button> : null}{expandedWork ? <div className="vis-slim-menu"><WorkCardMenu item={expandedWork} onAction={p.workTree?.onAction} onMove={p.workTree?.onMove} onReparent={p.workTree?.onReparent} parentTargets={reparentTargets(expandedWork, p.workTree?.items ?? [])} /></div> : null}</div>
           <div className="vis-session-heading-row"><span className="vis-slim-status">{expandedWork ? statusLabels(locale)[expandedWork.status] : ''}</span>{workSessions.length > 1 ? <div role="tablist" aria-label={m.agent} className="vis-agent-tabs" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
             event.preventDefault()
@@ -292,7 +294,8 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
   const m = useMessages(sessionMessages)
   const { locale } = useLocale()
   const scroller = useRef<HTMLDivElement>(null)
-  const composerInput = useRef<HTMLTextAreaElement>(null)
+  const composerInput = useRef<ComposerInputHandle>(null)
+  const composerElement = useMemo(() => ({ get current() { return composerInput.current?.element ?? null } }), [])
   const [previewAsset, setPreviewAsset] = useState<AssetVersionView | null>(null)
   const [previewError, setPreviewError] = useState<unknown>(null)
   const previewRequest = useRef(0)
@@ -386,7 +389,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
   const showReport = (card: HTMLElement) => {
     const el = scroller.current
     if (!el || !stick.current) return
-    const typing = p.text.trim() && document.activeElement === composerInput.current
+    const typing = p.text.trim() && document.activeElement === composerInput.current?.element
     if (!firstSight(handOverReportId(newest!.payload)!) || typing) { el.scrollTop = el.scrollHeight; return }
     el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
     reportAt.current = el.scrollTop
@@ -448,7 +451,7 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
             : <Item canSendNow={!blocked && !queued && (!agentsLoaded || agents.some(agent => agent.kind === p.session.agentKind))} onSendNow={messageId => p.onSendNow(p.session.sessionId, messageId)} stopCancelsWork={!p.session.activeCommand && (p.stopCancelsWork?.has(p.session.sessionId) ?? false)} blocked={blocked} agentKind={p.session.agentKind} key={group.item.itemId} item={group.item} streaming={streaming.has(group.item.itemId)} states={p.messageStates} resolveAsset={p.resolveAsset} assetUrl={p.assetUrl} posterUrl={p.posterUrl} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} handOverHost={p.handOver} handOverSummary={p.session.handOver} onReportShown={group.item === newest ? showReport : undefined} />)}
       </div>
       {p.timelineReviewHost ? <TimelineReviewStrip sessionId={p.session.sessionId} host={p.timelineReviewHost} folded={newest?.kind === 'notice'} /> : null}
-      <HandOverStatus summary={p.session.handOver} lead={p.session.handOver?.leadSessionId === p.session.sessionId} host={p.handOver} messageInput={composerInput} />
+      <HandOverStatus summary={p.session.handOver} lead={p.session.handOver?.leadSessionId === p.session.sessionId} host={p.handOver} messageInput={composerElement} />
       <Composer {...p} inputRef={composerInput} />
       {previewAsset ? <AttachmentPreview asset={previewAsset} src={p.assetUrl(previewAsset.assetVersionId)} onClose={() => { previewRequest.current++; setPreviewAsset(null) }} /> : null}
       {previewLocal ? <AttachmentPreview asset={{ assetVersionId: previewLocal.handle, kind: 'image', displayName: previewLocal.name }} src={previewLocal.src} onClose={() => setPreviewLocal(null)} /> : null}
@@ -471,12 +474,13 @@ function Item({ canSendNow, onSendNow, stopCancelsWork, blocked, agentKind, item
       const state: DeliveryState | undefined = states.get(payload?.messageId) ?? payload?.deliveryState
       // A command's own notice reports how it ended; delivery states describe messages
       const label = payload?.command ? undefined : state === 'draft' && blocked ? m.deliveryEnded : state ? stateLabels[state] : undefined
+      const rawText = payload?.workDeliveryId ? workMessageText(payload.text) : payload?.text ?? ''
+      const messageSegments = parseSentMessageSegments(rawText, payload?.skills)
       return (
         <div className="vis-item is-user">
           <div className="vis-user-heading">{m.you} <time dateTime={new Date(item.createdAt).toISOString()}>· {format.time(item.createdAt)}</time></div>
           {payload?.refs?.length ? <div className="vis-refs"><RefThumbs refs={payload.refs} resolveAsset={resolveAsset} assetUrl={assetUrl} posterUrl={posterUrl} resolveRef={resolveRef} onLocateRef={onLocateRef} /></div> : null}
-          {payload?.skills?.length ? <div className="vis-skill-chips">{payload.skills.map((name: string) => <span className="vis-skill-chip" key={name} title={name}><SkillIcon />/{name}</span>)}</div> : null}
-          <div className="vis-user-text">{payload?.workDeliveryId ? workMessageText(payload.text) : payload?.text ?? ''}</div>
+          <div className="vis-user-text">{messageSegments.map((seg, idx) => seg.kind === 'skill' ? <span className="vis-skill-chip" key={`skill-${idx}-${seg.name}`} title={seg.name}><SkillIcon /><span className="vis-skill-chip-name">{seg.name}</span></span> : <Fragment key={`text-${idx}`}>{seg.text}</Fragment>)}</div>
           {label ? <div className="vis-item-meta"><span>{label}</span>{state === 'draft' && canSendNow && !payload?.workDeliveryId ? <SendNow messageId={payload.messageId} onSend={onSendNow} cancelsWork={stopCancelsWork} /> : null}</div> : null}
         </div>
       )
@@ -515,7 +519,7 @@ function SendNow({ messageId, onSend, cancelsWork }: { messageId: string; onSend
   return <><button className="vis-send-now" disabled={pending} onClick={() => void send()}>{m.sendNow}</button>{error ? <span role="alert">{describeError(error, locale)}</span> : null}</>
 }
 
-function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<HTMLTextAreaElement | null> }) {
+function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<ComposerInputHandle | null> }) {
   const agents = useAgents()
   const agentsLoaded = useAgentsLoaded()
   const m = useMessages(sessionMessages)
@@ -527,7 +531,8 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   // One popover serves two purposes: / or the Skill button selects skills; @ selects canvas nodes
   const [mode, setMode] = useState<'skill' | 'node'>('skill')
   const [slash, setSlash] = useState<ReturnType<typeof slashSkillQuery>>(null)
-  const textarea = p.inputRef
+  const editor = p.inputRef
+  const editorElement = useMemo(() => ({ get current() { return editor.current?.element ?? null } }), [editor])
   const fileInput = useRef<HTMLInputElement>(null)
   const attachmentsBlocked = p.attachments.some(item => item.status !== 'ready')
   const search = useRef<HTMLInputElement>(null)
@@ -566,7 +571,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   const session = p.sessions.find(session => session.sessionId === p.openSessionId)
   const canCompact = agents.some(agent => agent.kind === session?.agentKind && agent.capabilities.compact)
   // Commands are offered only while the slash word is the whole message, never from the Skill button
-  const commandCount = mode === 'skill' && slash && canCompact && /^\/[^\s/]*$/.test(text.trim()) && 'compact'.startsWith(query.toLowerCase()) ? 1 : 0
+  const commandCount = mode === 'skill' && slash && canCompact && !p.selectedSkills.length && /^\/[^\s/]*$/.test(text.trim()) && 'compact'.startsWith(query.toLowerCase()) ? 1 : 0
   // A bare / keeps the first Skill under Enter
   const firstIndex = commandCount && !query && filtered.length ? commandCount : 0
   const count = mode === 'skill' ? commandCount + filtered.length : options.length
@@ -578,39 +583,39 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   useEffect(() => {
     if (!pickerOpen) return
     const dismiss = (event: PointerEvent) => {
-      if (!picker.current?.contains(event.target as Node) && !skillButton.current?.contains(event.target as Node) && event.target !== textarea.current) setPickerOpen(false)
+      const target = event.target as Node
+      if (!picker.current?.contains(target) && !skillButton.current?.contains(target) && !editor.current?.element?.contains(target)) setPickerOpen(false)
     }
     document.addEventListener('pointerdown', dismiss)
     return () => document.removeEventListener('pointerdown', dismiss)
-  }, [pickerOpen])
-  const closePicker = () => {
-    // After selection, remove the /word or @word that triggered the popover from the input
-    if (slash) setText(text.slice(0, slash.start) + text.slice(slash.end))
+  }, [pickerOpen, editor])
+  const choose = (skill: SkillOption) => {
+    p.onAddSkill(skill)
+    editor.current?.insertSkill(skill, slash)
     setPickerOpen(false)
     setSlash(null)
-    textarea.current?.focus()
   }
-  const choose = (skill: SkillOption) => { p.onAddSkill(skill); closePicker() }
   const chooseOption = (option: typeof options[number]) => {
     if ('node' in option) p.onAddRef(option.node.nodeId)
     // The library name can differ from the version's own displayName; the chip shows what the list showed
     else p.onAddAssetRef({ ...option.item.asset, displayName: option.item.name })
-    closePicker()
+    if (slash) editor.current?.replaceRange(slash.start, slash.end, [])
+    else editor.current?.focus()
+    setPickerOpen(false)
+    setSlash(null)
   }
   // In unspaced writing an @ is often followed by ordinary text; a query that matches nothing shows no list, and keys
   // keep their usual meaning (Enter sends, arrows move the caret)
   const mentionListShown = pickerOpen && mode === 'node' && (count > 0 || !query)
   const activeOption = mentionListShown ? options[index] : undefined
   const searching = !!searchAssets && nodeQuery !== null && found.query !== nodeQuery
-  const composing = useRef(false)
   // Start of the @ the author dismissed with Escape: moving the caret within it does not reopen the list, typing does,
   // and leaving it ends the dismissal
   const dismissed = useRef<number | null>(null)
-  const trigger = (input: HTMLTextAreaElement, caretOnly = false) => {
-    // Pinyin and other IME text is not final until composition ends
-    if (composing.current) return
-    const skill = slashSkillQuery(input.value, input.selectionStart)
-    const node = skill ? null : mentionQuery(input.value, input.selectionStart)
+  const trigger = useCallback((linear: string, caret: number, caretOnly: boolean) => {
+    if (caretOnly && pickerOpen && mode === 'skill' && !slash) return
+    const skill = slashSkillQuery(linear, caret)
+    const node = skill ? null : mentionQuery(linear, caret)
     if (caretOnly && node && node.start === dismissed.current) {
       // Close rather than keep whatever is open: a list for another @ would remove that token on Enter
       setPickerOpen(false)
@@ -623,8 +628,8 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     setMode(node ? 'node' : 'skill')
     setPickerOpen(Boolean(match))
     setQuery(match?.query ?? '')
-  }
-  const pickerKey = (event: KeyboardEvent) => {
+  }, [pickerOpen, mode, slash])
+  const pickerKey = (event: KeyboardEvent<HTMLElement>) => {
     if (!pickerOpen || event.nativeEvent.isComposing) return false
     if (event.key === 'Escape' && (mode === 'skill' || mentionListShown)) { event.preventDefault(); event.stopPropagation(); setPickerOpen(false); if (mode === 'node') dismissed.current = slash?.start ?? null; return true }
     // With no list shown, Escape still dismisses this @ so a late library answer cannot pop a list up, but it is not consumed
@@ -665,7 +670,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
   const [resumeError, setResumeError] = useState<unknown>(null)
   const [compactHint, setCompactHint] = useState(false)
   useEffect(() => { setCompactHint(false) }, [text])
-  const command = canCompact ? compactCommand(text) : null
+  const command = canCompact && !p.selectedSkills.length ? compactCommand(text) : null
   // Compaction leaves everything else in the composer alone, and must not resume a paused queue
   const compact = async () => {
     if (!session || sending || !registered) return
@@ -687,13 +692,14 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     setText('/compact')
     setPickerOpen(false)
     setSlash(null)
-    textarea.current?.focus()
+    requestAnimationFrame(() => editor.current?.setCaret('/compact'.length))
   }
   const send = async () => {
     if (command === 'run') return compact()
     if (command === 'arguments') { setCompactHint(true); return }
-    const body = text.trim()
-    if (!body || sending || attachmentsBlocked || !registered) return
+    const plain = text.trim()
+    const body = editor.current ? editor.current.getState().sendText : plain
+    if (!plain || !body || sending || attachmentsBlocked || !registered) return
     setSending(true)
     setResumeError(null)
     try {
@@ -703,14 +709,6 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
     } catch (error) { setResumeError(error) /* Retain the draft for retry */
     } finally {
       setSending(false)
-    }
-  }
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (pickerKey(e)) return
-    // Enter sends, Shift+Enter inserts a newline; do not send during IME composition
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault()
-      void send()
     }
   }
 
@@ -726,8 +724,6 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
         <div className="vis-refs">
           <Attachments attachments={p.attachments} onRemove={p.onRemoveAttachment} assetUrl={p.assetUrl} posterUrl={p.posterUrl} />
           <RefThumbs refs={p.refs} resolveRef={p.resolveRef} onLocateRef={p.onLocateRef} onRemoveRef={p.onRemoveRef} />
-          {p.selectedSkills.map(skill => <span className={`vis-skill-chip${skill.missing ? ' is-missing' : ''}`} key={skillKey(skill.name)} title={skill.missing ? m.skillUnavailable : skill.path}><SkillIcon />/{skill.name}{skill.missing ? <span className="vis-skill-chip-note">{m.skillUnavailable}</span> : null}<IconButton label={m.removeSkill(skill.name)} onClick={() => p.onRemoveSkill(skill.name)}><CloseIcon /></IconButton></span>)}
-
         </div>
         {mentionListShown ? <div ref={picker} className="vis-popover vis-skill-picker vis-mention-picker">
           {activeOption ? <div className="vis-mention-preview"><NodePreview preview={'node' in activeOption ? p.resolveRef(activeOption.node.nodeId) : mentionAssetPreview(activeOption.item.asset, activeOption.item.name, p)} large /></div> : null}
@@ -743,19 +739,22 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
           <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div><button type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(0)} onClick={chooseCompact}><strong>/compact</strong><span>{running ? m.compactBusy : m.compactDescription}</span></button></div> : null}{commandCount && filtered.length ? <div className="vis-mention-group" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{findSkill(p.selectedSkills, skill.name) ? ' ✓' : ''}{skill.scope === 'global' ? <small className="vis-skill-scope">{m.globalSkill}</small> : null}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
           <div className="vis-popover vis-skill-picker-actions"><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(true) }}>{m.importSkill}</button><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(false) }}>{m.manage}</button></div>
         </div> : null}
-        <textarea
-          ref={textarea}
-          value={text}
-          aria-label={m.messageAgent}
+        <ComposerInput
+          ref={editor}
+          sessionId={p.openSessionId}
+          text={text}
+          selectedSkills={p.selectedSkills}
+          disabled={archived || !registered}
+          ariaLabel={m.messageAgent}
           placeholder={awaitingTask ? hm.taskPlaceholder : m.messagePlaceholder}
-          aria-controls={mentionListShown || pickerOpen && mode === 'skill' ? pickerId : undefined}
-          onChange={e => { setText(e.target.value); trigger(e.target) }}
-          // Caret moves by click or arrow keys change which word the caret is in
-          onSelect={e => { if (!(pickerOpen && mode === 'skill' && !slash)) trigger(e.currentTarget, true) }}
-          onCompositionStart={() => { composing.current = true }}
-          onCompositionEnd={e => { composing.current = false; trigger(e.currentTarget) }}
-          onKeyDown={onKeyDown}
-          rows={3}
+          ariaControls={mentionListShown || pickerOpen && mode === 'skill' ? pickerId : undefined}
+          removeSkillLabel={m.removeSkill}
+          skillUnavailableLabel={m.skillUnavailable}
+          onTextChange={setText}
+          onRemoveSkill={p.onRemoveSkill}
+          onCaretChange={trigger}
+          onPickerKeyDown={pickerKey}
+          onSend={() => { void send() }}
         />
         {/* Tool buttons always stay on one composer row: a long model label truncates, and they never move into a menu */}
         <div className="vis-composer-toolbar">
@@ -772,7 +771,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<H
           </button>
         </div>
       </div>
-      {handingOver && session && p.handOver ? <HandOverDialog sessionId={session.sessionId} host={p.handOver} onClose={() => setHandingOver(false)} taskInput={textarea} /> : null}
+      {handingOver && session && p.handOver ? <HandOverDialog sessionId={session.sessionId} host={p.handOver} onClose={() => setHandingOver(false)} taskInput={editorElement} /> : null}
       {p.pendingAgentConfig ? <span className="vis-composer-hint" role="status">{m.nextTurn}</span> : null}
       {compactHint ? <span className="vis-composer-hint" role="alert">{m.compactNoArguments}</span> : null}
       {running && !workEnded && !command && (text.trim() || (session?.queuedMessageCount ?? 0) > 0) ? <span className="vis-composer-hint" role="status">{m.sendAfterTurn}</span> : null}

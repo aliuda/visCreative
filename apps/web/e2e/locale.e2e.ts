@@ -63,8 +63,8 @@ async function expectEnglishUI(surface: string) {
       const ui = ignored.reduce((text, data) => text.replaceAll(data, ''), value)
       if (/\p{Script=Han}/u.test(ui)) found.push(`${source}: ${value}`)
     }
-    for (const element of document.querySelectorAll('[aria-label], [title], [placeholder]')) {
-      for (const attribute of ['aria-label', 'title', 'placeholder']) {
+    for (const element of document.querySelectorAll('[aria-label], [title], [placeholder], [aria-placeholder]')) {
+      for (const attribute of ['aria-label', 'title', 'placeholder', 'aria-placeholder']) {
         const value = element.getAttribute(attribute)
         if (value) check(value, `${element.tagName.toLowerCase()}[${attribute}]`)
       }

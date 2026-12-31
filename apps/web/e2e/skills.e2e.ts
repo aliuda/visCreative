@@ -213,7 +213,8 @@ describe.skipIf(!ready)('RFC 0017 importing and managing project Skills', () => 
     await picker().getByRole('option', { name: /[\\/]e2e-folder/ }).click()
     await page.getByRole('button', { name: '移除 Skill e2e-folder', exact: true }).waitFor()
     const text = '用导入的 Skill 整理分镜'
-    await composer().fill(text)
+    await composer().focus()
+    await page.keyboard.type(text)
     await page.getByRole('button', { name: '发送', exact: true }).click()
     const evidence = () => {
       const file = join(work.workDir, '.vis-e2e-agent.jsonl')

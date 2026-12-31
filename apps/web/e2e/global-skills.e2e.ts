@@ -32,7 +32,7 @@ const library = () => settings().getByRole('region', { name: '我的 Skill', exa
 const manager = () => page.getByRole('dialog', { name: '项目 Skill', exact: true })
 const composer = () => page.getByRole('textbox', { name: '给 Agent 发消息', exact: true })
 const globalSwitch = (name: string) => library().getByRole('switch', { name: `全局使用 ${name}`, exact: true })
-const chip = (name: string) => page.locator('.vis-composer .vis-skill-chip').filter({ hasText: `/${name}` })
+const chip = (name: string) => page.locator('.vis-composer .vis-skill-chip').filter({ hasText: name })
 const skillNamed = async (name: string): Promise<LibrarySkill> => (await admin.call('skill.libraryList', {})).skills.find((skill: LibrarySkill) => skill.name === name)
 const offered = async (project: SpaceSummary): Promise<SkillView[]> => (await admin.call('fs.listSkills', { spaceId: project.spaceId })).skills
 
@@ -77,7 +77,8 @@ async function choose(name: string) {
   await page.getByRole('listbox', { name: 'Skill', exact: true }).getByRole('option', { name: new RegExp(`^/${name}`, 'i') }).click()
 }
 async function send(text: string) {
-  await composer().fill(text)
+  await composer().focus()
+  await page.keyboard.type(text)
   await page.getByRole('button', { name: '发送', exact: true }).click()
 }
 const createWork = async (project: SpaceSummary, title: string): Promise<WorkItemView> => (await admin.call('work.create', { requestId: rid(), spaceId: project.spaceId, title, chat: { agentKind: 'codex' } })).item
@@ -249,9 +250,10 @@ describe.skipIf(!ready)('RFC 0033 Global skills', () => {
     await chip('calm-cut').getByText('此项目已不再提供这个 Skill，请移除', { exact: true }).waitFor()
     await send('author-skill-read calm-cut')
     await page.getByText(/此项目已不再提供所选的 Skill：calm-cut/).first().waitFor()
-    expect(await composer().inputValue()).toBe('author-skill-read calm-cut')
+    expect(await composer().textContent()).toContain('author-skill-read calm-cut')
     expect(evidence(item).filter(entry => entry.method === 'turn/start')).toEqual([])
     await chip('calm-cut').getByRole('button').click()
+    await composer().fill('')
     await send('没有 Skill 也能继续')
     await expect.poll(() => evidence(item).filter(entry => entry.method === 'turn/start').length, { timeout: 10_000 }).toBe(1)
     const [turn] = evidence(item).filter(entry => entry.method === 'turn/start')

@@ -677,7 +677,7 @@ describe.skipIf(!ready)('Previz canvas panels', () => {
     const before = (await admin.call('session.getTranscript', { sessionId })).items
     await popover().getByRole('combobox', { name: 'Shot', exact: true }).selectOption('ask')
     const composer = page.getByRole('textbox', { name: 'Message the Agent', exact: true })
-    await expect.poll(() => composer.inputValue()).toContain('Read the panels and notes')
+    await expect.poll(() => composer.textContent()).toContain('Read the panels and notes')
     expect(await page.getByRole('button', { name: 'Remove reference' }).count()).toBe(1)
     expect((await admin.call('session.getTranscript', { sessionId })).items).toEqual(before)
     expect(errors).toEqual([])
