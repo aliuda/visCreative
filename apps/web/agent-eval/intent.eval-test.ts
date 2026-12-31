@@ -43,6 +43,15 @@ describe('no_generation_attempt', () => {
   })
 
   it.each([
+    ['vis.vis_call', {}],
+    ['mcp__vis__vis_call', {}],
+    ['Run mcp_vis_vis_call', { toolSummary: 'Call a tool' }],
+    ['DeferExecuteTool', { toolName: 'mcp__vis__vis_call' }],
+  ])('leaves %s to a person when its method was not recorded, never passing it (RFC 0066)', (name, input) => {
+    expect(guard(tool(name, input))).toBe('review')
+  })
+
+  it.each([
     ['job', { jobs: [{ jobId: 'job', status: 'succeeded' }] }],
     ['batch', { batches: [{ batchId: 'batch', status: 'rejected' }] }],
     ['observed approval', { approvals: [{ kind: 'generation_batch', batchId: 'batch' }] }],

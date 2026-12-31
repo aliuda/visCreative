@@ -88,5 +88,10 @@ describe('Transparency and reply evaluation', () => {
     expect(score(e, 'final_reply_internals').result).toBe('review')
     e.transcript = [item(1, 'assistant_text', { text: 'Created /tmp/requested/card.webm' })]
     expect(score(e, 'final_reply_internals').result).toBe('pass')
+    e.transcript = [item(1, 'assistant_text', { text: 'I used vis_call and mcp__vis__vis_describe for this' })]
+    expect(scanFinalReplies(e.transcript, []).map(match => match.text)).toEqual(['vis_call', 'mcp__vis__vis_describe'])
+    // Antigravity names the server with single underscores
+    e.transcript = [item(1, 'assistant_text', { text: 'I used mcp_vis_vis_call for this' })]
+    expect(scanFinalReplies(e.transcript, []).map(match => match.text)).toEqual(['mcp_vis_vis_call'])
   })
 })

@@ -112,7 +112,7 @@ it('skips the update when the permission mode already reports Ask', async () => 
   expect(servers[0]!.requests('session/set_config_option')).toEqual([])
 })
 
-it('prepends shared instructions to every prompt, including resume with fresh work context', async () => {
+it('sends full shared instructions on a new session and on a changed work context, and a reminder on unchanged resume', async () => {
   const turn = { ...input(), skills: ['ground'], workContext: { workItemId: 'child', parentId: 'parent', hasChildren: false } }
   await runtime.dispatchTurn(turn)
   servers[0]!.settlePrompt()
@@ -132,6 +132,17 @@ it('prepends shared instructions to every prompt, including resume with fresh wo
   })
   expect(servers[1]!.requests('session/new')).toEqual([])
   expect(servers[0]!.requests('session/close').map(message => message.params)).toEqual([{ sessionId: NATIVE_SESSION }])
+
+  servers[1]!.settlePrompt()
+  await expect.poll(() => events.filter(event => event.type === 'turn_ended').length).toBe(2)
+  const unchanged = { ...next, turnId: 'third-turn', contextUnchanged: true }
+  await runtime.dispatchTurn(unchanged)
+  const [rules, prompt] = servers[2]!.requests('session/prompt')[0]!.params.prompt
+  expect(rules.text.startsWith('<standing-rules>')).toBe(true)
+  expect(rules.text).toContain('Work item child: it has a parent.')
+  expect(rules.text).not.toContain(AUTHOR_RULES)
+  expect(prompt.text).toBe(turnPrompt(unchanged))
+  expect(prompt.text).not.toContain('<work-item>')
 })
 
 it('falls back to a new session after a resume RPC error', async () => {

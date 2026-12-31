@@ -1,5 +1,5 @@
 import { newId, VisError } from '@vis/domain'
-import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
+import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, TurnUsage, unwrapVisCall, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
@@ -291,10 +291,12 @@ export function createSessionService(deps: {
     if (before?.deliveryState === 'draft' && state !== 'draft') emitSession(t, before.sessionId, at)
   }
 
-  function setTurnStatus(t: SpaceTx, turnId: string, status: typeof s.turns.$inferSelect.status, at: number) {
+  function setTurnStatus(t: SpaceTx, turnId: string, status: typeof s.turns.$inferSelect.status, at: number, usage?: TurnUsage) {
     const ended = status === 'completed' || status === 'failed' || status === 'interrupted'
     t.update(s.turns).set({ status, ...(ended ? { endedAt: at } : {}) }).where(eq(s.turns.id, turnId)).run()
-    appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: { turnId, status } }, at)
+    // Usage comes from a third-party protocol; drop a malformed or non-terminal record instead of failing the transition
+    const measured = ended ? TurnUsage.safeParse(usage) : undefined
+    appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: { turnId, status, ...(measured?.success ? { usage: measured.data } : {}) } }, at)
     if (ended) {
       activity.delete(turnId)
       const turn = t.select().from(s.turns).where(eq(s.turns.id, turnId)).get()
@@ -1159,7 +1161,8 @@ export function createSessionService(deps: {
           db.update(s.sessions).set({ providerLeafUuid: event.leafUuid }).where(eq(s.sessions.id, event.sessionId)).run()
           return
         case 'item':
-          tx(t => upsertItem(t, { sessionId: event.sessionId, itemId: event.itemId, revision: event.revision, turnId: event.turnId, kind: event.kind, payload: event.payload }, at))
+          // A call through vis_call is recorded as the tool behind it, so cards, labels and checks read one shape (RFC 0066)
+          tx(t => upsertItem(t, { sessionId: event.sessionId, itemId: event.itemId, revision: event.revision, turnId: event.turnId, kind: event.kind, payload: event.kind === 'tool_call' ? unwrapVisCall(event.payload) : event.payload }, at))
           return
         case 'context_compacted':
           // The summary may have dropped the facts; the next turn sends them again
@@ -1187,7 +1190,7 @@ export function createSessionService(deps: {
           const ended = tx(t => {
             const turn = t.select().from(s.turns).where(eq(s.turns.id, event.turnId)).get()
             if (!turn || !(ACTIVE_TURN as readonly string[]).includes(turn.status)) return false
-            setTurnStatus(t, event.turnId, event.status, at)
+            setTurnStatus(t, event.turnId, event.status, at, event.usage)
             // Turn completion proves the Agent received the message
             const msg = t.select().from(s.messages).where(eq(s.messages.id, turn.messageId)).get()
             if (msg?.command) {

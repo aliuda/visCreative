@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Check } from './checks'
 
 type Row = { agent: string; scenario: string; execution: string; checks: Check[]; toolCalls: number; toolErrors: number }
-type Run = { results: Row[]; metadata: { commit: string; options: { model: string; effort: string; dryRun: boolean; alignment: string; scenarios: string[] } } }
+type Run = { results: Row[]; metadata: { commit: string; options: { model: string; effort: string; dryRun: boolean; alignment: string; scenarios: string[]; mcpMode?: string } } }
 const read = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, name + '.json'), 'utf8'))
 const mechanisms = new Set(['alignment_skill_loaded', 'alignment_notice_flags_used', 'alignment_style_persisted_natively'])
 const common = (row: Row) => row.checks.filter(check => !mechanisms.has(check.id))
@@ -17,7 +17,7 @@ export function compare(before: string, after: string, out: string) {
   const a: Run = read(before, 'results'), b: Run = read(after, 'results')
   const left = a.metadata.options, right = b.metadata.options
   if (left.alignment !== 'before' || right.alignment !== 'after' || left.dryRun !== right.dryRun ||
-      left.model !== right.model || left.effort !== right.effort || !isDeepStrictEqual(left.scenarios, right.scenarios)) throw new Error('Mismatched runs')
+      left.model !== right.model || left.effort !== right.effort || left.mcpMode !== right.mcpMode || !isDeepStrictEqual(left.scenarios, right.scenarios)) throw new Error('Mismatched runs')
   const key: Record<string, string> = {}
   const blind = join(out, 'blind')
   mkdirSync(out, { mode: 0o700 })

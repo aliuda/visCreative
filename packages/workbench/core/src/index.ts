@@ -8,7 +8,7 @@ export { buildSandboxPolicy, prepareSandbox, reserveAgentRoots, reserveWritableR
 export { agentPath } from './agent-path'
 export { nodeChildEnv, resolveExecutable, type ResolvedExecutable } from './resolve-executable'
 export { killTree, spawnAgentProcess, stopGroupOnExit } from './kill-tree'
-export { agentInstructions, AUTHOR_RULES, fullReachText, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt, type AgentEnvironment, type Guide } from './instructions'
+export { agentInstructions, AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt, type AgentEnvironment, type Guide } from './instructions'
 export { handOverNote } from './instructions/hand-over'
 export { freshConversation, HABITS_OMITTED, MEMORY_AWAITING, MEMORY_HEADER, renderMemoryPrefix, renderMemorySlice, type MemoryHabitLine, type MemoryPrefixEntry, type MemorySliceEntry } from './instructions/memory'
 

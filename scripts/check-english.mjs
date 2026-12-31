@@ -12,7 +12,7 @@ const DIRS = process.argv.slice(2).length ? process.argv.slice(2) : ['apps', 'se
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'migrations', 'artifacts', 'fixtures'])
 const HAN = /[㐀-鿿＀-￯　-〿]/
 // Files whose string literals are UI copy or Agent-facing text; their comments are still checked.
-const EXEMPT_STRINGS = /(messages\.ts|error-messages\.ts|prompt\.ts|overlay\.ts|methods\.ts)$/
+const EXEMPT_STRINGS = /(messages\.ts|error-messages\.ts|prompt\.ts|overlay\.ts|methods\.ts|mcp-search-terms\.ts)$/
 const TEST_FNS = new Set(['it', 'test', 'describe', 'bench'])
 const ERROR_CLASSES = /^(Error|TypeError|RangeError|VisError|ProviderError|DispatchError|RpcRequestError|UsageError|[A-Z]\w*Error)$/
 const LOG_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug'])

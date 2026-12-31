@@ -151,7 +151,7 @@ it('launches only ACP with default permissions under the prepared sandbox and is
   expect(server.requests('session/set_config_option')).toEqual([])
 })
 
-it('prepends current shared instructions on every prompt, including resume with updated work context', async () => {
+it('sends full shared instructions on a new session and on a changed work context, and a reminder on unchanged resume', async () => {
   const turn = { ...input(), skills: ['ground'], workContext: { workItemId: 'child', parentId: 'root', hasChildren: false } }
   await runtime.dispatchTurn(turn)
   servers[0]!.settlePrompt()
@@ -168,6 +168,17 @@ it('prepends current shared instructions on every prompt, including resume with 
   }
   expect(servers[1]!.requests('session/resume')[0]!.params).toMatchObject({ sessionId: nativeSession, cwd: servers[1]!.options.cwd })
   expect(servers[1]!.requests('session/new')).toEqual([])
+
+  servers[1]!.settlePrompt()
+  await expect.poll(() => events.filter(event => event.type === 'turn_ended').length).toBe(2)
+  const unchanged = { ...next, turnId: 'third-turn', contextUnchanged: true }
+  await runtime.dispatchTurn(unchanged)
+  const [rules, prompt] = servers[2]!.requests('session/prompt')[0]!.params.prompt
+  expect(rules.text.startsWith('<standing-rules>')).toBe(true)
+  expect(rules.text).toContain('Work item root: a root workspace.')
+  expect(rules.text).not.toContain(AUTHOR_RULES)
+  expect(prompt.text).toBe(turnPrompt(unchanged))
+  expect(prompt.text).not.toContain('<work-item>')
 })
 
 it.each(['session/new', 'session/resume'])('fails closed if %s omits permission configuration', async method => {

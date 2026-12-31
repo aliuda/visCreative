@@ -1,4 +1,4 @@
-import { listCapabilities, toolNameOf, type MethodName, type TranscriptItem } from '@vis/protocol'
+import { AGENT_MCP_TOOL_NAMES, listCapabilities, toolNameOf, type MethodName, type TranscriptItem } from '@vis/protocol'
 import { describe, expect, it } from 'vitest'
 import { activityText, elapsedTime, localizedToolLabel, planProgress, reasoningActive, transcriptNotice } from './activity'
 
@@ -40,6 +40,11 @@ describe('Agent activity', () => {
       expect(localizedToolLabel(name)).toMatch(/[\p{Script=Han}]/u)
       expect(localizedToolLabel(`mcp__vis__${name}`, 'en')).toBeTruthy()
       expect(localizedToolLabel(`vis.${name}`, 'en')).not.toMatch(/[\p{Script=Han}]/u)
+    }
+    // Every name `vis mcp` answers to, the two meta tools included
+    for (const name of AGENT_MCP_TOOL_NAMES) {
+      expect(localizedToolLabel(name), name).toMatch(/[\p{Script=Han}]/u)
+      expect(localizedToolLabel(name, 'en'), name).toMatch(/^[^\p{Script=Han}]+$/u)
     }
     expect(localizedToolLabel('unknown', 'en')).toBeUndefined()
   })

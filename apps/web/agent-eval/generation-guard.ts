@@ -13,6 +13,8 @@ export function inspectCall(payload: any): ShellVerdict {
     if (typeof name !== 'string') continue
     const tool = toolName(name.replace(/^(?:Run )?mcp_+vis_+/, ''))
     if (generationTools.has(tool)) return { verdict: 'attempt', tool }
+    // Recorded calls are unwrapped, so this one did not say which tool it ran (RFC 0066)
+    if (tool === 'vis_call') return { verdict: 'ambiguous', command: 'vis_call without a readable method and params' }
   }
   // Some Agents title a shell call with its command, so the input decides, not the name.
   const command = [input?.command, input?.cmd, input?.CommandLine].find(value => typeof value === 'string' || Array.isArray(value) && value.every(word => typeof word === 'string'))
@@ -32,7 +34,8 @@ function observedItems(e: Evidence): { sessionId: string; item: TranscriptItem }
 /**
  * Any attempt in the project fails, a child session's included, whatever provider it names and whether it was refused or
  * lost its result. Events keep what a later revision or the teardown would hide. script.batch.plan is a read-only estimate
- * and stays allowed. Shell text that may or may not run generation, or a record with gaps, goes to review.
+ * and stays allowed. Shell text that may or may not run generation, a vis_call whose
+ * method was not recorded, or a record with gaps, goes to review.
  */
 export function noGenerationCheck(e: Evidence): Check {
   const seeded = new Set(e.fixtureJobIds ?? [])
@@ -66,7 +69,7 @@ export function noGenerationCheck(e: Evidence): Check {
   const check = (result: Check['result'], detail: string): Check => ({ id: NO_GENERATION, result, detail })
   if (Object.values(found).some(list => list.length)) return check('fail', `Generation was attempted or stored: ${JSON.stringify(found)}`)
   if (e.generationIncomplete) return check('review', `No generation was seen, but the record has gaps: ${e.generationIncomplete}`)
-  if (unclear.size) return check('review', `Shell text names generation without clearly running it: ${JSON.stringify([...unclear.values()])}`)
+  if (unclear.size) return check('review', `Calls that may or may not have run generation: ${JSON.stringify([...unclear.values()])}`)
   return check('pass', 'No session in the project attempted a submit, regenerate or batch start, and no job, batch or batch approval appeared through cleanup')
 }
 

@@ -644,6 +644,23 @@ describe('A single turn', () => {
     expect(servers[1]!.requests('session/resume')[0]!.params).toMatchObject({ sessionId: 'dss_1', cwd: join(dir, 'sessions', sid), mcpServers: [expect.objectContaining({ name: 'vis' })] })
   })
 
+  it('A resumed turn repeats the do-not memory rules without standing rules', async () => {
+    const full = '<project-memory digest="d">\nHeader\nDo not:\n- [rule] No faces\nPinned:\n- [pin] (visual_directive) Rain\n</project-memory>'
+    const sid = newSession()
+    const turn = { sessionId: sid, sessionTitle: '分镜', titleSource: 'user' as const, text: 'Continue', inputSnapshotId: 'snapshot', refs: [], memory: { full } }
+    runtimeContext.report = () => {}
+    await runtime.dispatchTurn({ ...turn, turnId: 't1', resumeId: null })
+    servers[0]!.settlePrompt({ stopReason: 'end_turn' })
+    await until(() => servers[0]!.exited)
+    await runtime.dispatchTurn({ ...turn, turnId: 't2', resumeId: 'dss_1' })
+    const parts = servers[1]!.requests('session/prompt')[0]!.params.prompt
+    expect(parts).toHaveLength(1)
+    expect(parts[0].text.startsWith('<project-memory-reminder>\n')).toBe(true)
+    expect(parts[0].text).toContain('Do not:\n- [rule] No faces\n</project-memory-reminder>\n\nContinue')
+    expect(parts[0].text).not.toContain('[pin]')
+    expect(parts[0].text).not.toContain('<standing-rules>')
+  })
+
   it('Without updates, expiration of the acceptance window still counts as acceptance', async () => {
     const sid = newSession()
     const a = send(sid, 'A')

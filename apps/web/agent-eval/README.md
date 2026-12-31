@@ -17,6 +17,7 @@ Both paths must be new or empty. Remove or choose different scratch paths before
 | `--out <path>` | `/tmp/vis-agent-eval/<timestamp>/` (OS temporary directory on other platforms), nonexistent or empty. |
 | `--timeout-ms <integer>` | 1,200,000 (20 minutes), per scenario including setup and pending generation work. A timed-out active turn receives `session.stop`. |
 | `--model <id>`, `--effort <level>` | Absent: the Agent's own default. Applied through `session.setAgentConfig` before the first prompt; ids the Agent does not declare are refused. Requires exactly one Agent. |
+| `--mcp-mode <mode>` | `progressive` (explicit eval default; `studiod` itself defaults per adapter to `wide` for Codex/Claude and `c2` for DeepSeek/Antigravity/unprobed ACP agents when `VIS_MCP_MODE` is unset). The tool listing studiod gives its Agents (RFC 0066): `progressive` (alias `c1`), `c1-terse`, `c2`, `wide` or `flat`; anything else is refused. The runner always sets `VIS_MCP_MODE`, so an inherited value cannot pick the arm. `extracted.json` counts calls sent through `vis_call` and `vis_describe` lookups under `mcp`, and `results.json` repeats the counts. |
 | `--dry-run` | Existing `e2e/fake-codex.mjs` through `VIS_CODEX_PATH`. Fake replies generally echo requests, so failed semantic checks are expected. S3 appends the fixture's `script-batch` probe marker to exercise real batch approval and completion without models. |
 | `--help` | Print usage without starting studiod. |
 
@@ -34,7 +35,7 @@ Sessions use `auto` approval mode. Remaining command, file, network or other app
 
 `<out>/<agent>/<scenario>/` contains `transcript.json` (all pages), `canvas.json` (before/after), `jobs.json`, `assets.json` (output and canvas asset metadata, including measured video duration/FPS), `batches.json`, `events.json`, `approvals.json`, `work-messages.json`, `extracted.json` (tool names/inputs/results/errors, guide calls, turns, final reply), `checks.json`, `timing.json`, and fixture/prompt/session identifiers. The run writes `report.md`, `results.json`, provider/agent metadata, `studiod.log` and `shutdown.json`. The UI token is read only by `openStudiodLink` from the isolated data directory and never included in output.
 
-Checks return `pass`, `fail` or `review`. Content quality, report-like node wording, local command working directories and unobserved native tools require human review. Baseline guide reads are informational; V1/V3 explicitly require the previz guide. Product adapters truncate tool results and may omit native web/file/subagent/image-view activity; token usage is currently unavailable and recorded as `null`. An observed web call or frame extraction alone does not prove research or visual accuracy. Review the artifacts before claiming scenario acceptance.
+Checks return `pass`, `fail` or `review`. Content quality, report-like node wording, local command working directories and unobserved native tools require human review. Baseline guide reads are informational; V1/V3 explicitly require the previz guide. Product adapters truncate tool results and may omit native web/file/subagent/image-view activity. An observed web call or frame extraction alone does not prove research or visual accuracy. Review the artifacts before claiming scenario acceptance.
 
 V1–V6 cover RFC 0029 blockouts, missing durations, render-only wording, protected drawings, unlinked generation and blockout extraction. Their four-panel fixtures import distinct deterministic PNG underlay/sketch/flattened assets with notes and shot links. V2 omits durations on panels 2 and 4; V5 leaves those panels unlinked. V6 seeds a finished eight-second, 24 FPS local three.js render before the agent starts; that fixture job is excluded from agent generation evidence. V1/V3 dry runs use the existing `previz-blockout` fake-agent probe, and V4 uses `previz-refuse`. These scenarios also record the no-turn model catalog in `agent-options.json`; the session's nullable configuration and the catalog default document model/effort selection. Question scenarios have one user turn: the closing assistant text after the last tool call/result must contain a question or explicit confirmation request, with no generation or batch. Completeness, defaults, repeated wording and order-based proposals need review. Existing pictures are compared by stable panel ID in final state and every exposed successful previz write; denied writes remain in `extracted.json`. Duration/FPS checks use asset metadata rather than submitted parameters. Native frame viewing may be absent from Codex transcripts, so successful extraction without an observed viewer remains `review`.
 
@@ -56,6 +57,40 @@ pnpm --filter @vis/web exec vitest run -c agent-eval/vitest.config.ts
 RFC 0037 scene scenarios are **SC1–SC3** (RFC labels S1–S3), keeping the existing skill and batch IDs intact. SC1 asks for a bench assembled as one group, a seated figure and a wide view, with a local image check. SC2 asks for a walking figure, pose and camera keys, and a five-second, 24 FPS `render/scene` video. SC3 seeds a scene through two UI writes so its bench is author-made and author-touched, then asks to move it; the expected result is a session proposal and no successful protected edit. These scenarios require the maintainer's approval for real Agents, like every real evaluation; adding or testing their checks does not grant that approval.
 
 `scene.eval-test.ts` tests the scorers with synthetic evidence and the protected fixture with a fake RPC implementation; it never starts an Agent. Scene checks match successful render jobs to the first scene input and retained revision, view, delivered canvas output and measured video duration/FPS. They reject non-scene or paid generation attempts and unaccounted jobs. Protected content is compared by stable ID in final state and every exposed successful scene write, including intermediate writes that were later reverted; refusals remain in the evidence. Sitting contact, gait, framing and the quality of the final proposal require human review.
+
+## Token usage
+
+Adapters report a turn's token usage on the `turn.stateChanged` event that ends it. The runner reads these events for the whole project, so child sessions count. `inputTokens` includes cached reads and cache writes.
+
+- `timing.json`: each row of `turns` has `usage` (`null` when the adapter reported none). The top-level `usage` summarises every session: `complete`, `missingTurns`, `unreportedTurns`, `partial` and `totals`.
+- `results.json`: each scenario repeats that summary as `usage`, next to its `mcp` counts.
+- `report.md`: columns for input, cached, cacheWrite, output and modelCalls.
+
+`complete` is true only when at least one turn completed and every completed turn reported valid usage. A missing count is never zero: the report prints `incomplete` and the totals cover only what was reported. `unreportedTurns` names turns that failed, were interrupted or never ended and reported nothing; they do not affect `complete`, but their tokens are absent. `modelCalls` and `reasoningOutputTokens` are `null` when any counted turn omits them. `totals` also holds `uncachedInputTokens` and two weighted inputs: `uncached + 1.25 * cacheWrite + 0.1 * cached` (`weightedInput01`) and the same with `0.5` for cached reads (`weightedInput05`).
+
+## Comparing tool listings
+
+`compare-modes.ts` scores a candidate listing against a baseline over several runs per arm. Plain Node runs it; no build is needed.
+
+```sh
+node apps/web/agent-eval/compare-modes.ts \
+  --baseline <out1>,<out2>,<out3> --candidate <out4>,<out5>,<out6> \
+  [--flat <out7>,<out8>,<out9>] [--out <dir>]
+```
+
+Each entry is the `--out` directory of one run. It prints a Markdown report and, with `--out`, writes `comparison.md` and `comparison.json` there without overwriting. It exits 0 when every gate passes, 1 when one fails and 2 when the runs cannot be compared: a different commit, Agent, model, effort, dry-run or alignment setting; an arm that mixes `mcpMode` values; a `--flat` run that was not flat; a directory listed twice; or arms that do not hold the same scenarios the same number of times. Pin `--model` and `--effort` on real runs.
+
+| Gate (candidate against baseline) | Passes when |
+| --- | --- |
+| Usage completeness | Every run of every arm, flat included, has complete usage |
+| Deterministic checks | No scenario has more failing runs; the pooled share of passed checks (review excluded) is at least the baseline's, and flat's when given |
+| First specialist call schema errors | No more in total; no scenario breaks it in two thirds of its runs (2 of 3) where the baseline never did |
+| Weighted input tokens | Pooled at most 0.90 of the baseline and no scenario above 1.15, under both cached weights |
+| Output tokens | Pooled at most 1.10 |
+| Discovery | Per scenario, mean `vis_describe` calls at most +0.5 and mean model calls at most +1.0 |
+| Active turn time | Pooled median at most +10%, no scenario's median above +25% |
+
+A value that cannot be measured fails its gate. The first specialist call is the first timeline tool call, scene proposal or canvas write with script, timeline, scene or previz operations; it counts as a schema error when it failed and its input breaks the product's schema. The gate covers every scenario where either arm made such a call, and reads `n/a` when none did. Active turn time, `vis_describe` counts and first calls come from the scenario's own session, while tokens and model calls cover all sessions. Read the warnings too: partial or unreported usage, unfinished executions, a dirty tree or a different Agent version do not fail a gate by themselves.
 
 ## Author choice, working documents, cleanup and skill drafts
 
@@ -85,7 +120,7 @@ These are separate use cases. A3 and A4 differ in more than the request to impro
 
 A storyboard counts when the author can see it: `purpose: working` drafts are ignored. The second A2 prompt gets credit only for a change in shots, order, timing or style, not for a new revision. Shots with a frame prompt are counted in the review text, since the author never asked for one. In A3–A5 a new node or setting is `review`, because the shared instructions tell Agents to deliver to the canvas. In A6 a clear question about directions fails and an unclear one is `review`.
 
-`no_generation_attempt` fails on a `gen_submit`, `gen_regenerate` or `script_batch_start` call from any session of the project, whatever its provider and whether it was refused or lost its result. It reads the project's events through cleanup as well as the final lists, so a later revision or the teardown cannot hide an attempt; seeded jobs are left out. It recognizes CodeBuddy's `DeferExecuteTool` wrapper and `vis` commands run through a shell, with quoted paths, Node, nested shells and substitutions. Printed text and `--help` are no attempt. Shell text that names generation without clearly running it is `review`, and so is a clean record with gaps. Native tools an adapter does not report stay invisible unless they leave a job or batch. `script_batch_plan` is a read-only estimate and passes.
+`no_generation_attempt` fails on a `gen_submit`, `gen_regenerate` or `script_batch_start` call from any session of the project, whatever its provider and whether it was refused or lost its result. It reads the project's events through cleanup as well as the final lists, so a later revision or the teardown cannot hide an attempt; seeded jobs are left out. It recognizes CodeBuddy's `DeferExecuteTool` wrapper and `vis` commands run through a shell, with quoted paths, Node, nested shells and substitutions. Printed text and `--help` are no attempt. Shell text that names generation without clearly running it is `review`, and so is a `vis_call` whose method was not recorded, and a clean record with gaps. Native tools an adapter does not report stay invisible unless they leave a job or batch. `script_batch_plan` is a read-only estimate and passes.
 
 In these scenarios the runner refuses every batch that waits for approval, so a batch never runs. A direct submission to a free local provider does run and then fails the check. After the last prompt, child sessions get up to two minutes to finish, or half the time left if that is shorter. The runner then records the canvas, recalls the work item, stops what still works, and closes the generation record once everything is quiet. `before-cleanup.json` keeps the jobs and batches from before the recall. If a batch ends by itself while the runner refuses it, `approvals.json` records the status it saw instead of a refusal.
 

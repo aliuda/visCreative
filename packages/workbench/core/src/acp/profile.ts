@@ -72,6 +72,8 @@ export type AcpAgentProfile = {
   secretEnv?: readonly string[]
   /** Environment URLs, such as proxies, whose embedded `user:password@` must never reach transcripts or errors. */
   credentialUrlEnv?: readonly string[]
+  /** Optional ACP `_meta` sent on `session/new` and resume requests that attach MCP servers. */
+  sessionMeta?: Record<string, unknown>
   instructions: 'launch' | 'prompt'
   /** True only when the Agent itself disables mutating tools in read-only fallback (dsh's overlay disables writes, edits and risky tools, with approval never). */
   readOnlyEnforcedByAgent?: boolean

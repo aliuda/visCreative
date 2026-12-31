@@ -4,6 +4,7 @@ import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 //   VIS_CLI_BIN_DIR  Directory containing the vis executable, injected into Agent PATH (required)
 //   VIS_CODEX_PATH   Optional codex executable; defaults to searching PATH
 //   VIS_CODEX_MODEL  Optional override for the default Codex model
+//   VIS_MCP_MODE     Optional override for all Agents' tool listing: wide, c2, progressive (alias c1), c1-terse or flat; unset uses each adapter's default (wide for Codex/Claude, c2 for DeepSeek/Antigravity/unprobed ACP agents) (RFC 0066)
 //   VIS_DSH_PATH     Optional dsh executable; searches PATH then the npx cache by default; users configure DEEPSEEK_API_KEY in their own environment, studiod does not read it
 //   VIS_DSH_MODEL    Optional override for the default DeepSeek model
 //   VIS_CODEBUDDY_PATH Optional CodeBuddy executable; searches codebuddy then cbc on PATH
@@ -22,13 +23,15 @@ import { release } from 'node:os'
 import { dirname, join } from 'node:path'
 import { APP_VERSION, BUILD_CHANNEL, TELEMETRY_ENDPOINT } from '../../../runtime/build-info'
 import { osVersionMajor, systemVersion } from '../../../runtime/os-version'
-import { codexDescriptor, codexAvailability, codexSandbox } from '@vis/agent-codex'
-import { deepseekDescriptor, deepseekSandbox, resolveDsh } from '@vis/agent-deepseek'
+import { codexDescriptor, codexAvailability, codexMcpMode, codexSandbox } from '@vis/agent-codex'
+import { deepseekDescriptor, deepseekMcpMode, deepseekSandbox, resolveDsh } from '@vis/agent-deepseek'
 import { codebuddyDescriptor, codebuddyAvailability, codebuddySandbox } from '@vis/agent-codebuddy'
-import { agyDescriptor, agyAvailability, agySandbox } from '@vis/agent-agy'
+import { agyDescriptor, agyAvailability, agyMcpMode, agySandbox } from '@vis/agent-agy'
 import { minimaxDescriptor, minimaxSandbox, resolveMcode } from '@vis/agent-minimax'
-import { claudeDescriptor, claudeSandbox } from '@vis/agent-claude'
+import { claudeDescriptor, claudeMcpMode, claudeSandbox } from '@vis/agent-claude'
 import { reserveAgentRoots } from '@vis/workbench-core'
+import type { McpMode } from '@vis/protocol'
+import { visMcpCommand } from './vis-mcp'
 import { registerAgents } from './agents'
 import { fileURLToPath } from 'node:url'
 import { query } from '@anthropic-ai/claude-agent-sdk'
@@ -74,7 +77,8 @@ const agentCli = prepareAgentCli(dataDir, cliBinDir)
 for (const agent of [codexSandbox, deepseekSandbox, minimaxSandbox, codebuddySandbox, agySandbox, claudeSandbox]) reserveAgentRoots({ agent, env: agentCli.env, dataDir })
 const agentPaths = { cliBinDir: agentCli.cliBinDir, fallbackDirs: binaries.ffmpegPath ? [dirname(binaries.ffmpegPath)] : [] }
 // Run the bundled vis with the current Node, without relying on node in PATH.
-const visMcp = { command: process.execPath, args: [join(cliBinDir, 'vis.mjs'), 'mcp'] }
+// Per-adapter defaults (wide for deferred CLIs, c2 for eager/unprobed CLIs) can be overridden globally with VIS_MCP_MODE.
+const visMcp = (defaultMode?: McpMode) => visMcpCommand(cliBinDir, { defaultMode, envMode: process.env.VIS_MCP_MODE })
 const studiod = await startStudiod({
   dataDir,
   ...(writeLog ? { reportProviderDiagnostic: line => writeLog(undefined, line) } : {}),
@@ -90,7 +94,7 @@ const studiod = await startStudiod({
       dataDir,
       env: agentCli.env,
       ...agentPaths,
-      visMcp,
+      visMcp: visMcp(codexMcpMode),
       ...(process.env.VIS_CODEX_PATH ? { codexPath: process.env.VIS_CODEX_PATH } : {}),
       ...(process.env.VIS_CODEX_MODEL ? { model: process.env.VIS_CODEX_MODEL } : {}),
     }) },
@@ -99,7 +103,7 @@ const studiod = await startStudiod({
       dataDir,
       env: agentCli.env,
       ...agentPaths,
-      visMcp,
+      visMcp: visMcp(deepseekMcpMode),
       ...(process.env.VIS_DSH_PATH ? { dshPath: process.env.VIS_DSH_PATH } : {}),
       ...(process.env.VIS_DSH_MODEL ? { model: process.env.VIS_DSH_MODEL } : {}),
     }) },
@@ -108,7 +112,7 @@ const studiod = await startStudiod({
       dataDir,
       env: agentCli.env,
       ...agentPaths,
-      visMcp,
+      visMcp: visMcp(),
       ...(process.env.VIS_MCODE_PATH ? { mcodePath: process.env.VIS_MCODE_PATH } : {}),
     }) },
     { descriptor: codebuddyDescriptor, availability: () => codebuddyAvailability({ env: agentCli.env }), runtime: codebuddyRuntime({
@@ -116,17 +120,17 @@ const studiod = await startStudiod({
       dataDir,
       env: agentCli.env,
       ...agentPaths,
-      visMcp,
+      visMcp: visMcp(),
       ...(process.env.VIS_CODEBUDDY_PATH ? { codebuddyPath: process.env.VIS_CODEBUDDY_PATH } : {}),
     }) },
     { descriptor: agyDescriptor, availability: () => agyAvailability({ env: agentCli.env }), runtime: agyRuntime({
-      socketPath, dataDir, env: agentCli.env, ...agentPaths, visMcp,
+      socketPath, dataDir, env: agentCli.env, ...agentPaths, visMcp: visMcp(agyMcpMode),
     }) },
     { descriptor: claudeDescriptor, runtime: claudeRuntime({
       query,
       socketPath,
       dataDir,
-      visMcp,
+      visMcp: visMcp(claudeMcpMode),
       env: agentCli.env,
       ...agentPaths,
       ...(process.env.VIS_CLAUDE_MODEL ? { model: process.env.VIS_CLAUDE_MODEL } : {}),

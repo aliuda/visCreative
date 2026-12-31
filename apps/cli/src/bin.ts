@@ -1,5 +1,5 @@
 import { run } from './main'
-import { serveMcp } from './mcp'
+import { parseMcpCliArgs, serveMcp } from './mcp'
 import { runCloudMcp } from './cloud-mcp'
 
 if (process.argv[2] === 'mcp' && process.argv.slice(3).includes('--cloud')) {
@@ -17,7 +17,15 @@ if (process.argv[2] === 'mcp' && process.argv.slice(3).includes('--cloud')) {
 if (process.argv[2] === 'mcp') {
   // stdout is reserved for MCP messages
   process.stdin.setEncoding('utf8')
-  await serveMcp(process.env, process.stdin, line => process.stdout.write(line))
+  let options: ReturnType<typeof parseMcpCliArgs>
+  try {
+    options = parseMcpCliArgs(process.argv.slice(3))
+  } catch (error) {
+    process.stderr.write(`${(error as Error).message}\n`)
+    process.exit(2)
+  }
+  // The flag wins over VIS_MCP_MODE, so a launcher's choice does not depend on what it inherited
+  await serveMcp(options.mode === undefined ? process.env : { ...process.env, VIS_MCP_MODE: options.mode }, process.stdin, line => process.stdout.write(line))
   // A piped tools/list can exceed the stdout buffer before stdin closes.
   await new Promise<void>(resolve => process.stdout.write('', () => resolve()))
   process.exit(0)

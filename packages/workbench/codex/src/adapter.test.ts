@@ -136,6 +136,12 @@ const message = (id: string) => db.select().from(s.messages).where(eq(s.messages
 const instances = (sessionId: string) => db.select().from(s.agentInstances).where(eq(s.agentInstances.sessionId, sessionId)).all()
 const notices = (sessionId: string) => db.select().from(s.transcriptEntries)
   .where(and(eq(s.transcriptEntries.sessionId, sessionId), eq(s.transcriptEntries.kind, 'notice'))).all().map(n => (n.payload as { code: string }).code)
+const endedPayload = (turnId: string) => db.select().from(s.events).where(and(eq(s.events.entityId, turnId), eq(s.events.type, 'turn.stateChanged'))).all()
+  .map(event => event.payload as { status: string; usage?: unknown }).find(payload => payload.status !== 'running')!
+const breakdown = (inputTokens: number, cachedInputTokens: number, outputTokens: number) =>
+  ({ inputTokens, cachedInputTokens, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 0, totalTokens: inputTokens + outputTokens })
+const tokenUsage = (turnId: string, total: object, last: object, threadId = 'thr_new') =>
+  ['thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { total, last, modelContextWindow: 200_000 } }] as const
 const until = async (check: () => boolean) => {
   for (let i = 0; i < 200 && !check(); i++) await new Promise(r => setTimeout(r, 5))
   expect(check()).toBe(true)
@@ -1013,6 +1019,98 @@ describe('Failure and interruption', () => {
     servers[0]!.exit()
     await until(() => turnOf(a.messageId).status === 'interrupted')
     expect(message(a.messageId).deliveryState).toBe('delivered')
+  })
+})
+
+describe('Turn usage', () => {
+  const measured = (inputTokens: number, cachedInputTokens: number, outputTokens: number, modelCalls: number) =>
+    ({ source: 'app-server', ...breakdown(inputTokens, cachedInputTokens, outputTokens), modelCalls, modelContextWindow: 200_000 })
+  async function complete(messageId: string, server: FakeAppServer, codexTurnId: string) {
+    server.notify('turn/completed', { threadId: 'thr_new', turn: { id: codexTurnId, status: 'completed' } })
+    await until(() => turnOf(messageId).status === 'completed')
+    return endedPayload(turnOf(messageId).id)
+  }
+  /** A second turn on the thread of a finished first one */
+  async function resumed() {
+    const sid = newSession()
+    const first = send(sid, 'A')
+    await sessions.idle()
+    await complete(first.messageId, servers[0]!, 't1')
+    const second = send(sid, 'B')
+    await sessions.idle()
+    expect(servers[1]!.requests('thread/resume')).toHaveLength(1)
+    return { messageId: second.messageId, server: servers[1]! }
+  }
+
+  it('counts one model call per changed total, including a report that arrives before acceptance', async () => {
+    const first = breakdown(100, 40, 10)
+    handlers['turn/start'] = () => {
+      servers[0]!.notify(...tokenUsage('t1', first, first))
+      return { turn: { id: 't1', status: 'inProgress' } }
+    }
+    const a = send(newSession(), 'A')
+    await sessions.idle()
+    const server = servers[0]!
+    server.notify(...tokenUsage('t1', first, first))
+    server.notify(...tokenUsage('t1', breakdown(250, 160, 30), breakdown(150, 120, 20)))
+    server.notify(...tokenUsage('t1', breakdown(250, 160, 30), breakdown(150, 120, 20)))
+    expect((await complete(a.messageId, server, 't1')).usage).toEqual(measured(250, 160, 30, 2))
+  })
+
+  it('takes the total replayed under the previous turn as the baseline of a resumed turn', async () => {
+    const { messageId, server } = await resumed()
+    server.notify(...tokenUsage('t1', breakdown(1000, 600, 90), breakdown(400, 300, 30)))
+    server.notify(...tokenUsage('t2', breakdown(1000, 600, 90), breakdown(400, 300, 30)))
+    server.notify(...tokenUsage('t2', breakdown(1300, 850, 120), breakdown(100, 80, 10)))
+    expect((await complete(messageId, server, 't2')).usage).toEqual(measured(300, 250, 30, 1))
+  })
+
+  it('drops all-zero usage when a resumed turn ends with only an unchanged total', async () => {
+    const { messageId, server } = await resumed()
+    server.notify(...tokenUsage('t1', breakdown(1000, 600, 90), breakdown(400, 300, 30)))
+    server.notify(...tokenUsage('t2', breakdown(1000, 600, 90), breakdown(400, 300, 30)))
+    expect((await complete(messageId, server, 't2')).usage).toBeUndefined()
+  })
+
+  it('derives the baseline from the first report when nothing is replayed', async () => {
+    const { messageId, server } = await resumed()
+    server.notify(...tokenUsage('t2', breakdown(1100, 700, 100), breakdown(100, 80, 10)))
+    server.notify(...tokenUsage('t2', breakdown(1300, 850, 120), breakdown(200, 150, 20)))
+    expect((await complete(messageId, server, 't2')).usage).toEqual(measured(300, 230, 30, 2))
+  })
+
+  it('leaves another thread out of the totals and marks the usage partial', async () => {
+    const a = send(newSession(), 'A')
+    await sessions.idle()
+    const server = servers[0]!
+    server.notify(...tokenUsage('t1', breakdown(100, 40, 10), breakdown(100, 40, 10)))
+    server.notify(...tokenUsage('sub1', breakdown(9000, 0, 900), breakdown(9000, 0, 900), 'thr_sub'))
+    expect((await complete(a.messageId, server, 't1')).usage).toEqual({ ...measured(100, 40, 10, 1), partial: true })
+  })
+
+  it('records nothing without a well-formed report for this turn', async () => {
+    const a = send(newSession(), 'A')
+    await sessions.idle()
+    const server = servers[0]!
+    server.notify(...tokenUsage('t0', breakdown(100, 40, 10), breakdown(100, 40, 10)))
+    server.notify(...tokenUsage('t1', { inputTokens: 5 }, { inputTokens: 5 }))
+    expect(await complete(a.messageId, server, 't1')).toStrictEqual({ turnId: turnOf(a.messageId).id, status: 'completed' })
+  })
+
+  it('does not charge a compaction for the total replayed before its turn starts', async () => {
+    const a = send(newSession(), 'A')
+    await sessions.idle()
+    await complete(a.messageId, servers[0]!, 't1')
+    const { turnId } = sessions.compact({ requestId: `r${++req}`, sessionId: db.select().from(s.turns).where(eq(s.turns.messageId, a.messageId)).get()!.sessionId })
+    await sessions.idle()
+    const server = servers[1]!
+    server.notify(...tokenUsage('t1', breakdown(1000, 600, 90), breakdown(400, 300, 30)))
+    server.notify('turn/started', { threadId: 'thr_new', turn: { id: 'c1', status: 'inProgress' } })
+    server.notify(...tokenUsage('c1', breakdown(1500, 700, 150), breakdown(200, 0, 60)))
+    server.notify(...item('completed', 'c1', { id: 'cc1', type: 'contextCompaction' }))
+    server.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'c1', status: 'completed' } })
+    await until(() => db.select().from(s.turns).where(eq(s.turns.id, turnId)).get()!.status === 'completed')
+    expect(endedPayload(turnId).usage).toEqual(measured(500, 100, 60, 1))
   })
 })
 

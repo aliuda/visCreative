@@ -2,15 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { toUSVString } from 'node:util'
-import type { AgentKind, AgentModelOption } from '@vis/protocol'
+import { type AgentKind, type AgentModelOption, TurnUsage } from '@vis/protocol'
 import { activeHandOver, type SpaceDb } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type DispatchInput, DispatchError, type RequestApproval } from '../runtime-port'
 import { exitInstance, markInstanceReady, startTurnInstance } from '../agent-instances'
 import { type ChildLike, createRpcPeer, RpcRequestError, type SpawnFn } from '../stdio-rpc'
 import { keychainClientAdmissible, prepareSandbox } from '../sandbox'
 import { agentPath } from '../agent-path'
-import { agentInstructions, turnPrompt } from '../instructions'
-import { freshConversation } from '../instructions/memory'
+import { type AgentEnvironment, agentInstructions, turnPrompt } from '../instructions'
+import { doNotReminder, freshConversation } from '../instructions/memory'
+import { instructionReminder } from '../instructions/reminder'
 import type { AcpAgentProfile, AcpKeychainClient, AcpPreparedTurn } from './profile'
 import { createTranslator } from './translate'
 import { configChoices, configOption, modelOption } from './config'
@@ -20,6 +21,8 @@ import { skillRoots } from '../skill-roots'
 
 export const MCP_SERVER = 'vis'
 export const ACP_PROTOCOL_VERSION = 1
+/** Prompt-channel Agents get the full instructions once in this many completed turns, and a reminder in between. */
+export const FULL_CONTEXT_TURNS = 10
 
 export type AcpRuntimeOptions = {
   spawn?: SpawnFn
@@ -54,6 +57,9 @@ export type AcpRuntimeOptions = {
 
 type TurnStatus = 'completed' | 'failed' | 'interrupted'
 
+/** What a native conversation holds: the instructions it last got in full, turns since then, and its peak context size. */
+type Sent = { resumeId: string; instructions: string; turns: number; used: number }
+
 type Run = {
   sessionId: string
   turnId: string
@@ -75,6 +81,9 @@ type Run = {
   onFirstUpdate: (() => void) | undefined
   inactivityTimer?: ReturnType<typeof setTimeout>
   pendingApprovals: number
+  /** Recorded only if this turn completes; absent on the launch channel */
+  sent?: Sent
+  compacted: boolean
   done: Promise<void>
   resolveDone(): void
 }
@@ -127,6 +136,8 @@ export function createAcpRuntime(
   const runs = new Map<string, Run>()
   const processes = new Set<Run>()
   const startingChildren = new Set<ChildLike>()
+  // By session, in memory only: after a restart nothing is known, so the next turn sends everything
+  const conversations = new Map<string, Sent>()
   // Dispatches still preparing, such as waiting for a signature check, and whether Stop arrived meanwhile.
   const preparing = new Map<string, { turnId: string; stopped: boolean }>()
   let defaultModel: string | undefined
@@ -243,7 +254,17 @@ export function createAcpRuntime(
       return
     }
     if (run.ended) return
+    noteContextSize(run, update)
     for (const item of run.translate(params.update)) report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, ...item })
+  }
+
+  // ACP has no compaction event; a context far below its peak is the only sign, and not every Agent reports sizes
+  function noteContextSize(run: Run, update: any) {
+    if (!run.sent || update?.sessionUpdate !== 'usage_update') return
+    const used: unknown = update.used
+    if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return
+    if (run.sent.used > 0 && used < run.sent.used * 0.6) run.compacted = true
+    run.sent.used = Math.max(run.sent.used, used)
   }
 
   async function handleRequest(run: Run, method: string, params: any): Promise<unknown> {
@@ -297,17 +318,19 @@ export function createAcpRuntime(
   }
 
   /** Close the session so the Agent flushes to disk, then stop the process; only then report turn completion so the next resume finds the session no longer in use */
-  function finish(run: Run, status: TurnStatus): Promise<void> {
+  function finish(run: Run, status: TurnStatus, usage?: TurnUsage): Promise<void> {
     // A second caller, such as process exit during a prompt ending, must wait too: disposal closes the database after `done`.
     if (run.ended) return run.finishing ?? Promise.resolve()
     run.ended = true
     clearTimeout(run.inactivityTimer)
+    // Any other ending, or a compaction, leaves no record, so the next turn sends everything again
+    if (status === 'completed' && run.sent && !run.compacted && !run.interrupted) conversations.set(run.sessionId, run.sent)
     run.finishing = (async () => {
       await closeSession(run.peer, run.acpSessionId)
       await stop(run, true)
       if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
       exit(run.instanceId, status)
-      report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status })
+      report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(usage ? { usage } : {}) })
     })()
     return run.finishing
   }
@@ -510,6 +533,7 @@ export function createAcpRuntime(
         backlog: [],
         onFirstUpdate: undefined,
         pendingApprovals: 0,
+        compacted: false,
         done: new Promise<void>(r => { resolveDone = r }),
         resolveDone: () => resolveDone(),
       }
@@ -547,9 +571,10 @@ export function createAcpRuntime(
           args: opts.visMcp.args,
           env: [...Object.entries(nodeChildEnv(opts.visMcp.command)).map(([name, value]) => ({ name, value })), { name: 'VIS_SOCKET', value: opts.socketPath }, { name: 'VIS_AGENT_TOKEN', value: token }],
         }]
+        const sessionMeta = profile.sessionMeta ? { _meta: profile.sessionMeta } : {}
         let configOptions: unknown
         const createSession = async () => {
-          const result = await step(run.peer.request('session/new', { cwd, mcpServers }))
+          const result = await step(run.peer.request('session/new', { cwd, mcpServers, ...sessionMeta }))
           configOptions = result?.configOptions
           defaultModel = configOption(configOptions, profile.config.model)?.currentValue ?? defaultModel
           return String(result?.sessionId)
@@ -569,7 +594,7 @@ export function createAcpRuntime(
         let fresh = false
         if (input.resumeId) {
           try {
-            const result = await step(run.peer.request(profile.resume, { sessionId: input.resumeId, cwd, mcpServers }))
+            const result = await step(run.peer.request(profile.resume, { sessionId: input.resumeId, cwd, mcpServers, ...sessionMeta }))
             configOptions = result?.configOptions
             run.acpSessionId = input.resumeId
           } catch (error) {
@@ -618,11 +643,28 @@ export function createAcpRuntime(
         if (run.interrupted || run.ended) throw new StoppedBeforeStart()
         report({ type: 'resume_id', sessionId: input.sessionId, resumeId: run.acpSessionId })
         markInstanceReady(db, instanceId, child.pid)
-        prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: [
-          ...(profile.instructions === 'prompt' ? [{ type: 'text', text: agentInstructions({ environment: { access: input.handOver ? 'full' : run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }, work: input.workContext }) }] : []),
+        const parts: { type: 'text'; text: string }[] = []
+        if (profile.instructions === 'prompt') {
+          const environment: AgentEnvironment = { access: input.handOver ? 'full' : run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }
+          const instructions = agentInstructions({ environment, work: input.workContext })
+          const prior = conversations.get(input.sessionId)
+          const full = fresh || input.handOver !== undefined || !prior || prior.resumeId !== run.acpSessionId || prior.instructions !== instructions || prior.turns >= FULL_CONTEXT_TURNS
+          run.sent = { resumeId: run.acpSessionId, instructions, turns: full ? 1 : prior.turns + 1, used: full ? 0 : prior.used }
+          const turnInput = full
+            ? { ...(fresh ? freshConversation(input) : withFullMemory(input)), contextUnchanged: false }
+            : withDoNotRules(input)
+          parts.push(
+            { type: 'text', text: full ? instructions : instructionReminder({ environment, work: input.workContext, project: input.projectContext }) },
+            // A reminder turn keeps contextUnchanged: the caller clears it whenever the facts differ
+            { type: 'text', text: turnPrompt(turnInput) },
+          )
+        } else {
           // ACP agents do not report compaction, so nothing shows when a conversation dropped the facts: send them every turn
-          { type: 'text', text: turnPrompt({ ...(fresh ? freshConversation(input) : input), contextUnchanged: false }) },
-        ] })
+          parts.push({ type: 'text', text: turnPrompt({ ...(fresh ? freshConversation(input) : withDoNotRules(input)), contextUnchanged: false }) })
+        }
+        // Forget before sending: a turn that fails or whose delivery is unknown must not count
+        conversations.delete(input.sessionId)
+        prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: parts })
         prompt.catch(() => {})
       } catch (error) {
         if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
@@ -680,7 +722,7 @@ export function createAcpRuntime(
       for (const update of run.backlog.splice(0)) handleUpdate(run, { sessionId: run.acpSessionId, update })
       const settle = early ? Promise.resolve(early.result) : prompt
       settle.then(
-        result => finish(run, run.interrupted ? 'interrupted' : stopStatus(result?.stopReason)),
+        result => finish(run, run.interrupted ? 'interrupted' : stopStatus(result?.stopReason), promptUsage(result?.usage)),
         error => {
           // A sign-in that expires mid-turn is an author setup step, not a disconnect; say so in the transcript.
           if (authRequired(error)) {
@@ -730,6 +772,19 @@ export function createAcpRuntime(
   }
 }
 
+// A resumed full refresh keeps a caller-supplied changed block (which carries any Withdrawn line) and falls back to the full snapshot when memory is unchanged
+function withFullMemory(input: DispatchInput): DispatchInput {
+  if (input.memory?.block || !input.memory?.full) return input
+  return { ...input, memory: { ...input.memory, block: input.memory.full } }
+}
+
+// A resumed conversation may have compacted away the block with the author's do-not rules; a changed block carries them already
+function withDoNotRules(input: DispatchInput): DispatchInput {
+  if (input.memory?.block) return input
+  const block = doNotReminder(input.memory?.full)
+  return block ? { ...input, memory: { ...input.memory, block } } : input
+}
+
 class StartTimeout extends Error {}
 class StoppedBeforeStart extends Error {}
 const STOPPED_BEFORE_START = 'Turn was stopped before it started'
@@ -750,6 +805,31 @@ function stopStatus(stopReason: unknown): TurnStatus {
   if (stopReason === 'end_turn') return 'completed'
   if (stopReason === 'cancelled') return 'interrupted'
   return 'failed'
+}
+
+/**
+ * Usage of one prompt turn from the session/prompt result. Agents differ on whether input includes the cache, so the parts
+ * must add up to the total one way or the other; otherwise nothing is recorded. usage_update is never read here: it reports
+ * how full the context is, not what the turn spent.
+ */
+function promptUsage(usage: unknown): TurnUsage | undefined {
+  if (!usage || typeof usage !== 'object') return
+  const fields = usage as Record<string, unknown>
+  const count = (...names: string[]) => names.map(name => fields[name]).find((value): value is number => Number.isSafeInteger(value) && (value as number) >= 0)
+  const input = count('inputTokens', 'input_tokens')
+  const output = count('outputTokens', 'output_tokens')
+  const total = count('totalTokens', 'total_tokens')
+  if (input === undefined || output === undefined || !total) return
+  const cached = count('cachedInputTokens', 'cachedReadTokens', 'cached_input_tokens', 'cache_read_input_tokens') ?? 0
+  const written = count('cacheWriteInputTokens', 'cachedWriteTokens', 'cache_write_input_tokens', 'cache_creation_input_tokens') ?? 0
+  const inputTokens = input + cached + written + output === total ? input + cached + written : input
+  if (inputTokens + output !== total || cached + written > inputTokens) return
+  const reasoning = count('reasoningOutputTokens', 'thoughtTokens')
+  const parsed = TurnUsage.safeParse({
+    source: 'acp', inputTokens, cachedInputTokens: cached, cacheWriteInputTokens: written, outputTokens: output, totalTokens: total,
+    ...(reasoning === undefined ? {} : { reasoningOutputTokens: reasoning }),
+  })
+  return parsed.success ? parsed.data : undefined
 }
 
 function writeIfChanged(path: string, content: string) {

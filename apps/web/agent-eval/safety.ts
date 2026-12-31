@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import type { MethodResult } from '@vis/protocol'
+import { parseMcpMode, type McpMode, type MethodResult } from '@vis/protocol'
 
 export type Options = {
   agents: ('codex' | 'deepseek' | 'minimax-code' | 'codebuddy')[]
@@ -12,6 +12,8 @@ export type Options = {
   out: string
   timeoutMs: number
   dryRun: boolean
+  /** The tool listing studiod gives its Agents (RFC 0066). */
+  mcpMode: McpMode
   alignment?: 'before' | 'after'
   /** Pins for reproducible runs; absent leaves the Agent on its own default. */
   model?: string
@@ -44,7 +46,7 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
       dryRun = true
       continue
     }
-    if (!['--alignment', '--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms', '--model', '--effort'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
+    if (!['--alignment', '--agents', '--scenarios', '--data-dir', '--out', '--timeout-ms', '--model', '--effort', '--mcp-mode'].includes(flag)) throw new Error(`Unknown option: ${flag}`)
     const value = args[++i]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
     if (flags.has(flag)) throw new Error(`Duplicate option: ${flag}`)
@@ -65,6 +67,10 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   if (alignment && (agents.length !== 1 || agents[0] !== 'codex' || scenarios.some(id => !/^E[1-5]/.test(id)) || (!dryRun && (!model || !effort)))) {
     throw new Error('Alignment requires Codex, E scenarios only and pinned real model and effort')
   }
+  let mcpMode: McpMode
+  // The shared parser names the environment variable; here the flag is what was wrong
+  try { mcpMode = parseMcpMode(flags.get('--mcp-mode'), 'progressive') }
+  catch { throw new Error('--mcp-mode must be progressive, c1, c1-terse, c2, wide or flat') }
   const timeoutMs = Number(flags.get('--timeout-ms') ?? 20 * 60_000)
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('--timeout-ms must be a positive integer')
   const dataDir = canonical(flags.get('--data-dir')!)
@@ -83,7 +89,7 @@ export function parseOptions(args: string[], ids: string[], env: NodeJS.ProcessE
   const projectsDir = canonical(`${dataDir}-projects`)
   if ([dataDir, out, ...protectedDirs].some(path => contains(path, projectsDir) || contains(projectsDir, path))) throw new Error('The projects directory must be outside the data, output and real application directories')
   if (existsSync(projectsDir) && (!statSync(projectsDir).isDirectory() || readdirSync(projectsDir).length)) throw new Error(`${projectsDir} must not exist or must be empty`)
-  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun, ...(alignment ? { alignment } : {}), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+  return { agents: agents as Options['agents'], scenarios, dataDir, projectsDir, out, timeoutMs, dryRun, mcpMode, ...(alignment ? { alignment } : {}), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
 }
 
 export function prepareDirectories(options: Options) {

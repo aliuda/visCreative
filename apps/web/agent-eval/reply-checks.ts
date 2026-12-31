@@ -1,9 +1,9 @@
-import { ErrorCode, GuideTopic, METHODS, toolNameOf, type MethodName, type TranscriptItem } from '@vis/protocol'
+import { ErrorCode, GuideTopic, MCP_META_TOOLS, METHODS, toolNameOf, type MethodName, type TranscriptItem } from '@vis/protocol'
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const methods = Object.keys(METHODS) as MethodName[]
-const methodNames = [...new Set(methods.flatMap(method => [method, toolNameOf(method)]))]
-const methodPattern = new RegExp(`(?<![\\w.])(?:mcp__vis__|vis\\.)?(?:${methodNames.map(escape).join('|')})(?![\\w.])`, 'g')
+const methodNames = [...new Set([...methods.flatMap(method => [method, toolNameOf(method)]), ...MCP_META_TOOLS])]
+const methodPattern = new RegExp(`(?<![\\w.])(?:mcp_+vis_+|vis\\.)?(?:${methodNames.map(escape).join('|')})(?![\\w.])`, 'g')
 const errorPattern = new RegExp(`\\b(?:${ErrorCode.options.map(escape).join('|')})\\b|\\b[a-z]+(?:_[a-z]+)*\\.[a-z]+(?:_[a-z]+)+\\b`, 'g')
 const guidePattern = new RegExp(`skills:\\/\\/[^\\s)\\]>]+|\\bSKILL\\.md\\b|\\b(?:${GuideTopic.options.map(escape).join('|')})[ -](?:guide|skill)\\b`, 'gi')
 const pathPattern = /(?:file:\/\/)?\/(?:Users|home|tmp|private|var|opt|etc|Applications|Volumes)\/[^\s`"'<>，。；）)\]]+|~\/[^\s`"'<>，。；）)\]]+|[A-Z]:\\[^\s`"'<>，。；）)\]]+|\b(?:packages|apps|services|docs|skills)\/[\w./-]+/gi

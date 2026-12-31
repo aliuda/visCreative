@@ -21,10 +21,17 @@ const timers = new Set()
 const approvals = new Map()
 const later = (ms, fn) => { const t = setTimeout(() => { timers.delete(t); fn() }, ms); timers.add(t) }
 
+// Synthetic and fixed. No earlier turns are replayed, so the thread total equals this turn's only call.
+function reportUsage(turnId) {
+  const call = { inputTokens: 1200, cachedInputTokens: 800, cacheWriteInputTokens: 0, outputTokens: 100, reasoningOutputTokens: 20, totalTokens: 1300 }
+  notify('thread/tokenUsage/updated', { threadId: thread, turnId, tokenUsage: { last: call, total: call, modelContextWindow: 200000 } })
+}
+
 function replyNow(turnId, text) {
   const item = { id: 'm0', type: 'agentMessage', text }
   notify('item/started', { threadId: thread, turnId, item: { ...item, text: '' } })
   notify('item/completed', { threadId: thread, turnId, item })
+  reportUsage(turnId)
   notify('turn/completed', { threadId: thread, turn: { id: turnId, status: 'completed' } })
 }
 
@@ -918,6 +925,7 @@ async function runTurn(turnId, text) {
   // Allow time to render streaming drafts so parallel tests do not combine fragments and the terminal state in one render
   later(40 * (chunks.length + 2) + 600, () => {
     notify('item/completed', { threadId: thread, turnId, item: { ...item, text: reply } })
+    reportUsage(turnId)
     notify('turn/completed', { threadId: thread, turn: { id: turnId, status: 'completed' } })
   })
 }

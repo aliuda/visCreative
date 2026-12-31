@@ -7,10 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { createSessionService, type SessionService } from '../session-service'
 import { agentInstructions, turnPrompt } from '../instructions'
+import { doNotReminder, renderMemoryPrefix } from '../instructions/memory'
+import { instructionReminder } from '../instructions/reminder'
 import type { AgentEvent, DispatchInput } from '../runtime-port'
 import * as sandbox from '../sandbox'
 import type { AcpAgentProfile } from './profile'
-import { createAcpRuntime, userinfoForms, type AcpRuntimeOptions } from './runtime'
+import { createAcpRuntime, FULL_CONTEXT_TURNS, userinfoForms, type AcpRuntimeOptions } from './runtime'
 
 const HANG = Symbol('pending response')
 type Handler = (params: any, id: number) => unknown
@@ -275,13 +277,13 @@ it.each(['session/resume', 'session/load'] as const)('uses the configured %s met
   expect(events).toContainEqual(expect.objectContaining({ type: 'resume_id', resumeId: 'native-session' }))
 })
 
-it('resends the full memory block to a replacement session after a failed resume, and only the change otherwise (RFC 0057); turn facts go out every turn', async () => {
+it('sends the full memory block from a new runtime and to a replacement session after a failed resume (RFC 0057)', async () => {
   const memory = { slice: '<memory-slice>S</memory-slice>', full: '<project-memory digest="d">rule</project-memory>' }
   await runtime.dispatchTurn({ ...input(), resumeId: 'native-session', memory, contextUnchanged: true })
   const resumed = servers[0]!.requests('session/prompt')[0]!.params.prompt.at(-1).text
-  expect(resumed).not.toContain('<project-memory')
-  // ACP agents never report compaction, so the facts are not trusted to survive in the conversation
-  expect(resumed).toBe(`Inspect the canvas\n\n<session>\nTitle: "ACP test"\nUser-named; do not change.\n</session>\n\n${memory.slice}`)
+  // Nothing is known about what an earlier runtime left in the conversation
+  expect(servers[0]!.requests('session/prompt')[0]!.params.prompt[0].text).toBe(agentInstructions({ environment: { access: 'readOnly', isolation: 'none' } }))
+  expect(resumed).toBe(`${memory.full}\n\nInspect the canvas\n\n<session>\nTitle: "ACP test"\nUser-named; do not change.\n</session>\n\n${memory.slice}`)
   handlers['session/resume'] = () => ({ error: { code: -32602, message: 'Missing session' } })
   await runtime.dispatchTurn({ ...input(), resumeId: 'lost-session', memory, contextUnchanged: true })
   const replaced = servers.at(-1)!.requests('session/prompt')[0]!.params.prompt.at(-1).text
@@ -438,7 +440,7 @@ it.each(['session/new', 'session/resume', 'session/load'] as const)('skips setti
   expect(servers[0]!.requests('session/prompt')).toHaveLength(1)
 })
 
-it('prepends shared instructions on every prompt and refreshes work context after resume', async () => {
+it('sends full instructions again when the work context changes on resume', async () => {
   const turn = { ...input(), workContext: { workItemId: 'child', parentId: 'parent', hasChildren: false } }
   await runtime.dispatchTurn(turn)
   servers[0]!.settlePrompt()
@@ -819,4 +821,286 @@ it('applies an explicitly configured child model and effort before its first ACP
   ])
   const methods = server.received.map(request => request.method)
   expect(methods.lastIndexOf('session/set_config_option')).toBeLessThan(methods.indexOf('session/prompt'))
+})
+
+async function endedTurn(result: object, ...updates: object[]) {
+  await runtime.dispatchTurn(input())
+  const server = servers.at(-1)!
+  for (const update of updates) server.update(update)
+  server.send({ id: server.requests('session/prompt').at(-1)!.id, result: { stopReason: 'end_turn', ...result } })
+  await expect.poll(() => events.find(event => event.type === 'turn_ended')).toBeDefined()
+  return events.find(event => event.type === 'turn_ended')!
+}
+
+const promptUsage = { source: 'acp', inputTokens: 100, cachedInputTokens: 60, cacheWriteInputTokens: 10, outputTokens: 20, totalTokens: 120 }
+
+it.each([
+  ['input that includes the cache', { inputTokens: 100, cachedInputTokens: 60, cacheWriteInputTokens: 10, outputTokens: 20, totalTokens: 120 }, promptUsage],
+  ['input that excludes the cache', { input_tokens: 30, cache_read_input_tokens: 60, cache_creation_input_tokens: 10, output_tokens: 20, total_tokens: 120 }, promptUsage],
+  ['the ACP field names', { inputTokens: 30, cachedReadTokens: 60, cachedWriteTokens: 10, outputTokens: 20, totalTokens: 120, thoughtTokens: 5 }, { ...promptUsage, reasoningOutputTokens: 5 }],
+])('records prompt usage given %s', async (_, usage, expected) => {
+  expect(await endedTurn({ usage })).toMatchObject({ status: 'completed', usage: expected })
+})
+
+it.each([
+  ['absent', undefined],
+  ['not adding up to the total', { inputTokens: 100, outputTokens: 20, totalTokens: 500 }],
+  ['claiming more cache than input', { inputTokens: 10, cachedInputTokens: 50, outputTokens: 5, totalTokens: 15 }],
+  ['all zero', { inputTokens: 0, outputTokens: 0, totalTokens: 0 }],
+  ['missing the total', { inputTokens: 100, outputTokens: 20 }],
+])('records no usage when it is %s', async (_, usage) => {
+  const ended = await endedTurn(usage ? { usage } : {})
+  expect(ended).toMatchObject({ status: 'completed' })
+  expect(ended).not.toHaveProperty('usage')
+})
+
+it('takes no usage from usage_update notifications, which report how full the context is', async () => {
+  const ended = await endedTurn({}, { sessionUpdate: 'usage_update', used: 5000, size: 200_000 })
+  expect(ended).not.toHaveProperty('usage')
+  expect(events.filter(event => event.type === 'item')).toEqual([])
+})
+
+it('forwards profile sessionMeta on session/new and resume with MCP servers, but not on empty-MCP probes', async () => {
+  profile.config = { model: 'modelChoice' }
+  const modelOptions = [{ id: 'modelChoice', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }] }]
+  handlers['session/new'] = () => ({ sessionId: 'native-session', configOptions: modelOptions })
+  handlers['session/resume'] = () => ({ configOptions: modelOptions })
+  handlers['session/set_config_option'] = () => ({ configOptions: modelOptions })
+
+  // Without sessionMeta, no _meta key is sent.
+  await runtime.dispatchTurn(input())
+  expect(servers[0]!.requests('session/new')[0]!.params).not.toHaveProperty('_meta')
+  await runtime.dispose()
+
+  const meta = { vendor: { eagerMcpServers: ['vis'] } }
+  runtime = createAcpRuntime({ db, report: event => events.push(event), requestApproval: approval }, options, { ...profile, sessionMeta: meta })
+  await runtime.agentOptions('test-acp')
+  expect(servers.at(-1)!.requests('session/new')[0]!.params).not.toHaveProperty('_meta')
+
+  await runtime.dispatchTurn(input())
+  expect(servers.at(-1)!.requests('session/new')[0]!.params).toMatchObject({ _meta: meta })
+  await runtime.dispose()
+
+  // Fresh runtime with no cached defaultModel probes session/new with mcpServers: [] before resuming.
+  runtime = createAcpRuntime({ db, report: event => events.push(event), requestApproval: approval }, options, { ...profile, sessionMeta: meta })
+  await runtime.dispatchTurn({ ...input(), resumeId: 'native-session' })
+  const resumed = servers.at(-1)!
+  expect(resumed.requests('session/new')[0]!.params).not.toHaveProperty('_meta')
+  expect(resumed.requests('session/resume')[0]!.params).toMatchObject({ sessionId: 'native-session', _meta: meta })
+})
+
+const turnsEnded = () => events.filter(event => event.type === 'turn_ended').length
+
+/** One turn through to completion, resuming the native session unless told otherwise; returns the prompt parts. */
+async function completedTurn(base: DispatchInput, overrides: Partial<DispatchInput> = {}, ...updates: object[]) {
+  const ended = turnsEnded()
+  await runtime.dispatchTurn({ ...base, turnId: `turn-${++sequence}`, resumeId: 'native-session', ...overrides })
+  const server = servers.at(-1)!
+  for (const update of updates) server.update(update)
+  server.settlePrompt()
+  await expect.poll(turnsEnded).toBe(ended + 1)
+  return (server.requests('session/prompt')[0]!.params.prompt as { text: string }[]).map(part => part.text)
+}
+
+function sentKind(parts: string[]) {
+  return parts[0]!.startsWith('<standing-rules>') ? 'reminder' : parts[0]!.startsWith('You work in a multi-agent') ? 'full' : 'none'
+}
+
+const expandedPlatform = () => vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'win32' }))
+
+it('sends the full instructions once every ten turns and a reminder in between', async () => {
+  const workContext = { workItemId: 'work', parentId: null, hasChildren: false }
+  const projectContext = { rootPath: '/project', assetsPath: '/project/assets', skillsPath: '/project/skills', workDir: '/project/work', skills: [] }
+  const base = { ...input(), workContext, projectContext }
+  const environment = { access: 'readOnly' as const, isolation: 'none' as const }
+  const first = await completedTurn(base, { resumeId: null })
+  expect(first).toEqual([agentInstructions({ environment, work: workContext }), turnPrompt(base)])
+  const second = await completedTurn(base, { contextUnchanged: true })
+  expect(second).toEqual([instructionReminder({ environment, work: workContext, project: projectContext }), base.text])
+  const kinds = [sentKind(first), sentKind(second)]
+  for (let turn = 3; turn <= 2 * FULL_CONTEXT_TURNS + 1; turn++) kinds.push(sentKind(await completedTurn(base, { contextUnchanged: true })))
+  expect(FULL_CONTEXT_TURNS).toBe(10)
+  expect(kinds.flatMap((kind, i) => kind === 'full' ? [i + 1] : [])).toEqual([1, 11, 21])
+  expect(kinds.filter(kind => kind === 'reminder')).toHaveLength(18)
+  // A full turn restores the facts even when the caller believes the conversation still holds them
+  expect(servers[10]!.requests('session/prompt')[0]!.params.prompt[1].text).toBe(turnPrompt(base))
+})
+
+it('sends full instructions again when the environment, the workspace, the hand-over or the conversation changes', async () => {
+  const base = { ...input(), workContext: { workItemId: 'work', parentId: null, hasChildren: false } }
+  const kind = async (overrides: Partial<DispatchInput> = {}) => sentKind(await completedTurn(base, overrides))
+  const twice = async (overrides: Partial<DispatchInput> = {}) => [await kind(overrides), await kind(overrides)]
+
+  expect(await twice()).toEqual(['full', 'reminder'])
+  expandedPlatform()
+  expect(await twice()).toEqual(['full', 'reminder'])
+  vi.mocked(sandbox.prepareSandbox).mockImplementation(options => realPrepare({ ...options, platform: 'linux' }))
+  expect(await twice()).toEqual(['full', 'reminder'])
+
+  const parent = { workContext: { ...base.workContext, hasChildren: true } }
+  expect(await twice(parent)).toEqual(['full', 'reminder'])
+  expect(await twice()).toEqual(['full', 'reminder'])
+
+  expandedPlatform()
+  expect(await twice()).toEqual(['full', 'reminder'])
+  const handOver = { role: 'lead' as const, limits: { image: 0, video: 0, audio: 0 } }
+  expect(await twice({ handOver })).toEqual(['full', 'full'])
+  expect(await twice()).toEqual(['full', 'reminder'])
+
+  expect(await twice({ resumeId: 'other-session' })).toEqual(['full', 'reminder'])
+  expect(await twice()).toEqual(['full', 'reminder'])
+
+  // The replacement session happens to reuse the ID, so only the refusal says the conversation is new
+  handlers['session/resume'] = () => ({ error: { code: -32602, message: 'Missing session' } })
+  expect(await twice()).toEqual(['full', 'full'])
+  expect(servers.at(-1)!.requests('session/new')).toHaveLength(1)
+})
+
+it.each(['failed', 'cancelled', 'interrupted', 'terminated', 'exited', 'rejected', 'unknown'] as const)('sends everything again after a turn that ends as %s', async ending => {
+  const base = input()
+  await completedTurn(base, { resumeId: null })
+  expect(sentKind(await completedTurn(base))).toBe('reminder')
+  const turn = { ...base, turnId: 'broken', resumeId: 'native-session' }
+  if (ending === 'rejected' || ending === 'unknown') {
+    handlers['session/prompt'] = () => {
+      if (ending === 'rejected') return { error: { code: -32602, message: 'Invalid prompt' } }
+      setImmediate(() => servers.at(-1)!.exit())
+      return HANG
+    }
+    await expect(runtime.dispatchTurn(turn)).rejects.toMatchObject({ kind: ending })
+    handlers['session/prompt'] = () => HANG
+  } else {
+    const ended = turnsEnded()
+    await runtime.dispatchTurn(turn)
+    const server = servers.at(-1)!
+    const prompt = server.requests('session/prompt')[0]!
+    if (ending === 'failed') server.send({ id: prompt.id, error: { code: -32603, message: 'Model unavailable' } })
+    if (ending === 'cancelled') server.send({ id: prompt.id, result: { stopReason: 'cancelled' } })
+    if (ending === 'interrupted') {
+      await runtime.interruptTurn(turn)
+      server.settlePrompt()
+    }
+    if (ending === 'terminated') await runtime.terminateTurn(turn)
+    if (ending === 'exited') server.exit()
+    await expect.poll(turnsEnded).toBe(ended + 1)
+  }
+  expect(sentKind(await completedTurn(base))).toBe('full')
+  expect(sentKind(await completedTurn(base))).toBe('reminder')
+})
+
+it('sends changed facts beside the reminder without repeating the full instructions', async () => {
+  const base = input()
+  await completedTurn(base, { resumeId: null })
+  const [instructions, prompt] = await completedTurn(base, { sessionTitle: 'Renamed' })
+  expect(instructions!.startsWith('<standing-rules>')).toBe(true)
+  expect(prompt).toContain('<session>\nTitle: "Renamed"')
+})
+
+const rules = renderMemoryPrefix({ prefix: [{ entryId: 'rule', kind: 'do_not', title: 'No faces', stale: false }], awaitingConfirmation: false, delivered: null }).text!
+const changedRules = renderMemoryPrefix({ prefix: [{ entryId: 'rule', kind: 'do_not', title: 'No hands', stale: false }], awaitingConfirmation: false, delivered: null }).text!
+
+it('repeats the do-not rules on every reminder turn, never beside a changed block', async () => {
+  const base = { ...input(), memory: { full: rules } }
+  const first = await completedTurn(base, { resumeId: null, memory: { block: rules, full: rules } })
+  expect(first[1]!.startsWith(`${rules}\n\nInspect the canvas`)).toBe(true)
+  expect(first[1]).not.toContain('<project-memory-reminder>')
+  for (let turn = 0; turn < 2; turn++) {
+    const [, prompt] = await completedTurn(base, { contextUnchanged: true })
+    expect(prompt).toBe(`${doNotReminder(rules)}\n\nInspect the canvas`)
+  }
+  const changed = await completedTurn(base, { contextUnchanged: true, memory: { block: changedRules, full: changedRules } })
+  expect(sentKind(changed)).toBe('reminder')
+  expect(changed[1]).toBe(`${changedRules}\n\nInspect the canvas`)
+})
+
+it('gives the launch channel the do-not rules on resumed turns, the facts every turn and never standing rules', async () => {
+  profile.instructions = 'launch'
+  const base = { ...input(), memory: { full: rules }, contextUnchanged: true }
+  const facts = turnPrompt({ ...base, memory: {}, contextUnchanged: false })
+  expect(await completedTurn(base, { resumeId: null })).toEqual([`${rules}\n\n${facts}`])
+  for (let turn = 0; turn < 2; turn++) expect(await completedTurn(base)).toEqual([`${doNotReminder(rules)}\n\n${facts}`])
+  expect(await completedTurn(base, { memory: { block: changedRules, full: changedRules } })).toEqual([`${changedRules}\n\n${facts}`])
+  handlers['session/resume'] = () => ({ error: { code: -32602, message: 'Missing session' } })
+  expect(await completedTurn(base)).toEqual([`${rules}\n\n${facts}`])
+})
+
+const contextSize = (used: unknown) => ({ sessionUpdate: 'usage_update', used, size: 200_000 })
+
+it('sends everything again once the reported context falls below 60% of its peak, without recording usage', async () => {
+  const base = input()
+  const kind = async (...used: unknown[]) => sentKind(await completedTurn(base, {}, ...used.map(contextSize)))
+  expect(await kind(100_000)).toBe('full')
+  // A later report raises the peak; exactly 60% of it and unreadable values are not a compaction
+  expect(await kind(120_000)).toBe('reminder')
+  expect(await kind(72_000, '10', -1, null)).toBe('reminder')
+  expect(await kind()).toBe('reminder')
+  expect(await kind(71_999)).toBe('reminder')
+  expect(await kind(50_000)).toBe('full')
+  // The new full turn starts a new peak, and a drop inside one turn counts too
+  expect(await kind(40_000)).toBe('reminder')
+  expect(await kind(90_000, 30_000, 95_000)).toBe('reminder')
+  expect(await kind()).toBe('full')
+  expect(events.filter(event => event.type === 'turn_ended' && 'usage' in event)).toEqual([])
+  expect(events.filter(event => event.type === 'item')).toEqual([])
+})
+
+it('notices a compaction reported before the prompt is accepted', async () => {
+  const base = input()
+  await completedTurn(base, { resumeId: null }, contextSize(100_000))
+  handlers['session/prompt'] = () => {
+    setImmediate(() => servers.at(-1)!.update(contextSize(10_000)))
+    return HANG
+  }
+  await completedTurn(base)
+  handlers['session/prompt'] = () => HANG
+  expect(sentKind(await completedTurn(base))).toBe('full')
+})
+
+it('preserves memory withdrawals on resumed full refreshes and drops them only on a fresh conversation', async () => {
+  const base = { ...input(), workContext: { workItemId: 'w1', parentId: null, hasChildren: false } }
+  const initial = renderMemoryPrefix({ prefix: [
+    { entryId: 'old', kind: 'do_not', title: 'Old rule', stale: false },
+    { entryId: 'keep', kind: 'do_not', title: 'Keep rule', stale: false },
+  ], awaitingConfirmation: false, delivered: null }).text!
+  await completedTurn(base, { resumeId: null, memory: { block: initial, full: initial } })
+
+  const nextPrefix = [{ entryId: 'keep', kind: 'do_not' as const, title: 'Keep rule', stale: false }]
+  const withWithdrawal = renderMemoryPrefix({ prefix: nextPrefix, awaitingConfirmation: false, delivered: { digest: 'd1', entryIds: ['old', 'keep'] } }).text!
+  const withoutWithdrawal = renderMemoryPrefix({ prefix: nextPrefix, awaitingConfirmation: false, delivered: null }).text!
+  expect(withWithdrawal).toContain('Withdrawn since the previous block: [old]')
+  expect(withoutWithdrawal).not.toContain('Withdrawn')
+
+  // hasChildren change forces a resumed full refresh: keep the withdrawal line intact.
+  const resumedFull = await completedTurn(base, {
+    workContext: { workItemId: 'w1', parentId: null, hasChildren: true },
+    memory: { block: withWithdrawal, full: withoutWithdrawal },
+  })
+  expect(sentKind(resumedFull)).toBe('full')
+  expect(resumedFull[1]).toContain('Withdrawn since the previous block: [old]')
+
+  // A refused resume opens a fresh conversation: no prior history, so send memory.full without withdrawals.
+  handlers['session/resume'] = () => ({ error: { code: -32602, message: 'Missing session' } })
+  const fallbackFresh = await completedTurn(base, {
+    workContext: { workItemId: 'w1', parentId: null, hasChildren: true },
+    memory: { block: withWithdrawal, full: withoutWithdrawal },
+  })
+  expect(sentKind(fallbackFresh)).toBe('full')
+  expect(fallbackFresh[1]).toContain('Keep rule')
+  expect(fallbackFresh[1]).not.toContain('Withdrawn')
+})
+
+it('keeps the recorded conversation state when a retry fails before session/prompt', async () => {
+  profile.config = { model: 'modelChoice' }
+  const modelOptions = [{ id: 'modelChoice', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }, { value: 'slow', name: 'Slow' }] }]
+  handlers['session/new'] = () => ({ sessionId: 'native-session', configOptions: modelOptions })
+  handlers['session/resume'] = () => ({ configOptions: modelOptions })
+  const base = input()
+  await completedTurn(base, { resumeId: null })
+
+  handlers['session/set_config_option'] = () => ({ error: { code: -32603, message: 'Temporary option error' } })
+  await expect(runtime.dispatchTurn({ ...base, resumeId: 'native-session', agentConfig: { model: 'slow', effort: null, serviceTier: null } })).rejects.toMatchObject({ kind: 'rejected' })
+
+  handlers['session/set_config_option'] = () => ({ configOptions: modelOptions })
+  const next = await completedTurn(base, { contextUnchanged: true })
+  expect(sentKind(next)).toBe('reminder')
 })

@@ -1,3 +1,4 @@
+import type { McpMode } from '@vis/protocol'
 import type { AgentDescriptor } from '@vis/workbench-core'
 
 export const claudeDescriptor: AgentDescriptor = {
@@ -18,3 +19,6 @@ export const claudeSandbox = {
   runtimeHomeVariable: 'CLAUDE_CONFIG_DIR',
   dataRuntimeDirectory: 'agents/claude' as const,
 }
+
+// Claude Code defers MCP tools by default; wide keeps all tools searchable while capping oversized schemas (RFC 0066).
+export const claudeMcpMode: McpMode = 'wide'

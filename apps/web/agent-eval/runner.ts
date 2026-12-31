@@ -13,6 +13,7 @@ import { killTree } from '../../../packages/workbench/core/src/kill-tree'
 import { assertFreeProviders, assertMockConfiguration, parseOptions, prepareDirectories, type Options } from './safety'
 import { buildFixture, finishedChildren, mainSlot, pause, requestId, snapshotEpisode, type Call, type Fixture } from './fixtures'
 import { extract, runChecks, type Check, type Evidence, type TimelineProposalSnapshot } from './checks'
+import { extractTurnUsage, type ScenarioUsage } from './usage'
 import { collectTimelineTools } from './timeline-ops-checks'
 import { describeAgentConfig, pinAgentConfig } from './agent-config'
 import { createFirstTextTimer, turnTimings, type FirstTextTimer, type PromptSend } from './first-text'
@@ -23,7 +24,7 @@ import scenarios from './scenarios.json'
 type Scenario = typeof scenarios[number]
 type Result = {
   agent: string; scenario: string; result: string; execution: string; durationMs: number
-  toolCalls: number; toolErrors: number; checks: Check[]; error?: string
+  toolCalls: number; toolErrors: number; checks: Check[]; usage: ScenarioUsage; mcp: { viaCall: number; describe: number }; error?: string
 }
 const json = (path: string, value: unknown) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
@@ -85,20 +86,36 @@ function versions(options: Options) {
   return result
 }
 
-function writeSummary(options: Options, results: Result[], metadata: unknown, failure?: string) {
+/** The token cells of a report row. An incomplete count reads as such, never as a number. */
+function tokenCells({ complete, partial, totals }: ScenarioUsage) {
+  const cells = [totals.inputTokens, totals.cachedInputTokens, totals.cacheWriteInputTokens, totals.outputTokens, totals.modelCalls]
+  return cells.map(value => !complete ? 'incomplete' : value === null ? 'not reported' : `${value}${partial ? ' (partial)' : ''}`).join(' | ')
+}
+
+function usageNotes({ complete, missingTurns, unreportedTurns, partial }: ScenarioUsage) {
+  return [
+    ...(complete ? [] : [`- Usage incomplete: ${missingTurns.length ? `completed turns without usage: ${missingTurns.join(', ')}` : 'no completed turn was observed'}`]),
+    ...(unreportedTurns.length ? [`- Turns that did not complete and reported no usage, left out of the totals: ${unreportedTurns.join(', ')}`] : []),
+    ...(partial ? ['- Usage is partial: some subagent or foreign-thread activity could not be attributed'] : []),
+  ]
+}
+
+/** Exported for the report tests. */
+export function writeSummary(options: Options, results: Result[], metadata: unknown, failure?: string) {
   json(join(options.out, 'results.json'), { metadata, results, ...(failure ? { error: failure } : {}) })
-  const rows = results.map(result => `| ${result.agent} | ${result.scenario} | ${result.result} | ${result.execution} | ${result.toolCalls} | ${result.toolErrors} | ${(result.durationMs / 1000).toFixed(2)} |`)
+  const rows = results.map(result => `| ${result.agent} | ${result.scenario} | ${result.result} | ${result.execution} | ${result.toolCalls} | ${result.toolErrors} | ${(result.durationMs / 1000).toFixed(2)} | ${tokenCells(result.usage)} |`)
   writeFileSync(join(options.out, 'report.md'), [
     '# RFC 0026 agent evaluation', '',
     options.dryRun ? 'Dry run with fake Codex. Semantic failures are expected; this run verifies plumbing only.' : 'Real-agent run. Free built-in providers only (Mock, local render, and local Baku where installed).', '',
-    '| Agent | Scenario | Result | Execution | Tool calls | Tool errors | Seconds |',
-    '| --- | --- | --- | --- | ---: | ---: | ---: |', ...rows, '',
-    ...results.flatMap(result => [`## ${result.agent} / ${result.scenario}`, '', ...result.checks.map(check => `- **${check.result}** ${check.id}: ${check.detail}`), ...(result.error ? [`- Execution error: ${result.error}`] : []), '']),
+    '| Agent | Scenario | Result | Execution | Tool calls | Tool errors | Seconds | input | cached | cacheWrite | output | modelCalls |',
+    '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |', ...rows, '',
+    ...results.flatMap(result => [`## ${result.agent} / ${result.scenario}`, '', ...result.checks.map(check => `- **${check.result}** ${check.id}: ${check.detail}`), ...usageNotes(result.usage), ...(result.error ? [`- Execution error: ${result.error}`] : []), '']),
     '## Interpretation', '',
     '- Baseline guide reads are informational; RFC 0029 previz scenarios explicitly check the required previz guide read.',
     '- Review means human judgment or missing adapter observability, never an automatic pass.',
     '- Q1 remains review: Mock/render do not count toward daily paid-agent quotas (packages/generation/src/quota.ts). Limits of 1 are configured; 0 means unlimited. No paid provider or artificial quota error is used.',
-    '- Transcripts are fully paginated, but the product truncates individual tool results and does not expose token usage. Native tool activity may be absent from current adapters.',
+    '- Transcripts are fully paginated, but the product truncates individual tool results. Native tool activity may be absent from current adapters.',
+    '- Token columns sum every turn of every session in the project, as its adapter reported it; input includes cached and cache-write tokens.',
     '- Scenario timings include fixture setup, turns, approvals, pending jobs and recording. See timing.json for boundaries.',
     ...(failure ? ['', `Runner error: ${failure}`] : []), '',
   ].join('\n'), { mode: 0o600 })
@@ -430,18 +447,21 @@ export async function scenarioRun(options: Options, agent: Options['agents'][num
     if (skills) json(join(path, 'skills.json'), skills)
     if (earlierEpisode) json(join(path, 'earlier-episode.json'), earlierEpisode)
     json(join(path, 'checks.json'), checks)
-    json(join(path, 'timing.json'), { startedAt: start, promptSentAt, turnEndedAt: endedAt, finishedAt: Date.now(), durationMs: Date.now() - start, timeoutMs: options.timeoutMs, agentConfig: agentConfig ?? null, turns: session ? turnTimings(firstText, session.sessionId, sends, items) : [] })
+    // From the events, not this session's transcript, so that child sessions count
+    const usage = extractTurnUsage(evidence.events)
+    const turns = session ? turnTimings(firstText, session.sessionId, sends, items).map(row => ({ ...row, usage: (row.turnId === null ? undefined : usage.turns.get(row.turnId)) ?? null })) : []
+    json(join(path, 'timing.json'), { startedAt: start, promptSentAt, turnEndedAt: endedAt, finishedAt: Date.now(), durationMs: Date.now() - start, timeoutMs: options.timeoutMs, agentConfig: agentConfig ?? null, turns, usage: usage.summary })
     const result = checks.some(check => check.result === 'fail') ? 'fail' : checks.some(check => check.result === 'review') ? 'review' : 'pass'
     json(join(path, 'result.json'), { execution, result, error })
     console.log(`${agent}/${scenario.id}: ${result} (${execution})`)
     // The returned score is independent of runner plumbing; fake-agent semantic failures are expected.
-    return { agent, scenario: scenario.id, result, execution, durationMs: Date.now() - start, toolCalls: extracted.calls.length, toolErrors: extracted.errors.length, checks, ...(error ? { error } : {}) }
+    return { agent, scenario: scenario.id, result, execution, durationMs: Date.now() - start, toolCalls: extracted.calls.length, toolErrors: extracted.errors.length, checks, usage: usage.summary, mcp: extracted.mcp, ...(error ? { error } : {}) }
   }
 }
 
 export async function main(args: string[], root: string, buildAlignment: (root: string, dataDir: string) => Promise<string>) {
   if (args.includes('--help')) {
-    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--alignment before|after] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--model <id>] [--effort <level>] [--dry-run]')
+    console.log('Usage: pnpm --filter @vis/web agent-eval --data-dir <fresh-path> [--agents codex,deepseek,minimax-code,codebuddy] [--alignment before|after] [--scenarios G1,S2] [--out <fresh-path>] [--timeout-ms 1200000] [--model <id>] [--effort <level>] [--mcp-mode progressive|c1|c1-terse|c2|wide|flat] [--dry-run]')
     return
   }
   const suite = scenarios.filter(scenario => Boolean(scenario.skills) === args.includes('--alignment'))
@@ -478,7 +498,7 @@ export async function main(args: string[], root: string, buildAlignment: (root: 
       limits: { maxConcurrent: 1, dailyImage: 1, dailyVideo: 1, dailyAudio: 1 },
     })
     assertMockConfiguration(JSON.parse(readFileSync(join(options.dataDir, 'providers.json'), 'utf8')))
-    const env: NodeJS.ProcessEnv = { ...process.env, VIS_DATA_DIR: options.dataDir, VIS_CLI_BIN_DIR: join(root, 'apps/cli/dist'), VIS_PROJECTS_DIR: options.projectsDir }
+    const env: NodeJS.ProcessEnv = { ...process.env, VIS_DATA_DIR: options.dataDir, VIS_CLI_BIN_DIR: join(root, 'apps/cli/dist'), VIS_PROJECTS_DIR: options.projectsDir, VIS_MCP_MODE: options.mcpMode }
     if (options.dryRun) env.VIS_CODEX_PATH = join(root, 'apps/web/e2e/fake-codex.mjs')
     if (options.alignment) privateBundle = await buildAlignment(root, options.dataDir)
     daemon = spawn(process.execPath, [privateBundle ?? studiodPath], { cwd: root, env: studiodChildEnv(env), stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' })

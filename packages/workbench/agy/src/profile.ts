@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { devNull } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { isMethodName, listCapabilities, toolNameOf } from '@vis/protocol'
+import { AGENT_MCP_TOOL_NAMES } from '@vis/protocol'
 import { MCP_SERVER, type AcpAgentProfile, type AcpToolCall, type AcpToolClassification } from '@vis/workbench-core'
 import { adcEnvironment, agyAuthRequired, agyDescriptor, agyKeychainBinary, agyKeychainUnavailable, agyKeychainRuntime, agySandbox, agySandboxRequired, agySettings, proxyEnvironment } from './descriptor'
 import { agyHiddenNames, agyKeychainClient, agyRuntimeCustomizations, resetAgyCustomizations } from './keychain'
 import { resolveAgy, type ResolveAgyOptions } from './resolve'
 
-const visTools = new Set(listCapabilities('agent').flatMap(({ method }) =>
-  isMethodName(method) && !method.startsWith('capabilities.') ? [`mcp_${MCP_SERVER}_${toolNameOf(method)}`] : []))
+const visTools = new Set(AGENT_MCP_TOOL_NAMES.map(name => `mcp_${MCP_SERVER}_${name}`))
 
 function writePaths(tool: AcpToolCall): string[] | undefined {
   const path = tool.rawInput?.Path
@@ -120,6 +119,9 @@ export function agyProfile(options: ResolveAgyOptions & { dataDir: string }): Ac
     secretEnv: ['GEMINI_API_KEY'],
     // NO_PROXY is a host bypass list, not a URL, so it is forwarded but never parsed for credentials.
     credentialUrlEnv: proxyEnvironment.filter(key => !/^no_proxy$/i.test(key)),
+    // agy 1.5.26+ defers MCP tools behind call_mcp_tool and local schema files by default; opting the small c2 vis server
+    // into eager loading preserves native mcp_vis_* auto-approval without dropping tools or opening file-read exceptions (RFC 0066).
+    sessionMeta: { antigravity: { eagerMcpServers: [MCP_SERVER] } },
     instructions: 'prompt',
     config: { model: 'model', effort: 'thought_level', permission: { id: 'mode', ask: 'default' } },
     classifyTool: classifyAgyTool,
