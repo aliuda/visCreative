@@ -82,6 +82,17 @@ it('teaches creating a storyboard as a script node with an example the contract 
   ])
 })
 
+it('prefers delivering assembled edits as editable timeline nodes so authors can inspect and adjust cuts', () => {
+  expect(CORE_INSTRUCTIONS).toContain('prefer delivering a native, editable timeline node')
+  expect(CORE_INSTRUCTIONS).toContain('clearly understand the cut and adjust shots, pacing and tracks directly')
+  const timelineGuide = getGuide('timeline').guide!.body
+  expect(timelineGuide).toContain("prefer delivering a native kind: 'timeline' node")
+  expect(timelineGuide).toContain('understand the current edit')
+  expect(timelineGuide).toContain('place them on the timeline')
+  const mediaGuide = getGuide('media').guide!.body
+  expect(mediaGuide).toContain('prefer the timeline guide to deliver an editable timeline node')
+})
+
 it('teaches exact organize proposal mode limits in core instructions and the canvas guide', () => {
   expect(CORE_INSTRUCTIONS).toContain('groups creates titled frames in the order you specify')
   expect(CORE_INSTRUCTIONS).toContain('inPlace keeps spatial order without creating frames or headings')
