@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id } from './common'
+import { TurnSpeed } from './usage'
 import { NodeView } from './canvas'
 import { JobView } from './generation'
 import { MediaTaskView } from './operations'
@@ -132,6 +133,7 @@ export const events = {
 export const NOTIFICATIONS = {
   'events.event': SpaceEvent,
   'events.transient': TransientEvent,
+  'events.turnSpeed': TurnSpeed,
   'events.mediaProgress': MediaTaskProgress,
   // Global configuration changes only prompt rereading providers.list and are not stored in space events; reread on reconnect as well.
   'events.spacesChanged': z.strictObject({}),

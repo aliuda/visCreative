@@ -71,6 +71,9 @@ type Run = {
   acpSessionId: string | null
   translate: ReturnType<typeof createTranslator> | null
   toolCalls: Map<string, Record<string, unknown>>
+  clock: DispatchInput['clock']
+  promptSent: boolean
+  resultAt?: number
   permissionsExpanded: boolean
   readonly handedOver: boolean
   accepted: boolean
@@ -83,6 +86,7 @@ type Run = {
   pendingApprovals: number
   /** Recorded only if this turn completes; absent on the launch channel */
   sent?: Sent
+  contextPeak: number
   compacted: boolean
   done: Promise<void>
   resolveDone(): void
@@ -241,30 +245,55 @@ export function createAcpRuntime(
     wait(allowed(), allowed())
   }
 
-  function handleUpdate(run: Run, params: any) {
-    if (params?.sessionId !== run.acpSessionId || !run.translate) return
+  function receiveUpdate(run: Run, params: any) {
+    if (disposed || run.ended || run.interrupted || !run.promptSent || runs.get(run.sessionId) !== run ||
+      params?.sessionId !== run.acpSessionId || !run.translate) return
     const update = params.update
-    if (update?.toolCallId && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
-      run.toolCalls.set(update.toolCallId, { ...run.toolCalls.get(update.toolCallId), ...update })
+    const { clock } = run
+    if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+      const id = update.toolCallId
+      const previous = run.toolCalls.get(id)
+      const tool = { ...previous, ...update }
+      if (id) run.toolCalls.set(id, tool)
+      if (clock && (typeof id !== 'string' || !id)) {
+        clock.segment()
+        clock.uncertain()
+      } else if (clock && (!previous || previous.status !== tool.status)) {
+        // Detail-only patches keep the merged status. They must not reopen or close a pause twice.
+        if (tool.status === 'in_progress') clock.pause(`tool:${id}`)
+        else if (tool.status === 'completed' || tool.status === 'failed') {
+          if (previous?.status !== 'completed' && previous?.status !== 'failed') clock.resume(`tool:${id}`)
+        } else clock.segment()
+      }
+    } else if (clock && update?.content?.type === 'text' && typeof update.content.text === 'string') {
+      if (update.sessionUpdate === 'agent_message_chunk') clock.text(update.content.text, typeof update.messageId === 'string' ? update.messageId : undefined)
+      if (update.sessionUpdate === 'agent_thought_chunk') clock.thought(update.content.text)
     }
+    noteContextSize(run, update)
     activity(run)
     if (!run.accepted) {
-      run.backlog.push(params.update)
+      run.backlog.push(update)
       run.onFirstUpdate?.()
       return
     }
-    if (run.ended) return
-    noteContextSize(run, update)
-    for (const item of run.translate(params.update)) report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, ...item })
+    deliverUpdate(run, update)
+  }
+
+  // Admission replays transcript items only. Arrival times and the latest tool state already belong to this run.
+  function deliverUpdate(run: Run, update: any) {
+    if (run.ended || !run.translate) return
+    for (const item of run.translate(update)) report({ type: 'item', sessionId: run.sessionId, turnId: run.turnId, ...item })
   }
 
   // ACP has no compaction event; a context far below its peak is the only sign, and not every Agent reports sizes
   function noteContextSize(run: Run, update: any) {
-    if (!run.sent || update?.sessionUpdate !== 'usage_update') return
+    if (update?.sessionUpdate !== 'usage_update') return
     const used: unknown = update.used
     if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return
-    if (run.sent.used > 0 && used < run.sent.used * 0.6) run.compacted = true
-    run.sent.used = Math.max(run.sent.used, used)
+    const peak = run.sent?.used ?? run.contextPeak
+    if (peak > 0 && used < peak * 0.6) run.compacted = true
+    run.contextPeak = Math.max(peak, used)
+    if (run.sent) run.sent.used = run.contextPeak
   }
 
   async function handleRequest(run: Run, method: string, params: any): Promise<unknown> {
@@ -317,11 +346,18 @@ export function createAcpRuntime(
     throw new RpcRequestError(-32601, `Unsupported request: ${method}`)
   }
 
+  function closeClock(run: Run, status: TurnStatus) {
+    const clock = run.clock
+    run.clock = undefined
+    return clock?.close(status, run.resultAt)
+  }
+
   /** Close the session so the Agent flushes to disk, then stop the process; only then report turn completion so the next resume finds the session no longer in use */
   function finish(run: Run, status: TurnStatus, usage?: TurnUsage): Promise<void> {
     // A second caller, such as process exit during a prompt ending, must wait too: disposal closes the database after `done`.
     if (run.ended) return run.finishing ?? Promise.resolve()
     run.ended = true
+    const timing = closeClock(run, status)
     clearTimeout(run.inactivityTimer)
     // Any other ending, or a compaction, leaves no record, so the next turn sends everything again
     if (status === 'completed' && run.sent && !run.compacted && !run.interrupted) conversations.set(run.sessionId, run.sent)
@@ -330,7 +366,7 @@ export function createAcpRuntime(
       await stop(run, true)
       if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
       exit(run.instanceId, status)
-      report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(usage ? { usage } : {}) })
+      report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(usage ? { usage } : {}), ...(timing && !run.compacted ? { timing } : {}) })
     })()
     return run.finishing
   }
@@ -351,6 +387,7 @@ export function createAcpRuntime(
     if (run.ended) return run.finishing
     run.interrupted = status === 'interrupted'
     run.ended = true
+    closeClock(run, status)
     clearTimeout(run.inactivityTimer)
     const killed = killTree(run.child, 'SIGKILL')
     run.finishing = killed
@@ -371,6 +408,14 @@ export function createAcpRuntime(
     stopPreparing(sessionId, turnId)
     const run = runs.get(sessionId)
     if (run?.turnId === turnId) await terminate(run, 'interrupted')
+  }
+
+  function checkStart(input: DispatchInput, stopped = false) {
+    const reason = disposed ? `${profile.label} runtime is closed` : stopped ? STOPPED_BEFORE_START
+      : runs.has(input.sessionId) || preparing.has(input.sessionId) ? 'This session already has an active turn' : undefined
+    if (!reason) return
+    input.clock?.close(stopped ? 'interrupted' : 'failed')
+    throw new DispatchError('rejected', reason)
   }
 
   return {
@@ -478,9 +523,8 @@ export function createAcpRuntime(
     },
 
     async dispatchTurn(input) {
-      if (disposed) throw new DispatchError('rejected', `${profile.label} runtime is closed`)
       // A second dispatch while one is still preparing would replace its Stop marker, so it is refused like a running turn.
-      if (runs.has(input.sessionId) || preparing.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+      checkStart(input)
       const pending = { turnId: input.turnId, stopped: false }
       preparing.set(input.sessionId, pending)
       let prepared: Awaited<ReturnType<typeof prepare>>
@@ -488,23 +532,26 @@ export function createAcpRuntime(
         prepared = await prepare(input.sessionId, input.projectContext && skillRoots(input.projectContext), input.workContext, undefined, input.handOver && { projectDir: input.projectContext?.rootPath })
       } catch (error) {
         // Nothing has started yet, so the message was certainly not delivered.
+        input.clock?.close('failed')
         throw error instanceof DispatchError ? error : new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)
       } finally {
         if (preparing.get(input.sessionId) === pending) preparing.delete(input.sessionId)
       }
       // Preparing may wait for a signature check; Stop, another dispatch or disposal can land meanwhile.
-      if (disposed) throw new DispatchError('rejected', `${profile.label} runtime is closed`)
-      if (pending.stopped) throw new DispatchError('rejected', STOPPED_BEFORE_START)
-      if (runs.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+      checkStart(input, pending.stopped)
       const { cwd, sandbox } = prepared
-      const { token, tokenHash } = opts.issueToken()
-      const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
-
+      let token: string
+      let instanceId: string | undefined
       let child: ChildLike
       try {
+        const issued = opts.issueToken()
+        token = issued.token
+        instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash: issued.tokenHash }, now())
         child = launch(prepared)
         if (sandbox.notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: sandbox.notice } })
       } catch (error) {
+        input.clock?.close('failed')
+        if (!instanceId) throw error
         exit(instanceId, 'start_failed')
         throw new DispatchError('rejected', `Cannot start ${profile.label}: ${scrub(errorMessage(error))}`)
       }
@@ -524,6 +571,8 @@ export function createAcpRuntime(
         acpSessionId: null,
         translate: null,
         toolCalls: new Map(),
+        clock: input.clock,
+        promptSent: false,
         permissionsExpanded: !sandbox.notice,
         // Read at every use: the author may hand over while this turn runs. A turn launched in one keeps its rules to the end.
         get handedOver() { return input.handOver !== undefined || (!disposed && activeHandOver(db, input.sessionId) !== undefined) },
@@ -534,6 +583,7 @@ export function createAcpRuntime(
         onFirstUpdate: undefined,
         pendingApprovals: 0,
         compacted: false,
+        contextPeak: 0,
         done: new Promise<void>(r => { resolveDone = r }),
         resolveDone: () => resolveDone(),
       }
@@ -550,7 +600,7 @@ export function createAcpRuntime(
         else resolveDone()
       })
       run.peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
-        onNotification: (method, params) => { if (method === 'session/update') handleUpdate(run, params) },
+        onNotification: (method, params) => { if (method === 'session/update') receiveUpdate(run, params) },
         onRequest: (method, params) => {
           activity(run)
           return handleRequest(run, method, params)
@@ -664,9 +714,17 @@ export function createAcpRuntime(
         }
         // Forget before sending: a turn that fails or whose delivery is unknown must not count
         conversations.delete(input.sessionId)
+        run.promptSent = true
+        run.clock?.start()
         prompt = run.peer.request('session/prompt', { sessionId: run.acpSessionId, prompt: parts })
-        prompt.catch(() => {})
+        // A fast result can beat admission. Exclude backlog translation and teardown from the measured interval.
+        const settled = () => {
+          run.promptSent = false
+          if (run.clock) run.resultAt = run.clock.now()
+        }
+        void prompt.then(settled, settled)
       } catch (error) {
+        closeClock(run, run.interrupted ? 'interrupted' : 'failed')
         if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
         startingChildren.delete(child)
         await closeSession(run.peer, run.acpSessionId)
@@ -695,6 +753,7 @@ export function createAcpRuntime(
         if (disposed) throw new Error(`${profile.label} runtime is closed`)
         if (raced !== 'admitted') early = raced
       } catch (error) {
+        closeClock(run, run.interrupted ? 'interrupted' : 'failed')
         if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
         await stop(run)
         // The Agent refused the prompt before running it, so this is a provable nonreceipt like any other RPC refusal.
@@ -719,7 +778,7 @@ export function createAcpRuntime(
       run.accepted = true
       activity(run)
       // The turn continues in the background; dispatchTurn only reports acceptance
-      for (const update of run.backlog.splice(0)) handleUpdate(run, { sessionId: run.acpSessionId, update })
+      for (const update of run.backlog.splice(0)) deliverUpdate(run, update)
       const settle = early ? Promise.resolve(early.result) : prompt
       settle.then(
         result => finish(run, run.interrupted ? 'interrupted' : stopStatus(result?.stopReason), promptUsage(result?.usage)),
@@ -747,6 +806,7 @@ export function createAcpRuntime(
       if (!run || run.turnId !== turnId || run.ended) return
       stopGroupOnExit(run.child)
       run.interrupted = true
+      closeClock(run, 'interrupted')
       clearTimeout(run.inactivityTimer)
       run.peer.notify('session/cancel', { sessionId: run.acpSessionId })
       // Stop the process if still running after the grace period, then finalize as interrupted after process exit
@@ -759,12 +819,13 @@ export function createAcpRuntime(
 
     async dispose() {
       disposed = true
-      for (const child of startingChildren) void killTree(child, 'SIGKILL')
       const all = [...processes]
       for (const run of all) {
         run.interrupted = true
+        closeClock(run, 'interrupted')
         clearTimeout(run.inactivityTimer)
       }
+      for (const child of startingChildren) void killTree(child, 'SIGKILL')
       // Wait for the whole tree to be stopped: on Windows children (MCP servers, commands) would otherwise keep the workspace busy
       await Promise.all(all.map(run => killTree(run.child, 'SIGKILL')))
       await Promise.all(all.map(r => r.done))

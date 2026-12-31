@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream'
 import { existsSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, eq, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
-import { type ApprovalRequest, type ChildLike, createSessionService, type DispatchInput, type SessionService } from '@vis/workbench-core'
+import { type AgentEvent, type ApprovalRequest, type ChildLike, createSessionService, type DispatchInput, type SessionService, TurnClock } from '@vis/workbench-core'
 import { type CodexRuntimeOptions, createCodexRuntime } from './adapter'
 import * as sandbox from '@vis/workbench-core'
 
@@ -1019,6 +1019,212 @@ describe('Failure and interruption', () => {
     servers[0]!.exit()
     await until(() => turnOf(a.messageId).status === 'interrupted')
     expect(message(a.messageId).deliveryState).toBe('delivered')
+  })
+})
+
+describe('Codex output timing', () => {
+  const ids = { threadId: 'thr_new', turnId: 't1' }
+  const delta = 'item/agentMessage/delta'
+  const completed = { threadId: ids.threadId, turn: { id: ids.turnId, status: 'completed' } }
+  let at: number
+  let timer: TurnClock
+  let live: (number | null)[]
+  let ends: Extract<AgentEvent, { type: 'turn_ended' }>[]
+  beforeEach(() => {
+    at = 100
+    ends = []
+    live = []
+    runtime = createCodexRuntime({ ...runtimeContext, report(event) {
+      if (event.type === 'turn_ended') ends.push(event)
+      runtimeContext.report(event)
+    } }, runtimeOptions)
+    const dispatch = runtime.dispatchTurn
+    vi.spyOn(runtime, 'dispatchTurn').mockImplementation(input => {
+      timer = new TurnClock({ sessionId: input.sessionId, turnId: input.turnId, now: () => at, emit: event => live.push(event.live) })
+      for (const method of ['start', 'text', 'thought', 'pause', 'resume', 'segment', 'close'] as const) vi.spyOn(timer, method)
+      return dispatch({ ...input, clock: timer })
+    })
+  })
+
+  it('stamps the backlog at receipt, skipping history, unrelated events, synthetic separators and completed text', async () => {
+    handlers['thread/start'] = () => {
+      servers[0]!.notify(delta, { ...ids, itemId: 'm', delta: 'history' })
+      servers[0]!.notify('turn/completed', completed)
+      at = 900
+      return { thread: { id: ids.threadId } }
+    }
+    handlers['model/list'] = () => { at = 1000; return { data: [] } }
+    agentConfig = { model: null, effort: null, serviceTier: null }
+    handlers['turn/start'] = () => {
+      const server = servers[0]!
+      at = 1010
+      server.notify(delta, { ...ids, threadId: 'other', itemId: 'm', delta: 'foreign' })
+      server.notify(delta, { ...ids, turnId: 'old', itemId: 'm', delta: 'previous' })
+      server.notify(delta, { turnId: ids.turnId, itemId: 'm', delta: 'unidentified' })
+      server.notify('turn/completed', { ...completed, threadId: 'other' })
+      server.notify('item/reasoning/summaryPartAdded', { ...ids, itemId: 'r', summaryIndex: 1 })
+      at = 1100
+      server.notify('item/reasoning/summaryTextDelta', { ...ids, itemId: 'r', delta: 'thought' })
+      at = 1300
+      server.notify(delta, { ...ids, itemId: 'm', delta: 'first' })
+      at = 1600
+      server.notify(delta, { ...ids, itemId: 'm', delta: ' next' })
+      at = 1900
+      server.notify(delta, { ...ids, itemId: 'm', delta: ' last' })
+      server.notify(...item('completed', 't1', { type: 'agentMessage', id: 'm', text: 'first next last' }))
+      server.notify(...tokenUsage('t1', breakdown(100, 10, 7), breakdown(100, 10, 7)))
+      at = 2100
+      server.notify('turn/completed', completed)
+      at = 5000
+      expect(timer.text).not.toHaveBeenCalled()
+      return { turn: { id: ids.turnId } }
+    }
+    send(newSession(), 'time me')
+    await sessions.idle()
+    expect(timer.start).toHaveBeenCalledOnce()
+    expect(vi.mocked(timer.thought).mock.calls[0]).toEqual(['thought', 1100])
+    expect(timer.thought).not.toHaveBeenCalledWith('\n\n', 1010)
+    expect(live).toEqual([])
+    expect(vi.mocked(timer.text).mock.calls).toEqual([['first', 'm', 1300], [' next', 'm', 1600], [' last', 'm', 1900]])
+    expect(timer.close).toHaveBeenCalledOnce()
+    expect(ends).toHaveLength(1)
+    expect(ends[0]).toMatchObject({ status: 'completed', timing: { activeMs: 1100, firstOutputMs: 100 }, usage: { outputTokens: 7 } })
+  })
+
+  it('publishes only visible pieces, clears on a tool and never bridges a retry or an unassigned piece', async () => {
+    send(newSession(), 'time me')
+    await sessions.idle()
+    const server = servers[0]!
+    const piece = (time: number, itemId = 'same') => {
+      at = time
+      server.notify(delta, { ...ids, itemId, delta: 'text' })
+    }
+    piece(200)
+    server.notify('item/reasoning/textDelta', { ...ids, itemId: 'r', delta: 'thinking' })
+    piece(500)
+    piece(800)
+    expect(live).toEqual([2000 / 600])
+    at = 900
+    server.notify(...item('started', 't1', { type: 'fileChange', id: 'file' }))
+    expect(live).toEqual([2000 / 600, null])
+    at = 1100
+    server.notify(...item('completed', 't1', { type: 'fileChange', id: 'file' }))
+    piece(1500)
+    piece(1800)
+    server.notify('error', { ...ids, willRetry: true })
+    piece(2100)
+    piece(2400)
+    piece(2700, '')
+    piece(3000)
+    piece(3300)
+    server.notify('turn/completed', completed)
+    expect(live).toEqual([2000 / 600, null])
+    expect(ends[0]?.timing).toEqual({ firstOutputMs: 100, activeMs: 3000 })
+  })
+
+  it('unions native tool waits including a file change and starts a fresh segment on a retry with the same item ID', async () => {
+    send(newSession(), 'time me')
+    await sessions.idle()
+    const server = servers[0]!
+    at = 200
+    server.notify(delta, { ...ids, itemId: 'm', delta: 'before' })
+    at = 300
+    server.notify(...item('started', 't1', { type: 'commandExecution', id: 'shell' }))
+    at = 400
+    server.notify(...item('started', 't1', { type: 'fileChange', id: 'patch' }))
+    at = 500
+    server.notify(...item('completed', 't1', { type: 'commandExecution', id: 'shell' }))
+    at = 800
+    server.notify(...item('completed', 't1', { type: 'fileChange', id: 'patch' }))
+    at = 900
+    server.notify(delta, { ...ids, itemId: 'm', delta: 'after' })
+    const segments = vi.mocked(timer.segment).mock.calls.length
+    server.notify('error', { ...ids, willRetry: true, threadId: 'other' })
+    expect(timer.segment).toHaveBeenCalledTimes(segments)
+    server.notify('error', { ...ids, willRetry: true })
+    expect(timer.segment).toHaveBeenCalledTimes(segments + 1)
+    at = 1000
+    server.notify(delta, { ...ids, itemId: 'm', delta: 'retry' })
+    at = 1600
+    server.notify('turn/completed', completed)
+    expect(timer.start).toHaveBeenCalledOnce()
+    expect(vi.mocked(timer.pause).mock.calls).toEqual([['tool:shell', 300], ['tool:patch', 400]])
+    expect(vi.mocked(timer.resume).mock.calls).toEqual([['tool:shell', 500], ['tool:patch', 800]])
+    expect(ends[0]?.timing).toEqual({ activeMs: 1000, firstOutputMs: 100 })
+  })
+
+  it.each(['mcpToolCall', 'webSearch', 'imageView', 'dynamicToolCall', 'collabAgentToolCall', 'imageGeneration'])(
+    'omits active time for a %s completion without a start', async type => {
+      send(newSession(), 'time me')
+      await sessions.idle()
+      const server = servers[0]!
+      at = 200
+      server.notify(delta, { ...ids, itemId: 'm', delta: 'before' })
+      server.notify(...item('completed', 't1', { id: 'tool', type, path: 'sample.png', server: 'example', tool: 'read' }))
+      at = 1200
+      server.notify('turn/completed', completed)
+      expect(timer.resume).toHaveBeenCalledWith('tool:tool', 200)
+      expect(ends[0]?.timing).toEqual({ firstOutputMs: 100 })
+    })
+
+  it.each(['thread/compacted', 'item/completed'])('drops the measurement when %s signals compaction', async method => {
+    send(newSession(), 'time me')
+    await sessions.idle()
+    const server = servers[0]!
+    server.notify(method, { ...ids, item: { type: 'contextCompaction', id: 'cc' } })
+    server.notify(delta, { ...ids, itemId: 'm', delta: 'after' })
+    at = 1200
+    server.notify('turn/completed', completed)
+    expect(timer.text).not.toHaveBeenCalled()
+    expect(timer.close).toHaveBeenCalledOnce()
+    expect(ends[0]).not.toHaveProperty('timing')
+  })
+
+  it('finishes a legacy completion without claiming a measurement from an unidentified thread', async () => {
+    send(newSession(), 'time me')
+    await sessions.idle()
+    at = 1300
+    servers[0]!.notify('turn/completed', { turn: completed.turn })
+    expect(ends[0]?.status).toBe('completed')
+    expect(ends[0]).not.toHaveProperty('timing')
+    expect(timer.close).toHaveBeenCalledOnce()
+  })
+
+  it('closes on a rejected prompt without measuring buffered output', async () => {
+    handlers['turn/start'] = () => {
+      servers[0]!.notify(delta, { ...ids, itemId: 'm', delta: 'unaccepted' })
+      return { error: { code: -32602, message: 'Rejected' } }
+    }
+    send(newSession(), 'time me')
+    await sessions.idle()
+    expect(timer.text).not.toHaveBeenCalled()
+    expect(timer.close).toHaveBeenCalledOnce()
+    expect(vi.mocked(timer.close).mock.calls[0]?.[0]).toBe('failed')
+    expect(ends).toEqual([])
+  })
+
+  it.each(['interrupt', 'terminate', 'dispose', 'failed'])('closes before process cleanup on %s and omits timing', async mode => {
+    const sessionId = newSession()
+    const { messageId } = send(sessionId, 'time me')
+    await sessions.idle()
+    const turnId = turnOf(messageId).id
+    const server = servers[0]!
+    const kill = vi.spyOn(server, 'kill')
+    at = 200
+    server.notify(delta, { ...ids, itemId: 'm', delta: 'before' })
+    at = 1200
+    if (mode === 'dispose') await runtime.dispose()
+    else if (mode === 'terminate') await runtime.terminateTurn({ sessionId, turnId })
+    else if (mode === 'interrupt') {
+      await runtime.interruptTurn({ sessionId, turnId })
+      server.notify(delta, { ...ids, itemId: 'm', delta: 'late' })
+      server.notify('turn/completed', completed)
+    } else server.notify('turn/completed', { ...ids, turn: { id: 't1', status: 'failed' } })
+    expect(timer.close).toHaveBeenCalledOnce()
+    expect(timer.close).toHaveBeenCalledBefore(kill)
+    expect(timer.text).toHaveBeenCalledOnce()
+    expect(ends).toHaveLength(1)
+    expect(ends[0]).not.toHaveProperty('timing')
   })
 })
 

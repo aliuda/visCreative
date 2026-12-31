@@ -5,7 +5,7 @@ import type { ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from '@ant
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, eq, openSpaceDb, spaceSchema as s, type SpaceDb } from '@vis/storage'
 import { VisError } from '@vis/domain'
-import { AUTHOR_RULES, createSessionService, type SessionService } from '@vis/workbench-core'
+import { AUTHOR_RULES, createSessionService, TurnClock, type AgentEvent, type SessionService } from '@vis/workbench-core'
 import { createClaudeRuntime, type ClaudeRuntimeOptions } from './adapter'
 
 /** Controllable fake SDK call: tests push messages one by one or fail the process */
@@ -929,6 +929,7 @@ describe('Turn usage', () => {
     const model = (contextWindow: number) => ({ inputTokens: 90_000, outputTokens: 9000, cacheReadInputTokens: 500_000, cacheCreationInputTokens: 70_000, contextWindow })
     const payload = await run(resultWith(spent, { num_turns: 3, modelUsage: { small: model(200_000), large: model(1_000_000) } }))
     expect(payload.usage).toEqual({ ...measured, modelCalls: 3, modelContextWindow: 1_000_000 })
+    expect(payload).not.toHaveProperty('timing')
   })
 
   it.each([
@@ -944,6 +945,127 @@ describe('Turn usage', () => {
     const payload = await run({ ...result('error_during_execution'), usage: zeros, modelUsage: {}, num_turns: 0 } as unknown as SDKMessage)
     expect(payload.status).toBe('failed')
     expect(payload).not.toHaveProperty('usage')
+  })
+})
+
+describe('Claude SDK elapsed time', () => {
+  const tool = (id: string) => ({ type: 'tool_use', id, name: 'Read', input: {} })
+  const success = (usage: object = { input_tokens: 3, output_tokens: 40 }) => ({ ...result(), usage }) as SDKMessage
+  const retry = { type: 'system', subtype: 'api_retry' } as SDKMessage
+  const boundary = { type: 'system', subtype: 'compact_boundary' } as SDKMessage
+
+  function measured() {
+    const sessionId = newSession()
+    const turnId = 'sdk-turn'
+    const emit = vi.fn()
+    let now = 0
+    const meter = new TurnClock({ sessionId, turnId, emit, now: () => now })
+    const close = vi.spyOn(meter, 'close')
+    const ended: Extract<AgentEvent, { type: 'turn_ended' }>[] = []
+    runtime = createClaudeRuntime({ db, report: event => { if (event.type === 'turn_ended') ended.push(event) } }, {
+      ...runtimeOptions,
+      workDir: id => { now = 200; return runtimeOptions.workDir(id) },
+    })
+    nextQuery = q => { now = 500; q.push(init()) }
+    const input = { sessionId, turnId, sessionTitle: 'Test', titleSource: 'user' as const, text: 'Test', refs: [], inputSnapshotId: 'snapshot', resumeId: 'resume', clock: meter }
+    const deliver = async (at: number, ...messages: (SDKMessage | 'end')[]) => {
+      now = at
+      for (const msg of messages) calls[0]!.push(msg)
+      // Drain the fake iterator's microtasks before advancing the injected monotonic clock.
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    return { input, meter, close, ended, emit, deliver }
+  }
+
+  it('includes SDK initialization and retries, unions waits and stops at result before iterator cleanup', async () => {
+    const { input, meter, close, ended, emit, deliver } = measured()
+    const start = vi.spyOn(meter, 'start')
+    await runtime.dispatchTurn(input)
+    expect(calls[0]!.options.resume).toBe(input.resumeId)
+    await deliver(800, assistant('first', [{ type: 'text', text: 'Reading' }]))
+    await deliver(1000, assistant('tools', [tool('a'), tool('b')]))
+    meter.pause('approval:p', 1200)
+    await deliver(1400, toolResult('one', 'a', 'First'))
+    await deliver(1900, toolResult('two', 'b', 'Second'))
+    meter.resume('approval:p', 2100)
+    await deliver(2300, retry, retry)
+    await deliver(2500, assistant('last', [{ type: 'text', text: 'Done' }]))
+    await deliver(2900, success())
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledWith('completed')
+    expect(ended).toEqual([])
+    await deliver(9000, success({ output_tokens: 1000 }), 'end')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(ended).toHaveLength(1)
+    expect(ended[0]?.timing).toEqual({ activeMs: 1600 })
+    expect(ended[0]?.usage?.outputTokens).toBe(40)
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['unknown tool result', [toolResult('orphan', 'other', 'Done')]],
+    ['unfinished tool', [assistant('tools', [tool('one')])]],
+    ['duplicate tool', [assistant('tools', [tool('one'), tool('one')]), toolResult('done', 'one', 'Done')]],
+    ['text during a tool', [assistant('tools', [tool('one')]), assistant('text', [{ type: 'text', text: 'Writing' }]), toolResult('done', 'one', 'Done')]],
+    ['automatic compaction', [boundary]],
+  ] as const)('keeps usage without uncertain timing for %s', async (_, messages) => {
+    const { input, deliver, ended } = measured()
+    await runtime.dispatchTurn(input)
+    await deliver(1000, ...messages)
+    await deliver(2000, success(), 'end')
+    expect(ended[0]?.usage?.outputTokens).toBe(40)
+    expect(ended[0]).not.toHaveProperty('timing')
+  })
+
+  it('does not pair subagent tools or derive timing from partial usage', async () => {
+    const { input, deliver, meter, ended } = measured()
+    const pause = vi.spyOn(meter, 'pause')
+    const resume = vi.spyOn(meter, 'resume')
+    const nested = (message: SDKMessage) => ({ ...message, parent_tool_use_id: 'parent' }) as SDKMessage
+    await runtime.dispatchTurn(input)
+    await deliver(1000, nested(assistant('child', [tool('inner')])), nested(toolResult('done', 'inner', 'Done')))
+    await deliver(2000, success(), 'end')
+    expect(pause).not.toHaveBeenCalled()
+    expect(resume).not.toHaveBeenCalled()
+    expect(ended[0]?.usage?.partial).toBe(true)
+    expect(ended[0]).not.toHaveProperty('timing')
+  })
+
+  it.each([undefined, null, '15', 0.5, -1, Number.MAX_SAFE_INTEGER + 1])('does not turn invalid output_tokens %s into zero', async output => {
+    const { input, deliver, ended } = measured()
+    await runtime.dispatchTurn(input)
+    await deliver(2000, success({ input_tokens: 100, ...(output !== undefined && { output_tokens: output }) }), 'end')
+    expect(ended[0]).not.toHaveProperty('usage')
+    expect(ended[0]).not.toHaveProperty('timing')
+  })
+
+  it('preserves an explicit zero for accounting without offering a speed', async () => {
+    const { input, deliver, ended } = measured()
+    await runtime.dispatchTurn(input)
+    await deliver(2000, success({ input_tokens: 15, output_tokens: 0 }), 'end')
+    expect(ended[0]?.usage).toMatchObject({ inputTokens: 15, outputTokens: 0 })
+    expect(ended[0]).not.toHaveProperty('timing')
+  })
+
+  it('closes a rejected SDK call even before init', async () => {
+    const { input, close, ended } = measured()
+    nextQuery = q => q.push(new Error('Rejected'))
+    await expect(runtime.dispatchTurn(input)).rejects.toMatchObject({ kind: 'rejected' })
+    expect(close).toHaveBeenCalledExactlyOnceWith('failed')
+    expect(ended).toEqual([])
+  })
+
+  it.each(['failure', 'interrupt', 'terminate', 'dispose', 'no result'])('closes once without timing on %s', async reason => {
+    const { input, deliver, ended, close } = measured()
+    await runtime.dispatchTurn(input)
+    if (reason === 'failure') await deliver(2000, { ...success(), ...result('error_during_execution') } as SDKMessage, 'end')
+    else if (reason === 'interrupt') await runtime.interruptTurn(input)
+    else if (reason === 'terminate') await runtime.terminateTurn(input)
+    else if (reason === 'dispose') await runtime.dispose()
+    else await deliver(2000, 'end')
+    await until(() => ended.length === 1)
+    expect(close).toHaveBeenCalledExactlyOnceWith(reason === 'failure' ? 'failed' : 'interrupted')
+    expect(ended[0]).not.toHaveProperty('timing')
   })
 })
 

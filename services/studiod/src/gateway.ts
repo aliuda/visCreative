@@ -11,7 +11,7 @@ import { assertRunBudgetLeft, chargeRunRead, isMemoryRunMessage, recordHistorySe
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import { type GenerationTarget,
   type Caller, type ClientDeclaration, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, isBuiltinProviderType, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
-  PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
+  PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, TurnSpeed, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
   type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod, SAMPLE_ADMITTED, SAMPLE_LIFECYCLE, type ActivityCounts } from '@vis/protocol'
 import { activeHandOver, appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
@@ -32,7 +32,7 @@ import { createTranscriber, type Transcriber } from './transcribe'
 import { createMediaEvidence, type MediaEvidence } from './media-evidence'
 import { shareEvidenceNotice } from './evidence-notice'
 import type { SpaceHost, SpaceRegistry } from './space-host'
-import { createPluginLoader } from './plugin-loader'
+import type { PluginLoader } from './plugin-loader'
 import type { Onboarding } from './onboarding'
 import { sampleDedicatedRemoval, sampleLocalOnly } from './onboarding-state'
 import { countActiveMediaTasks, readActiveMediaTasks } from './media-tasks'
@@ -72,7 +72,7 @@ export type GatewayDeps = {
   appDb: AppDb
   spaces: SpaceRegistry
   providers?: ProviderManager
-  pluginsEnabled?: boolean
+  plugins?: PluginLoader
   /** RFC 0064: the first-run guide and its sample; absent in embedded daemons */
   onboarding?: Onboarding
   hosting?: HostingManager
@@ -108,7 +108,8 @@ export interface Gateway {
   activity(): ActivityCounts
   uiConnections(): number
   /** Transient events such as streamed text: pushed only to UI clients subscribed to the space, never persisted. */
-  publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress): void
+  publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress | TurnSpeed): void
+  publishPluginsChanged(revision: number): void
   close(): Promise<void>
 }
 
@@ -142,14 +143,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const now = deps.now ?? Date.now
   const admission = deps.admission ?? createAdmissionGate()
   const conns = new Set<ConnState>()
-  const plugins = deps.pluginsEnabled && deps.dataDir ? createPluginLoader({
-    dataDir: deps.dataDir, appDb: deps.appDb,
-    onChange(revision) {
-      for (const conn of conns) {
-        if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'events.pluginsChanged', params: { revision } })
-      }
-    },
-  }) : undefined
+  const { plugins } = deps
   const directoryPicker = createDirectoryPicker()
   const transcriber = deps.transcriber ?? createTranscriber({ openai: async () => deps.providers?.openaiAudio(), ffmpegPath: deps.media.paths?.ffmpegPath })
   // Evidence runs on this project's flights and previews, with the one transcriber every project shares.
@@ -1696,9 +1690,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     activity,
     uiConnections: () => [...conns].filter(c => c.phase === 'ready' && c.caller === 'ui').length,
-    publishTransient(spaceId, event) {
+    publishPluginsChanged(revision) {
       for (const conn of conns) {
-        if (conn.subscription?.spaceId === spaceId) conn.peer.send({ jsonrpc: '2.0', method: 'taskId' in event ? 'events.mediaProgress' : 'events.transient', params: event })
+        if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'events.pluginsChanged', params: { revision } })
+      }
+    },
+    publishTransient(spaceId, event) {
+      // Only validated numbers and identifiers can enter the speed channel.
+      if ('live' in event && !TurnSpeed.safeParse(event).success) return
+      const method = 'taskId' in event ? 'events.mediaProgress' : 'live' in event ? 'events.turnSpeed' : 'events.transient'
+      for (const conn of conns) {
+        if (conn.phase === 'ready' && conn.caller === 'ui' && conn.subscription?.spaceId === spaceId) {
+          conn.peer.send({ jsonrpc: '2.0', method, params: event })
+        }
       }
     },
     async close() {

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, mcpCatalog, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, mcpCatalog, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, PluginCatalog, TurnSpeed, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -2943,8 +2943,54 @@ describe('Agent', () => {
     expect((await b.raw('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'agent', token: turn.token } })).error?.data?.code).toBe('forbidden')
   })
 
+  it('routes numeric turn speed separately to subscribed UI clients and stops a running monitor on disable', async () => {
+    const settings = await ui()
+    const catalog = PluginCatalog.parse(await settings.call('plugins.list'))
+    const entry = catalog.plugins.find(p => p.manifest.id === 'vis.output-speed')!
+    expect(entry).toMatchObject({ source: 'bundled', granted: false })
+    const plugin = entry.manifest.id
+    const digest = entry.digest
+    const { revision } = await settings.call('plugins.setActive', {
+      requestId: rid(), expectedRevision: catalog.revision,
+      change: { kind: 'view', surface: 'chat.statusChip', view: 'speed', plugin, digest, active: true },
+    })
+    const { ui: c, sessionId, turn } = await startTurn()
+    const other = await ui()
+    const a = await agent(turn.token)
+    try {
+      await other.call('events.subscribe', { spaceId: studiod.spaces.create('Other project').spaceId })
+      await expect(a.call('events.subscribe', { spaceId })).rejects.toMatchObject({ code: 'forbidden' })
+      const host = studiod.spaces.get(spaceId)!
+      const activity = vi.spyOn(host.sessions, 'recordActivity')
+      const seq = currentSeq(host.db)
+      const speed = () => c.notifications.filter(n => n.method === 'events.turnSpeed').map(n => TurnSpeed.parse(n.params))
+      const mixed = { sessionId, turnId: turn.turnId, live: 9, delta: 'unexpected' }
+      studiod.gateway.publishTransient(spaceId, mixed)
+      const meter = turn.clock!
+      const start = meter.now() - 750
+      meter.start(start)
+      meter.text('excluded', 'item', start + 100)
+      meter.text('word', 'item', start + 350)
+      meter.text('word', 'item', start + 600)
+      await until(() => speed().length === 1)
+      expect(speed()).toEqual([{ sessionId, turnId: turn.turnId, firstOutputMs: 100, live: 4 }])
+      expect(activity).not.toHaveBeenCalled()
+      expect(currentSeq(host.db)).toBe(seq)
+      expect(c.notifications.some(n => n.method === 'events.transient')).toBe(false)
+      await settings.call('plugins.setActive', { requestId: rid(), expectedRevision: revision, change: { kind: 'disable', plugin, digest } })
+      await until(() => speed().length === 2)
+      expect(speed()[1]).toMatchObject({ live: null })
+      expect(meter.close('completed')).toBeUndefined()
+      for (const peer of [settings, a, other]) {
+        expect(peer.notifications.some(n => n.method === 'events.turnSpeed')).toBe(false)
+      }
+      turn.end()
+    } finally { settings.close(); c.close(); other.close(); a.close() }
+  })
+
   it('streams text only to UI clients subscribed to the space', async () => {
     const { ui: c, sessionId, turn } = await startTurn()
+    expect(turn.clock).toBeUndefined()
     const other = await ui()
     const otherSpace = studiod.spaces.create('别的空间').spaceId
     await other.call('events.subscribe', { spaceId: otherSpace })

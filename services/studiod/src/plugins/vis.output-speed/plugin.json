@@ -1,0 +1,27 @@
+{
+  "apiVersion": "vis.plugin/1",
+  "id": "vis.output-speed",
+  "version": "1.0.0",
+  "name": { "en": "Output speed" },
+  "description": { "en": "Show estimated live output speed and reported turn statistics." },
+  "capabilities": ["metrics.outputSpeed"],
+  "settings": [
+    { "key": "show-live", "type": "boolean", "label": { "en": "Show live speed" }, "default": true },
+    { "key": "show-average", "type": "boolean", "label": { "en": "Show turn average" }, "default": true },
+    { "key": "show-first-output", "type": "boolean", "label": { "en": "Show time to first output" }, "default": true },
+    { "key": "show-tokens-time", "type": "boolean", "label": { "en": "Show output tokens and active time" }, "default": true }
+  ],
+  "contributes": {
+    "views": [{
+      "id": "speed",
+      "name": { "en": "Output speed" },
+      "surfaces": {
+        "chat.statusChip": { "live": "speed.live", "idle": "speed.average" },
+        "chat.popover": { "rows": ["speed.average", "latency.firstOutput", "usage.outputTokens", "time.active"] },
+        "canvas.hudChip": { "live": "speed.live", "idle": "speed.average" },
+        "overlay.popover": { "rows": ["speed.average", "latency.firstOutput"] },
+        "sidebar.panel": { "rows": ["speed.live", "speed.average", "latency.firstOutput", "usage.outputTokens", "time.active"] }
+      }
+    }]
+  }
+}

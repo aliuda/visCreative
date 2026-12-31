@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TurnSpeed } from '@vis/protocol'
+import { TurnClock } from './turn-clock'
+
+const ids = { sessionId: 'session', turnId: 'turn' }
+const tick = (ms: number) => vi.advanceTimersByTime(ms)
+let clock: TurnClock
+let events: TurnSpeed[]
+const values = () => events.map(event => event.live)
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  events = []
+  clock = new TurnClock({ ...ids, emit: event => events.push(event) })
+})
+afterEach(() => {
+  clock.close('interrupted')
+  vi.useRealTimers()
+})
+
+function burst(id?: string) {
+  clock.text('first', id)
+  tick(250)
+  clock.text('word', id)
+  tick(250)
+  clock.text('word', id)
+}
+
+describe('Dispatch intervals', () => {
+  it('excludes startup and the union of overlapping tools and approvals, including earlier native timestamps', () => {
+    tick(7000)
+    clock.text('history')
+    clock.start()
+    const start = clock.now()
+    tick(30)
+    clock.thought('  ')
+    tick(20)
+    clock.thought('thinking')
+    tick(50)
+    clock.pause('approval:a')
+    tick(500)
+    clock.resume('approval:a')
+    clock.pause('tool:one', start + 50)
+    clock.pause('tool:two', start + 200)
+    clock.resume('tool:one', start + 300)
+    tick(100)
+    clock.resume('tool:two')
+    tick(300)
+    expect(clock.close('completed')).toEqual({ firstOutputMs: 50, activeMs: 350 })
+    expect(events).toEqual([])
+  })
+
+  it.each(['orphan', 'unfinished', 'overlap'] as const)('drops uncertain active time but preserves latency for %s', reason => {
+    clock.start()
+    clock.text('first')
+    if (reason !== 'orphan') clock.pause('tool:one')
+    tick(300)
+    if (reason === 'overlap') burst()
+    if (reason !== 'unfinished') clock.resume('tool:one')
+    tick(1000)
+    expect(clock.close('completed')).toEqual({ firstOutputMs: 0 })
+    expect(events).toEqual([])
+  })
+
+  it.each(['interrupted', 'failed'] as const)('closes once and ignores late callbacks on %s', status => {
+    clock.start()
+    burst()
+    expect(clock.close(status)).toBeUndefined()
+    clock.start()
+    burst()
+    clock.pause('tool:late')
+    expect(clock.close('completed')).toBeUndefined()
+    expect(values()).toEqual([4, null])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('omits timing without a sent prompt or usable measurements', () => {
+    expect(clock.close('completed')).toBeUndefined()
+    const empty = new TurnClock({ ...ids, emit: vi.fn() })
+    empty.start()
+    empty.pause('tool:missing')
+    tick(600)
+    expect(empty.close('completed')).toBeUndefined()
+  })
+})
+
+describe('Transient estimates', () => {
+  it('excludes the first piece, counts CJK and other code points, and requires three pieces and 500 ms', () => {
+    clock.start()
+    clock.text('excluded'.repeat(500))
+    tick(499)
+    clock.text('\u6f22\u3042\u30a2\ud55c')
+    clock.text('abc')
+    expect(events).toEqual([])
+    tick(1)
+    clock.text('🌊')
+    expect(events).toEqual([{ ...ids, firstOutputMs: 0, live: 10 }])
+    expect(clock.close('completed')).toEqual({ activeMs: 500, firstOutputMs: 0 })
+    expect(values()).toEqual([10, null])
+  })
+
+  it('uses only the last three seconds, throttles positives, and expires once after silence', () => {
+    clock.start()
+    burst()
+    tick(100)
+    clock.text('word')
+    tick(899)
+    expect(values()).toEqual([4])
+    tick(1)
+    expect(values()).toEqual([4, 5])
+    tick(500)
+    clock.text('word')
+    tick(500)
+    expect(values()).toEqual([4, 5, 2])
+    tick(1000)
+    clock.text('word')
+    // The first surviving piece is at 500 ms, and contributes no weight.
+    expect(values()).toEqual([4, 5, 2, 1])
+    tick(1999)
+    expect(values().at(-1)).toBe(1)
+    tick(1)
+    expect(values()).toEqual([4, 5, 2, 1, null])
+    clock.text('after')
+    tick(500)
+    clock.text('two')
+    expect(values().at(-1)).toBeNull()
+    clock.close('completed')
+    expect(values()).toHaveLength(5)
+  })
+
+  it.each(['tool', 'approval', 'retry', 'message', 'end'] as const)('cancels pending positives immediately on %s', reason => {
+    clock.start()
+    burst('first')
+    tick(100)
+    clock.text('pending', 'first')
+    if (reason === 'tool' || reason === 'approval') clock.pause(reason + ':1')
+    if (reason === 'retry') clock.start()
+    if (reason === 'message') clock.text('next', 'second')
+    if (reason === 'end') clock.close('completed')
+    expect(values()).toEqual([4, null])
+    tick(1000)
+    expect(values()).toEqual([4, null])
+    if (reason === 'end') return
+    if (reason === 'tool' || reason === 'approval') clock.resume(reason + ':1')
+    burst('first')
+    expect(values()).toEqual([4, null, 4])
+    expect(clock.close('completed')).toEqual({ activeMs: reason === 'tool' || reason === 'approval' ? 1100 : 2100, firstOutputMs: 0 })
+  })
+
+  it('does not rejoin a segment when approval resolves before native backlog replay', () => {
+    clock.start()
+    tick(400)
+    clock.pause('approval:one')
+    tick(200)
+    clock.resume('approval:one')
+    tick(600)
+    clock.text('before', 'same', 100)
+    clock.text('before', 'same', 300)
+    clock.text('after', 'same', 650)
+    expect(values()).toEqual([])
+    clock.text('word', 'same', 900)
+    clock.text('word', 'same', 1150)
+    expect(values()).toEqual([4])
+    expect(clock.close('completed')).toEqual({ firstOutputMs: 100, activeMs: 1000 })
+  })
+
+  it('uses the full three-second window if recent backlog pieces bridge the silence threshold', () => {
+    clock.start()
+    tick(3000)
+    clock.text('first', 'one', 0)
+    clock.text('word', 'one', 700)
+    clock.text('word', 'one', 900)
+    expect(values()).toEqual([])
+    clock.text('word', 'one', 1500)
+    expect(values()).toEqual([2])
+    tick(500)
+    expect(values()).toEqual([2, null])
+  })
+
+  it('does not bypass the per-turn throttle across a short pause or replay a stale backlog', () => {
+    clock.start()
+    burst()
+    clock.pause('approval:a')
+    clock.resume('approval:a')
+    burst()
+    expect(values()).toEqual([4, null])
+    tick(500)
+    expect(values()).toEqual([4, null, 4])
+    tick(3000)
+    clock.text('one', 'late', 1800)
+    clock.text('two', 'late', 2000)
+    clock.text('three', 'late', 2400)
+    expect(values()).toEqual([4, null, 4, null])
+  })
+})

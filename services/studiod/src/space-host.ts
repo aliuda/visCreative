@@ -31,7 +31,7 @@ import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
 import { type AppDb, appSchema, and, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, openSpaceDbReadOnly, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
-import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent } from '@vis/protocol'
+import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent, type TurnSpeed } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
@@ -143,7 +143,8 @@ export type SpaceHostOptions = {
    */
   localOnlySample?: boolean
   /** Streamed text outlet; Gateway pushes to UI clients subscribed to this space. */
-  onTransient?: (spaceId: string, event: TransientEvent | MediaTaskProgress) => void
+  isSpeedMonitorActive?: () => boolean
+  onTransient?: (spaceId: string, event: TransientEvent | MediaTaskProgress | TurnSpeed) => void
 }
 
 /** An open space: one space.db and the services assembled on top of it. */
@@ -319,6 +320,9 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const runtime = sample ? localOnly(agents, ['interruptTurn', 'terminateTurn', 'dispose']) : agents
   sessions = createSessionService({ db, ...(opts.admission ? { isFrozen: opts.admission.isFrozen } : {}), runtime, rootPath, assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: options => opts.skillLibrary?.effective(rootPath, options) ?? listProjectSkills(rootPath), assertWorkDir, now,
     ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
+    ...(opts.isSpeedMonitorActive ? { isSpeedMonitorActive: opts.isSpeedMonitorActive } : {}),
+    // A timer publishing an estimate is not new Agent activity.
+    onTurnSpeed: event => opts.onTransient?.(spaceId, event),
     agentLabel: kind => agentLabel(opts.runtimes, kind),
     assertAgent: kind => assertAgent(opts.runtimes, kind),
     canCompact: kind => opts.runtimes[kind]?.descriptor?.capabilities.compact ?? false,
@@ -394,7 +398,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
   const pendingRecovery = db.select().from(spaceSchema.idempotencyKeys).all().some(key =>
     (key.method === 'work.recall' || key.method === 'work.delete') && !(key.result as { finished: boolean }).finished)
   if (!pendingRecovery && !opts.suspended) { generation.start(); scriptBatches.startScheduler() }
-  const exposedSessions = sample ? localOnly(sessions, ['list', 'getTranscript', 'isTurnStopping', 'recordActivity', 'checkWatchdog', 'recover', 'dispose', 'idle']) : sessions
+  const exposedSessions = sample ? localOnly(sessions, ['list', 'getTranscript', 'isTurnStopping', 'recordActivity', 'checkWatchdog', 'recover', 'stopSpeedMonitoring', 'dispose', 'idle']) : sessions
 
   return {
 

@@ -1,6 +1,7 @@
 // Contract between SessionService and AgentRuntime. SessionService stores intent and decides when to deliver;
 // AgentRuntime manages runtime instances and native protocols, reporting runtime events to SessionService.
-import type { AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, HandOverBlock, HandOverLimits, SkillView, TitleSource, TranscriptItem, TransientEvent, TurnUsage } from '@vis/protocol'
+import type { AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, HandOverBlock, HandOverLimits, SkillView, TitleSource, TranscriptItem, TransientEvent, TurnTiming, TurnUsage } from '@vis/protocol'
+import type { TurnClock } from './turn-clock'
 
 export type ApprovalRequest = {
   sessionId: string
@@ -25,6 +26,8 @@ export type RequestApproval = (request: ApprovalRequest) => Promise<ApprovalDeci
 export type TurnRef = { nodeId: string; slotId: string; revision: number | null }
 
 export type DispatchInput = {
+  /** Host-only monotonic measurements. Start at prompt send and close before runtime cleanup. */
+  clock?: TurnClock
   sessionId: string
   sessionTitle: string
   titleSource: TitleSource
@@ -102,7 +105,7 @@ export type AgentEvent =
   | { type: 'leaf'; sessionId: string; leafUuid: string }
   | { type: 'item'; sessionId: string; turnId: string | null; itemId: string; revision: number; kind: Exclude<TranscriptItemKind, 'user' | 'approval'>; payload: unknown }
   | { type: 'turn_waiting'; sessionId: string; turnId: string; waiting: boolean }
-  | { type: 'turn_ended'; sessionId: string; turnId: string; status: 'completed' | 'failed' | 'interrupted'; /** Why it failed, when the Agent said so */ detail?: string; /** Token usage of this turn, when the Agent reported it */ usage?: TurnUsage }
+  | { type: 'turn_ended'; sessionId: string; turnId: string; status: 'completed' | 'failed' | 'interrupted'; /** Why it failed, when the Agent said so */ detail?: string; /** Token usage of this turn, when the Agent reported it */ usage?: TurnUsage; timing?: TurnTiming }
   | { type: 'context_compacted'; sessionId: string }
   /** RFC 0062: the app said yes during a hand-over, but the Agent offered no answer that stays within it. For the report. */
   | { type: 'refused'; sessionId: string; turnId: string; reason: string; subject: string }

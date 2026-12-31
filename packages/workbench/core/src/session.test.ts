@@ -1102,3 +1102,121 @@ describe('Turn usage', () => {
     expect(states(turnId).at(-1)).toStrictEqual({ turnId, status: 'failed' })
   })
 })
+
+describe('Optional turn measurements', () => {
+  const usage = { source: 'acp' as const, inputTokens: 4, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 2, totalTokens: 6 }
+  const states = (id: string) => readEventsAfter(db, 0, 1000).filter(e => e.type === 'turn.stateChanged' && e.entityId === id).map(e => e.payload)
+  let enabled: boolean
+  const speeds = vi.fn()
+  beforeEach(() => {
+    sessions.dispose()
+    enabled = true
+    speeds.mockClear()
+    vi.useFakeTimers()
+    sessions = createSessionService({ db, runtime: runtime.port, now: () => ++clock, isSpeedMonitorActive: () => enabled, onTurnSpeed: speeds })
+  })
+  afterEach(() => {
+    sessions.dispose()
+    vi.useRealTimers()
+  })
+
+  it('creates one clock per monitored dispatch and never adds timing for an unmeasured turn', async () => {
+    const sessionId = newSession()
+    enabled = false
+    await send(sessionId, 'first')
+    const first = runtime.dispatched[0]!
+    expect(first).not.toHaveProperty('clock')
+    enabled = true
+    sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId: first.turnId, status: 'completed', timing: { activeMs: 500 } })
+    expect(states(first.turnId).at(-1)).not.toHaveProperty('timing')
+    await send(sessionId, 'second')
+    const second = runtime.dispatched[1]!
+    second.clock!.start()
+    vi.advanceTimersByTime(1000)
+    sessions.stopSpeedMonitoring()
+    expect(second.clock!.close('completed')).toBeUndefined()
+    sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId: second.turnId, status: 'completed', timing: { activeMs: 500 } })
+    expect(states(second.turnId).at(-1)).not.toHaveProperty('timing')
+    await send(sessionId, 'third')
+    expect(runtime.dispatched[2]!.clock).toBeDefined()
+    expect(runtime.dispatched[2]!.clock).not.toBe(second.clock)
+  })
+
+  it('pauses from pending insertion to final resolution, preserving the start across running transitions', async () => {
+    const sessionId = newSession()
+    await send(sessionId, 'test')
+    const { turnId, clock: meter } = runtime.dispatched[0]!
+    const ask = (detail: string) => sessions.requestApproval({ sessionId, turnId, kind: 'command', summary: 'Operation', detail })
+    const respond = (index: number) => {
+      const approvalId = sessions.getTranscript({ sessionId }).items.filter(item => item.kind === 'approval')[index]!.itemId
+      sessions.respondApproval({ requestId: req(), approvalId, decision: 'allow_session' })
+    }
+    const pause = vi.spyOn(meter!, 'pause')
+    vi.advanceTimersByTime(5500)
+    meter!.start()
+    vi.advanceTimersByTime(100)
+    meter!.text('one')
+    vi.advanceTimersByTime(250)
+    meter!.text('two')
+    vi.advanceTimersByTime(250)
+    meter!.text('three')
+    expect(speeds).toHaveBeenCalledTimes(1)
+    const first = ask('one')
+    expect(speeds).toHaveBeenLastCalledWith({ sessionId, turnId, live: null, firstOutputMs: 100 })
+    vi.advanceTimersByTime(100)
+    meter!.pause('tool:a')
+    const second = ask('two')
+    vi.advanceTimersByTime(300)
+    respond(0)
+    meter!.resume('tool:a')
+    vi.advanceTimersByTime(500)
+    respond(1)
+    await Promise.all([first, second])
+    await expect(ask('two')).resolves.toBe('allow_session')
+    expect(pause).toHaveBeenCalledTimes(3)
+    vi.advanceTimersByTime(400)
+    const close = vi.spyOn(meter!, 'close')
+    const timing = meter!.close('completed')!
+    expect(timing).toEqual({ activeMs: 1000, firstOutputMs: 100 })
+    const event = { type: 'turn_ended' as const, sessionId, turnId, status: 'completed' as const, usage, timing }
+    sessions.handleAgentEvent(event)
+    sessions.handleAgentEvent(event)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(states(turnId)).toEqual([
+      { turnId, status: 'running' }, { turnId, status: 'waiting_user' }, { turnId, status: 'running' },
+      { sessionId, turnId, status: 'completed', usage, timing },
+    ])
+  })
+
+  it('releases expired pauses and closes before delivering an interruption to the runtime', async () => {
+    const sessionId = newSession()
+    await send(sessionId, 'test')
+    const { turnId, clock: meter } = runtime.dispatched[0]!
+    meter!.start()
+    const resume = vi.spyOn(meter!, 'resume')
+    const expired = sessions.requestApproval({ sessionId, turnId, kind: 'other', summary: 'Operation', detail: 'test' })
+    vi.advanceTimersByTime(600_000)
+    await expect(expired).resolves.toBe('deny')
+    expect(resume).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^approval:/))
+    vi.advanceTimersByTime(500)
+    runtime.port.interruptTurn = async () => { expect(meter!.close('completed')).toBeUndefined() }
+    await sessions.stop({ requestId: req(), sessionId, turnId })
+    sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId, status: 'interrupted', timing: { activeMs: 200 } })
+    expect(states(turnId).at(-1)).not.toHaveProperty('timing')
+  })
+
+  it('stores only independently valid terminal records', async () => {
+    const sessionId = newSession()
+    for (const [status, reported, timing, expected] of [
+      ['completed', { ...usage, inputTokens: -1 }, { activeMs: 7 }, { timing: { activeMs: 7 } }],
+      ['completed', usage, { activeMs: 0 }, { usage }],
+      ['completed', usage, {}, { usage }],
+      ['failed', usage, { firstOutputMs: 0 }, { usage }],
+    ] as const) {
+      await send(sessionId, 'test')
+      const { turnId } = runtime.dispatched.at(-1)!
+      sessions.handleAgentEvent({ type: 'turn_ended', sessionId, turnId, status, usage: reported, timing })
+      expect(states(turnId).at(-1)).toEqual({ sessionId, turnId, status, ...expected })
+    }
+  })
+})

@@ -6,6 +6,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginCatalog, PluginState, type PluginManifest, type PluginPreview, type PluginSurface } from '@vis/protocol'
 import { appSchema as a, eq, fingerprint, openAppDb } from '@vis/storage'
@@ -579,5 +580,52 @@ describe('durable swap recovery', () => {
     }
     expect(readdirSync(recovery).filter(name => name.startsWith(id))).toHaveLength(3)
     expect(readFileSync(join(recovery, 'notes.txt'), 'utf8')).toBe('Keep this file')
+  })
+})
+
+describe('Output speed consent', () => {
+  it('stages the exact bundled manifest beside the daemon and drops retired plugins on rebuild', () => {
+    const bytes = readFileSync(new URL('./plugins/vis.output-speed/plugin.json', import.meta.url))
+    const source = join(dataDir, 'src', 'plugins', 'vis.output-speed')
+    const dist = join(dataDir, 'dist', 'plugins')
+    mkdirSync(source, { recursive: true })
+    mkdirSync(join(dist, 'vis.retired'), { recursive: true })
+    writeFileSync(join(source, 'plugin.json'), bytes)
+    // Exercise the real build script in isolation without overwriting other suites' running daemon.
+    writeFileSync(join(dataDir, 'src', 'main.ts'), 'export {}')
+    execFileSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { cwd: dataDir, stdio: 'pipe' })
+    expect(readdirSync(dist)).toEqual(['vis.output-speed'])
+    expect(readFileSync(join(dist, 'vis.output-speed', 'plugin.json'))).toEqual(bytes)
+  })
+
+  it('ships one disabled view with all destinations and four default-on controls', () => {
+    const installed = createPluginLoader({ dataDir, appDb, onChange() {} })
+    const catalog = PluginCatalog.parse(installed.list())
+    const speed = catalog.plugins.find(entry => entry.manifest.id === 'vis.output-speed')!
+    expect(speed).toMatchObject({ source: 'bundled', granted: false, manifest: { capabilities: ['metrics.outputSpeed'] } })
+    const { views } = speed.manifest.contributes
+    expect(views).toHaveLength(1)
+    expect(views![0]!.id).toBe('speed')
+    expect(Object.keys(views![0]!.surfaces).sort()).toEqual(['canvas.hudChip', 'chat.popover', 'chat.statusChip', 'overlay.popover', 'sidebar.panel'])
+    expect(speed.manifest.settings?.map(field => field.key)).toEqual(['show-live', 'show-average', 'show-first-output', 'show-tokens-time'])
+    for (const field of speed.manifest.settings!) expect(field).toMatchObject({ type: 'boolean', default: true })
+    expect(installed.isSpeedMonitorActive()).toBe(false)
+  })
+
+  it.each(['chat.statusChip', 'canvas.hudChip', 'sidebar.panel'] as const)('requires a granted effective placement on %s', surface => {
+    put(local, configurable())
+    reload()
+    choose()
+    expect(loader.isSpeedMonitorActive()).toBe(false)
+    place(surface, 'one')
+    expect(loader.isSpeedMonitorActive()).toBe(true)
+    put(local, { ...configurable(), version: '1.1.0' })
+    reload()
+    expect(loader.isSpeedMonitorActive()).toBe(false)
+    put(local, configurable())
+    reload()
+    expect(loader.isSpeedMonitorActive()).toBe(true)
+    place(surface, 'one', id, false)
+    expect(loader.isSpeedMonitorActive()).toBe(false)
   })
 })

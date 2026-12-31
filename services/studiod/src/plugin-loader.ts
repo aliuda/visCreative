@@ -445,6 +445,9 @@ export function createPluginLoader({ appDb, dataDir, onChange, bundledRoot = fil
 
   return {
     list: (): PluginCatalog => structuredClone(catalog),
+    // scan has already removed placements without a matching grant and declaration.
+    isSpeedMonitorActive: () => Object.values(catalog.placement.surfaces).some(entries =>
+      entries.some(({ plugin }) => catalog.grants[plugin]?.capabilities.includes('metrics.outputSpeed'))),
     rescan: (params: MethodParams<'plugins.rescan'>) => request('rescan', params, () => {}),
     setActive: (params: MethodParams<'plugins.setActive'>) => request('setActive', params, state => setActive(state, params.change)),
     setConfig: (params: MethodParams<'plugins.setConfig'>) => request('setConfig', params, state => {
