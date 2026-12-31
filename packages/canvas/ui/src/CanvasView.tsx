@@ -4,7 +4,7 @@ import { messages, controlMessages, organizeProposalMessages } from './messages'
 import { nodeWheel } from './wheel'
 import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
 import { frameSelectionBounds, planOrganize, organizePlanDigest } from '@vis/canvas-layout'
-import { canvasCommands, canvasVisible, EmptyShortcuts, ShortcutDialog, useCanvasZoomKeys, type CanvasZoomKey } from './shortcuts'
+import { canvasCommands, canvasVisible, EmptyShortcuts, isCanvasEscape, ShortcutDialog, useCanvasZoomKeys, type CanvasZoomKey } from './shortcuts'
 import { CodeRender } from './CodeRender'
 import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
@@ -24,6 +24,7 @@ import { createContext, memo, type CSSProperties, type DependencyList, type Drag
 import '@xyflow/react/dist/style.css'
 import './canvas.css'
 import { AudioPlayer } from './AudioPlayer'
+import { CanvasHud } from './CanvasHud'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import { CanvasHistoryControls, type CanvasHistoryActions } from './CanvasHistoryControls'
 import { CanvasToolbar, type CanvasTool } from './CanvasToolbar'
@@ -261,6 +262,10 @@ export type CanvasViewProps = CanvasActions & {
   collaboration?: CanvasCollaboration | undefined
   /** RFC 0053: names the host user behind a slot version; omitted for local projects. */
   versionAuthor?: ((userId: string) => string) | undefined
+  /** One small display of the host's at the lower left, at most 160px wide. Pass a stable element: a new one renders the canvas. */
+  hudSlot?: ReactNode
+  /** Lets the host suspend its popovers while media preview covers the workspace. */
+  onPreviewOpenChange?(open: boolean): void
   /** Renders asset tagging controls inside the Lightbox details panel for the shown media version. */
   renderPreviewTags?: ((props: { assetVersionId: string; kind: MediaKind }) => ReactNode) | undefined
 }
@@ -396,7 +401,7 @@ export function CanvasView({ histories, historySource, versionAuthor, ...props }
   )
 }
 
-const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
+const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, onDismissJobs, onDismissMediaTask, assetUrl, posterUrl, thumbnailUrl = assetUrl, focusRequest, hidden = false, suspended = false, scriptSessions, currentScriptSessionId, generationOperations, organizeProposals, organizeProposalsLoaded = true, organizeSessionTitles, organizePreviewRequest, collaboration, hudSlot, onPreviewOpenChange, renderPreviewTags, ...actionProps }: Omit<CanvasViewProps, 'histories' | 'historySource' | 'versionAuthor'> & { nodeViews: ReadonlyMap<string, NodeView> }) {
   const actions = useShallowValue(actionProps)
   const m = useMessages(messages)
   const cm = useMessages(controlMessages)
@@ -878,6 +883,12 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
     try { return localStorage.getItem('vis.canvas.minimap') !== 'hidden' } catch { return true }
   })
   const [previewId, setPreviewId] = useState<string | null>(null)
+  const previewOpen = !!previewId && !suspended
+  useLayoutEffect(() => {
+    if (!previewOpen || !onPreviewOpenChange) return
+    onPreviewOpenChange(true)
+    return () => onPreviewOpenChange(false)
+  }, [previewOpen, onPreviewOpenChange])
   const previewOrigin = useRef<DOMRect | undefined>(undefined)
   const selectPreview = (id: string) => {
     setFlowNodes(prev => selectFlowNodes(prev, new Set([id])))
@@ -1028,7 +1039,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   useEffect(() => {
     if (!pickingId || suspended || hidden) return
     const cancel = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isEditing(event.target) || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
+      if (!isCanvasEscape(event) || isEditing(event.target) || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
       event.preventDefault()
       event.stopPropagation()
       setPickingId(null)
@@ -1637,6 +1648,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
             <button className="is-secondary" aria-label={m.zoomInCanvas} title={m.zoomIn} onClick={() => zoomCanvas('in')}><Icon kind="plus" /></button>
             <button aria-label={m.fitCanvas} title={m.fitCanvas} onClick={() => fitCanvas()}><Icon kind="fit" /></button>
           </Panel>
+          {hudSlot ? <CanvasHud>{hudSlot}</CanvasHud> : null}
           {pickingId ? <Panel position="top-center" className="vis-reference-hint" role="status">{m.pickReference}</Panel> : null}
           {collaboration && !hidden ? <CollaborationLayer {...collaboration} placing={collaboration.placing && !suspended} /> : null}
         </ReactFlow>
@@ -2343,7 +2355,7 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
     // Behind the board the panel keeps its settings, and Escape belongs to what is on screen
     if (!active || busy || suspended || hidden) return
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (!isCanvasEscape(event)) return
       event.preventDefault()
       event.stopImmediatePropagation()
       closeLocal()

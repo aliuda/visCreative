@@ -73,8 +73,7 @@
 .vis-sc-send-dialog .vis-sc-button-row { justify-content: flex-end; margin-top: 20px; }
 .vis-sc-output-notice { flex: 0 0 auto; margin: 0; padding: 6px 12px; background: var(--vis-panel); border-top: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); font-size: 12px; }
 .vis-sc-viewport { flex: 1; position: relative; min-height: 0; overflow: hidden; }
-/* The grid is drawn in WebGL, which ignores alpha, so it needs an opaque border colour. */
-.vis-sc-surface { --vis-panel-border: #303030; position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+.vis-sc-surface { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
 .vis-sc-surface canvas { display: block; pointer-events: none; }
 .vis-sc-interaction { position: absolute; touch-action: none; }
 .vis-sc-interaction.is-camera { outline: 1px solid var(--vis-text-faint); box-shadow: 0 0 0 100vmax var(--vis-scrim); }

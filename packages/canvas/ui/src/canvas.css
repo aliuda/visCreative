@@ -93,7 +93,7 @@
   padding: 4px 6px 4px 10px;
   font-size: 11px;
   color: var(--vis-danger);
-  background: rgba(239, 106, 106, 0.12);
+  background: var(--vis-problem-background);
   border-top: 1px solid var(--vis-danger);
   cursor: default;
 }
@@ -150,7 +150,7 @@
 .vis-prompt-input-text { width: 100px; justify-content: start; padding: 5px 8px; }
 .vis-prompt-input > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 10px; line-height: 1.5; word-break: break-word; }
 .vis-prompt-input > img, .vis-prompt-input > video { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
-.vis-prompt-input > button { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; padding: 1px; display: flex; border-radius: 50%; background: #404040; color: var(--vis-text); opacity: 0; }
+.vis-prompt-input > button { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; padding: 1px; display: flex; border-radius: 50%; background: var(--vis-prompt-remove); color: var(--vis-text); opacity: 0; }
 .vis-prompt-input:hover > button, .vis-prompt-input:focus-within > button { opacity: 1; }
 .vis-add-reference { flex: none; width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; padding: 0; border-color: transparent; color: var(--vis-text-faint); background: var(--vis-node); }
 .vis-add-reference.is-active { border-color: var(--vis-accent); color: var(--vis-text); }
@@ -185,7 +185,7 @@
 /* A groove: a dark line and the light one beside it */
 .vis-toolbar-divider { height: 18px; width: 2px; background: linear-gradient(90deg, rgba(0, 0, 0, 0.45) 50%, rgba(255, 255, 255, 0.09) 50%); margin: 0 5px; }
 /* The hairline is a shadow: a border would take its width out of the box and clip the SVG inside. */
-.vis-minimap-slot { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); --vis-minimap-outline: #a5a8ff; transition: opacity 120ms; }
+.vis-minimap-slot { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); transition: opacity 120ms; }
 /* --vis-dock-inset: how much of the canvas's right side the host covers with a floating panel. This box is what stays in view; it
    draws nothing, and anything placed by script measures it instead of the canvas (visibleArea in visible-area.ts). */
 .vis-canvas-visible { position: absolute; inset: 0 var(--vis-dock-inset, 0px) 0 0; visibility: hidden; pointer-events: none; }
@@ -199,6 +199,13 @@
 @media (prefers-reduced-motion: reduce) { .vis-minimap-slot { transition: none; } }
 .vis-canvas-navigation { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); box-shadow: var(--vis-island-shadow); }
 .vis-canvas-navigation .vis-zoom-value { width: 46px; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* The host's display at the lower left, an island as high as the zoom bar. CanvasHud hides it from script when a control needs the corner */
+.vis-canvas-hud { --vis-panel-border: var(--vis-border-hud); }
+.vis-canvas-hud-content { box-sizing: border-box; display: flex; max-width: 160px; padding: 3px; border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius); background: var(--vis-island); box-shadow: var(--vis-island-shadow); }
+.vis-canvas-hud-content:empty { display: none; }
+.vis-canvas-hud-content > :is(button, span) { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 8px; color: var(--vis-text-dim); overflow: hidden; }
+.vis-canvas-hud .vis-canvas-hud-content > button:is(:hover, [aria-expanded=true]) { color: var(--vis-text); }
+:is([data-canvas-room] .vis-canvas-hud, .vis-canvas-hud[data-yields]) > .vis-canvas-hud-content { position: absolute; visibility: hidden; }
 /* Above the zoom bar and the minimap, which come later in the document and can stand where the menu opens */
 .react-flow__panel.vis-canvas-toolbar:has(.vis-toolbar-menu) { z-index: 6; }
 .vis-toolbar-more { display: none; }
@@ -214,6 +221,7 @@
 }
 @container (max-width: 950.98px) {
   .react-flow__panel.vis-canvas-toolbar.bottom.center { left: 0; transform: none; }
+  .vis-canvas-hud > .vis-canvas-hud-content { position: absolute; visibility: hidden; }
 }
 @container (max-width: 724.98px) {
   .react-flow__panel.vis-canvas-toolbar { gap: 4px; }

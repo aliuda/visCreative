@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
 import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { SpaceDb } from '@vis/storage'
-import { AgentModelOption, TurnUsage } from '@vis/protocol'
+import { AgentModelOption, type TurnTiming, TurnUsage } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, globalSkillFiles, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
@@ -73,12 +73,13 @@ function fromSubagent(msg: SDKMessage): boolean {
 
 /** Counts come from result.usage: modelUsage keeps adding up across resumed sessions, so only its context window is read. */
 function resultUsage(msg: SDKResultMessage, partial: boolean): TurnUsage | undefined {
-  if (!msg.usage) return
+  // TurnUsage requires an output count. Missing counts must never become a reported zero.
+  if (!msg.usage || !Number.isSafeInteger(msg.usage.output_tokens) || msg.usage.output_tokens < 0) return
   const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0
   const cachedInputTokens = count(msg.usage.cache_read_input_tokens)
   const cacheWriteInputTokens = count(msg.usage.cache_creation_input_tokens)
   const inputTokens = count(msg.usage.input_tokens) + cachedInputTokens + cacheWriteInputTokens
-  const outputTokens = count(msg.usage.output_tokens)
+  const outputTokens = msg.usage.output_tokens
   // A crash result carries zeros, which would read as a turn that cost nothing
   if (inputTokens === 0 && outputTokens === 0) return
   const contextWindow = Math.max(0, ...Object.values(msg.modelUsage ?? {}).map(model => count(model?.contextWindow)))
@@ -88,6 +89,42 @@ function resultUsage(msg: SDKResultMessage, partial: boolean): TurnUsage | undef
     ...(modelCalls ? { modelCalls } : {}), ...(contextWindow ? { modelContextWindow: contextWindow } : {}), ...(partial ? { partial } : {}),
   })
   return parsed.success ? parsed.data : undefined
+}
+
+/** The SDK delivers complete blocks. They can bracket a tool wait but cannot measure first output or live speed. */
+function sdkTiming(clock: NonNullable<DispatchInput['clock']>) {
+  const tools = new Set<string>()
+  let closed = false
+  return {
+    start() { clock.start() },
+    observe(msg: SDKMessage) {
+      if (closed) return
+      if (msg.type === 'system' && msg.subtype === 'api_retry') clock.segment()
+      if (msg.type === 'assistant' && msg.parent_tool_use_id === null) {
+        const at = clock.now()
+        if (tools.size && msg.message.content.some(block => block.type === 'text' && block.text.trim())) clock.uncertain()
+        for (const block of msg.message.content) {
+          if (block.type !== 'tool_use') continue
+          if (!block.id || tools.has(block.id)) { clock.uncertain(); continue }
+          tools.add(block.id)
+          clock.pause(`tool:${block.id}`, at)
+        }
+      }
+      if (msg.type === 'user' && msg.parent_tool_use_id === null && Array.isArray(msg.message.content)) {
+        const at = clock.now()
+        for (const block of msg.message.content) {
+          if (block.type !== 'tool_result') continue
+          if (!tools.delete(block.tool_use_id)) { clock.uncertain(); continue }
+          clock.resume(`tool:${block.tool_use_id}`, at)
+        }
+      }
+    },
+    close(status: 'completed' | 'failed' | 'interrupted') {
+      if (closed) return
+      closed = true
+      return clock.close(status)
+    },
+  }
 }
 
 // Keep streaming input open for control requests without ever submitting a model prompt.
@@ -158,6 +195,7 @@ type Run = {
   q: Query
   abort: AbortController
   interrupted: boolean
+  measurement: ReturnType<typeof sdkTiming> | undefined
   /** This run only sends /compact: it succeeds only if a boundary arrives, and none of its messages belong in the transcript */
   compacting: boolean
   done: Promise<void>
@@ -379,20 +417,24 @@ export function createClaudeRuntime(
   }
 
   async function consume(run: Run, iterator: AsyncIterator<SDKMessage>, first: SDKMessage | undefined) {
-    const { sessionId, turnId } = run
+    const { sessionId, turnId, measurement } = run
     const readPaths = new Map<string, string>()
     let status: 'completed' | 'failed' | 'interrupted' = 'interrupted'
     let compacted = false
     let detail: string | undefined
     let usage: TurnUsage | undefined
+    let timing: TurnTiming | undefined
+    let receivedResult = false
     let subagent = false
     try {
       for (let msg = first; msg; ) {
         subagent ||= fromSubagent(msg)
-        if (msg.type === 'result') {
+        if (msg.type === 'result' && !receivedResult) {
+          receivedResult = true
           status = run.interrupted ? 'interrupted' : msg.subtype === 'success' && !msg.is_error ? 'completed' : 'failed'
-          usage = resultUsage(msg, subagent) ?? usage
-        }
+          timing = measurement?.close(status)
+          usage = resultUsage(msg, subagent)
+        } else measurement?.observe(msg)
         if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
           compacted = true
           report({ type: 'context_compacted', sessionId })
@@ -415,6 +457,7 @@ export function createClaudeRuntime(
       // Abnormal process exit or abort: the turn did not finish normally, so treat it as interrupted (0004)
       if (!run.interrupted) console.error(`[claude] ${sessionId} turn ${turnId} ended abnormally`, run.scrub(error))
     } finally {
+      measurement?.close(status)
       // The SDK calls a refused compaction a successful result
       if (run.compacting && status === 'completed' && !compacted) {
         status = 'failed'
@@ -422,7 +465,10 @@ export function createClaudeRuntime(
       }
       await stopProcess(turnId)
       exit(run.instanceId, status)
-      report({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}) })
+      report({
+        type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}),
+        ...(timing && !compacted && usage?.outputTokens && !usage.partial ? { timing } : {}),
+      })
       // Disposal must retain the consumer until both process exit and the final database write.
       if (runs.get(sessionId) === run) runs.delete(sessionId)
       consumers.delete(run)
@@ -430,12 +476,13 @@ export function createClaudeRuntime(
   }
 
   /** Shared by messages and commands: one SDK call and its bookkeeping until the turn ends. */
-  async function launch(input: LaunchInput, prompt: string, compacting = false) {
+  async function launch(input: LaunchInput, prompt: string, compacting = false, measurement?: ReturnType<typeof sdkTiming>) {
     if (disposed) throw new DispatchError('rejected', 'Runtime is closed')
     if (runs.has(input.sessionId) || starting.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
     const { token, tokenHash } = opts.issueToken()
     const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
     const abort = new AbortController()
+    if (measurement) abort.signal.addEventListener('abort', () => measurement.close('interrupted'), { once: true })
     let finished!: () => void
     const startup = { turnId: input.turnId, instanceId, abort, done: new Promise<void>(resolve => { finished = resolve }) }
     starting.set(input.sessionId, startup)
@@ -454,7 +501,7 @@ export function createClaudeRuntime(
         const sessionModel = input.agentConfig?.model
         const model = sessionModel && sessionModel !== 'default' ? sessionModel : opts.model
         const effort = input.agentConfig?.effort
-        q = opts.query({
+        const params: Parameters<QueryFn>[0] = {
           prompt,
           options: {
             ...options,
@@ -466,7 +513,10 @@ export function createClaudeRuntime(
             cwd: opts.workDir(input.sessionId),
             systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(input.workContext, expanded, isolated, input.handOver !== undefined) },
           },
-        })
+        }
+        // Claude accepts the prompt and resume options here, before init. SDK elapsed time includes startup.
+        measurement?.start()
+        q = opts.query(params)
       } catch (error) {
         if (abort.signal.aborted || disposed) {
           exit(instanceId, 'interrupted')
@@ -514,13 +564,16 @@ export function createClaudeRuntime(
       }
       markInstanceReady(db, instanceId)
 
-      const run: Run = { sessionId: input.sessionId, turnId: input.turnId, instanceId, q, abort, scrub, interrupted: false, compacting, done: Promise.resolve() }
+      const run: Run = { sessionId: input.sessionId, turnId: input.turnId, instanceId, q, abort, scrub, interrupted: false, compacting, measurement, done: Promise.resolve() }
       runs.set(input.sessionId, run)
       consumers.add(run)
       // The turn continues in the background; dispatchTurn only reports acceptance
       run.done = consume(run, iterator, first.value)
     } finally {
-      if (runs.get(input.sessionId)?.turnId !== input.turnId) await stopProcess(input.turnId)
+      if (runs.get(input.sessionId)?.turnId !== input.turnId) {
+        measurement?.close('failed')
+        await stopProcess(input.turnId)
+      }
       if (starting.get(input.sessionId)?.turnId === input.turnId) starting.delete(input.sessionId)
       startups.delete(startup)
       finished()
@@ -574,7 +627,13 @@ export function createClaudeRuntime(
 
     async dispatchTurn(input) {
       // Without a resume id the SDK starts a new conversation, which holds no earlier memory block
-      await launch(input, buildPrompt(input.resumeId ? input : freshConversation(input)))
+      const measurement = input.clock && sdkTiming(input.clock)
+      try {
+        await launch(input, buildPrompt(input.resumeId ? input : freshConversation(input)), false, measurement)
+      } catch (error) {
+        measurement?.close('failed')
+        throw error
+      }
     },
 
     async compactSession(input) {
@@ -587,6 +646,7 @@ export function createClaudeRuntime(
       if (pending?.turnId === turnId) { pending.abort.abort(); await pending.done; return }
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId) return
+      run.measurement?.close('interrupted')
       const process = processes.get(turnId)
       if (process) stopGroupOnExit(process.child)
       run.interrupted = true

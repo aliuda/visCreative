@@ -398,7 +398,7 @@ export const preferences = {
   get: {
     params: z.object({}),
     // telemetry (RFC 0063) is absent when this daemon can never collect, so there is nothing to ask
-    result: z.object({ locale: Locale.nullable(), telemetry: TelemetryConsent.optional() }),
+    result: z.object({ locale: Locale.nullable(), telemetry: TelemetryConsent.optional(), plugins: z.strictObject({ available: z.literal(true) }).optional() }),
   },
   set: {
     // Without telemetry the stored consent stays as it is. generation belongs to the daemon and cannot be sent.

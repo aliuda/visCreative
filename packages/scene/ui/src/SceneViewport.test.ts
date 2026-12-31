@@ -96,8 +96,10 @@ function mount(doc: SceneDoc) {
   })
   hooks.element = element
   vi.stubGlobal('document', { documentElement: element, body: element, createElement: () => element })
-  vi.stubGlobal('window', { devicePixelRatio: 1 })
-  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '#333333' }))
+  const forcedColors = new Events()
+  const token = vi.fn((_key: string) => '#333333')
+  vi.stubGlobal('window', { devicePixelRatio: 1, matchMedia: () => forcedColors })
+  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: token }))
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { hooks.frames.push(callback); return hooks.frames.length })
   vi.stubGlobal('cancelAnimationFrame', vi.fn())
   class Observer { observe() {} disconnect() {} }
@@ -116,7 +118,7 @@ function mount(doc: SceneDoc) {
   const unmount = () => {
     hooks.effects.forEach(effect => { effect.cleanup?.(); effect.cleanup = undefined })
   }
-  return { props, controller, render, unmount }
+  return { props, controller, render, unmount, forcedColors, token }
 }
 afterEach(() => {
   hooks.effects.forEach(effect => effect.cleanup?.())
@@ -126,6 +128,18 @@ afterEach(() => {
   hooks.frames = []
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('rereads the opaque minor grid on forced color changes and stops listening on unmount', () => {
+  const { forcedColors, token, unmount } = mount({ version: 1, rev: 1, views: [], objects: [] })
+  expect(token).toHaveBeenCalledWith('--vis-scene-grid-minor')
+  token.mockClear()
+  forcedColors.emit('change')
+  expect(token).toHaveBeenCalledWith('--vis-scene-grid-minor')
+  unmount()
+  token.mockClear()
+  forcedColors.emit('change')
+  expect(token).not.toHaveBeenCalled()
 })
 
 it('commits a gizmo drag when its previous save echoes during the gesture', async () => {

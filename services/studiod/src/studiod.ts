@@ -12,6 +12,7 @@ import { createAdmissionGate } from './admission'
 import { assertAgent } from './agents'
 import { createGlobalGenerationQuota } from './generation-quota'
 import { newSecret } from './auth'
+import { createPluginLoader, type PluginLoader } from './plugin-loader'
 import { createGateway, type Gateway, type ShutdownReason } from './gateway'
 import { createProviderManager, type ProviderManager } from './providers'
 import { createSystemSecretStore, type SecretStore } from './secret-store'
@@ -35,6 +36,7 @@ import { telemetryOptedOut } from '../../../runtime/telemetry-opt-out'
 export const IDLE_EXIT_MS = 10 * 60_000
 
 export type StudiodOptions = {
+  pluginsEnabled?: boolean
   /** Application data directory: contains app.db, spaces/ and run/. */
   dataDir: string
   studiodVersion: string
@@ -134,6 +136,8 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
 
   // Gateway depends on the space registry and is created later; discard streamed text until there is somewhere to push it.
   let publishTransient: Gateway['publishTransient'] = () => {}
+  let publishPluginsChanged: Gateway['publishPluginsChanged'] = () => {}
+  let plugins: PluginLoader | undefined
   let appDb: ReturnType<typeof openAppDb> | undefined
   let spaces!: SpaceRegistry
   let providers: ProviderManager
@@ -226,7 +230,20 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
       } finally { spaceDb.$client.close() }
     }
     quota.reconcile(paidJobs)
+    // Recovered queues can dispatch as soon as a space opens, before the gateway starts listening.
+    if (opts.pluginsEnabled ?? (process.env.VIS_PLUGINS !== 'off')) {
+      plugins = createPluginLoader({
+        appDb, dataDir: opts.dataDir,
+        onChange(revision) {
+          if (!plugins?.isSpeedMonitorActive()) {
+            for (const host of spaces.opened()) host.sessions.stopSpeedMonitoring()
+          }
+          publishPluginsChanged(revision)
+        },
+      })
+    }
     const hostOptions = {
+      ...(plugins ? { isSpeedMonitorActive: plugins.isSpeedMonitorActive } : {}),
       admission, media, ...(opts.mediaTaskTimeoutMs !== undefined ? { mediaTaskTimeoutMs: opts.mediaTaskTimeoutMs } : {}),
       runtimes: opts.runtimes, providers: providers.adapters(), defaults: providers.defaults(), limits: providers.limits(), now,
       ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
@@ -269,6 +286,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   const transfers = parseCloudApiBase(opts.cloudApiBase).base
     ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion, admission) : undefined
   const gateway = createGateway({
+    ...(plugins ? { plugins } : {}),
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     ...(opts.runtimeInfo ? { runtimeInfo: opts.runtimeInfo } : {}),
     ...(telemetry ? { telemetry } : {}),
@@ -290,6 +308,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
     },
   })
   publishTransient = gateway.publishTransient
+  publishPluginsChanged = gateway.publishPluginsChanged
   let uploads: Awaited<ReturnType<typeof listenCloudUploads>> | undefined
   let server: Server
   try {

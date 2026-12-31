@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canvasUnderDock, changeDock, dockMetrics, openDock, PAGE_MIN_WIDTH, readDockLayout, startDock, writeDockLayout, type DockLayout } from './dock-layout'
+import { canvasUnderDock, changeDock, dockMetrics, openDock, PAGE_MIN_WIDTH, readDockLayout, sidebarRoom, startDock, writeDockLayout, type DockLayout } from './dock-layout'
 import { dockShortcut } from './RightDock'
 
 const auto: DockLayout = { open: true, tab: 'sessions', width: null, split: false }
@@ -155,5 +155,27 @@ describe('canvas under a floating dock', () => {
   it('steps down with the width in view', () => {
     expect([[360, 800], [560, 800], [360, 560], [516, 560]].map(([total, viewport]) => canvasUnderDock(total!, viewport!).room))
       .toEqual(['compact tight', 'compact tight slim', 'compact tight slim minimal', 'compact tight slim minimal none'])
+  })
+})
+
+describe('room for the plugin sidebar', () => {
+  const room = (layout: Partial<DockLayout>, viewport: number, contentMin?: number, reserved = 0) => sidebarRoom({ dock: { ...auto, ...layout }, reserved, contentMin }, viewport)
+
+  it('gives what the dock leaves beside the content’s minimum', () => {
+    expect(room({}, 1440)).toBe(320)
+    expect(room({}, 1280)).toBe(200)
+    expect(room({ open: false }, 1280)).toBe(516)
+    expect(room({}, 1280, PAGE_MIN_WIDTH)).toBe(440)
+    expect(room({}, 1440, undefined, 340)).toBe(0)
+    // Side by side the dock takes two panes
+    expect(room({ split: true }, 1760)).toBe(240)
+  })
+
+  it('gives nothing beside a dock that floats, whatever is left in view (RFC 0067 review)', () => {
+    expect(dockMetrics(auto, 1024).overlay).toBe(true)
+    expect(room({}, 1024)).toBe(0)
+    // Collapsed, the same window has its rail only
+    expect(room({ open: false }, 1024)).toBe(260)
+    expect(room({}, 799, PAGE_MIN_WIDTH)).toBe(0)
   })
 })

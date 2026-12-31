@@ -1,0 +1,33 @@
+/* RFC 0067 §4.4: the plugin sidebar mirrors the right dock on the left edge: the same 50px header, 16px insets, edge handle and timing. */
+.plugin-sidebar { position: relative; flex: none; min-height: 0; transition: width 180ms cubic-bezier(.2, 0, 0, 1); }
+.plugin-sidebar.is-resizing { transition: none; user-select: none; }
+/* No rail stays behind. It leaves the Tab order once it has slid away */
+.plugin-sidebar.is-collapsed { visibility: hidden; transition: width 180ms cubic-bezier(.2, 0, 0, 1), visibility 0s 180ms; }
+.plugin-sidebar-clip { position: absolute; inset: 0; overflow: clip; }
+.plugin-sidebar-surface { position: absolute; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--vis-surface-chrome); border-right: 1px solid var(--vis-border-chrome); color: var(--vis-text); }
+.plugin-sidebar-header { display: flex; flex: none; align-items: center; justify-content: space-between; height: 50px; padding: 0 12px 0 16px; }
+.plugin-sidebar-header h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.plugin-sidebar-collapse { display: inline-grid; flex: none; place-items: center; width: 30px; height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--vis-text-dim); }
+.plugin-sidebar-collapse:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.plugin-sidebar-collapse:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: 1px; }
+.plugin-sidebar-panels { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--vis-border-strong) transparent; }
+
+.plugin-panel { padding: 10px 16px 14px; }
+.plugin-panel h3 { margin: 0 0 4px; overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-sidebar .plugin-panel { border-top: 1px solid var(--vis-border-chrome); }
+.vis-popover.plugin-sidebar-popover { padding: 4px 0; }
+.plugin-sidebar-popover .plugin-panel { padding-inline: 14px; }
+.plugin-sidebar-popover .plugin-panel + .plugin-panel { border-top: 1px solid var(--vis-panel-border); }
+
+.plugin-sidebar-resize { position: absolute; z-index: 3; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.plugin-sidebar-resize::after { content: ''; position: absolute; inset: 0 3px; }
+.plugin-sidebar-resize:hover::after { background: var(--vis-border-strong); }
+.plugin-sidebar.is-resizing .plugin-sidebar-resize::after, .plugin-sidebar-resize:focus-visible::after { background: var(--vis-focus); }
+.plugin-sidebar-resize:focus-visible { outline: none; }
+
+/* The writing page covers the header, so the sidebar rises beside it as the dock does. Every other editor is above both (z-index 100) */
+.app-main.is-writing > .plugin-sidebar { z-index: 1000; margin-top: calc(-1 * var(--app-header-height)); }
+.app-main.is-writing:has(.vis-writing-import-backdrop) > .plugin-sidebar { z-index: 999; }
+.vis-writing-header .plugin-sidebar-toggle[aria-expanded=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
+
+@media (prefers-reduced-motion: reduce) { .plugin-sidebar, .plugin-sidebar.is-collapsed { transition: none; } }

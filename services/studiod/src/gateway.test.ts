@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, mcpCatalog, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, mcpCatalog, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, PluginCatalog, TurnSpeed, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -1751,10 +1751,72 @@ describe('Local media gateway', () => {
   })
 })
 
+describe('Local plugins (0067)', () => {
+  it('works without a project subscription, broadcasts revisions to both windows and refuses stale choices', async () => {
+    const a = await ui()
+    const b = await ui()
+    try {
+      const { revision } = await a.call('plugins.list')
+      const path = join(dir, 'me.blue')
+      mkdirSync(path)
+      const manifest = {
+        apiVersion: 'vis.plugin/1', id: 'me.blue', version: '1.0.0', name: { en: 'Blue' }, capabilities: ['theme'],
+        settings: [{ key: 'enabled', type: 'boolean', label: { en: 'Show values' }, default: true }],
+        contributes: { themes: [{ id: 'blue', name: { en: 'Blue' }, base: 'dark', colors: {} }] },
+      }
+      writeFileSync(join(path, 'plugin.json'), JSON.stringify(manifest))
+      const { handle, digest } = await a.call('plugins.previewImport', { path })
+      const params = { requestId: rid(), expectedRevision: revision, installedDigest: null, handle }
+      const installed = await a.call('plugins.commitImport', params)
+      expect(installed.revision).toBe(revision + 1)
+      expect(await a.call('plugins.commitImport', params)).toEqual(installed)
+      const changes = (c: typeof a) => c.notifications.filter(n => n.method === 'events.pluginsChanged').map(n => n.params)
+      await until(() => changes(b).length > 0)
+      expect(changes(a)).toEqual([installed])
+      expect(changes(b)).toEqual([installed])
+      const config = { expectedRevision: installed.revision, plugin: manifest.id, digest, key: 'enabled', value: false }
+      await expect(a.call('plugins.setConfig', { ...config, requestId: rid(), value: 'false' })).rejects.toMatchObject({ code: 'invalid_params' })
+      const configured = await a.call('plugins.setConfig', { ...config, requestId: rid() })
+      await expect(b.call('plugins.setConfig', { ...config, requestId: rid(), value: true })).rejects.toMatchObject({ code: 'revision_conflict' })
+      expect((await b.call('plugins.list')).config).toEqual({ [manifest.id]: { enabled: false } })
+      const change = { kind: 'theme', target: { plugin: manifest.id, theme: 'blue', digest } }
+      const active = await b.call('plugins.setActive', { requestId: rid(), expectedRevision: configured.revision, change })
+      await expect(a.call('plugins.remove', { requestId: rid(), expectedRevision: installed.revision, id: manifest.id, digest }))
+        .rejects.toMatchObject({ code: 'revision_conflict' })
+      expect((await a.call('plugins.list')).placement.theme).toEqual({ plugin: manifest.id, theme: 'blue' })
+      writeFileSync(join(dir, 'plugins', manifest.id, 'plugin.json'), JSON.stringify({ ...manifest, version: '1.1.0' }))
+      const rescanned = await a.call('plugins.rescan', { requestId: rid(), expectedRevision: active.revision })
+      await until(() => changes(b).length === 4)
+      expect(changes(b)).toEqual([installed, configured, active, rescanned])
+      expect((await b.call('plugins.list')).placement.theme).toBeNull()
+      expect(await b.call('plugins.rescan', { requestId: rid(), expectedRevision: rescanned.revision })).toEqual(rescanned)
+      expect(changes(b)).toHaveLength(4)
+    } finally { a.close(); b.close() }
+  })
+
+  it('reads VIS_PLUGINS=off before initialization and refuses every method even without a project', async () => {
+    await studiod.stop('user_quit')
+    vi.stubEnv('VIS_PLUGINS', 'off')
+    const dataDir = join(dir, 'without-plugins')
+    studiod = await startStudiod({
+      dataDir, studiodVersion: 'test', runtimes: { codex: fakeRuntime }, providers: [createMockProvider()],
+      defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } },
+    })
+    const c = await ui()
+    try {
+      expect(await c.call('preferences.get')).toEqual({ locale: null })
+      for (const method of Object.keys(METHODS).filter(name => name.startsWith('plugins.'))) {
+        await expect(c.call(method)).rejects.toMatchObject({ code: 'unavailable' })
+      }
+      for (const name of ['plugins', 'plugins-recovery', 'plugins-staging']) expect(existsSync(join(dataDir, name))).toBe(false)
+    } finally { c.close() }
+  })
+})
+
 describe('UI preferences (0018)', () => {
   it('defaults to browser preferences, sets idempotently, persists across app.db reopening, and deletes keys with null', async () => {
     const c = await ui()
-    expect(await c.call('preferences.get')).toEqual({ locale: null })
+    expect(await c.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null })
     expect(await c.call('preferences.set', { locale: 'en' })).toEqual({ locale: 'en' })
     expect(await c.call('preferences.set', { locale: 'en' })).toEqual({ locale: 'en' })
     await expect(c.call('preferences.set', { locale: 'fr' })).rejects.toMatchObject({ code: 'invalid_params' })
@@ -1762,11 +1824,11 @@ describe('UI preferences (0018)', () => {
     await studiod.stop('user_quit')
     studiod = await startStudiod({ dataDir: dir, studiodVersion: '0.0.0-test', runtimes: { codex: fakeRuntime, claude: () => ({ async ensureReady() {}, async dispatchTurn() {}, async terminateTurn() {}, async interruptTurn() {} }) }, providers: [createMockProvider()], defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } } })
     const reopened = await ui()
-    expect(await reopened.call('preferences.get')).toEqual({ locale: 'en' })
+    expect(await reopened.call('preferences.get')).toEqual({ plugins: { available: true }, locale: 'en' })
     expect(await reopened.call('preferences.set', { locale: 'zh-CN' })).toEqual({ locale: 'zh-CN' })
     expect(await reopened.call('preferences.set', { locale: null })).toEqual({ locale: null })
     expect(await reopened.call('preferences.set', { locale: null })).toEqual({ locale: null })
-    expect(await reopened.call('preferences.get')).toEqual({ locale: null })
+    expect(await reopened.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null })
     const db = openAppDb(join(dir, 'app.db'))
     try { expect(db.select().from(appSchema.settings).where(eq(appSchema.settings.key, 'ui.locale')).get()).toBeUndefined() }
     finally { db.$client.close() }
@@ -1780,13 +1842,16 @@ describe('UI preferences (0018)', () => {
     await c.call('session.sendMessage', { requestId: rid(), sessionId, text: '检查', refs: [] })
     await until(() => dispatched.length === 1)
     const a = await agent(dispatched[0]!.token)
+    for (const method of Object.keys(METHODS).filter(name => name.startsWith('plugins.'))) {
+      await expect(a.call(method)).rejects.toMatchObject({ code: 'forbidden' })
+    }
     await expect(a.call('preferences.get')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(a.call('preferences.set', { locale: 'en' })).rejects.toMatchObject({ code: 'forbidden' })
     // RFC 0063: telemetry consent, records and status belong to the author
     await expect(a.call('preferences.set', { locale: null, telemetry: { choice: true, noticeVersion: 1 } })).rejects.toMatchObject({ code: 'forbidden' })
     await expect(a.call('telemetry.record', { event: 'day_active' })).rejects.toMatchObject({ code: 'forbidden' })
     await expect(a.call('telemetry.status')).rejects.toMatchObject({ code: 'forbidden' })
-    expect(await c.call('preferences.get')).toEqual({ locale: null })
+    expect(await c.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null })
     a.close()
     c.close()
   })
@@ -2878,8 +2943,54 @@ describe('Agent', () => {
     expect((await b.raw('runtime.hello', { protocolVersion: PROTOCOL_VERSION, credential: { kind: 'agent', token: turn.token } })).error?.data?.code).toBe('forbidden')
   })
 
+  it('routes numeric turn speed separately to subscribed UI clients and stops a running monitor on disable', async () => {
+    const settings = await ui()
+    const catalog = PluginCatalog.parse(await settings.call('plugins.list'))
+    const entry = catalog.plugins.find(p => p.manifest.id === 'vis.output-speed')!
+    expect(entry).toMatchObject({ source: 'bundled', granted: false })
+    const plugin = entry.manifest.id
+    const digest = entry.digest
+    const { revision } = await settings.call('plugins.setActive', {
+      requestId: rid(), expectedRevision: catalog.revision,
+      change: { kind: 'view', surface: 'chat.statusChip', view: 'speed', plugin, digest, active: true },
+    })
+    const { ui: c, sessionId, turn } = await startTurn()
+    const other = await ui()
+    const a = await agent(turn.token)
+    try {
+      await other.call('events.subscribe', { spaceId: studiod.spaces.create('Other project').spaceId })
+      await expect(a.call('events.subscribe', { spaceId })).rejects.toMatchObject({ code: 'forbidden' })
+      const host = studiod.spaces.get(spaceId)!
+      const activity = vi.spyOn(host.sessions, 'recordActivity')
+      const seq = currentSeq(host.db)
+      const speed = () => c.notifications.filter(n => n.method === 'events.turnSpeed').map(n => TurnSpeed.parse(n.params))
+      const mixed = { sessionId, turnId: turn.turnId, live: 9, delta: 'unexpected' }
+      studiod.gateway.publishTransient(spaceId, mixed)
+      const meter = turn.clock!
+      const start = meter.now() - 750
+      meter.start(start)
+      meter.text('excluded', 'item', start + 100)
+      meter.text('word', 'item', start + 350)
+      meter.text('word', 'item', start + 600)
+      await until(() => speed().length === 1)
+      expect(speed()).toEqual([{ sessionId, turnId: turn.turnId, firstOutputMs: 100, live: 4 }])
+      expect(activity).not.toHaveBeenCalled()
+      expect(currentSeq(host.db)).toBe(seq)
+      expect(c.notifications.some(n => n.method === 'events.transient')).toBe(false)
+      await settings.call('plugins.setActive', { requestId: rid(), expectedRevision: revision, change: { kind: 'disable', plugin, digest } })
+      await until(() => speed().length === 2)
+      expect(speed()[1]).toMatchObject({ live: null })
+      expect(meter.close('completed')).toBeUndefined()
+      for (const peer of [settings, a, other]) {
+        expect(peer.notifications.some(n => n.method === 'events.turnSpeed')).toBe(false)
+      }
+      turn.end()
+    } finally { settings.close(); c.close(); other.close(); a.close() }
+  })
+
   it('streams text only to UI clients subscribed to the space', async () => {
     const { ui: c, sessionId, turn } = await startTurn()
+    expect(turn.clock).toBeUndefined()
     const other = await ui()
     const otherSpace = studiod.spaces.create('别的空间').spaceId
     await other.call('events.subscribe', { spaceId: otherSpace })

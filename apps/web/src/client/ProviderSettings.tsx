@@ -2,6 +2,8 @@ import { CloseIcon, IconButton, describeError, isComposingKey, type Locale, mess
 import { defaultParams, retirementStatus, schemaFields as parameterFields, type ProviderCatalog } from '@vis/canvas-ui'
 import { type UpdateState, isBuiltinProviderType as isBuiltin, isSceneInputModel, type ExpectedProvider, type ModelNotice, type ProviderConfig, ProviderConfigSchema, type WorkSlotsView } from '@vis/protocol'
 import { type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Plugins } from './Plugins'
+import type { PluginSettingsState } from './plugin-catalog'
 import { MySkills } from './MySkills'
 import { WorkingHabits } from './WorkingHabits'
 import { MediaHostingSettings } from './MediaHostingSettings'
@@ -30,6 +32,7 @@ type Props = {
   onLocaleChange(locale: Locale | null): Promise<void>
   /** RFC 0063; absent in builds that can never send, which then show no such section */
   telemetry?: TelemetryChoice | undefined
+  plugins?: PluginSettingsState | undefined
   /** RFC 0065; absent in a browser and in builds that install no updates */
   updates?: UpdateState | undefined
   slots?: WorkSlotsView
@@ -109,7 +112,7 @@ function safeError(error: unknown, fallback: string, locale: Locale, hidden: str
   return message.replace(/\bBearer\s+[^\s"'<>]+/gi, `Bearer ${hidden}`)
 }
 
-export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, updates, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, openAddService = false, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
+export function ProviderSettings({ catalog, localePreference, onLocaleChange, telemetry, plugins, updates, slots, projects = [], spaceId, onSkillsUsed, initialSection, initialProviderId, openAddService = false, draftId, habitDraftId, rpc, providerCatalog, onClose, onUpdated, onProjectsChanged, onProjectNotice }: Props) {
   const m = useMessages(settingsMessages)
   const [skillsDirty, setSkillsDirty] = useState(false)
   const [habitsDirty, setHabitsDirty] = useState(false)
@@ -171,7 +174,8 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
   const [latest, setLatest] = useState<ProviderCatalog | null>(null)
   // null is the list of services
   const [selectedId, setSelectedId] = useState<string | null>(initialProviderId ?? null)
-  const [section, setSection] = useState<SettingsSection>(initialSection === 'guardrails' ? 'defaults' : initialSection ?? 'providers')
+  const [selectedSection, setSection] = useState<SettingsSection>(initialSection === 'guardrails' ? 'defaults' : initialSection ?? 'providers')
+  const section = selectedSection === 'plugins' && !plugins ? 'general' : selectedSection
   // Services whose page was opened, with the type they had then: a proxy draft stays with that service and no other
   const [visited, setVisited] = useState<Record<string, string>>(() => {
     const type = catalog.providers.find(provider => provider.id === initialProviderId)?.type
@@ -648,7 +652,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
           }}>{m.settingsLoadLatest}</button>
         </div> : null}
         <div className="provider-settings-body">
-          <SettingsNav section={section} telemetry={Boolean(telemetry)} disabled={Boolean(busy)} inert={choosingType} onSelect={next => { if (next === 'providers') openHub(); else navigate(next) }} />
+          <SettingsNav section={section} plugins={Boolean(plugins)} telemetry={Boolean(telemetry)} disabled={Boolean(busy)} inert={choosingType} onSelect={next => { if (next === 'providers') openHub(); else navigate(next) }} />
           <div className="provider-settings-main" inert={choosingType}>
           <div className="provider-settings-content">
             <div hidden={section !== 'network'}>
@@ -681,6 +685,7 @@ export function ProviderSettings({ catalog, localePreference, onLocaleChange, te
               {updates ? <UpdateSettings state={updates} act={action => void window.visDesktop?.updates?.act(action)} /> : null}
               {languageError ? <p className="provider-settings-error" role="alert">{m.settingsLanguageError(describeError(languageError, locale))}</p> : null}
             </section> : null}
+            {section === 'plugins' && plugins ? <Plugins state={plugins} rpc={rpc} /> : null}
             {section === 'telemetry' && telemetry ? <TelemetrySettings rpc={rpc} telemetry={telemetry} /> : null}
             {section === 'recentlyDeleted' ? <RecentlyDeleted rpc={rpc} refreshKey={projects} onChanged={onProjectsChanged ?? (() => Promise.resolve())} notify={onProjectNotice ?? (() => {})} /> : null}
             {section === 'providers' && selectedId === null ? <section aria-label={m.settingsProviders}>

@@ -87,22 +87,75 @@ type Run = {
   identified: Promise<void>
   identify(): void
   usage: UsageTally
+  clock: DispatchInput['clock']
   /** The last error Codex reported without retrying */
   failure: string | undefined
   fileChanges: Map<string, unknown>
   /** Notifications received before acceptance, processed in order after acceptance */
-  backlog: { method: string; params: any }[]
+  backlog: { method: string; params: any; at: number | undefined }[]
   done: Promise<void>
   startup: Promise<void>
   /** Resolves when the app-server process has actually exited, which can lag behind `done` */
   exited: Promise<void>
   /** Set once the process tree has been told to stop */
   stopped?: Promise<void>
-  finish(status: TurnStatus, detail?: string): void
+  finish(status: TurnStatus, detail?: string, at?: number): void
+}
+
+// A file change may never have a transcript entry. Measure the native lifetime, independent of translation.
+const toolItems = new Set([
+  'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall',
+  'webSearch', 'imageView', 'imageGeneration',
+])
+
+function closeClock(run: Run, status: TurnStatus, at?: number) {
+  const clock = run.clock
+  run.clock = undefined
+  return clock?.close(status, at)
+}
+
+function measure(run: Run, method: string, params: any, at: number) {
+  const { clock, threadId, codexTurnId } = run
+  if (!clock || !threadId || !codexTurnId || params?.threadId !== threadId || params.turnId !== codexTurnId) return
+  switch (method) {
+    case 'item/agentMessage/delta':
+      if (typeof params.delta === 'string' && params.delta) {
+        // Without an item ID this can establish first output, but cannot join a live segment.
+        const id = typeof params.itemId === 'string' && params.itemId ? params.itemId : undefined
+        if (!id) clock.segment()
+        clock.text(params.delta, id, at)
+      }
+      break
+    case 'item/reasoning/summaryTextDelta':
+    case 'item/reasoning/textDelta':
+      if (typeof params.delta === 'string' && params.delta) clock.thought(params.delta, at)
+      break
+    case 'error':
+      if (params.willRetry) clock.segment()
+      break
+    case 'thread/compacted':
+      closeClock(run, 'interrupted', at)
+      break
+    case 'item/started':
+    case 'item/completed': {
+      const item = params.item
+      if (item?.type === 'contextCompaction') {
+        closeClock(run, 'interrupted', at)
+        break
+      }
+      if (!toolItems.has(item?.type)) break
+      if (typeof item.id !== 'string' || !item.id) {
+        clock.segment()
+        clock.uncertain()
+      } else if (method === 'item/started') clock.pause(`tool:${item.id}`, at)
+      else clock.resume(`tool:${item.id}`, at)
+      break
+    }
+  }
 }
 
 type Step = <T>(p: Promise<T>) => Promise<T>
-type LaunchInput = Pick<CompactInput, 'sessionId' | 'turnId' | 'projectContext' | 'workContext'> & { handOver?: DispatchInput['handOver'] }
+type LaunchInput = Pick<CompactInput, 'sessionId' | 'turnId' | 'projectContext' | 'workContext'> & Pick<DispatchInput, 'handOver' | 'clock'>
 /** Opens the thread and starts the native turn; sent() marks the point after which a lost connection leaves the outcome unknown */
 type Begin = (run: Run, threadParams: Record<string, unknown>, step: Step, opened: (threadId: string) => void, sent: () => void) => Promise<string | null>
 
@@ -167,13 +220,14 @@ export function createCodexRuntime(
     if (run.compactions[form] > run.compactions[form === 'item' ? 'legacy' : 'item']) report({ type: 'context_compacted', sessionId: run.sessionId })
   }
 
-  function handleNotification(run: Run, method: string, params: any) {
+  function handleNotification(run: Run, method: string, params: any, at: number | undefined) {
     if (method === 'item/started' && params?.item?.type === 'fileChange') run.fileChanges.set(params.item.id, params.item.changes)
     if (!run.accepted) {
-      run.backlog.push({ method, params })
+      run.backlog.push({ method, params, at })
       return
     }
     if (run.ended) return
+    if (run.clock && at !== undefined) measure(run, method, params, at)
     switch (method) {
       case 'turn/started':
         if (run.compacting && !run.codexTurnId && typeof params?.turn?.id === 'string') {
@@ -225,12 +279,16 @@ export function createCodexRuntime(
         if (!params?.willRetry) console.error(`[codex] ${run.sessionId} turn ${run.turnId} failed`, params?.error)
         break
       case 'turn/completed': {
+        if (run.clock && at === undefined) break
         if (run.codexTurnId && params?.turn?.id !== run.codexTurnId) break
+        if (params?.threadId && params.threadId !== run.threadId) break
+        // A legacy completion without both IDs may finish the turn, but cannot establish measured timing.
+        if (run.clock && (!run.codexTurnId || params?.threadId !== run.threadId)) closeClock(run, 'interrupted', at)
         const status = params?.turn?.status
-        if (run.interrupted || status === 'interrupted') run.finish('interrupted')
-        else if (status !== 'completed') run.finish('failed', failureText(params?.turn?.error) ?? run.failure)
+        if (run.interrupted || status === 'interrupted') run.finish('interrupted', undefined, at)
+        else if (status !== 'completed') run.finish('failed', failureText(params?.turn?.error) ?? run.failure, at)
         else if (run.compacting && !run.compactions.item && !run.compactions.legacy) run.finish('failed', 'The Agent finished without compacting the conversation')
-        else run.finish('completed')
+        else run.finish('completed', undefined, at)
         break
       }
     }
@@ -386,6 +444,7 @@ export function createCodexRuntime(
     const run = runs.get(sessionId)
     if (!run || run.turnId !== turnId) return
     run.interrupted = true
+    closeClock(run, 'interrupted')
     const killed = killTree(run.child, 'SIGKILL')
     run.finish('interrupted')
     await killed
@@ -395,8 +454,10 @@ export function createCodexRuntime(
 
   /** Shared by messages and commands: one app-server, its handshake, and the bookkeeping until the turn ends. */
   async function launch(input: LaunchInput, begin: Begin, compacting = false) {
-    if (disposed) throw new DispatchError('rejected', 'Codex runtime is closed')
-    if (runs.has(input.sessionId)) throw new DispatchError('rejected', 'This session already has an active turn')
+    if (disposed || runs.has(input.sessionId)) {
+      input.clock?.close('failed')
+      throw new DispatchError('rejected', disposed ? 'Codex runtime is closed' : 'This session already has an active turn')
+    }
     const { token, tokenHash } = opts.issueToken()
     const instanceId = startTurnInstance(db, { sessionId: input.sessionId, turnId: input.turnId, tokenHash }, now())
     const cwd = opts.workDir(input.sessionId)
@@ -410,6 +471,7 @@ export function createCodexRuntime(
       startingChildren.set(child, processExited(child))
       if (sandbox.notice && opts.dataDir) report({ type: 'item', sessionId: input.sessionId, turnId: input.turnId, itemId: `sandbox:${input.turnId}`, revision: 1, kind: 'notice', payload: { code: 'sandbox_read_only', message: sandbox.notice } })
     } catch (error) {
+      input.clock?.close('failed')
       exit(instanceId, 'start_failed')
       throw new DispatchError('rejected', `Cannot start Codex: ${errorMessage(error)}`)
     }
@@ -430,6 +492,7 @@ export function createCodexRuntime(
       threadId: null,
       codexTurnId: null,
       usage: { modelCalls: 0, partial: false },
+      clock: compacting ? undefined : input.clock,
       failure: undefined,
       permissionsExpanded: !sandbox.notice,
       // Read at every use: the author may hand over while this turn runs
@@ -447,13 +510,14 @@ export function createCodexRuntime(
       done: new Promise<void>(r => { resolveDone = r }),
       startup: new Promise<void>(r => { resolveStartup = r }),
       exited: startingChildren.get(child)!,
-      finish(status, detail) {
+      finish(status, detail, at) {
         if (run.ended) return
         run.ended = true
+        const timing = closeClock(run, status, at)
         if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
         exit(instanceId, status)
         const usage = turnUsage(run.usage)
-        report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}) })
+        report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}), ...(timing ? { timing } : {}) })
         run.stopped = stop(child, true)
         resolveDone()
       },
@@ -468,8 +532,10 @@ export function createCodexRuntime(
       if (run.accepted) run.finish('interrupted', run.interrupted ? undefined : 'Codex exited before the turn finished')
       else resolveDone()
     })
+    let turnSent = false
     run.peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
-      onNotification: (method, params) => handleNotification(run, method, params),
+      // The native turn ID arrives in the response. Preserve arrival time while waiting, excluding thread history.
+      onNotification: (method, params) => handleNotification(run, method, params, turnSent ? run.clock?.now() : undefined),
       onRequest: (method, params) => handleRequest(run, method, params),
       onClose: () => rejectClosed(new Error('app-server connection is closed')),
     })
@@ -478,7 +544,6 @@ export function createCodexRuntime(
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StartTimeout()), timeoutMs) })
     const step: Step = p => Promise.race([p, closed, timeout])
-    let turnSent = false
     let startupFailed = false
     try {
       await step(run.peer.request('initialize', { clientInfo: { name: 'vis-creative', title: 'vis creative', version: '0.0.0' }, capabilities: null }))
@@ -522,11 +587,13 @@ export function createCodexRuntime(
         // Stop can arrive during model discovery. Keep this check and delivery in the same synchronous step.
         if (disposed || run.ended || run.interrupted) throw new Error('Turn interrupted during startup')
         turnSent = true
+        run.clock?.start()
       })
       if (disposed) throw new Error('Codex runtime is closed')
       if (codexTurnId) { run.codexTurnId = codexTurnId; run.identify() }
     } catch (error) {
       startupFailed = true
+      closeClock(run, 'failed')
       if (runs.get(input.sessionId) === run) runs.delete(input.sessionId)
       run.stopped = killTree(child, 'SIGKILL')
       if (error instanceof StartTimeout) {
@@ -549,7 +616,7 @@ export function createCodexRuntime(
     runs.set(input.sessionId, run)
     run.accepted = true
     // The turn continues in the background; dispatchTurn only reports acceptance
-    for (const { method, params } of run.backlog.splice(0)) handleNotification(run, method, params)
+    for (const { method, params, at } of run.backlog.splice(0)) handleNotification(run, method, params, at)
   }
 
   return {
@@ -634,8 +701,7 @@ export function createCodexRuntime(
         }
         opened(String(thread?.thread?.id ?? input.resumeId))
         const overrides = await turnOverrides(input.agentConfig, request => step(run.peer.request('model/list', request)))
-        sent()
-        const started: any = await step(run.peer.request('turn/start', {
+        const request = {
           threadId: run.threadId,
           input: [
             { type: 'text', text: buildPrompt(fresh ? freshConversation(input) : input), text_elements: [] },
@@ -643,7 +709,9 @@ export function createCodexRuntime(
           ],
           clientUserMessageId: input.turnId,
           ...overrides,
-        }))
+        }
+        sent()
+        const started: any = await step(run.peer.request('turn/start', request))
         return started?.turn?.id ?? null
       })
     },
@@ -667,6 +735,7 @@ export function createCodexRuntime(
     async interruptTurn({ sessionId, turnId }) {
       const run = runs.get(sessionId)
       if (!run || run.turnId !== turnId) return
+      closeClock(run, 'interrupted')
       stopGroupOnExit(run.child)
       run.interrupted = true
       const grace = new Promise<void>(r => setTimeout(r, opts.interruptGraceMs ?? 5000).unref())
@@ -688,6 +757,7 @@ export function createCodexRuntime(
       const all = [...processes]
       for (const run of all) {
         run.interrupted = true
+        closeClock(run, 'interrupted')
         if (run.accepted) run.finish('interrupted')
       }
       await Promise.all([...new Set([...pending.map(([child]) => child), ...all.map(run => run.child)])].map(child => killTree(child, 'SIGKILL')))

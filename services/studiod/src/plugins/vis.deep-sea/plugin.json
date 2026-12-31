@@ -1,0 +1,31 @@
+{
+  "apiVersion": "vis.plugin/1",
+  "id": "vis.deep-sea",
+  "version": "1.0.0",
+  "name": { "en": "Deep Sea", "zh-CN": "深海" },
+  "description": { "en": "Dark blue surfaces with a cyan accent.", "zh-CN": "深蓝色界面，搭配青色强调色。" },
+  "capabilities": ["theme"],
+  "contributes": {
+    "themes": [{
+      "id": "deep-sea",
+      "name": { "en": "Deep Sea", "zh-CN": "深海" },
+      "base": "dark",
+      "colors": {
+        "surface-canvas": "#0c131d",
+        "surface-chrome": "#131c29",
+        "surface-card": "#1a2534",
+        "surface-hud": "#212e40",
+        "surface-modal": "#273549",
+        "text": "#e3eaf3",
+        "text-dim": "#b3c0d0",
+        "text-faint": "#98a7ba",
+        "accent": "#4fb3d9",
+        "accent-hover": "#74c6e6",
+        "accent-text": "#8fd3ee",
+        "on-accent": "#0b141b",
+        "danger": "#f58080",
+        "edge": "#5f7188"
+      }
+    }]
+  }
+}

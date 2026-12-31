@@ -14,6 +14,7 @@ import { readChoice, type GenerationChoice } from './params'
 import { promptMessages } from './prompt-messages'
 import { hasBrokenReferences, numberedReferences } from './prompt-references'
 import { usePromptPanelBounds } from './prompt-panel-bounds'
+import { isCanvasEscape } from './shortcuts'
 import { toolbarMessages } from './toolbar-messages'
 
 /** Node-state prefix of the open operation panel and everything chosen in it; the media card forgets it when the panel closes. */
@@ -72,7 +73,7 @@ export function OperationPromptPanel({ view, operation, actions, assetUrl, poste
   useEffect(() => {
     const close = (event: KeyboardEvent) => {
       // A canvas hidden behind the board keeps its draft; let open pickers and footer notices handle Escape first.
-      if (event.key !== 'Escape' || !dialog.current?.getClientRects().length) return
+      if (!isCanvasEscape(event) || !dialog.current?.getClientRects().length) return
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest('.vis-model-popover, .vis-model-removed, .vis-model-retiring')
         || (dialog.current.querySelector('.vis-model-popover') && target?.closest('.vis-model-picker, .vis-params-summary'))) return

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id } from './common'
+import { TurnSpeed } from './usage'
 import { NodeView } from './canvas'
 import { JobView } from './generation'
 import { MediaTaskView } from './operations'
@@ -132,11 +133,13 @@ export const events = {
 export const NOTIFICATIONS = {
   'events.event': SpaceEvent,
   'events.transient': TransientEvent,
+  'events.turnSpeed': TurnSpeed,
   'events.mediaProgress': MediaTaskProgress,
   // Global configuration changes only prompt rereading providers.list and are not stored in space events; reread on reconnect as well.
   'events.spacesChanged': z.strictObject({}),
   // 0027 step c: a series or its library changed; open projects reread series.entityList and their linked settings
   'events.seriesChanged': z.strictObject({ seriesId: Id }),
+  'events.pluginsChanged': z.strictObject({ revision: z.int().nonnegative() }),
   'events.skillsChanged': z.strictObject({ seq: z.int().positive() }),
   // RFC 0057 Phase 3: Working habits or their drafts changed; reread habit.list
   'events.habitsChanged': z.strictObject({ seq: z.int().positive() }),

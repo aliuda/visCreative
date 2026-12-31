@@ -8,6 +8,7 @@ import { AudioPlayer } from './AudioPlayer'
 import { Icon } from './Icon'
 import { mediaMessages } from './messages'
 import type { PreviewLoader } from './peaks'
+import { isCanvasEscape } from './shortcuts'
 
 /** Callable by external menus; the current canvas validates whether the node can be previewed. */
 export function openPreview(nodeId: string) {
@@ -143,7 +144,7 @@ export function Lightbox({ nodes, nodeId, assetUrl, downloadUrl, onSelect, onClo
         else if (!event.shiftKey && (!inside || document.activeElement === items.at(-1))) { items[0]?.focus(); event.preventDefault() }
         return
       }
-      if (event.key === 'Escape') {
+      if (isCanvasEscape(event)) {
         event.preventDefault()
         event.stopPropagation()
         // Escape inside a text input leaves editing without closing the preview; a second Escape closes it.

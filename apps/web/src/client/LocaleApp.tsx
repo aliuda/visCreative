@@ -36,24 +36,25 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   const { status } = useSpaceView(conn)
   const pending = useCallback(() => conn.rpc.pending?.() ?? 0, [conn])
   useUpdateReadiness(pending)
+  const [pluginsAvailable, setPluginsAvailable] = useState(false)
   const [preference, setPreference] = useState<Locale | null>(null)
   const [error, setError] = useState<unknown>(null)
   const revision = useRef(0)
   const { telemetry, resolved: telemetryResolved, loaded: telemetryLoaded, failed: telemetryFailed } = useTelemetryChoice(conn.rpc, preference)
   useEffect(() => {
-    if (status !== 'open') return
+    if (status !== 'open') { setPluginsAvailable(false); return }
     // The desktop shell measures its start up to this point (RFC 0063)
     window.visDesktop?.connected?.()
     let current = true
     const read = revision.current
     void conn.rpc.call<MethodResult<'preferences.get'>>('preferences.get', {}).then(result => {
-      if (current) telemetryLoaded(result.telemetry)
+      if (current) { telemetryLoaded(result.telemetry); setPluginsAvailable(result.plugins?.available === true) }
       if (!current || revision.current !== read) return
       setPreference(result.locale)
       setLocale(result.locale)
       setError(null)
     }, error => {
-      if (current) telemetryFailed()
+      if (current) { telemetryFailed(); setPluginsAvailable(false) }
       if (!current || revision.current !== read) return
       if (error instanceof RpcError && error.code === 'unavailable') {
         setPreference(null)
@@ -72,6 +73,6 @@ function ConnectedApp({ conn, locale, setLocale }: { conn: ReturnType<typeof ope
   }
   return <>
     {error ? <div role="alert">{describeError(error, locale)}</div> : null}
-    <App conn={conn} localePreference={preference} onLocaleChange={saveLocale} telemetry={telemetry} telemetryResolved={telemetryResolved} />
+    <App conn={conn} pluginsAvailable={status === 'open' && pluginsAvailable} localePreference={preference} onLocaleChange={saveLocale} telemetry={telemetry} telemetryResolved={telemetryResolved} />
   </>
 }

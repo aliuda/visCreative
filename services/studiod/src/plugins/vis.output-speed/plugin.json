@@ -1,0 +1,27 @@
+{
+  "apiVersion": "vis.plugin/1",
+  "id": "vis.output-speed",
+  "version": "1.0.0",
+  "name": { "en": "Output speed", "zh-CN": "输出速度" },
+  "description": { "en": "Show estimated live output speed and reported turn statistics.", "zh-CN": "显示实时输出速度的估算值和上报的回合统计。" },
+  "capabilities": ["metrics.outputSpeed"],
+  "settings": [
+    { "key": "show-live", "type": "boolean", "label": { "en": "Show live speed", "zh-CN": "显示实时速度" }, "default": true },
+    { "key": "show-average", "type": "boolean", "label": { "en": "Show turn average", "zh-CN": "显示上一轮平均" }, "default": true },
+    { "key": "show-first-output", "type": "boolean", "label": { "en": "Show time to first output", "zh-CN": "显示首次输出耗时" }, "default": true },
+    { "key": "show-tokens-time", "type": "boolean", "label": { "en": "Show output tokens and active time", "zh-CN": "显示输出 Token 和活跃用时" }, "default": true }
+  ],
+  "contributes": {
+    "views": [{
+      "id": "speed",
+      "name": { "en": "Output speed", "zh-CN": "输出速度" },
+      "surfaces": {
+        "chat.statusChip": { "live": "speed.live", "idle": "speed.average" },
+        "chat.popover": { "rows": ["speed.average", "latency.firstOutput", "usage.outputTokens", "time.active"] },
+        "canvas.hudChip": { "live": "speed.live", "idle": "speed.average" },
+        "overlay.popover": { "rows": ["speed.average", "latency.firstOutput"] },
+        "sidebar.panel": { "rows": ["speed.live", "speed.average", "latency.firstOutput", "usage.outputTokens", "time.active"] }
+      }
+    }]
+  }
+}

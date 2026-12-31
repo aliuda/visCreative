@@ -10,6 +10,7 @@ import { agentInstructions, turnPrompt } from '../instructions'
 import { doNotReminder, renderMemoryPrefix } from '../instructions/memory'
 import { instructionReminder } from '../instructions/reminder'
 import type { AgentEvent, DispatchInput } from '../runtime-port'
+import { TurnClock } from '../turn-clock'
 import * as sandbox from '../sandbox'
 import type { AcpAgentProfile } from './profile'
 import { createAcpRuntime, FULL_CONTEXT_TURNS, userinfoForms, type AcpRuntimeOptions } from './runtime'
@@ -833,6 +834,235 @@ async function endedTurn(result: object, ...updates: object[]) {
 }
 
 const promptUsage = { source: 'acp', inputTokens: 100, cachedInputTokens: 60, cacheWriteInputTokens: 10, outputTokens: 20, totalTokens: 120 }
+
+function measuredTurn() {
+  const turn = input()
+  let now = 0
+  const emit = vi.fn()
+  const clock = new TurnClock({ sessionId: turn.sessionId, turnId: turn.turnId, emit, now: () => now })
+  const start = vi.spyOn(clock, 'start')
+  const close = vi.spyOn(clock, 'close')
+  return { turn: { ...turn, clock }, clock, start, close, emit, at: (time: number) => { now = time } }
+}
+const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', messageId: 'response', content: { type: 'text', text } })
+const terminal = () => events.find(event => event.type === 'turn_ended')
+
+it.each(['launch', 'prompt'] as const)('measures raw pre-admission chunks once on the %s channel and excludes history and cleanup', async instructions => {
+  profile.instructions = instructions
+  const { turn, clock, start, close, emit, at } = measuredTurn()
+  const text = vi.spyOn(clock, 'text')
+  const thought = vi.spyOn(clock, 'thought')
+  runtime = createAcpRuntime({ db, report: event => {
+    // The native session and translator already exist here, but this turn's prompt has not been sent.
+    if (event.type === 'resume_id') servers[0]!.update(chunk('history after handshake'))
+    events.push(event)
+  } }, options, profile)
+  handlers['session/resume'] = () => {
+    servers[0]!.update(chunk('history'))
+    at(1000)
+    return { configOptions: [] }
+  }
+  handlers['session/prompt'] = () => {
+    const server = servers[0]!
+    server.send({ method: 'session/update', params: { sessionId: 'other', update: chunk('wrong session') } })
+    server.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'image', text: 'not a text block' } })
+    at(1200)
+    server.update({ ...chunk('thinking'), sessionUpdate: 'agent_thought_chunk' })
+    // Synchronous notifications arrive before admission even when the runtime's timeout is very short.
+    for (let i = 0; i < 40; i++) {
+      at(1250 + 30 * i)
+      server.update(chunk('word '))
+    }
+    return HANG
+  }
+  const cleanup = vi.fn(() => {
+    at(8000)
+    servers[0]!.update(chunk('late'))
+    return {}
+  })
+  handlers['session/close'] = cleanup
+  await runtime.dispatchTurn({ ...turn, resumeId: 'native-session' })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(thought).toHaveBeenCalledExactlyOnceWith('thinking')
+  expect(text.mock.calls.map(([piece, id]) => [piece, id])).toEqual(Array.from({ length: 40 }, () => ['word ', 'response']))
+  const replies = events.filter(event => event.type === 'item' && event.kind === 'assistant_text')
+  expect(replies).toHaveLength(40)
+  expect(replies.at(-1)).toMatchObject({ revision: 40, payload: { text: 'word '.repeat(40) } })
+  expect(emit.mock.calls.some(([event]) => event.live > 0)).toBe(true)
+  at(3000)
+  servers[0]!.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ status: 'completed', timing: { firstOutputMs: 200, activeMs: 2000 } })
+  expect(terminal()).not.toHaveProperty('usage')
+  expect(text).toHaveBeenCalledTimes(40)
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(close.mock.invocationCallOrder[0]!).toBeLessThan(cleanup.mock.invocationCallOrder[0]!)
+  expect(emit.mock.calls.at(-1)?.[0].live).toBeNull()
+})
+
+it('starts one clock after a failed resume and timestamps an early result before transcript replay', async () => {
+  const { turn, at, start } = measuredTurn()
+  handlers['session/resume'] = () => {
+    at(5000)
+    return { error: { code: -32602, message: 'Lost session' } }
+  }
+  handlers['session/prompt'] = () => {
+    at(5250)
+    servers[0]!.update(chunk('early'))
+    at(5750)
+    return { stopReason: 'end_turn' }
+  }
+  runtime = createAcpRuntime({ db, report: event => {
+    if (event.type === 'item') at(10_000)
+    events.push(event)
+  } }, options, profile)
+  await runtime.dispatchTurn({ ...turn, resumeId: 'old' })
+  await expect.poll(terminal).toMatchObject({ status: 'completed', timing: { firstOutputMs: 250, activeMs: 750 } })
+  expect(start).toHaveBeenCalledTimes(1)
+})
+
+it('ends the visible segment immediately on a pending tool without charging pending time as a pause', async () => {
+  const { turn, clock, at, emit } = measuredTurn()
+  const pause = vi.spyOn(clock, 'pause')
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  for (const time of [100, 350, 600]) {
+    at(time)
+    server.update(chunk('word'))
+  }
+  expect(emit.mock.calls.at(-1)?.[0].live).toBe(4)
+  server.update({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'pending' })
+  expect(emit.mock.calls.at(-1)?.[0].live).toBeNull()
+  expect(pause).not.toHaveBeenCalled()
+  at(1200)
+  server.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'in_progress' })
+  at(1300)
+  server.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed' })
+  at(2000)
+  server.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ timing: { activeMs: 1900, firstOutputMs: 100 } })
+})
+
+it('merges tool patches before measuring transitions once, including overlapping tools before admission', async () => {
+  const { turn, clock, at } = measuredTurn()
+  const pause = vi.spyOn(clock, 'pause')
+  const resume = vi.spyOn(clock, 'resume')
+  handlers['session/prompt'] = () => {
+    const server = servers[0]!
+    const patch = (toolCallId: string, status?: string) => server.update({ sessionUpdate: 'tool_call_update', toolCallId, status })
+    at(100)
+    server.update({ sessionUpdate: 'tool_call', toolCallId: 'a', kind: 'read', title: 'Read notes', status: 'pending' })
+    at(200)
+    patch('a', 'in_progress')
+    at(300)
+    patch('a')
+    patch('a', 'in_progress')
+    at(400)
+    server.update({ sessionUpdate: 'tool_call', toolCallId: 'b', status: 'in_progress' })
+    at(800)
+    patch('a', 'completed')
+    patch('a', 'completed')
+    at(1150)
+    patch('b', 'failed')
+    patch('b')
+    at(1400)
+    server.update(chunk('done'))
+    return HANG
+  }
+  await runtime.dispatchTurn(turn)
+  expect(pause.mock.calls.map(([key]) => key)).toEqual(['tool:a', 'tool:b'])
+  expect(resume.mock.calls.map(([key]) => key)).toEqual(['tool:a', 'tool:b'])
+  const server = servers[0]!
+  const permission = server.permission({ toolCallId: 'a' })
+  await expect.poll(() => server.answers.has(permission)).toBe(true)
+  expect(approval).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Read notes' }))
+  at(2000)
+  server.send({ id: server.requests('session/prompt')[0]!.id, result: { stopReason: 'end_turn', usage: promptUsage } })
+  await expect.poll(terminal).toMatchObject({ status: 'completed', usage: promptUsage, timing: { firstOutputMs: 1400, activeMs: 1050 } })
+})
+
+it.each(['unmatched', 'unfinished', 'text while paused'] as const)('omits uncertain active time for %s tool updates', async cause => {
+  const { turn, at } = measuredTurn()
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  at(100)
+  server.update(chunk('reply'))
+  at(300)
+  if (cause !== 'unmatched') server.update({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' })
+  if (cause === 'text while paused') server.update(chunk('unexpected'))
+  at(900)
+  if (cause !== 'unfinished') server.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed' })
+  at(1500)
+  server.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ status: 'completed', timing: { firstOutputMs: 100 } })
+  expect(terminal()?.timing).not.toHaveProperty('activeMs')
+})
+
+it.each(['launch', 'prompt'] as const)('omits timing after compaction on the %s channel', async instructions => {
+  profile.instructions = instructions
+  const { turn, at } = measuredTurn()
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  at(100)
+  server.update(chunk('reply'))
+  server.update(contextSize(100_000))
+  server.update(contextSize(30_000))
+  at(1000)
+  server.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ status: 'completed' })
+  expect(terminal()).not.toHaveProperty('timing')
+})
+
+it.each(['session/new', 'session/prompt'])('closes exactly once on an early %s rejection', async method => {
+  const { turn, start, close } = measuredTurn()
+  handlers[method] = () => ({ error: { code: -32602, message: 'Refused' } })
+  await expect(runtime.dispatchTurn(turn)).rejects.toMatchObject({ kind: 'rejected' })
+  expect(start).toHaveBeenCalledTimes(method === 'session/new' ? 0 : 1)
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(close.mock.calls[0]?.[0]).toBe('failed')
+  expect(terminal()).toBeUndefined()
+})
+
+it('keeps tool results and text received after Stop until prompt settlement without measuring them', async () => {
+  const { turn, clock } = measuredTurn()
+  const text = vi.spyOn(clock, 'text')
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  server.update({ sessionUpdate: 'tool_call', toolCallId: 'save', status: 'in_progress' })
+  await runtime.interruptTurn(turn)
+  server.update({ sessionUpdate: 'tool_call_update', toolCallId: 'save', status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'Saved' } }] })
+  server.update(chunk('Done'))
+  server.settlePrompt()
+  await expect.poll(terminal).toMatchObject({ status: 'interrupted' })
+  expect(events.filter(event => event.type === 'item')).toMatchObject([
+    { kind: 'tool_call', payload: { toolUseId: 'save' } },
+    { kind: 'tool_result', payload: { toolUseId: 'save', isError: false, text: 'Saved' } },
+    { kind: 'assistant_text', payload: { text: 'Done' } },
+  ])
+  expect(text).not.toHaveBeenCalled()
+})
+
+it.each(['interrupt', 'terminate', 'exit', 'dispose', 'failure'] as const)('closes once and omits timing on %s', async ending => {
+  const { turn, clock, at, close } = measuredTurn()
+  const text = vi.spyOn(clock, 'text')
+  await runtime.dispatchTurn(turn)
+  const server = servers[0]!
+  at(100)
+  server.update(chunk('reply'))
+  at(1000)
+  if (ending === 'interrupt') {
+    await runtime.interruptTurn(turn)
+    server.update(chunk('after cancel'))
+    server.settlePrompt()
+  } else if (ending === 'terminate') await runtime.terminateTurn(turn)
+  else if (ending === 'exit') server.exit()
+  else if (ending === 'dispose') await runtime.dispose()
+  else server.send({ id: server.requests('session/prompt')[0]!.id, error: { code: -32603, message: 'Failed' } })
+  await expect.poll(terminal).toMatchObject({ status: ending === 'failure' ? 'failed' : 'interrupted' })
+  expect(terminal()).not.toHaveProperty('timing')
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(text).toHaveBeenCalledTimes(1)
+})
 
 it.each([
   ['input that includes the cache', { inputTokens: 100, cachedInputTokens: 60, cacheWriteInputTokens: 10, outputTokens: 20, totalTokens: 120 }, promptUsage],

@@ -2,6 +2,7 @@
 export { createSessionService, hasMail, mailMustWait, readSessionSummary, silentSince, type MemoryTurnContext, type SessionService, type TurnWatchdogOptions } from './session-service'
 export { readAgentOptions, validateAgentConfig } from './agent-config'
 export * from './runtime-port'
+export { TurnClock } from './turn-clock'
 export { exitInstance, markInstanceReady, startTurnInstance } from './agent-instances'
 export { type ChildLike, createRpcPeer, RpcRequestError, type ServerRequestHandler, type SpawnFn } from './stdio-rpc'
 export { buildSandboxPolicy, prepareSandbox, reserveAgentRoots, reserveWritableRoots } from './sandbox'

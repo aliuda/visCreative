@@ -58,6 +58,7 @@ export const commandSynonyms = {
   fitSelection: 'zoom to selection, 缩放到所选, 聚焦所选',
   minimap: 'overview, map, 小地图, 缩略图',
   shortcuts: 'keyboard, hotkeys, help, 键盘, 帮助, 热键',
+  pluginSidebar: 'plugins, panel, output speed, 插件, 面板, 输出速度',
   organize: 'tidy, arrange, layout, 排列, 布局, 归类',
   working: 'hidden documents, drafts, 隐藏文档, 草稿',
   upload: 'import, add files, media, 导入, 添加文件, 素材',

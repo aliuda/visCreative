@@ -1,5 +1,6 @@
 import { studiodEndpoint } from '../../../runtime/studiod-endpoint'
 // studiod entry point. Launched detached by the Electron main process (RFC 0004 "Local communication"); can also run directly during development.
+//   VIS_PLUGINS      Set to off before startup to skip all plugin discovery and requests
 //   VIS_DATA_DIR     Application data directory (required)
 //   VIS_CLI_BIN_DIR  Directory containing the vis executable, injected into Agent PATH (required)
 //   VIS_CODEX_PATH   Optional codex executable; defaults to searching PATH
@@ -60,6 +61,7 @@ if (writeLog) {
   process.on('unhandledRejection', error => { writeLog('fatal', error); process.exit(1) })
 }
 
+const pluginsEnabled = process.env.VIS_PLUGINS !== 'off'
 const dataDir = process.env.VIS_DATA_DIR
 const cloudApiBase = Object.entries(process.env).find(([key]) => key.toUpperCase() === 'VIS_CLOUD_API_BASE')?.[1]
 for (const key of Object.keys(process.env)) if (key.toUpperCase() === 'VIS_CLOUD_API_BASE') delete process.env[key]
@@ -80,7 +82,7 @@ const agentPaths = { cliBinDir: agentCli.cliBinDir, fallbackDirs: binaries.ffmpe
 // Per-adapter defaults (wide for deferred CLIs, c2 for eager/unprobed CLIs) can be overridden globally with VIS_MCP_MODE.
 const visMcp = (defaultMode?: McpMode) => visMcpCommand(cliBinDir, { defaultMode, envMode: process.env.VIS_MCP_MODE })
 const studiod = await startStudiod({
-  dataDir,
+  dataDir, pluginsEnabled,
   ...(writeLog ? { reportProviderDiagnostic: line => writeLog(undefined, line) } : {}),
   cloudApiBase,
   studiodVersion: APP_VERSION,

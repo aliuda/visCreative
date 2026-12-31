@@ -11,7 +11,7 @@ import { assertRunBudgetLeft, chargeRunRead, isMemoryRunMessage, recordHistorySe
 import { agentVisibility, UI_VISIBILITY } from './history-visibility'
 import { type GenerationTarget,
   type Caller, type ClientDeclaration, type Credential, describeCapability, isMethodName, listCapabilities, METHODS, isBuiltinProviderType, methodScope, type SpaceKind, type MethodName, type MethodParams, type MethodResult,
-  PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, type MediaTaskProgress,
+  PROTOCOL_VERSION, RPC_APPLICATION_ERROR, type RpcFailure, runtime as runtimeSpec, type TransientEvent, TurnSpeed, type MediaTaskProgress,
   type CollaborationMethodName, type HelloResult, isCollaborationMethod,
   type CloudMethodName, isCloudMethod, type TransferMethodName, isTransferMethod, SAMPLE_ADMITTED, SAMPLE_LIFECYCLE, type ActivityCounts } from '@vis/protocol'
 import { activeHandOver, appSchema, type AppDb, appendEvent, currentSeq, eq, inArray, readEventsAfter, spaceSchema as s, type SpaceTx, workspaceMigrationBoundary } from '@vis/storage'
@@ -32,6 +32,7 @@ import { createTranscriber, type Transcriber } from './transcribe'
 import { createMediaEvidence, type MediaEvidence } from './media-evidence'
 import { shareEvidenceNotice } from './evidence-notice'
 import type { SpaceHost, SpaceRegistry } from './space-host'
+import type { PluginLoader } from './plugin-loader'
 import type { Onboarding } from './onboarding'
 import { sampleDedicatedRemoval, sampleLocalOnly } from './onboarding-state'
 import { countActiveMediaTasks, readActiveMediaTasks } from './media-tasks'
@@ -71,6 +72,7 @@ export type GatewayDeps = {
   appDb: AppDb
   spaces: SpaceRegistry
   providers?: ProviderManager
+  plugins?: PluginLoader
   /** RFC 0064: the first-run guide and its sample; absent in embedded daemons */
   onboarding?: Onboarding
   hosting?: HostingManager
@@ -106,7 +108,8 @@ export interface Gateway {
   activity(): ActivityCounts
   uiConnections(): number
   /** Transient events such as streamed text: pushed only to UI clients subscribed to the space, never persisted. */
-  publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress): void
+  publishTransient(spaceId: string, event: TransientEvent | MediaTaskProgress | TurnSpeed): void
+  publishPluginsChanged(revision: number): void
   close(): Promise<void>
 }
 
@@ -140,6 +143,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const now = deps.now ?? Date.now
   const admission = deps.admission ?? createAdmissionGate()
   const conns = new Set<ConnState>()
+  const { plugins } = deps
   const directoryPicker = createDirectoryPicker()
   const transcriber = deps.transcriber ?? createTranscriber({ openai: async () => deps.providers?.openaiAudio(), ffmpegPath: deps.media.paths?.ffmpegPath })
   // Evidence runs on this project's flights and previews, with the one transcriber every project shares.
@@ -311,7 +315,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return { sessionId: ctx.conn.agent!.sessionId, workItemId: session.workItemId }
   }
 
-  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `preferences.${string}` | `telemetry.${string}` | `onboarding.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
+  const handlers: { [M in Exclude<MethodName, 'agents.list' | 'series.list' | 'series.create' | 'series.rename' | 'series.delete' | 'series.mediaGet' | 'providers.list' | 'providers.update' | 'providers.setKey' | 'providers.clearKey' | 'providers.test' | 'hosting.get' | 'hosting.update' | 'hosting.setSecret' | 'hosting.clearSecret' | 'hosting.test' | `proxy.${string}` | 'events.subscribe' | `space.${string}` | 'generation.usage' | 'fs.pickDirectory' | 'fs.validateDirectory' | 'fs.listSkills' | 'fs.reveal' | `skill.${string}` | `habit.${string}` | `plugins.${string}` | `preferences.${string}` | `telemetry.${string}` | `onboarding.${string}` | 'runtime.activity' | 'runtime.shutdown' | 'work.inbox' | 'work.slots' | 'work.setSlotLimit' | 'writing.createWork' | 'writing.seriesPreview' | 'writing.attach' | 'writing.detach' | 'writing.adaptTargets' | 'writing.backupRestore' | CollaborationMethodName | CloudMethodName | TransferMethodName>]: Handler<M> } = {
     'text.requestDelete': (p, ctx) => {
       const turn = agentTurn(ctx)
       return ctx.host.textDeletion.request(p, ctx.conn.agent!.sessionId, turn.turnId)
@@ -1215,6 +1219,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const caller = conn.caller!
     const spec = METHODS[method]
     if (!(spec.callers as readonly Caller[]).includes(caller)) throw VisError.of('forbidden', 'runtime.caller_forbidden', { method, caller }, `${method} cannot be called by ${caller}`)
+    if (!plugins && method.startsWith('plugins.')) throw VisError.of('unavailable', 'plugins.unavailable', {}, 'Plugins are unavailable in this runtime')
     if (conn.shutdownOnly && method !== 'runtime.shutdown') throw VisError.of('unavailable', 'runtime.protocol_incompatible', {}, 'Incompatible protocol version; only shutting down the current studiod is allowed')
     // RFC 0059 admission, fail closed: a method not admitted in this kind of space never reaches its handler
     const scope = methodScope(method)
@@ -1541,9 +1546,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (params.fromSpaceId && !source) throw VisError.of('not_found', 'space.source_not_found', {}, 'Source project does not exist')
         return host.skills.stage(params, source?.rootPath)
       }
+      case 'plugins.list': return plugins!.list()
+      case 'plugins.rescan': return plugins!.rescan(p)
+      case 'plugins.previewImport': return plugins!.previewImport(p)
+      case 'plugins.commitImport': return plugins!.commitImport(p)
+      case 'plugins.setConfig': return plugins!.setConfig(p)
+      case 'plugins.setActive': return plugins!.setActive(p)
+      case 'plugins.remove': return plugins!.remove(p)
       case 'preferences.get': {
         const value = deps.appDb.select().from(appSchema.settings).where(eq(appSchema.settings.key, 'ui.locale')).get()?.value
-        return { locale: value === 'zh-CN' || value === 'en' ? value : null, ...(deps.telemetry?.available ? { telemetry: consentView(readConsent(deps.appDb)) } : {}) }
+        return { locale: value === 'zh-CN' || value === 'en' ? value : null, ...(plugins ? { plugins: { available: true } } : {}), ...(deps.telemetry?.available ? { telemetry: consentView(readConsent(deps.appDb)) } : {}) }
       }
       case 'preferences.set': {
         const { locale, telemetry } = p as MethodParams<'preferences.set'>
@@ -1678,9 +1690,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
     },
     activity,
     uiConnections: () => [...conns].filter(c => c.phase === 'ready' && c.caller === 'ui').length,
-    publishTransient(spaceId, event) {
+    publishPluginsChanged(revision) {
       for (const conn of conns) {
-        if (conn.subscription?.spaceId === spaceId) conn.peer.send({ jsonrpc: '2.0', method: 'taskId' in event ? 'events.mediaProgress' : 'events.transient', params: event })
+        if (conn.phase === 'ready' && conn.caller === 'ui') conn.peer.send({ jsonrpc: '2.0', method: 'events.pluginsChanged', params: { revision } })
+      }
+    },
+    publishTransient(spaceId, event) {
+      // Only validated numbers and identifiers can enter the speed channel.
+      if ('live' in event && !TurnSpeed.safeParse(event).success) return
+      const method = 'taskId' in event ? 'events.mediaProgress' : 'live' in event ? 'events.turnSpeed' : 'events.transient'
+      for (const conn of conns) {
+        if (conn.phase === 'ready' && conn.caller === 'ui' && conn.subscription?.spaceId === spaceId) {
+          conn.peer.send({ jsonrpc: '2.0', method, params: event })
+        }
       }
     },
     async close() {

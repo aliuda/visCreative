@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { Id } from './common'
 
 /**
  * Per-turn token usage reported by an Agent adapter at turn end (RFC 0066 Phase 2).
@@ -18,3 +19,18 @@ export const TurnUsage = z.strictObject({
   partial: z.literal(true).optional(),
 })
 export type TurnUsage = z.infer<typeof TurnUsage>
+
+// Live estimates have their own lossy channel. They never enter transcript revisions or usage accounting.
+export const TurnSpeed = z.strictObject({
+  sessionId: Id,
+  turnId: Id,
+  live: z.number().positive().nullable(),
+  firstOutputMs: z.int().nonnegative().optional(),
+})
+export type TurnSpeed = z.infer<typeof TurnSpeed>
+
+export const TurnTiming = z.strictObject({
+  activeMs: z.int().positive().optional(),
+  firstOutputMs: z.int().nonnegative().optional(),
+}).refine(t => t.activeMs !== undefined || t.firstOutputMs !== undefined)
+export type TurnTiming = z.infer<typeof TurnTiming>

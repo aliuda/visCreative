@@ -74,6 +74,23 @@ it('keeps the registry loading after a failed read and retries it on reconnect w
   expect(agents).toHaveBeenCalledTimes(2)
 })
 
+it('hands each measured speed only to its own listeners and leaves the view, its drafts and other notifications alone', async () => {
+  const { conn, opts } = await setup(async () => ({ versions: [], hasMore: false }))
+  const speeds: unknown[] = [], others: string[] = []
+  let renders = 0
+  const stop = conn.onTurnSpeed!(params => speeds.push(params))
+  conn.onNotification!(method => others.push(method))
+  conn.subscribe(() => renders++)
+  const before = conn.getView()
+  opts.onNotification('events.turnSpeed', { sessionId: 'session', turnId: 'turn', live: 42 })
+  expect(speeds).toEqual([{ sessionId: 'session', turnId: 'turn', live: 42 }])
+  expect(conn.getView()).toBe(before)
+  expect([renders, others]).toEqual([0, []])
+  stop()
+  opts.onNotification('events.turnSpeed', { sessionId: 'session', turnId: 'turn', live: 43 })
+  expect(speeds).toHaveLength(1)
+})
+
 it('reads the provider catalog with known-model notices, which the daemon omits unless asked', async () => {
   const { conn, call } = await setup(async () => ({ versions: [], hasMore: false }))
   await vi.waitFor(() => expect(conn.getView().providers).not.toBeNull())

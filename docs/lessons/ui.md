@@ -1022,3 +1022,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** children report through `useEffect` (`onDirtyChange`), so the parent's state follows the input by a render and an effect.
 - **Instead:** before a decision that would lose input, stop further input (`inert`), let the page settle, and only then ask. Use a timer rather than `requestAnimationFrame`, which does not run in a hidden window.
 - **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/web/src/client/updates.ts`.
+
+## A popover changes visibility before its toggle notification
+
+- **Symptom:** Escape reached a page shortcut while a monitor popover was open. Closing the popover under an editor could leave its empty chip mounted.
+- **Cause:** the browser delivers `toggle` in a later task. On opening, Escape could still target the trigger. On closing, the popover could be hidden while React still considered it open.
+- **Instead:** set native `autofocus` when opening and track both transitions in `beforetoggle`. Test with the queued notifications withheld. Wait for the empty chip to detach independently of the popover becoming hidden.
+- **Found in:** [MonitorPopover](../../packages/workbench/ui/src/MonitorPopover.tsx) and its [render test](../../apps/web/src/client/plugin-views-render.test.ts).

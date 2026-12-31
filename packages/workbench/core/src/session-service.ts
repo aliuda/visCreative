@@ -1,5 +1,5 @@
 import { newId, VisError } from '@vis/domain'
-import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, TurnUsage, unwrapVisCall, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
+import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, type TurnSpeed, TurnTiming, TurnUsage, unwrapVisCall, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
@@ -7,6 +7,7 @@ import {
   and, appendEvent, asc, desc, eq, inArray, isNotNull, isNull, max, notInArray, runIdempotent, spaceSchema as s, sql, type SpaceDb, type SpaceTx,
 } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, DispatchError, type RequestApproval, type TurnRef } from './runtime-port'
+import { TurnClock } from './turn-clock'
 import { resolveSnapshot } from './snapshot'
 
 /** What the memory hook hands the dispatch: rendered blocks plus a callback that records delivery. */
@@ -73,6 +74,7 @@ export interface SessionService {
   recover(): void
   /** Stop dequeuing and reject pending approvals before closing the space; after runtime exit, wait for idle before closing the database */
   dispose(): void
+  stopSpeedMonitoring(): void
   /** Wait until dequeuing and delivery settle for all sessions; used by tests */
   idle(): Promise<void>
   /** Resume delivery of queued session messages after work-item activation. */
@@ -126,6 +128,8 @@ export function createSessionService(deps: {
   /** RFC 0065: the daemon has agreed to stop for an update, so no turn may begin. What waits is stored and starts next time. */
   isFrozen?: () => boolean
   runtime: AgentRuntimePort
+  isSpeedMonitorActive?: () => boolean
+  onTurnSpeed?: (event: TurnSpeed) => void
   agentLabel?: (kind: string) => string
   assertAgent?: (kind: string) => void
   /** The native conversation was summarized, so what it was told earlier may be gone */
@@ -182,6 +186,15 @@ export function createSessionService(deps: {
   }
   /** One serial chain per session: dequeue, resolve snapshots, and deliver in order */
   const chains = new Map<string, Promise<void>>()
+  const clocks = new Map<string, TurnClock>()
+  function forgetClock(turnId: string, status: 'completed' | 'failed' | 'interrupted') {
+    const clock = clocks.get(turnId)
+    clocks.delete(turnId)
+    if (clock && !clock.closed) clock.close(status)
+  }
+  function stopSpeedMonitoring() {
+    for (const turnId of clocks.keys()) forgetClock(turnId, 'interrupted')
+  }
   const pendingApprovals = new Map<string, PendingApproval>()
   const stoppingTurns = new Set<string>()
   const runtimeWaitingTurns = new Set<string>()
@@ -238,6 +251,7 @@ export function createSessionService(deps: {
 
   function beginStopping(sessionId: string, turnId: string) {
     stoppingTurns.add(turnId)
+    forgetClock(turnId, 'interrupted')
     if (silentTurns.delete(sessionId)) tx(t => emitSession(t, sessionId, now()))
     if (stopTimers.has(turnId)) return
     const timer = setTimeout(() => {
@@ -291,15 +305,23 @@ export function createSessionService(deps: {
     if (before?.deliveryState === 'draft' && state !== 'draft') emitSession(t, before.sessionId, at)
   }
 
-  function setTurnStatus(t: SpaceTx, turnId: string, status: typeof s.turns.$inferSelect.status, at: number, usage?: TurnUsage) {
+  function setTurnStatus(t: SpaceTx, turnId: string, status: typeof s.turns.$inferSelect.status, at: number, usage?: TurnUsage, timing?: TurnTiming) {
     const ended = status === 'completed' || status === 'failed' || status === 'interrupted'
     t.update(s.turns).set({ status, ...(ended ? { endedAt: at } : {}) }).where(eq(s.turns.id, turnId)).run()
-    // Usage comes from a third-party protocol; drop a malformed or non-terminal record instead of failing the transition
+    // A malformed record must neither block the transition nor discard its independently valid sibling.
     const measured = ended ? TurnUsage.safeParse(usage) : undefined
-    appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: { turnId, status, ...(measured?.success ? { usage: measured.data } : {}) } }, at)
+    const turn = ended ? t.select().from(s.turns).where(eq(s.turns.id, turnId)).get() : undefined
+    const clock = ended ? clocks.get(turnId) : undefined
+    const elapsed = clock && status === 'completed' ? TurnTiming.safeParse(timing) : undefined
+    appendEvent(t, { type: 'turn.stateChanged', entityType: 'turn', entityId: turnId, payload: {
+      turnId, status, ...(clock && turn ? { sessionId: turn.sessionId } : {}),
+      ...(measured?.success ? { usage: measured.data } : {}),
+      ...(elapsed?.success ? { timing: elapsed.data } : {}),
+    } }, at)
     if (ended) {
+      // Adapters close at the result boundary. Also fence forced endings and runtimes that never reported a result.
+      forgetClock(turnId, status)
       activity.delete(turnId)
-      const turn = t.select().from(s.turns).where(eq(s.turns.id, turnId)).get()
       if (turn && activeBySession.get(turn.sessionId) === turnId) activeBySession.delete(turn.sessionId)
       if (turn && silentTurns.get(turn.sessionId)?.turnId === turnId) silentTurns.delete(turn.sessionId)
       clearTimeout(stopTimers.get(turnId))
@@ -325,6 +347,7 @@ export function createSessionService(deps: {
 
   function releaseApproval(pending: PendingApproval, decision: ApprovalDecision) {
     pendingApprovals.delete(pending.payload.approvalId)
+    clocks.get(pending.request.turnId)?.resume(`approval:${pending.payload.approvalId}`)
     clearTimeout(pending.timer)
     pending.resolve(decision)
   }
@@ -379,6 +402,7 @@ export function createSessionService(deps: {
       }, APPROVAL_TIMEOUT_MS)
       timer.unref()
       pendingApprovals.set(approvalId, { request, payload, expiresAt: at + APPROVAL_TIMEOUT_MS, resolve, timer })
+      clocks.get(request.turnId)?.pause(`approval:${approvalId}`)
     })
   }
 
@@ -657,7 +681,12 @@ export function createSessionService(deps: {
       const contextUnchanged = resumeId !== null && accepted?.resumeId === resumeId && accepted.facts === facts
       const compactionsBefore = compactions.get(sessionId) ?? 0
       const handOver = activeHandOver(db, sessionId)
+      const clock = deps.isSpeedMonitorActive?.()
+        ? new TurnClock({ sessionId, turnId, emit: event => deps.onTurnSpeed?.(event) })
+        : undefined
+      if (clock) clocks.set(turnId, clock)
       await runtime.dispatchTurn({
+        ...(clock ? { clock } : {}),
         sessionId, sessionTitle: session.title, titleSource: session.titleSource, turnId, text: message.text + snapshot.assetText,
         inputSnapshotId: snapshot.snapshotId, refs: snapshot.refs, resumeId, agentConfig,
         ...(workContext ? { workContext } : {}),
@@ -686,6 +715,7 @@ export function createSessionService(deps: {
       // Stop during delivery handshake: the runtime has not registered an instance yet, so interruption is ignored; resend it once after acceptance
       if (stoppingTurns.has(turnId) && !disposed) await runtime.interruptTurn({ sessionId, turnId })
     } catch (error) {
+      forgetClock(turnId, 'failed')
       // A refused or unknown dispatch leaves it unclear which facts the conversation holds
       acceptedContext.delete(sessionId)
       if (activeTurn(db, sessionId)?.id !== turnId) return
@@ -1190,7 +1220,7 @@ export function createSessionService(deps: {
           const ended = tx(t => {
             const turn = t.select().from(s.turns).where(eq(s.turns.id, event.turnId)).get()
             if (!turn || !(ACTIVE_TURN as readonly string[]).includes(turn.status)) return false
-            setTurnStatus(t, event.turnId, event.status, at, event.usage)
+            setTurnStatus(t, event.turnId, event.status, at, event.usage, event.timing)
             // Turn completion proves the Agent received the message
             const msg = t.select().from(s.messages).where(eq(s.messages.id, turn.messageId)).get()
             if (msg?.command) {
@@ -1288,8 +1318,10 @@ export function createSessionService(deps: {
       for (const sessionId of resume) pumpQueue(sessionId)
     },
 
+    stopSpeedMonitoring,
     dispose() {
       disposed = true
+      stopSpeedMonitoring()
       clearInterval(watchdog)
       for (const timer of stopTimers.values()) clearTimeout(timer)
       stopTimers.clear()

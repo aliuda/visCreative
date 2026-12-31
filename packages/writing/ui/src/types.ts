@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { PassageShot } from './sources'
 import type { MethodParams, SeriesView, MethodResult, NodeView, WritingImportPreview, TextProposal, TextEditRef } from '@vis/protocol'
 
@@ -19,6 +20,8 @@ export type WritingHost = {
    * both; without it (a cloud project, or an embedded page that already sits beside the panel) nothing here opens one.
    */
   agentPanel?: { open: boolean; toggle(): void; show(): void } | undefined
+  /** A control of the host for a panel of its own beside the page. The page covers the app's header, where that control usually is. */
+  sideControl?: ReactNode
   rejectEdits?(edits: TextEditRef[]): Promise<void>
   commit(body: string, expectedRevision: number, review?: { requestId: string; edits: TextEditRef[] }): Promise<'ok' | 'conflict'>
   history(beforeRevision?: number): Promise<MethodResult<'slot.history'>>

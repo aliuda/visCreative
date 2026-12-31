@@ -3,7 +3,7 @@ import { findSkill, skillKey, type HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
 import { CloseIcon, IconButton, describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
 import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
-import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
 import { NodePreview, RefThumbs, type RefPreview } from './RefThumb'
 import { ApprovalCard } from './ApprovalCard'
@@ -123,6 +123,8 @@ export type SessionPanelProps = ViewedImageHost & {
   onSendNow(sessionId: string, messageId: string): Promise<void>
   stopCancelsWork?: ReadonlySet<string>
   onRespondApproval(approvalId: string, decision: ApprovalDecision): Promise<void>
+  /** A small display the host puts at the end of the heading. It may render nothing, and it gives way before the Agent tabs wrap. */
+  monitor?: ReactNode
 }
 
 export type MentionNode = { nodeId: string; label: string; detail: string; selected: boolean; title?: string | undefined }
@@ -199,7 +201,7 @@ export function SessionPanel(p: SessionPanelProps) {
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? workSessions.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + workSessions.length) % workSessions.length
             event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[next]?.focus()
             openWorkSession(expandedWork!, workSessions[next]!)
-          }}>{workSessions.map((session, index) => <button key={session.sessionId} role="tab" tabIndex={session.sessionId === p.openSessionId ? 0 : -1} aria-selected={session.sessionId === p.openSessionId} onClick={() => openWorkSession(expandedWork!, session)}><AgentIcon kind={session.agentKind} />{labels[index]}{session.archived ? m.archivedSuffix : ''}</button>)}</div> : <span>{activeSession ? <><AgentIcon kind={activeSession.agentKind} />{agentLabel(agents, activeSession.agentKind)}</> : ''}{workSessions[0]?.archived ? m.archivedSuffix : ''}</span>}</div>
+          }}>{workSessions.map((session, index) => <button key={session.sessionId} role="tab" tabIndex={session.sessionId === p.openSessionId ? 0 : -1} aria-selected={session.sessionId === p.openSessionId} onClick={() => openWorkSession(expandedWork!, session)}><AgentIcon kind={session.agentKind} />{labels[index]}{session.archived ? m.archivedSuffix : ''}</button>)}</div> : <span>{activeSession ? <><AgentIcon kind={activeSession.agentKind} />{agentLabel(agents, activeSession.agentKind)}</> : ''}{workSessions[0]?.archived ? m.archivedSuffix : ''}</span>}{p.monitor ? <HeadingMonitor>{p.monitor}</HeadingMonitor> : null}</div>
           {expandedWork ? <div className="vis-session-heading-actions">{expandedWork.changeCount ? <button onClick={() => p.onLocate(expandedWork.workItemId)}>{m.locateCanvas}</button> : null}{expandedWork.status === 'in_review' ? <button onClick={() => p.workTree?.onAction?.(expandedWork, 'review')}>{m.review}</button> : null}</div> : null}
           {activeSession ? <QueueStatus key={activeSession.sessionId} session={activeSession} blocked={!!expandedWork && (expandedWork.status !== 'in_progress' && expandedWork.waitingSlotSince === null || workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived))} onReopen={p.onReopenQueue} archived={agentsLoaded && !agents.some(agent => agent.kind === activeSession.agentKind) || workSessions.some(session => session.sessionId === activeSession.sessionId && session.archived)} onResume={p.onResumeQueue} onClear={p.onClearQueue} /> : null}
         </header>}
@@ -211,6 +213,32 @@ export function SessionPanel(p: SessionPanelProps) {
       {dialog === 'workspace' && p.projectId ? <WorkspaceDialog projects={p.projects} projectId={p.projectId} onClose={() => setDialog(null)} onCreate={p.onCreate} onPickDirectory={p.onPickDirectory} onValidateDirectory={p.onValidateDirectory} onListSkills={p.onListSkills} /> : null}
     </aside>
   )
+}
+
+/** The end of the heading's second row. It is measured with the row on one line, so the Agent tabs never wrap because of it. */
+function HeadingMonitor({ children }: { children: ReactNode }) {
+  const slot = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = slot.current
+    const row = element?.parentElement
+    if (!element || !row) return
+    const update = () => {
+      element.removeAttribute('data-yields')
+      if (!element.firstChild) return
+      row.style.width = 'max-content'
+      const needed = row.getBoundingClientRect().width
+      row.style.width = ''
+      element.toggleAttribute('data-yields', needed > row.getBoundingClientRect().width + 0.5)
+    }
+    const resize = new ResizeObserver(update)
+    resize.observe(row)
+    // Another session, Agent or language changes the row without changing its width
+    const content = new MutationObserver(update)
+    content.observe(row, { childList: true, characterData: true, subtree: true })
+    update()
+    return () => { resize.disconnect(); content.disconnect() }
+  }, [])
+  return <div ref={slot} className="vis-heading-monitor">{children}</div>
 }
 
 function BackIcon() {

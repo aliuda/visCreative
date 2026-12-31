@@ -22,6 +22,11 @@
   /* Connection lines on the canvas, not a hairline: it has to stay visible without a fill beside it */
   --vis-edge: #696969;
   --vis-input-edge: #484848;
+  /* The WebGL grid needs an opaque color. Three.js discards alpha. */
+  --vis-scene-grid-minor: #303030;
+  --vis-problem-background: rgba(239, 106, 106, 0.12);
+  --vis-prompt-remove: #404040;
+  --vis-minimap-outline: #a5a8ff;
   --vis-minimap-mask: rgba(20, 20, 20, 0.65);
   --vis-minimap-text: #737373;
   --vis-minimap-image: #969696;

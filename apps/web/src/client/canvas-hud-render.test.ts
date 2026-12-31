@@ -5,7 +5,7 @@ import { chromium, type Browser, type Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { chromePath } from '../../e2e/platform'
 
-type Setup = { width?: number; height?: number; nodes?: ('image' | 'sourced' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean }
+type Setup = { monitors?: boolean; width?: number; height?: number; nodes?: ('image' | 'sourced' | 'audio' | 'script' | 'neighbor' | 'far' | 'frame')[]; locale?: 'en' | 'zh-CN'; dock?: { width: number | null; reserved?: number }; libraryOpen?: boolean; hud?: string }
 type Box = { left: number; top: number; right: number; bottom: number }
 const BREAKPOINTS = [400, 485, 486, 724, 725, 950, 951, 992, 993, 1200]
 let browser: Browser
@@ -57,7 +57,9 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         import { LocaleProvider } from '@vis/ui-kit'
         import '@vis/ui-kit/theme.css'
         import './app.css'
-        import { CanvasView } from '@vis/canvas-ui'
+        import { CanvasView, GenerationSettingsContext, openPreview } from '@vis/canvas-ui'
+        import { MonitorChip } from '@vis/workbench-ui'
+        import { PluginSidebar, PluginSidebarButton, usePluginSidebar } from './PluginSidebar'
         import { RightDock } from './RightDock'
         const root = createRoot(document.getElementById('root'))
         const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="teal"/></svg>')
@@ -68,6 +70,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         const all = {
           image: node('image', 'image', 0, 0, { type: 'empty' }),
           sourced: node('sourced', 'image', 0, 0, asset),
+          audio: node('audio', 'audio', 0, 0, { type: 'asset', assetVersionId: 'sound', kind: 'audio', mime: 'audio/wav' }),
           script: node('script', 'script', 0, 0, { type: 'script', doc }),
           neighbor: node('neighbor', 'image', 420, 0, { type: 'empty' }),
           far: node('far', 'image', 4000, 3000, { type: 'empty' }),
@@ -80,24 +83,47 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
           onImportWriting() {}, onCreateScript: nothing, onCreatePreviz: nothing, onCreateScene: nothing, onCreateTimeline: nothing, library: { label: 'Library', open: false, toggle() { window.ran = 'library' } } }
         let mounts = 0
         // The offset stands in for the project sidebar: fixed popovers must still land at the pointer.
-        const canvas = nodes => <CanvasView nodes={nodes.map(name => all[name])} {...actions} history={{ undo() {}, redo() {} }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+        // A host's display that may have nothing to say, as a chip without a value
+        const slot = hud => hud === undefined ? undefined : <Hud key="hud" text={hud} />
+        const Hud = ({ text }) => { const [shown, setShown] = React.useState(text); window.setHud = setShown; return shown ? <button type="button">{shown}</button> : null }
+        const canvas = (nodes, hud) => <CanvasView hudSlot={slot(hud)} nodes={nodes.map(name => all[name])} {...actions} history={{ undo() {}, redo() {} }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
         // The page around a dock, as App.tsx lays it out: the Team inbox stands between the canvas and the dock
-        const Docked = ({ nodes, dock: { width, reserved } }) => {
+        const Docked = ({ nodes, dock: { width, reserved }, hud }) => {
           const [layout, setLayout] = React.useState({ open: true, tab: 'sessions', width, split: false })
           return <main className="app-main" style={{ height: '100vh' }}>
             <div className="app-stage"><div className="app-stage-content">
               <div className="app-workspace" data-canvas-surface>
                 <div className="app-view-switch" data-canvas-obstacle="top"><div role="tablist"><button role="tab" aria-selected>Canvas</button><button role="tab">Board</button></div></div>
-                {canvas(nodes)}
+                {canvas(nodes, hud)}
               </div>
               {reserved ? <aside className="app-team-panel">Team</aside> : null}
             </div></div>
             <RightDock layout={layout} owner="project" onLayoutChange={patch => setLayout(current => ({ ...current, ...patch }))} reserved={reserved} library={<p>Library</p>} sessions={<input aria-label="Session search" style={{ margin: 200 }} />} />
           </main>
         }
-        window.mount = ({ width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
-          {dock ? <Docked nodes={nodes} dock={dock} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
-            <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
+        // Use actual top-layer controls alongside the canvas, with the same preview signal as the app.
+        const model = { id: 'mock-image', kind: 'image', paramsSchema: {}, operations: ['image.outpaint'], operationSpecs: { 'image.outpaint': { prompt: 'optional', paramsSchema: {} } } }
+        const catalog = { defaults: {}, providerTypes: [], providers: [{ id: 'mock', available: true, models: [model] }] }
+        const Monitors = ({ nodes }) => {
+          const [preview, setPreview] = React.useState(false)
+          const space = { dock: { open: true, split: false, width: 400 }, reserved: 0 }
+          const sidebar = usePluginSidebar({ space, stepAside: true })
+          const chip = (label, placement) => <MonitorChip label={label} placement={placement} value={{ amount: '42', unit: 'tok/s' }} suspended={preview}>Details</MonitorChip>
+          return <GenerationSettingsContext.Provider value={{ spaceId: 'test', catalog, onManage() {} }}>
+            <header>{chip('Chat speed', 'below-end')}<PluginSidebarButton sidebar={sidebar} className="app-toolbar-button" /></header>
+            <PluginSidebar sidebar={sidebar} space={space} owner="project" suspended={preview}>Panel</PluginSidebar>
+            <div data-canvas-surface style={{ position: 'relative', display: 'flex', width: 1200, height: 700 }}>
+              <CanvasView nodes={nodes.map(name => all[name])} {...actions} histories={histories} assetUrl={id => id === 'sound' ? 'data:audio/wav;base64,' : picture} posterUrl={() => picture}
+                generationOperations={{ image: model.operations }} onSubmitOperation={nothing}
+                onMediaAnalyze={async () => ({ durationMs: 5000, pointsMs: [1000, 2500] })}
+                onPreviewOpenChange={setPreview} hudSlot={chip('Canvas speed', 'above-start')} />
+            </div>
+          </GenerationSettingsContext.Provider>
+        }
+        window.openPreview = openPreview
+        window.mount = ({ monitors, width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false, hud }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
+          {monitors ? <Monitors nodes={nodes} /> : dock ? <Docked nodes={nodes} dock={dock} hud={hud} /> : <div data-canvas-surface style={{ position: 'relative', display: 'flex', width, height, marginLeft: 80 }}>
+            <CanvasView nodes={nodes.map(name => all[name])} {...actions} library={{ ...actions.library, open: libraryOpen }} hudSlot={slot(hud)} assetUrl={() => picture} posterUrl={() => picture} histories={histories} />
           </div>}</LocaleProvider>)
       ` }, bundle: true, write: false, outdir: '/tmp/vis-hud-bundle', format: 'iife', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     })
@@ -117,6 +143,70 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await page.addScriptTag({ content: js })
   })
   afterAll(async () => { await browser?.close() }, 30_000)
+
+  const dismissChatPopover = async () => {
+    const trigger = page.getByRole('button', { name: 'Chat speed: 42 tok/s' })
+    await trigger.press('Enter')
+    const popover = page.getByRole('dialog', { name: 'Chat speed' })
+    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    await expect.poll(() => trigger.evaluate(el => el === document.activeElement)).toBe(true)
+  }
+
+  it('keeps the typed operation prompt until the second Escape dismisses its panel', async () => {
+    await mount({ monitors: true, nodes: ['sourced'] })
+    await select('sourced')
+    await page.getByRole('button', { name: 'More operations', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Outpaint', exact: true }).click()
+    const panel = page.getByRole('region', { name: 'Outpaint', exact: true })
+    const prompt = panel.getByRole('textbox', { name: 'Prompt', exact: true })
+    await prompt.fill('Extend the sky')
+    await dismissChatPopover()
+    expect(await prompt.isVisible()).toBe(true)
+    expect(await prompt.textContent()).toBe('Extend the sky')
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+  })
+
+  it('gives Escape to the chat popover and preserves unsaved audio split edits behind it', async () => {
+    await mount({ monitors: true, nodes: ['audio'] })
+    await select('audio')
+    await page.getByRole('button', { name: 'Smart split', exact: true }).click()
+    const point = page.getByRole('slider', { name: 'Split point 1', exact: true })
+    await point.press('ArrowRight')
+    expect(await point.getAttribute('aria-valuenow')).toBe('1100')
+
+    await dismissChatPopover()
+    expect(await point.getAttribute('aria-valuenow')).toBe('1100')
+    await page.keyboard.press('Escape')
+    await point.waitFor({ state: 'detached' })
+  })
+
+  it.each(['Chat speed: 42 tok/s', 'Canvas speed: 42 tok/s', 'Plugin sidebar'])('keeps Space inside %s and suspends the popover for a separate media preview', async name => {
+    await mount({ monitors: true, nodes: ['sourced'] })
+    await select('sourced')
+    const trigger = page.getByRole('button', { name, exact: true })
+    await trigger.click()
+    const popover = page.locator('.vis-monitor-popover:popover-open')
+    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
+    const preview = page.getByRole('dialog', { name: 'Media preview' })
+    await page.keyboard.press('Space')
+    expect(await popover.isVisible()).toBe(true)
+    expect(await preview.count()).toBe(0)
+
+    // Another command can open the preview without clicking outside the popover first.
+    await page.evaluate(() => (window as any).openPreview('sourced'))
+    await preview.waitFor()
+    await popover.waitFor({ state: 'hidden' })
+    await expect.poll(() => trigger.getAttribute('aria-expanded')).toBe('false')
+    await trigger.evaluate(el => (el as HTMLButtonElement).click())
+    expect(await popover.count()).toBe(0)
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await trigger.click()
+    await popover.waitFor()
+  })
 
   it('keeps the toolbar and zoom bar at least 12px apart from 400 to 1200px', async () => {
     await mount({ nodes: ['image'] })
@@ -450,5 +540,91 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
       })
       expect(state).toEqual({ bg: 'rgba(123, 127, 255, 0.18)', bgImage: 'none', border: 'rgb(123, 127, 255)', shadow: 'none' })
     }
+  })
+
+  describe('the display of the host at the lower left', () => {
+    const chip = () => page.evaluate(() => {
+      const panel = document.querySelector<HTMLElement>('.vis-canvas-hud'), content = panel?.firstElementChild
+      if (!panel || !content) return null
+      const { width, height } = panel.getBoundingClientRect(), { left, top, right, bottom } = content.getBoundingClientRect()
+      return { obstacle: panel.dataset.canvasObstacle, size: [width, height], shown: content.getClientRects().length > 0 && getComputedStyle(content).visibility === 'visible', box: { left, top, right, bottom } }
+    })
+    const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    /** A fixed control of the host, as the first-run card is */
+    const obstruct = (style: string) => page.evaluate(async style => {
+      document.querySelector('#obstacle')?.remove()
+      if (style) {
+        const card = Object.assign(document.createElement('div'), { id: 'obstacle' })
+        card.dataset.canvasObstacle = 'bottom'
+        card.style.cssText = `position: absolute; width: 300px; height: 120px; left: 16px; ${style}`
+        document.querySelector('[data-canvas-surface]')!.append(card)
+      }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }, style)
+
+    it('shows from 951px in at most 160px, clear of the tools, and keeps an empty obstacle below that', async () => {
+      await mount({ width: 951, nodes: ['image'], hud: 'A display with far more words than fit' })
+      const { canvas, toolbar, navigation } = await hud()
+      const wide = (await chip())!
+      expect(wide).toMatchObject({ obstacle: 'bottom', shown: true })
+      expect(wide.size[0]).toBe(160)
+      expect(wide.box.left - canvas.left).toBe(15)
+      expect(toolbar.left - wide.box.right).toBeGreaterThanOrEqual(12)
+      // As high as the zoom bar, on the same line
+      expect([wide.box.top, wide.box.bottom]).toEqual([navigation.top, navigation.bottom])
+      await resize(950)
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      expect((await hud()).toolbar.left - (await hud()).canvas.left).toBe(15)
+      await resize(1200)
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('has no box without a value and none without a host display', async () => {
+      await mount({ hud: '' })
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      await page.evaluate(() => (window as any).setHud('≈ 42 tok/s'))
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+      await mount({})
+      expect(await chip()).toBeNull()
+    })
+
+    it('gives way to a control that comes, moves or goes, and to nothing else', async () => {
+      await mount({ nodes: ['image'], hud: '≈ 42 tok/s' })
+      await obstruct('bottom: 16px')
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      // Moved without a new size
+      await page.evaluate(() => { document.querySelector<HTMLElement>('#obstacle')!.style.bottom = '72px' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+      await page.evaluate(() => { document.querySelector<HTMLElement>('#obstacle')!.style.bottom = '20px' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: false })
+      await obstruct('')
+      expect(await chip()).toMatchObject({ shown: true })
+      // Hidden controls have empty boxes, and a selected card is the author's work
+      await obstruct('bottom: 16px; display: none')
+      expect(await chip()).toMatchObject({ shown: true })
+      await page.evaluate(() => { const card = document.querySelector<HTMLElement>('#obstacle')!; card.dataset.canvasObstacle = 'selection'; card.style.display = 'block' })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('leaves while a floating dock covers part of the canvas', async () => {
+      await page.setViewportSize({ width: 1030, height: 760 })
+      await mount({ nodes: ['image'], dock: { width: 320 }, hud: '≈ 42 tok/s' })
+      expect(await page.locator('.app-main').getAttribute('data-canvas-room')).not.toBeNull()
+      expect(await chip()).toMatchObject({ obstacle: 'bottom', shown: false, size: [0, 0] })
+      await page.setViewportSize({ width: 1360, height: 760 })
+      await frames()
+      expect(await chip()).toMatchObject({ shown: true })
+    })
+
+    it('stays clear of a prompt panel', async () => {
+      await mount({ width: 1000, height: 420, nodes: ['image'], hud: '≈ 42 tok/s' })
+      await select('image')
+      await page.locator('.vis-prompt-panel').waitFor()
+      await expect.poll(async () => { const { panel } = await hud(); return !!panel && overlaps(panel, (await chip())!.box) }).toBe(false)
+    })
   })
 })

@@ -303,6 +303,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       {host.split ? <button disabled={locked || !chapters.length} onClick={startSplit}>{m.split}</button> : null}
       {host.turnIntoWork ? <button disabled={locked || busy} onClick={startWork}>{m.turnIntoWork}</button> : null}
       <button aria-pressed={showHistory} onClick={toggleHistory}>{m.history}</button>
+      {host.sideControl}
       {agentPanel ? <button className="vis-writing-agent" aria-label={m.agentPanel} title={m.agentPanel} aria-expanded={agentPanel.open} onClick={agentPanel.toggle}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 2.75h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.25L4.5 13.25v-2.5h-1a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" /></svg>{m.agentShort}</button> : null}
     </header>
     {host.readOnly ? <div className="vis-writing-review-bar" role="note"><span>{host.readOnly.reason}</span>{host.readOnly.action ? <button onClick={host.readOnly.action.run}>{host.readOnly.action.label}</button> : null}</div> : null}
