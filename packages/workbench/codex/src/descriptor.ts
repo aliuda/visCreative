@@ -1,3 +1,4 @@
+import type { McpMode } from '@vis/protocol'
 import type { AgentDescriptor } from '@vis/workbench-core'
 
 // Codex's HTTPS requests can fall back to the system proxy, but its Responses WebSocket reads only these variables. Without them
@@ -16,3 +17,6 @@ export const codexDescriptor: AgentDescriptor = {
 }
 
 export const codexSandbox = { envPassthrough: codexDescriptor.envPassthrough, runtimeDirectory: '.codex', runtimeHomeVariable: 'CODEX_HOME' }
+
+// Codex 0.180 defers mcp__vis natively and compacts schemas over 5,000 bytes (RFC 0066).
+export const codexMcpMode: McpMode = 'wide'

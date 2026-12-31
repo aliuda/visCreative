@@ -529,6 +529,22 @@ describe('Transcript', () => {
     ])
   })
 
+  it('records a call made through vis_call as the tool behind it (RFC 0066)', async () => {
+    const sid = newSession()
+    const a = await send(sid, 'A')
+    const turnId = turnOf(a.messageId)!.id
+    const item = (itemId: string, kind: 'tool_call' | 'tool_result', payload: unknown) =>
+      sessions.handleAgentEvent({ type: 'item', sessionId: sid, turnId, itemId, revision: 1, kind, payload })
+    const params = { requestId: 'r1', proposals: [] }
+    item('call', 'tool_call', { toolUseId: 'u1', name: 'vis.vis_call', input: { method: 'memory.propose', params } })
+    // Only calls are rewritten
+    item('result', 'tool_result', { toolUseId: 'u1', name: 'vis.vis_call', text: '{}' })
+
+    const items = sessions.getTranscript({ sessionId: sid }).items
+    expect(items.find(i => i.itemId === 'call')!.payload).toEqual({ toolUseId: 'u1', name: 'vis.memory_propose', input: params, via: 'vis_call' })
+    expect(items.find(i => i.itemId === 'result')!.payload).toEqual({ toolUseId: 'u1', name: 'vis.vis_call', text: '{}' })
+  })
+
   it('Paginated reads', async () => {
     const sid = newSession()
     for (const t of ['1', '2', '3']) await send(sid, t)
@@ -1058,5 +1074,31 @@ describe('Compacting on request', () => {
     await sessions.idle()
     expect(db.select().from(s.turns).where(eq(s.turns.id, turnId)).get()!.status).toBe('failed')
     expect(onWorkFailure).not.toHaveBeenCalled()
+  })
+})
+
+describe('Turn usage', () => {
+  const usage = { source: 'app-server' as const, inputTokens: 120, cachedInputTokens: 80, cacheWriteInputTokens: 0, outputTokens: 30, totalTokens: 150, modelCalls: 2 }
+  const states = (turnId: string) => readEventsAfter(db, 0, 1000).filter(event => event.type === 'turn.stateChanged' && event.entityId === turnId).map(event => event.payload)
+
+  it('stores the reported usage once, on the event that ends the turn', async () => {
+    const sid = newSession()
+    const sent = await send(sid, 'A')
+    const turnId = turnOf(sent.messageId)!.id
+    const ended = { type: 'turn_ended' as const, sessionId: sid, turnId, status: 'completed' as const, usage }
+    sessions.handleAgentEvent(ended)
+    sessions.handleAgentEvent(ended)
+    expect(states(turnId)).toEqual([{ turnId, status: 'running' }, { turnId, status: 'completed', usage }])
+  })
+
+  it.each([
+    ['absent', undefined],
+    ['malformed', { ...usage, inputTokens: -1 }],
+  ])('keeps the ending payload unchanged when usage is %s', async (_, reported) => {
+    const sid = newSession()
+    const sent = await send(sid, 'A')
+    const turnId = turnOf(sent.messageId)!.id
+    sessions.handleAgentEvent({ type: 'turn_ended', sessionId: sid, turnId, status: 'failed', ...(reported ? { usage: reported } : {}) })
+    expect(states(turnId).at(-1)).toStrictEqual({ turnId, status: 'failed' })
   })
 })

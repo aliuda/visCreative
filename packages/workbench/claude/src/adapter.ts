@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
-import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { SpaceDb } from '@vis/storage'
-import { AgentModelOption } from '@vis/protocol'
+import { AgentModelOption, TurnUsage } from '@vis/protocol'
 import { VisError } from '@vis/domain'
 import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, globalSkillFiles, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
@@ -61,6 +61,33 @@ function modelOptions(models: ModelInfo[], configured?: string): AgentModelOptio
     options.push({ id: configured, label: configured, isDefault: true, efforts: [], defaultEffort: null, serviceTiers: [] })
   }
   return options
+}
+
+/** A message from inside a subagent, or the call that starts one */
+function fromSubagent(msg: SDKMessage): boolean {
+  if ((msg.type === 'assistant' || msg.type === 'user' || msg.type === 'stream_event') && typeof msg.parent_tool_use_id === 'string') return true
+  if (msg.type !== 'assistant') return false
+  const content: unknown = msg.message?.content
+  return Array.isArray(content) && content.some(block => block?.type === 'tool_use' && (block.name === 'Task' || block.name === 'Agent'))
+}
+
+/** Counts come from result.usage: modelUsage keeps adding up across resumed sessions, so only its context window is read. */
+function resultUsage(msg: SDKResultMessage, partial: boolean): TurnUsage | undefined {
+  if (!msg.usage) return
+  const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0
+  const cachedInputTokens = count(msg.usage.cache_read_input_tokens)
+  const cacheWriteInputTokens = count(msg.usage.cache_creation_input_tokens)
+  const inputTokens = count(msg.usage.input_tokens) + cachedInputTokens + cacheWriteInputTokens
+  const outputTokens = count(msg.usage.output_tokens)
+  // A crash result carries zeros, which would read as a turn that cost nothing
+  if (inputTokens === 0 && outputTokens === 0) return
+  const contextWindow = Math.max(0, ...Object.values(msg.modelUsage ?? {}).map(model => count(model?.contextWindow)))
+  const modelCalls = count(msg.num_turns)
+  const parsed = TurnUsage.safeParse({
+    source: 'sdk', inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, totalTokens: inputTokens + outputTokens,
+    ...(modelCalls ? { modelCalls } : {}), ...(contextWindow ? { modelContextWindow: contextWindow } : {}), ...(partial ? { partial } : {}),
+  })
+  return parsed.success ? parsed.data : undefined
 }
 
 // Keep streaming input open for control requests without ever submitting a model prompt.
@@ -357,10 +384,14 @@ export function createClaudeRuntime(
     let status: 'completed' | 'failed' | 'interrupted' = 'interrupted'
     let compacted = false
     let detail: string | undefined
+    let usage: TurnUsage | undefined
+    let subagent = false
     try {
       for (let msg = first; msg; ) {
+        subagent ||= fromSubagent(msg)
         if (msg.type === 'result') {
           status = run.interrupted ? 'interrupted' : msg.subtype === 'success' && !msg.is_error ? 'completed' : 'failed'
+          usage = resultUsage(msg, subagent) ?? usage
         }
         if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
           compacted = true
@@ -391,7 +422,7 @@ export function createClaudeRuntime(
       }
       await stopProcess(turnId)
       exit(run.instanceId, status)
-      report({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}) })
+      report({ type: 'turn_ended', sessionId, turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}) })
       // Disposal must retain the consumer until both process exit and the final database write.
       if (runs.get(sessionId) === run) runs.delete(sessionId)
       consumers.delete(run)

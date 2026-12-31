@@ -14,6 +14,11 @@ export const HABITS_OMITTED = 'Working habits: not loaded, because this project\
 
 export type MemoryHabitLine = HabitLine
 
+// The renderer and doNotReminder must agree on where the do-not rules start and end
+const DO_NOT_LABEL = 'Do not:'
+const PINNED_LABEL = 'Pinned:'
+const BLOCK_CLOSE = '</project-memory>'
+
 /**
  * The block a session should receive this turn. `text` is absent when the session already holds the same memory, or
  * when there has never been any. The digest covers the payload only, never the attribute or the withdrawal line, so
@@ -36,8 +41,8 @@ export function renderMemoryPrefix(input: {
     MEMORY_HEADER,
     ...(input.awaitingConfirmation ? [MEMORY_AWAITING] : []),
     ...habitLines,
-    ...(doNot.length ? ['Do not:', ...doNot.map(entry => memoryPrefixLine(entry, entry.stale))] : []),
-    ...(pinned.length ? ['Pinned:', ...pinned.map(entry => memoryPrefixLine(entry, entry.stale))] : []),
+    ...(doNot.length ? [DO_NOT_LABEL, ...doNot.map(entry => memoryPrefixLine(entry, entry.stale))] : []),
+    ...(pinned.length ? [PINNED_LABEL, ...pinned.map(entry => memoryPrefixLine(entry, entry.stale))] : []),
   ]
   const entryIds = input.prefix.map(entry => entry.entryId)
   // Habits alone make a block too, so a habit-only project delivers them and deleting the last habit clears them
@@ -51,10 +56,22 @@ export function renderMemoryPrefix(input: {
   if (empty && !withdrawn.length && !previous.digest) return { digest, entryIds, tokens: 0 }
   // The reserve pays for these; entry lines and the habits section are measured by admission on their own
   const fixed = [MEMORY_HEADER, ...(input.awaitingConfirmation ? [MEMORY_AWAITING] : []), ...(omitted ? [HABITS_OMITTED] : []),
-    ...(doNot.length ? ['Do not:'] : []), ...(pinned.length ? ['Pinned:'] : [])]
+    ...(doNot.length ? [DO_NOT_LABEL] : []), ...(pinned.length ? [PINNED_LABEL] : [])]
   const lines = [payload[0]!, ...(withdrawn.length ? [withdrawalLine(withdrawn, withdrawalRoom(fixed))] : []), ...payload.slice(1)]
-  const text = `<project-memory digest="${digest || 'empty'}">\n${lines.join('\n')}\n</project-memory>`
+  const text = `<project-memory digest="${digest || 'empty'}">\n${lines.join('\n')}\n${BLOCK_CLOSE}`
   return { text, digest, entryIds, tokens: estimateTokens(text) }
+}
+
+/**
+ * The do-not rules of the current block, whole, for a resumed turn that sends no block: an Agent that compacts without
+ * saying so may have dropped them. Habits, titles and notes are each one line, so no other line can pass for a label.
+ */
+export function doNotReminder(full?: string): string | undefined {
+  const lines = full?.split('\n') ?? []
+  const start = lines.indexOf(DO_NOT_LABEL)
+  if (start < 0) return undefined
+  const end = lines.findIndex((line, i) => i > start && (line === PINNED_LABEL || line === BLOCK_CLOSE))
+  return ['<project-memory-reminder>', 'Project rules from the current project-memory block, still in force. Read an entry with memory.get.', ...lines.slice(start, end < 0 ? undefined : end), '</project-memory-reminder>'].join('\n')
 }
 
 /**

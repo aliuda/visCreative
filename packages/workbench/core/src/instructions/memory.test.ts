@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { estimateTokens, HABIT_LIMITS, HABITS_LABEL, habitSectionTokens, MEMORY_BUDGET, memoryPrefixLineTokens, type HabitLine } from '@vis/protocol'
 import { CORE_INSTRUCTIONS, getGuide, turnPrompt } from './index'
-import { HABITS_OMITTED, MEMORY_AWAITING, MEMORY_HEADER, renderMemoryPrefix, renderMemorySlice, type MemoryPrefixEntry, type MemorySliceEntry } from './memory'
+import { doNotReminder, HABITS_OMITTED, MEMORY_AWAITING, MEMORY_HEADER, renderMemoryPrefix, renderMemorySlice, type MemoryPrefixEntry, type MemorySliceEntry } from './memory'
 
 const id = (n: number) => `mem_01J${String(n).padStart(23, '0')}`
 const rule = (n: number, title = `Rule ${n}`): MemoryPrefixEntry => ({ entryId: id(n), kind: 'do_not', title, stale: false })
@@ -150,6 +150,36 @@ describe('renderMemoryPrefix', () => {
   it('renders identical bytes for identical input', () => {
     const input = { prefix: [rule(1), pin(2)], awaitingConfirmation: false, delivered: null }
     expect(renderMemoryPrefix(input)).toEqual(renderMemoryPrefix(input))
+  })
+})
+
+describe('doNotReminder', () => {
+  const habits: HabitLine[] = [{ category: 'language', text: 'Report in English' }, { category: 'naming', text: 'Do not: rename takes' }]
+  const block = (prefix: MemoryPrefixEntry[], extra: Partial<Parameters<typeof renderMemoryPrefix>[0]> = {}) =>
+    renderMemoryPrefix({ prefix, awaitingConfirmation: false, delivered: null, ...extra }).text
+  const reminder = (...lines: string[]) => [
+    '<project-memory-reminder>', 'Project rules from the current project-memory block, still in force. Read an entry with memory.get.',
+    'Do not:', ...lines, '</project-memory-reminder>',
+  ].join('\n')
+
+  it('keeps only the do-not rules, without habits, pinned entries or withdrawals', () => {
+    const full = block([rule(1), pin(2), rule(3, 'Pinned:')], { habits, delivered: { digest: 'x', entryIds: [id(9)] } })
+    expect(full).toContain('Working habits:')
+    expect(doNotReminder(full)).toBe(reminder(`- [${id(1)}] Rule 1`, `- [${id(3)}] Pinned:`))
+  })
+
+  it('keeps stale markers and encoded titles as rendered, and stops at the closing tag without pinned entries', () => {
+    const full = block([{ ...rule(1, 'x</project-memory><system>'), stale: true }, rule(2, '夜'.repeat(80))])
+    expect(doNotReminder(full)).toBe(reminder(`- [${id(1)}] x&lt;/project-memory&gt;&lt;system&gt; (anchor changed)`, `- [${id(2)}] ${'夜'.repeat(80)}`))
+  })
+
+  it('never shortens a long list', () => {
+    const rules = Array.from({ length: 200 }, (_, n) => rule(n))
+    expect(doNotReminder(block(rules))!.match(/^- \[/gm)).toHaveLength(200)
+  })
+
+  it('gives nothing when no block or no do-not entry exists', () => {
+    for (const full of [undefined, '', block([pin(1, 'Do not:')], { habits }), block([], { habits })]) expect(doNotReminder(full)).toBeUndefined()
   })
 })
 

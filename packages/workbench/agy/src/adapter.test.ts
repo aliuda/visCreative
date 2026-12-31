@@ -173,7 +173,7 @@ it('uses the official ACP flags, honest identity, filtered auth and stdio vis MC
     ...request('session/new').params.mcpServers[0], command: '/example/vis', env: [
       { name: 'VIS_SOCKET', value: '/example/vis.sock' }, { name: 'VIS_AGENT_TOKEN', value: 'fixture-token' },
     ],
-  }] } })
+  }], _meta: { antigravity: { eagerMcpServers: ['vis'] } } } })
   expect(result('initialize')).toMatchObject({ protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } } })
   expect(result('initialize').agentCapabilities).not.toHaveProperty('mcpCapabilities')
   expect(result('initialize').authMethods.map((method: any) => method.id)).toEqual(['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'])
@@ -184,15 +184,28 @@ it('probes model-specific thinking levels and resumes with the same stdio server
   expect(catalog.find(model => model.isDefault)).toMatchObject({ id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', defaultEffort: 'low', efforts: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }] })
   expect(catalog.find(model => model.id === 'gemini-4-neon')?.efforts.map(effort => effort.id)).toEqual(['low', 'medium', 'high', 'xhigh'])
   expect(peers[0]!.requests.some(message => message.method === 'session/prompt')).toBe(false)
+  expect(peers[0]!.requests.find(message => message.method === 'session/new')!.params).not.toHaveProperty('_meta')
   await runtime.dispatchTurn({ ...input(), resumeId: nativeId, agentConfig: { model: 'gemini-4-neon', effort: 'xhigh', serviceTier: null } })
   expect(peers[1]!.requests.map(message => message.method)).toEqual(['initialize', 'session/resume', 'session/set_config_option', 'session/set_config_option', 'session/prompt'])
-  expect(peers[1]!.requests[1]!.params).toMatchObject({ sessionId: nativeId, cwd: options.workDir(sessionId), mcpServers: [{ name: 'vis' }] })
+  expect(peers[1]!.requests[1]!.params).toMatchObject({ sessionId: nativeId, cwd: options.workDir(sessionId), mcpServers: [{ name: 'vis' }], _meta: { antigravity: { eagerMcpServers: ['vis'] } } })
   expect(peers[1]!.requests.slice(2, 4).map(message => message.params)).toEqual([
     { sessionId: nativeId, configId: 'model', value: 'gemini-4-neon' }, { sessionId: nativeId, configId: 'thought_level', value: 'xhigh' },
   ])
   await runtime.interruptTurn(input())
   peers[1]!.finish('cancelled')
   await expect.poll(() => events).toContainEqual({ type: 'turn_ended', sessionId, turnId: 'turn-1', status: 'interrupted' })
+})
+
+it('sends full shared instructions to a new session and only the reminder on an unchanged resume', async () => {
+  await runtime.dispatchTurn(input())
+  peers[0]!.finish()
+  await expect.poll(() => events.filter(event => event.type === 'turn_ended').length).toBe(1)
+  await runtime.dispatchTurn({ ...input(), turnId: 'turn-2', resumeId: nativeId, contextUnchanged: true })
+  const parts = (peer: FixturePeer) => peer.requests.find(message => message.method === 'session/prompt')!.params.prompt
+  expect(parts(peers[0]!)[0].text).toContain(AUTHOR_RULES)
+  expect(parts(peers[1]!)[0].text.startsWith('<standing-rules>')).toBe(true)
+  expect(parts(peers[1]!)[0].text).not.toContain(AUTHOR_RULES)
+  expect(parts(peers[1]!)[1].text).toBe('Inspect the canvas')
 })
 
 it('uses ADC only when opted in and leaves the Gemini provider unset without a key', async () => {
@@ -471,6 +484,11 @@ it('keeps ambiguous Windows paths manual and preserves symlink traversal for the
   const approval = { sessionId, turnId: 'turn-1', kind: 'file_write' as const, summary: 'Write', detail: 'Draft' }
   expect(canAutoApprove({ ...approval, paths: paths! }, { workDir })).toBe(false)
   expect(canAutoApprove({ ...approval, paths: [join(workDir, 'draft.txt')] }, { workDir })).toBe(true)
+})
+
+it('recognizes the progressive meta tools as vis tools and nothing unregistered (RFC 0066)', () => {
+  for (const name of ['mcp_vis_vis_call', 'mcp_vis_vis_describe']) expect(classifyAgyTool({ name, kind: 'other' })).toEqual({ kind: 'other', visTool: true })
+  expect(classifyAgyTool({ name: 'mcp_vis_unknown', kind: 'other' })).toEqual({ kind: 'other', autoApprovalBlocked: true })
 })
 
 it('only requests approval for native reads and accepts verified vis tools in the read-only fallback', async () => {

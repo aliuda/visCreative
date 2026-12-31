@@ -4,11 +4,15 @@ import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { CanvasOp, GuideTopic, listCapabilities, METHODS, PROTOCOL_VERSION, type RpcRequest } from '@vis/protocol'
-import { createMcpServer, serveMcp } from './mcp'
+import {
+  agentInputSchema, CanvasOp, describeCapability, GuideTopic, listCapabilities, MCP_CORE_METHODS, MCP_META_TOOLS, mcpCatalog, METHODS, PROTOCOL_VERSION,
+  toolNameOf, toolsForMode, type MethodName, type RpcRequest, type SpaceKind,
+} from '@vis/protocol'
+import { createMcpServer, parseMcpCliArgs, serveMcp } from './mcp'
 import { NODE_CREATE_EXAMPLE } from './param-errors'
 import { createCanvasService } from '../../../packages/canvas/core/src/service'
 import { openSpaceDb } from '../../../packages/storage/src/index'
+import { getGuide } from '../../../packages/workbench/core/src/instructions/index'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const c of cleanup.splice(0)) c() })
@@ -403,4 +407,435 @@ it('resolves script and shot tempIds in created and updated links through MCP', 
     { scriptNodeId: result.idMap.script, shotId: result.idMap.one, role: 'first' },
     { scriptNodeId: result.idMap.script, shotId: result.idMap.one, role: 'video' },
   ])
+})
+
+describe('vis mcp arguments', () => {
+  it.each(['progressive', 'flat', 'c1-terse', 'c2', 'wide'])('reads --mode %s in both forms', mode => {
+    expect(parseMcpCliArgs([`--mode=${mode}`])).toEqual({ mode })
+    expect(parseMcpCliArgs(['--mode', mode])).toEqual({ mode })
+  })
+
+  it('reads the c1 alias as progressive', () => {
+    expect(parseMcpCliArgs(['--mode=c1'])).toEqual({ mode: 'progressive' })
+    expect(parseMcpCliArgs(['--mode', 'c1'])).toEqual({ mode: 'progressive' })
+  })
+
+  it('leaves the mode to the environment without the flag', () => {
+    expect(parseMcpCliArgs([])).toEqual({})
+  })
+
+  it.each([
+    [['--mode='], '--mode must be progressive, c1, c1-terse, c2, wide or flat'],
+    [['--mode'], '--mode must be progressive, c1, c1-terse, c2, wide or flat'],
+    [['--mode', ''], '--mode must be progressive, c1, c1-terse, c2, wide or flat'],
+    [['--mode=full'], '--mode must be progressive, c1, c1-terse, c2, wide or flat'],
+    [['--mode=flat', '--mode=flat'], '--mode may be given only once'],
+    [['--mode', 'flat', '--mode=progressive'], '--mode may be given only once'],
+    [['--mcp-mode=flat'], 'Unknown option for vis mcp: --mcp-mode'],
+    [['--unknown'], 'Unknown option for vis mcp: --unknown'],
+    [['--mode', 'flat', 'secret-value'], 'vis mcp takes no arguments other than --mode'],
+  ])('refuses %j', (args, message) => {
+    expect(() => parseMcpCliArgs(args)).toThrow(new Error(message))
+  })
+})
+
+describe('vis mcp progressive mode (RFC 0066)', () => {
+  /** Admits what the gateway admits for this kind of space; other methods go to the handler. */
+  async function progressive(kind: SpaceKind = 'project', handler: (r: RpcRequest) => object = r => ({ result: { echo: r.params } })) {
+    const fake = await studiod(r => r.method === 'capabilities.list' ? { result: { capabilities: listCapabilities('agent', kind) } } : handler(r))
+    const server = createMcpServer({ ...fake.env, VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => server.close())
+    const sent = () => fake.requests.filter(r => r.method !== 'runtime.hello' && r.method !== 'capabilities.list')
+    return { ...fake, server, sent }
+  }
+  const listOf = async (server: ReturnType<typeof createMcpServer>) => (await server.handle({ id: 1, method: 'tools/list' }) as any).result.tools as { name: string; inputSchema: any }[]
+  const failure = (res: any) => {
+    expect(res.result.isError).toBe(true)
+    return textOf(res)
+  }
+  const gatewayError = (data: object, message = 'Refused') => () => ({ error: { code: -32000, message, data } })
+
+  it('stays flat unless asked, and refuses an unknown mode', async () => {
+    for (const env of [{}, { VIS_MCP_MODE: 'flat' }]) {
+      const server = createMcpServer(env)
+      cleanup.push(() => server.close())
+      expect((await listOf(server)).map(tool => tool.name)).not.toContain('vis_call')
+      for (const name of MCP_META_TOOLS) expect(failure(await server.handle(call(name, {}))).error.message).toBe(`Unknown tool ${name}`)
+    }
+    expect(() => createMcpServer({ VIS_MCP_MODE: 'both' })).toThrow('VIS_MCP_MODE must be progressive, c1, c1-terse, c2, wide or flat')
+  })
+
+  it.each([['project', 24_000], ['work', 12_000]] as const)('lists the core of a %s and the two meta tools within the budget', async (kind, budget) => {
+    const { server } = await progressive(kind)
+    const tools = await listOf(server)
+    expect(tools.map(tool => tool.name)).toEqual([...MCP_CORE_METHODS[kind].map(toolNameOf), ...MCP_META_TOOLS])
+    expect(tools).toHaveLength(kind === 'project' ? 20 : 14)
+    expect(JSON.stringify({ tools }).length).toBeLessThanOrEqual(budget)
+    expect(JSON.stringify(tools)).not.toContain('$defs')
+    for (const tool of tools) expect(Buffer.byteLength(JSON.stringify(tool.inputSchema)), tool.name).toBeLessThanOrEqual(5000)
+    if (kind === 'work') {
+      for (const tool of tools) expect(tool.name).not.toMatch(/^(providers|font|timeline|scene|script|previz)_/)
+      const apply = tools.find(tool => tool.name === 'canvas_apply')!
+      expect(apply.inputSchema.properties.ops.items.oneOf.map((op: any) => op.properties.op.const)).toEqual(['node.create', 'node.setMeta', 'node.delete', 'slot.setText'])
+    }
+  })
+
+  it('lists the project core without a session, as the flat mode lists everything', async () => {
+    const server = createMcpServer({ VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => server.close())
+    expect((await listOf(server)).map(tool => tool.name)).toEqual([...MCP_CORE_METHODS.project.map(toolNameOf), ...MCP_META_TOOLS])
+    expect(textOf(await server.handle(call('vis_describe', { domain: 'timeline' }))).tools).toHaveProperty(['timeline.validate'])
+  })
+
+  it('vis_describe lists the areas, then answers by domain or by method, tool and operation names', async () => {
+    const { server } = await progressive()
+    for (const args of [{}, undefined]) {
+      const index = textOf(await server.handle(call('vis_describe', args)))
+      expect(index.domains.timeline).toEqual(expect.arrayContaining(['timeline.validate', 'canvas.apply timeline.patch']))
+      expect(index).not.toHaveProperty('tools')
+    }
+
+    const media = textOf(await server.handle(call('vis_describe', { domain: 'media' })))
+    expect(media.tools['media.process']).toMatchObject({ tool: 'media_process', inputSchema: { type: 'object' } })
+
+    const named = textOf(await server.handle(call('vis_describe', { methods: ['timeline_validate', 'mcp__vis__media_get', 'timeline.patch'] })))
+    expect(Object.keys(named.tools)).toEqual(['timeline.validate', 'media.get'])
+    expect(Object.keys(named.canvasOps)).toEqual(['timeline.patch'])
+    expect(named).not.toHaveProperty('unavailable')
+    expect(named.usage).toContain('vis_call')
+  })
+
+  it('vis_describe names what is unavailable, answers not_found when nothing is, and refuses bad arguments', async () => {
+    const { server, sent } = await progressive()
+    const partly = textOf(await server.handle(call('vis_describe', { methods: ['media.get', 'space.create', 'nonsense'] })))
+    expect(Object.keys(partly.tools)).toEqual(['media.get'])
+    expect(partly.unavailable).toEqual(['space.create', 'nonsense'])
+    expect(failure(await server.handle(call('vis_describe', { methods: ['space.create'] }))).error).toEqual({ code: 'not_found', message: 'None of these tools are available here' })
+    for (const args of [{ domain: 'nope' }, { methods: [] }, { method: 'media.get' }]) {
+      expect(failure(await server.handle(call('vis_describe', args))).error.code).toBe('invalid_params')
+    }
+    expect(sent()).toEqual([])
+  })
+
+  it('vis_describe shows a work nothing of a project', async () => {
+    const { server } = await progressive('work')
+    const index = textOf(await server.handle(call('vis_describe', {})))
+    expect(index.domains).not.toHaveProperty('timeline')
+    expect(index.domains).not.toHaveProperty('script')
+    for (const methods of [['timeline.validate'], ['timeline.patch'], ['providers.list'], ['font_list']]) {
+      expect(failure(await server.handle(call('vis_describe', { methods }))).error.code).toBe('not_found')
+    }
+    expect(failure(await server.handle(call('vis_describe', { domain: 'timeline' }))).error.code).toBe('not_found')
+  })
+
+  it('vis_describe maps gateway errors like any other call', async () => {
+    const fake = await studiod(gatewayError({ code: 'forbidden', reason: 'runtime.token_revoked' }, 'Session ended'))
+    const server = createMcpServer({ ...fake.env, VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => server.close())
+    expect(failure(await server.handle(call('vis_describe', { domain: 'media' })))).toEqual({ error: { code: 'forbidden', message: 'Session ended', reason: 'runtime.token_revoked' } })
+    const unreachable = createMcpServer({ VIS_SOCKET: '/nonexistent/vis.sock', VIS_AGENT_TOKEN: 't', VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => unreachable.close())
+    expect(failure(await unreachable.handle(call('vis_describe', {}))).error.code).toBe('unavailable')
+  })
+
+  it('vis_call runs the method behind it, generating a requestId or keeping the one inside params', async () => {
+    const { server, sent } = await progressive()
+    const first = textOf(await server.handle(call('vis_call', { method: 'work_dispatch', params: { title: 'Shots', brief: 'Draw three shots', agentKind: 'codex' } })))
+    expect(sent()[0]).toMatchObject({ method: 'work.dispatch', params: { requestId: first.requestId, title: 'Shots' } })
+    expect(first.requestId).toEqual(expect.any(String))
+
+    const retry = textOf(await server.handle(call('vis_call', { method: 'mcp__vis__work_dispatch', params: { requestId: first.requestId, title: 'Shots', brief: 'Draw three shots', agentKind: 'codex' } })))
+    expect(retry.requestId).toBe(first.requestId)
+    expect(sent()[1]!.params).toMatchObject({ requestId: first.requestId })
+
+    // A read has no requestId, and params may be left out
+    expect(textOf(await server.handle(call('vis_call', { method: 'work.agentOptions', params: { agentKind: 'codex' } })))).toEqual({ echo: { agentKind: 'codex' } })
+    textOf(await server.handle(call('vis_call', { method: 'canvas_get' })))
+    expect(sent().at(-1)!.method).toBe('canvas.get')
+
+    textOf(await server.handle(call('vis_call', { method: 'canvas.apply', params: { ops: [{ op: 'node.create', tempId: 'n', kind: 'text', inputs: ['source'] }] } })))
+    expect(sent().at(-1)).toMatchObject({ method: 'canvas.apply', params: { requestId: expect.any(String), ops: [{ inputNodeIds: ['source'] }] } })
+  })
+
+  it('vis_call refuses a requestId beside params instead of sending a new one', async () => {
+    const { server, sent } = await progressive()
+    const error = failure(await server.handle(call('vis_call', { method: 'work_dispatch', requestId: 'r1', params: { title: 'Shots', brief: 'b', agentKind: 'codex' } }))).error
+    expect(error.code).toBe('invalid_params')
+    expect(error.message).toContain('requestId')
+    expect(sent()).toEqual([])
+  })
+
+  it.each(['space.create', 'capabilities.list', 'capabilities_describe', 'vis_call', 'vis_describe', 'nonsense'])('vis_call refuses %s without sending it', async method => {
+    const { server, requests } = await progressive()
+    expect(failure(await server.handle(call('vis_call', { method })))).toEqual({ error: { code: 'invalid_params', message: `Unknown method ${method}; vis_describe lists what is available` } })
+    expect(requests).toEqual([])
+  })
+
+  it('vis_call passes gateway refusals through whole, and leaves admission to the gateway', async () => {
+    const data = { code: 'forbidden', reason: 'timeline.review_required', params: { more: 0 }, hint: 'Propose it instead',
+      conflicts: [{ slotId: 's', expectedRevision: 1, currentRevision: 2 }], refused: [{ index: 0, op: 'node.delete', nodeId: 'n', slotId: 's', revision: 1, reason: 'history_missing' }] }
+    const { server, sent } = await progressive('work', gatewayError(data))
+    const { code, ...rest } = data
+    expect(failure(await server.handle(call('vis_call', { method: 'gen_submit', params: { requestId: 'r1', kind: 'image', prompt: 'x' } })))).toEqual({
+      requestId: 'r1', error: { code, message: 'Refused', ...rest },
+    })
+    expect(sent().map(r => r.method)).toEqual(['generation.submit'])
+  })
+
+  it('a local validation error says where to read parameters that are not listed', async () => {
+    const { server, sent } = await progressive()
+    const hintOf = async (name: string, args: unknown) => failure(await server.handle(call(name, args))).error.hint
+    const read = (methods: string[]) => `Read the exact parameters with vis_describe ${JSON.stringify({ methods })}`
+    expect(await hintOf('vis_call', { method: 'media_get', params: {} })).toBe(read(['media.get']))
+    expect(await hintOf('vis_call', { method: 'canvas.apply', params: { ops: [{ op: 'timeline.patch' }, { op: 'timeline.patch' }, { op: 'scene.set' }, { op: 'slot.clear' }] } })).toBe(read(['timeline.patch', 'scene.set']))
+    expect(await hintOf('canvas_apply', { ops: [{ op: 'script.patch' }] })).toBe(read(['script.patch']))
+    // The listing already carries these
+    expect(await hintOf('canvas_apply', { ops: [{ op: 'slot.clear' }] })).toBeUndefined()
+    expect(await hintOf('vis_call', { method: 'canvas.get', params: { nodeIds: 'x' } })).toBeUndefined()
+    expect(sent()).toEqual([])
+
+    const flat = createMcpServer({})
+    cleanup.push(() => flat.close())
+    expect(failure(await flat.handle(call('media_get', {}))).error).not.toHaveProperty('hint')
+  })
+
+  it('a work is pointed only at parameters that vis_describe will show it', async () => {
+    const { server, sent } = await progressive('work')
+    const errorOf = async (method: string, params: object) => failure(await server.handle(call('vis_call', { method, params }))).error
+    const hintOf = async (method: string, params: object) => {
+      const error = await errorOf(method, params)
+      expect(error.code, method).toBe('invalid_params')
+      return error.hint
+    }
+    // Listed, a project operation, and a project method
+    expect(await hintOf('text.propose', {})).toBeUndefined()
+    expect(await hintOf('canvas.apply', { ops: [{ op: 'timeline.patch' }] })).toBeUndefined()
+    expect(await hintOf('media.get', {})).toBeUndefined()
+    expect(await hintOf('memory.propose', {})).toBe('Read the exact parameters with vis_describe {"methods":["memory.propose"]}')
+    expect(sent()).toEqual([])
+  })
+
+  it('reads the capabilities once for hints and guides, and again after losing the connection', async () => {
+    let lost = false
+    const { server, requests } = await progressive('project', () => lost ? gatewayError({ code: 'unavailable' })() : { result: { topics: [] } })
+    const reads = () => requests.filter(r => r.method === 'capabilities.list').length
+    await listOf(server)
+    expect(failure(await server.handle(call('media_get', {}))).error.hint).toContain('media.get')
+    expect(textOf(await server.handle(call('guide', { topic: 'timeline' }))).toolSchemas).toBeDefined()
+    expect(reads()).toBe(1)
+    // A description is always asked for, so a revoked session hears it from the gateway
+    textOf(await server.handle(call('vis_describe', {})))
+    expect(reads()).toBe(2)
+
+    lost = true
+    expect(failure(await server.handle(call('canvas_get', {}))).error.code).toBe('unavailable')
+    lost = false
+    expect(failure(await server.handle(call('media_get', {}))).error.hint).toContain('media.get')
+    expect(reads()).toBe(3)
+  })
+
+  it('gives no hint while the capabilities cannot be read, and asks again the next time', async () => {
+    let down = true
+    const fake = await studiod(r => r.method !== 'capabilities.list' ? { result: {} }
+      : down ? gatewayError({ code: 'unavailable' })() : { result: { capabilities: listCapabilities('agent', 'project') } })
+    const server = createMcpServer({ ...fake.env, VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => server.close())
+    await expect(server.handle({ id: 1, method: 'tools/list' })).resolves.toMatchObject({ error: {} })
+    expect(failure(await server.handle(call('media_get', {}))).error).not.toHaveProperty('hint')
+    down = false
+    expect(failure(await server.handle(call('media_get', {}))).error.hint).toContain('media.get')
+  })
+
+  it('passes a string toolSummary that Antigravity adds, and nothing else beside the arguments', async () => {
+    const { server, sent } = await progressive()
+    expect(textOf(await server.handle(call('vis_call', { method: 'canvas.get', params: {}, toolSummary: 'List canvas nodes' }))).echo).toEqual({})
+    expect(textOf(await server.handle(call('vis_describe', { domain: 'media', toolSummary: 'Describe tools' }))).tools).toHaveProperty(['media.get'])
+    expect(sent().map(r => r.method)).toEqual(['canvas.get'])
+    expect(failure(await server.handle(call('vis_call', { method: 'canvas.get', toolSummary: 1 }))).error.code).toBe('invalid_params')
+    expect(failure(await server.handle(call('vis_describe', { toolSummary: {} }))).error.code).toBe('invalid_params')
+    const misplaced = failure(await server.handle(call('vis_call', { method: 'work_dispatch', requestId: 'r1', toolSummary: 'Dispatch', params: { title: 'Shots', brief: 'b', agentKind: 'codex' } }))).error
+    expect(misplaced.message).toContain('requestId')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('a guide carries the schemas for its topic, however it is read', async () => {
+    const { server } = await progressive('project', () => ({ result: { topics: [] } }))
+    for (const answer of [await server.handle(call('guide', { topic: 'timeline' })), await server.handle(call('vis_call', { method: 'guide', params: { topic: 'timeline' } }))]) {
+      const out = textOf(answer)
+      expect(out.topics).toEqual([])
+      expect(out.toolSchemas.tools).toHaveProperty(['timeline.validate'])
+      expect(out.toolSchemas.canvasOps).toHaveProperty(['timeline.patch'])
+      expect(out.toolSchemas.more).toEqual(expect.arrayContaining(['font.list', 'timeline.set']))
+    }
+    // The index has no topic, and this one adds no tools
+    expect(textOf(await server.handle(call('guide', {})))).toEqual({ topics: [] })
+    expect(textOf(await server.handle(call('guide', { topic: 'code-render' })))).toEqual({ topics: [] })
+
+    const flat = await studiod(() => ({ result: { topics: [] } }))
+    const flatServer = createMcpServer(flat.env)
+    cleanup.push(() => flatServer.close())
+    expect(textOf(await flatServer.handle(call('guide', { topic: 'timeline' })))).toEqual({ topics: [] })
+    expect(flat.requests.map(r => r.method)).toEqual(['runtime.hello', 'guide.get'])
+  })
+
+  it('a guide is still returned when the capabilities cannot be read', async () => {
+    const fake = await studiod(r => r.method === 'capabilities.list' ? gatewayError({ code: 'unavailable' })() : { result: { topics: [] } })
+    const server = createMcpServer({ ...fake.env, VIS_MCP_MODE: 'progressive' })
+    cleanup.push(() => server.close())
+    const answer = await server.handle(call('guide', { topic: 'timeline' })) as any
+    expect(answer.result.isError).toBeUndefined()
+    expect(textOf(answer)).toEqual({ topics: [] })
+    expect(fake.requests.map(r => r.method)).toContain('capabilities.list')
+  })
+
+  it('direct calls by name still work, listed or not', async () => {
+    const { server, sent } = await progressive()
+    textOf(await server.handle(call('canvas_get', {})))
+    const unlisted = textOf(await server.handle(call('work_dispatch', { title: 'Shots', brief: 'b', agentKind: 'codex' })))
+    expect(unlisted.requestId).toEqual(expect.any(String))
+    expect(sent().map(r => r.method)).toEqual(['canvas.get', 'work.dispatch'])
+  })
+})
+
+describe('vis mcp listing modes (RFC 0066 Phase 2)', () => {
+  async function session(mode: string, kind: SpaceKind = 'project', handler: (r: RpcRequest) => object = r => ({ result: { echo: r.params } })) {
+    const fake = await studiod(r => r.method === 'capabilities.list' ? { result: { capabilities: listCapabilities('agent', kind) } } : handler(r))
+    const server = createMcpServer({ ...fake.env, VIS_MCP_MODE: mode })
+    cleanup.push(() => server.close())
+    const sent = () => fake.requests.filter(r => r.method !== 'runtime.hello' && r.method !== 'capabilities.list')
+    return { server, sent }
+  }
+  type Server = ReturnType<typeof createMcpServer>
+  const listOf = async (server: Server) => (await server.handle({ id: 1, method: 'tools/list' }) as any).result.tools as { name: string; description: string; inputSchema: any }[]
+  const failure = (res: any) => {
+    expect(res.result.isError).toBe(true)
+    return textOf(res)
+  }
+  const guides = (request: RpcRequest) => request.method === 'guide.get'
+    ? { result: getGuide((request.params as { topic?: GuideTopic }).topic) }
+    : { result: { echo: request.params } }
+
+  it('leaves the flat and progressive listings as the capability table and the core define them', async () => {
+    const table = listCapabilities('agent').map(entry => entry.method as MethodName).filter(method => !method.startsWith('capabilities.'))
+      .map(method => ({ name: toolNameOf(method), description: describeCapability(method, 'agent')!.description, inputSchema: agentInputSchema(method) }))
+    for (const env of [{}, { VIS_MCP_MODE: 'flat' }]) {
+      const server = createMcpServer(env)
+      cleanup.push(() => server.close())
+      expect(JSON.stringify(await listOf(server))).toBe(JSON.stringify(table))
+    }
+    const progressive = JSON.stringify(await listOf((await session('progressive')).server))
+    expect(JSON.stringify(await listOf((await session('c1')).server))).toBe(progressive)
+    expect(progressive).toBe(JSON.stringify(toolsForMode(mcpCatalog(listCapabilities('agent', 'project')), 'progressive')))
+  })
+
+  it.each(['c1-terse', 'c2', 'wide'] as const)('lists, describes and calls in %s', async mode => {
+    for (const kind of ['project', 'work'] as const) {
+      const { server, sent } = await session(mode, kind)
+      const tools = await listOf(server)
+      expect(tools).toEqual(toolsForMode(mcpCatalog(listCapabilities('agent', kind)), mode))
+      for (const tool of tools) expect(Buffer.byteLength(JSON.stringify(tool.inputSchema)), tool.name).toBeLessThanOrEqual(5000)
+      expect(textOf(await server.handle(call('vis_describe', {}))).domains).toHaveProperty('memory')
+      expect(textOf(await server.handle(call('vis_call', { method: 'canvas_get' })))).toEqual({ echo: {} })
+      expect(sent().map(r => r.method)).toEqual(['canvas.get'])
+    }
+  })
+
+  it('takes query only in c2', async () => {
+    for (const mode of ['progressive', 'c1-terse', 'wide']) {
+      const { server } = await session(mode)
+      expect(failure(await server.handle(call('vis_describe', { query: 'trim a video' }))).error.code, mode).toBe('invalid_params')
+    }
+  })
+
+  it('finds tools by intent with vis_describe, and the found tool runs through vis_call', async () => {
+    const { server, sent } = await session('c2')
+    const found = textOf(await server.handle(call('vis_describe', { query: '把视频裁剪到前十秒', toolSummary: 'Find a tool' })))
+    expect(found.matches[0]).toMatchObject({ name: 'media.process', tool: 'media_process', schema: 'included' })
+    expect(found.tools['media.process'].inputSchema.properties).toHaveProperty('operation')
+    expect(sent()).toEqual([])
+    const ran = textOf(await server.handle(call('vis_call', { method: found.matches[0].tool,
+      params: { operation: 'video.trim', nodeId: 'n', slotId: 's', expectedRevision: 1, params: { startMs: 0, endMs: 10_000 } } })))
+    expect(ran.requestId).toEqual(expect.any(String))
+    expect(sent().map(r => r.method)).toEqual(['media.process'])
+
+    const scoped = textOf(await server.handle(call('vis_describe', { query: '删除', domain: 'timeline' })))
+    expect(scoped.matches.map((match: { name: string }) => match.name)).toContain('timeline.snapshotDelete')
+    expect(textOf(await server.handle(call('vis_describe', { query: 'qqzzxx' }))).matches).toEqual([])
+    const both = failure(await server.handle(call('vis_describe', { query: 'trim', methods: ['media.get'] })))
+    expect(both.error.message).toContain('query cannot be combined with methods')
+  })
+
+  it('never names a project tool to a work that searches for one', async () => {
+    const { server } = await session('c2', 'work')
+    const found = textOf(await server.handle(call('vis_describe', { query: '在时间线里加字幕 storyboard scene providers' })))
+    const names = [...found.matches.map((match: { name: string }) => match.name), ...Object.keys(found.tools ?? {}), ...Object.values(found.domains ?? {}).flat()]
+    for (const name of names) expect(name).not.toMatch(/^(providers\.|font\.|timeline\.|scene\.|script\.|previz\.)/)
+    expect(found).not.toHaveProperty('canvasOps')
+  })
+
+  it('carries the tools that left the core with each c2 guide, and keeps the whole answer within 40000 characters', async () => {
+    for (const [mode, kind] of (['c2', 'wide'] as const).flatMap(mode => (['project', 'work'] as const).map(kind => [mode, kind] as const))) {
+      const { server } = await session(mode, kind, guides)
+      for (const topic of GuideTopic.options) {
+        const answer = await server.handle(call('guide', { topic })) as any
+        expect(answer.result.content[0].text.length, `${mode} ${kind} ${topic}`).toBeLessThanOrEqual(40_000)
+      }
+    }
+    const { server } = await session('c2', 'project', guides)
+    const generation = textOf(await server.handle(call('guide', { topic: 'generation' })))
+    expect(generation.guide.topic).toBe('generation')
+    expect(Object.keys(generation.toolSchemas.tools)).toEqual(expect.arrayContaining(['providers.list', 'generation.submit', 'generation.get']))
+    const canvas = textOf(await server.handle(call('vis_call', { method: 'guide', params: { topic: 'canvas' } })))
+    expect(canvas.toolSchemas.canvasOps).toHaveProperty(['node.setInputs'])
+  })
+
+  it.each(['c1-terse', 'wide'] as const)('attaches guide schemas in %s', async mode => {
+    const { server } = await session(mode, 'project', guides)
+    const out = textOf(await server.handle(call('guide', { topic: 'timeline' })))
+    expect(out.toolSchemas.tools).toHaveProperty(['timeline.validate'])
+    expect(out.toolSchemas.canvasOps).toHaveProperty(['timeline.patch'])
+  })
+
+  it('runs an operation c2 does not list, directly and through vis_call, and hints where to read it', async () => {
+    const { server, sent } = await session('c2')
+    const ops = [{ op: 'slot.clear', slotId: 's', expectedRevision: 1 }]
+    textOf(await server.handle(call('canvas_apply', { ops })))
+    textOf(await server.handle(call('vis_call', { method: 'canvas.apply', params: { ops } })))
+    expect(sent().map(r => (r.params as { ops: unknown }).ops)).toEqual([ops, ops])
+    const hintOf = async (name: string, args: unknown) => failure(await server.handle(call(name, args))).error.hint
+    const read = (methods: string[]) => `Read the exact parameters with vis_describe ${JSON.stringify({ methods })}`
+    expect(await hintOf('canvas_apply', { ops: [{ op: 'slot.clear' }] })).toBe(read(['slot.clear']))
+    expect(await hintOf('vis_call', { method: 'slot.history', params: {} })).toBe(read(['slot.history']))
+    expect(await hintOf('canvas_apply', { ops: [{ op: 'slot.setText' }] })).toBeUndefined()
+    expect(await hintOf('session_set_title', {})).toBeUndefined()
+  })
+
+  it('runs the abbreviated wide tools and unlisted operations with the full validation, and hints only for those', async () => {
+    const { server, sent } = await session('wide')
+    const doc = { op: 'timeline.patch', slotId: 's', expectedRevision: 1, ops: [{ kind: 'output.set', output: null }] }
+    textOf(await server.handle(call('canvas_apply', { ops: [doc] })))
+    textOf(await server.handle(call('vis_call', { method: 'canvas.apply', params: { ops: [doc] } })))
+    textOf(await server.handle(call('timeline_validate', { slotId: 's', ops: doc.ops })))
+    textOf(await server.handle(call('vis_call', { method: 'timeline.validate', params: { slotId: 's', ops: doc.ops } })))
+    const change = { slotId: 's', baseRevision: 1, summary: 'Shorter', changes: [{ target: 'duration', durationS: null }] }
+    expect(textOf(await server.handle(call('scene_propose', change))).requestId).toEqual(expect.any(String))
+    textOf(await server.handle(call('vis_call', { method: 'scene_propose', params: change })))
+    expect(sent().map(r => r.method)).toEqual(['canvas.apply', 'canvas.apply', 'timeline.validate', 'timeline.validate', 'scene.propose', 'scene.propose'])
+
+    const hintOf = async (name: string, args: unknown) => failure(await server.handle(call(name, args))).error.hint
+    const read = (methods: string[]) => `Read the exact parameters with vis_describe ${JSON.stringify({ methods })}`
+    expect(await hintOf('canvas_apply', { ops: [{ op: 'timeline.patch' }] })).toBe(read(['timeline.patch']))
+    expect(await hintOf('timeline_validate', {})).toBe(read(['timeline.validate']))
+    expect(await hintOf('scene_propose', { slotId: 's', baseRevision: 1, summary: 'x', changes: [{}] })).toBe(read(['scene.propose']))
+    expect(await hintOf('media_get', {})).toBeUndefined()
+    expect(sent()).toHaveLength(6)
+    expect(textOf(await server.handle(call('vis_describe', { methods: ['timeline.validate'] }))).tools).toHaveProperty(['timeline.validate'])
+  })
+
+  it('hides in a work what a work cannot use, in wide', async () => {
+    const { server } = await session('wide', 'work')
+    const names = (await listOf(server)).map(tool => tool.name)
+    expect(names).toEqual(expect.arrayContaining(['canvas_apply', 'text_propose', 'vis_describe', 'vis_call']))
+    for (const name of names) expect(name).not.toMatch(/^(providers|font|timeline|scene|script|previz)_/)
+  })
 })

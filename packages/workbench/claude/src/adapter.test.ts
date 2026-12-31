@@ -639,8 +639,8 @@ describe('A single turn', () => {
       projectContext: { rootPath: '/project', assetsPath: '/project/assets', workDir: '/project', skillsPath: '/project/skills', skills: [skill] },
       skills: [skill.name] })
     expect(calls[0]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('For an open brief') })
-    expect(calls[0]!.prompt).toMatch(/^Refine it\n\n<指定 skill>\n[^\n]+\n- /)
-    expect(calls[0]!.prompt).toContain(`${JSON.stringify(skill)}\n</指定 skill>`)
+    expect(calls[0]!.prompt).toMatch(/^Refine it\n\n<selected-skills>\n[^\n]+\n- /)
+    expect(calls[0]!.prompt).toContain(`${JSON.stringify(skill)}\n</selected-skills>`)
   })
 
   it('hands the memory block and slice to the SDK prompt, and the full block to a new conversation (RFC 0057)', async () => {
@@ -648,10 +648,11 @@ describe('A single turn', () => {
     const base = { turnId: 'turn-memory', sessionTitle: 'Test', titleSource: 'user' as const, text: 'Draw it', refs: [], inputSnapshotId: 'snapshot' }
     nextQuery = q => q.push(init())
     await runtime.dispatchTurn({ ...base, sessionId: newSession(), resumeId: 'claude-ses-1', memory })
-    expect(calls[0]!.prompt).toBe(`${memory.block}\n\nDraw it\n\n${memory.slice}`)
+    const facts = '<session>\nTitle: "Test"\nUser-named; do not change.\n</session>'
+    expect(calls[0]!.prompt).toBe(`${memory.block}\n\nDraw it\n\n${facts}\n\n${memory.slice}`)
     nextQuery = q => q.push(init())
     await runtime.dispatchTurn({ ...base, turnId: 'turn-memory-2', sessionId: newSession(), resumeId: null, memory: { slice: memory.slice, full: memory.full } })
-    expect(calls[1]!.prompt).toBe(`${memory.full}\n\nDraw it\n\n${memory.slice}`)
+    expect(calls[1]!.prompt).toBe(`${memory.full}\n\nDraw it\n\n${facts}\n\n${memory.slice}`)
   })
 
   it('omits work facts on a resumed conversation that holds them and restores them on a new one', async () => {
@@ -662,7 +663,7 @@ describe('A single turn', () => {
     expect(calls[0]!.prompt).toBe('Draw it')
     nextQuery = q => q.push(init())
     await runtime.dispatchTurn({ ...base, turnId: 'turn-facts-2', sessionId: newSession(), resumeId: null })
-    expect(calls[1]!.prompt).toBe('Draw it\n\n<工作项>\n所属工作项：work_1\n父工作项：无（根工作区）\n有子工作项：否\n</工作项>')
+    expect(calls[1]!.prompt).toBe('Draw it\n\n<session>\nTitle: "Test"\nUser-named; do not change.\n</session>\n\n<work-item>\nWork item: work_1\nParent work item: none (root workspace)\nHas children: no\n</work-item>')
   })
 
   it('leaves model and effort to the SDK when session and runtime defaults are unset', async () => {
@@ -723,7 +724,7 @@ describe('A single turn', () => {
     await sessions.idle()
     const { options, prompt } = calls[0]!
     const workItemId = db.select().from(s.sessions).where(eq(s.sessions.id, sid)).get()!.workItemId
-    expect(prompt).toBe(`写一段旁白\n\n<工作项>\n所属工作项：${workItemId}\n父工作项：无（根工作区）\n有子工作项：否\n</工作项>`)
+    expect(prompt).toBe(`写一段旁白\n\n<session>\nTitle: "分镜"\nUser-named; do not change.\n</session>\n\n<work-item>\nWork item: ${workItemId}\nParent work item: none (root workspace)\nHas children: no\n</work-item>`)
     expect(options).toMatchObject({
       cwd: join(tmpdir(), 'vis-test-work', `${sid}`),
       tools: ['Read', 'Glob', 'Grep'],
@@ -740,7 +741,7 @@ describe('A single turn', () => {
     nextQuery = q => q.push(init())
     const first = send(sid, '找个 DeepSeek 来验收')
     await sessions.idle()
-    expect(calls[0]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('当前工作区没有子工作项') })
+    expect(calls[0]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('This workspace has no child work items.') })
     const parentId = db.select().from(s.sessions).where(eq(s.sessions.id, sid)).get()!.workItemId!
     db.insert(s.workItems).values({ id: 'work_child', parentId, title: '子工作项', workDir: '', createdBy: { kind: 'user' }, statusChangedAt: clock, createdAt: clock }).run()
     calls[0]!.push(result())
@@ -749,9 +750,9 @@ describe('A single turn', () => {
     send(sid, '处理子工作项报告')
     await sessions.idle()
     expect(calls[1]!.options.resume).toBe('claude-ses-1')
-    expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('子工作项的报告会通过持久工作消息自动唤醒你') })
-    expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.not.stringContaining('当前工作区没有子工作项') })
-    expect(calls[1]!.prompt).toContain('有子工作项：是')
+    expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.stringContaining('Child reports automatically wake you through durable work messages') })
+    expect(calls[1]!.options.systemPrompt).toMatchObject({ append: expect.not.stringContaining('This workspace has no child work items.') })
+    expect(calls[1]!.prompt).toContain('Has children: yes')
     expect(calls).toHaveLength(2)
     for (const call of calls) {
       expect(call.options.systemPrompt).toMatchObject({ append: expect.stringContaining(AUTHOR_RULES) })
@@ -906,6 +907,43 @@ describe('Failure and interruption', () => {
     calls[0]!.push(new Error('process exited with code 1'))
     await until(() => turnOf(a.messageId).status === 'interrupted')
     expect(message(a.messageId).deliveryState).toBe('delivered')
+  })
+})
+
+describe('Turn usage', () => {
+  const spent = { input_tokens: 12, cache_read_input_tokens: 800, cache_creation_input_tokens: 100, output_tokens: 40 }
+  const measured = { source: 'sdk', inputTokens: 912, cachedInputTokens: 800, cacheWriteInputTokens: 100, outputTokens: 40, totalTokens: 952 }
+  const resultWith = (usage: object, extra: object = {}) => ({ ...result(), usage, ...extra }) as unknown as SDKMessage
+  async function run(...messages: SDKMessage[]) {
+    nextQuery = q => q.push(init())
+    const sent = send(newSession(), 'A')
+    await sessions.idle()
+    for (const msg of messages) calls.at(-1)!.push(msg)
+    calls.at(-1)!.push('end')
+    await until(() => ['completed', 'failed'].includes(turnOf(sent.messageId).status))
+    return db.select().from(s.events).where(and(eq(s.events.entityId, turnOf(sent.messageId).id), eq(s.events.type, 'turn.stateChanged'))).all()
+      .map(event => event.payload as { status: string; usage?: unknown }).find(payload => payload.status !== 'running')!
+  }
+
+  it('adds cache reads and writes to the input and takes only the context window from the running model totals', async () => {
+    const model = (contextWindow: number) => ({ inputTokens: 90_000, outputTokens: 9000, cacheReadInputTokens: 500_000, cacheCreationInputTokens: 70_000, contextWindow })
+    const payload = await run(resultWith(spent, { num_turns: 3, modelUsage: { small: model(200_000), large: model(1_000_000) } }))
+    expect(payload.usage).toEqual({ ...measured, modelCalls: 3, modelContextWindow: 1_000_000 })
+  })
+
+  it.each([
+    ['a Task call', assistant('u1', [{ type: 'tool_use', id: 'tu1', name: 'Task', input: {} }])],
+    ['an Agent call', assistant('u1', [{ type: 'tool_use', id: 'tu1', name: 'Agent', input: {} }])],
+    ['a message from inside a subagent', { ...assistant('u2', [{ type: 'text', text: 'Looking' }]), parent_tool_use_id: 'tu1' } as unknown as SDKMessage],
+  ])('marks the usage partial after %s', async (_, message) => {
+    expect((await run(message, resultWith(spent))).usage).toEqual({ ...measured, partial: true })
+  })
+
+  it('drops the zeros of a crash result', async () => {
+    const zeros = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 }
+    const payload = await run({ ...result('error_during_execution'), usage: zeros, modelUsage: {}, num_turns: 0 } as unknown as SDKMessage)
+    expect(payload.status).toBe('failed')
+    expect(payload).not.toHaveProperty('usage')
   })
 })
 

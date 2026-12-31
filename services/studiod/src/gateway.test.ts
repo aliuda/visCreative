@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newId, VisError } from '@vis/domain'
 import { createFfmpegMedia, type MediaTools } from '@vis/assets'
 import { createMockProvider } from '@vis/generation'
-import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
+import { CLOUD_METHOD_NAMES, COLLABORATION_METHOD_NAMES, type CollaborationMethodName, EMPTY_PREVIZ, EMPTY_SCENE, emptyPrevizPanel, GuideTopic, isMemoryForgotten, mcpCatalog, MEMORY_STALE_MARKER, memoryOrganizeTaskText, METHODS, PROTOCOL_VERSION, settingsSuggestionRequestId, type AgentModelOption, type CanvasOp, type SceneDoc, type SceneObject, type SceneView, type TransientEvent, type WorkItemView } from '@vis/protocol'
 import { appSchema, openAppDb, currentSeq, eq, readEventsAfter, spaceSchema as s } from '@vis/storage'
 import { DispatchError, type AgentEvent, type DispatchInput, type RequestApproval } from '@vis/workbench-core'
 import { issueAgentToken } from './auth'
@@ -4957,7 +4957,10 @@ describe('RFC 0059 works', () => {
       await until(() => dispatched.length === 1)
       const a = await agent(dispatched[0]!.token)
       try {
-        const methods = (await a.call('capabilities.list')).capabilities.map((item: { method: string }) => item.method)
+        const { capabilities } = await a.call('capabilities.list')
+        const methods = capabilities.map((item: { method: string }) => item.method)
+        // `vis mcp` tells the two kinds of space apart by this list alone (RFC 0066)
+        expect(mcpCatalog(capabilities).kind).toBe('work')
         expect(methods).toContain('writing.outline')
         expect(methods).not.toContain('generation.submit')
         expect(methods).not.toContain('timeline.validate')
@@ -4976,6 +4979,14 @@ describe('RFC 0059 works', () => {
         await c.call('writing.chapterPromote', { requestId: rid(), nodeId: draft.idMap.d, beforeNodeId: null })
         await expect(a.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: draftNode.slots[0].slotId, expectedRevision: 2, body: 'draft three' }] })).rejects.toMatchObject(reason('writing.chapter_proposal_only'))
       } finally { a.close() }
+      await c.call('events.subscribe', { spaceId })
+      const projectSession = await c.call('session.create', { requestId: rid() })
+      await c.call('session.sendMessage', { requestId: rid(), sessionId: projectSession.sessionId, text: 'Help', refs: [] })
+      await until(() => dispatched.length === 2)
+      const inProject = await agent(dispatched[1]!.token)
+      try {
+        expect(mcpCatalog((await inProject.call('capabilities.list')).capabilities).kind).toBe('project')
+      } finally { inProject.close() }
     } finally { c.close() }
   })
 })

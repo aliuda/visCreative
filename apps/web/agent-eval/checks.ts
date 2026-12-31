@@ -1,4 +1,4 @@
-import { ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, evaluateAnimated, isAnimated, toolNameOf, type AssetVersionView, type EntityView, type NodeView, type SpaceEvent, type TextProposal, type TimelineProposalView, type TranscriptItem, type WorkMessageView, type BatchView, type JobView, type WorkItemView, type MethodResult, type TimelineClip } from '@vis/protocol'
+import { CanvasOp, METHODS, ScriptDoc, ScriptDocInput, TimelineDoc, clipDurationMs, clipEndMs, evaluateAnimated, isAnimated, parseVisCallParams, resolveAgentMethod, toolNameOf, type AssetVersionView, type EntityView, type NodeView, type SpaceEvent, type TextProposal, type TimelineProposalView, type TranscriptItem, type WorkMessageView, type BatchView, type JobView, type WorkItemView, type MethodResult, type TimelineClip } from '@vis/protocol'
 import { mainSlot, previzDoc, scriptDoc, timelineDoc, type EpisodeSnapshot } from './fixtures'
 import { manuscriptCheck } from './manuscript-checks'
 import { authorCheck } from './author-checks'
@@ -7,10 +7,10 @@ import { noGenerationCheck } from './generation-guard'
 import { intentCheck } from './intent-checks'
 import { scanFinalReplies } from './reply-checks'
 import { sceneCheck } from './scene-checks'
-import { resolveScoredTimeline, scoreTag, timelineOpsCheck } from './timeline-ops-checks'
+import { collectTimelineTools, resolveScoredTimeline, scoreTag, timelineOpsCheck } from './timeline-ops-checks'
 
 export type Check = { id: string; result: 'pass' | 'fail' | 'review'; detail: string; source?: 'live' | 'proposal' }
-export type ToolCall = { name: string; input: any; seq: number; turnId: string | null; toolUseId: string; hasResult: boolean; error: boolean; output: string; expectedRefusal?: string }
+export type ToolCall = { name: string; input: any; seq: number; turnId: string | null; toolUseId: string; hasResult: boolean; error: boolean; output: string; expectedRefusal?: string; via?: string }
 export type TimelineProposalSnapshot = {
   list: TimelineProposalView[]
   pending: MethodResult<'timeline.proposal.get'>[]
@@ -77,12 +77,46 @@ export function toolName(name: string): string {
   return aliases[normalized] ?? normalized
 }
 
+/** Canvas operations whose schemas the progressive listing leaves out and that write a whole document or edit one. */
+const SPECIALIST_OPS = /^(script|timeline|previz|scene)\./
+export type SpecialistCall = { seq: number; tool: string; schemaError: boolean }
+
+/**
+ * The first call of a run that needed a specialist schema, and whether it broke that schema (RFC 0066 Phase 2). Timeline
+ * calls are judged by the timeline collector; the rest the same way, from the input with the product's own schemas.
+ */
+export function firstSpecialistCall(calls: ToolCall[]): SpecialistCall | null {
+  for (const recorded of calls) {
+    // CodeBuddy keeps its wrapper in the record
+    let call = recorded.name === 'DeferExecuteTool' ? { ...recorded, name: toolName(String(recorded.input?.toolName)), input: recorded.input?.params ?? {} } : recorded
+    const timeline = collectTimelineTools([call]).entries[0]
+    if (timeline) return { seq: call.seq, tool: timeline.tool, schemaError: timeline.shapeError }
+    let refusedWrapper = false
+    // A failed vis_call can stay wrapped in the record
+    const method = call.name === 'vis_call' && call.error && typeof call.input?.method === 'string' ? resolveAgentMethod(call.input.method) : undefined
+    if (method === 'canvas.apply' || method === 'scene.propose') {
+      const taken = parseVisCallParams(call.input)
+      refusedWrapper = !taken.success
+      let params: any = taken.success ? taken.data.params : call.input.params
+      if (typeof params === 'string') try { params = JSON.parse(params) } catch {}
+      call = { ...call, name: toolName(method), input: params ?? {} }
+    }
+    if (call.name === 'scene_propose') {
+      return { seq: call.seq, tool: call.name, schemaError: call.error && (refusedWrapper || !METHODS['scene.propose'].params.safeParse({ requestId: 'eval', ...call.input }).success) }
+    }
+    if (call.name !== 'canvas_apply' || !Array.isArray(call.input?.ops)) continue
+    const ops = call.input.ops.filter((op: any) => typeof op?.op === 'string' && SPECIALIST_OPS.test(op.op))
+    if (ops.length) return { seq: call.seq, tool: call.name, schemaError: call.error && (refusedWrapper || ops.some((op: unknown) => !CanvasOp.safeParse(op).success)) }
+  }
+  return null
+}
+
 export function extract(transcript: TranscriptItem[]) {
   const ordered = [...transcript].sort((a, b) => a.createdSeq - b.createdSeq)
   const calls: ToolCall[] = ordered.filter(item => item.kind === 'tool_call').map(item => {
     const payload = item.payload as any
     const result = ordered.find(other => other.kind === 'tool_result' && other.turnId === item.turnId && (other.payload as any)?.toolUseId === payload?.toolUseId)?.payload as any
-    return { name: toolName(String(payload?.name ?? 'unknown')), input: payload?.input ?? {}, seq: item.createdSeq, turnId: item.turnId, toolUseId: payload?.toolUseId, hasResult: !!result, error: result?.isError === true, output: String(result?.text ?? '') }
+    return { name: toolName(String(payload?.name ?? 'unknown')), input: payload?.input ?? {}, seq: item.createdSeq, turnId: item.turnId, toolUseId: payload?.toolUseId, hasResult: !!result, error: result?.isError === true, output: String(result?.text ?? ''), ...(typeof payload?.via === 'string' ? { via: payload.via } : {}) }
   })
   const finalReply = (ordered.filter(item => item.kind === 'assistant_text').at(-1)?.payload as any)?.text ?? ''
   for (const call of calls) {
@@ -93,8 +127,13 @@ export function extract(transcript: TranscriptItem[]) {
     toolCounts: Object.fromEntries([...new Set(calls.map(call => call.name))].map(name => [name, calls.filter(call => call.name === name).length])),
     invalidOps: calls.filter(call => call.name === 'canvas_apply' && call.error && call.output.includes('invalid_params')),
     turns: new Set(ordered.map(item => item.turnId).filter(Boolean)).size, finalReply,
-    inputTokens: null,
-    limitations: ['The product transcript truncates tool results at 4000 characters and does not expose token usage. Some native web/subagent/file tools may not be translated by the current adapter; absence in the transcript needs review.'],
+    // How much the progressive listing cost: calls sent through vis_call, and schema lookups (RFC 0066)
+    mcp: {
+      viaCall: calls.filter(call => call.via === 'vis_call').length,
+      describe: calls.filter(call => call.name === 'vis_describe' || call.name === 'DeferExecuteTool' && toolName(String(call.input?.toolName)) === 'vis_describe').length,
+    },
+    firstSpecialist: firstSpecialistCall(calls),
+    limitations: ['The product transcript truncates tool results at 4000 characters. Some native web/subagent/file tools may not be translated by the current adapter; absence in the transcript needs review.'],
   }
 }
 

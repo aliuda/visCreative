@@ -1,3 +1,4 @@
+import type { McpMode } from '@vis/protocol'
 import type { AgentDescriptor } from '@vis/workbench-core'
 
 export const deepseekDescriptor: AgentDescriptor = {
@@ -12,3 +13,6 @@ export const deepseekDescriptor: AgentDescriptor = {
 }
 
 export const deepseekSandbox = { envPassthrough: deepseekDescriptor.envPassthrough, runtimeDirectory: '.dsh' }
+
+// dsh 0.4.0-rc.1 loads every MCP tool eagerly on turn 1; c2 cuts first-request MCP overhead by 94% vs flat (RFC 0066).
+export const deepseekMcpMode: McpMode = 'c2'

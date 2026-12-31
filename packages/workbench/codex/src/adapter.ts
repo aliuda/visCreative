@@ -2,7 +2,7 @@ import { codexSandbox, proxyEnvironment } from './descriptor'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type AgentKind, AgentModelOption } from '@vis/protocol'
+import { type AgentKind, AgentModelOption, TurnUsage } from '@vis/protocol'
 import { activeHandOver, type SpaceDb } from '@vis/storage'
 import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, type CompactInput, createRpcPeer, type DispatchInput, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt } from './prompt'
@@ -45,6 +45,26 @@ export type CodexRuntimeOptions = {
 
 type TurnStatus = 'completed' | 'failed' | 'interrupted'
 
+type TokenBreakdown = {
+  inputTokens: number
+  cachedInputTokens: number
+  cacheWriteInputTokens: number
+  outputTokens: number
+  reasoningOutputTokens?: number
+  totalTokens: number
+}
+
+/** Codex reports thread totals, so a turn's usage is the latest total minus the total it started from */
+type UsageTally = {
+  baseline?: TokenBreakdown
+  /** Set by the first report for this turn; absent means there is nothing to record */
+  latest?: TokenBreakdown
+  modelCalls: number
+  modelContextWindow?: number
+  /** Another thread, such as a subagent, spent tokens this tally does not include */
+  partial: boolean
+}
+
 type Run = {
   sessionId: string
   turnId: string
@@ -66,6 +86,7 @@ type Run = {
   /** Resolves once codexTurnId is known; thread/compact/start answers before its turn exists */
   identified: Promise<void>
   identify(): void
+  usage: UsageTally
   /** The last error Codex reported without retrying */
   failure: string | undefined
   fileChanges: Map<string, unknown>
@@ -191,6 +212,9 @@ export function createCodexRuntime(
       case 'thread/compacted':
         compacted(run, 'legacy')
         break
+      case 'thread/tokenUsage/updated':
+        tally(run, params)
+        break
       case 'error':
         if (params?.willRetry && run.compacting) {
           // Compaction streams nothing, so a retry is the only sign of why it is slow
@@ -210,6 +234,31 @@ export function createCodexRuntime(
         break
       }
     }
+  }
+
+  function tally(run: Run, params: any) {
+    if (params?.threadId && run.threadId && params.threadId !== run.threadId) {
+      run.usage.partial = true
+      return
+    }
+    const total = tokenBreakdown(params?.tokenUsage?.total)
+    if (!total) return
+    // A resumed thread replays its earlier total under the previous turn ID; a compaction has no ID before its turn starts
+    const replay = run.codexTurnId ? params.turnId !== run.codexTurnId : run.compacting
+    if (replay) {
+      if (!run.usage.latest) run.usage.baseline = total
+      return
+    }
+    const last = tokenBreakdown(params.tokenUsage.last)
+    const baseline = run.usage.baseline ?? (last && subtractTokens(total, last))
+    if (!baseline) return
+    const previous = run.usage.latest ?? baseline
+    // Codex repeats notifications with an unchanged total, which is not another model call
+    if (total.totalTokens !== previous.totalTokens || total.inputTokens !== previous.inputTokens || total.outputTokens !== previous.outputTokens) run.usage.modelCalls++
+    run.usage.baseline = baseline
+    run.usage.latest = total
+    const window = params.tokenUsage.modelContextWindow
+    if (Number.isSafeInteger(window) && window > 0) run.usage.modelContextWindow = window
   }
 
   async function handleRequest(run: Run, method: string, params: any): Promise<unknown> {
@@ -380,6 +429,7 @@ export function createCodexRuntime(
       peer: undefined as unknown as Run['peer'],
       threadId: null,
       codexTurnId: null,
+      usage: { modelCalls: 0, partial: false },
       failure: undefined,
       permissionsExpanded: !sandbox.notice,
       // Read at every use: the author may hand over while this turn runs
@@ -402,7 +452,8 @@ export function createCodexRuntime(
         run.ended = true
         if (runs.get(run.sessionId) === run) runs.delete(run.sessionId)
         exit(instanceId, status)
-        report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(detail ? { detail } : {}) })
+        const usage = turnUsage(run.usage)
+        report({ type: 'turn_ended', sessionId: run.sessionId, turnId: run.turnId, status, ...(detail ? { detail } : {}), ...(usage ? { usage } : {}) })
         run.stopped = stop(child, true)
         resolveDone()
       },
@@ -651,6 +702,39 @@ export function createCodexRuntime(
 }
 
 class StartTimeout extends Error {}
+
+function tokenBreakdown(value: any): TokenBreakdown | undefined {
+  const count = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0
+  if (!value || ![value.inputTokens, value.cachedInputTokens, value.outputTokens, value.totalTokens].every(count)) return
+  return {
+    inputTokens: value.inputTokens,
+    cachedInputTokens: value.cachedInputTokens,
+    cacheWriteInputTokens: count(value.cacheWriteInputTokens) ? value.cacheWriteInputTokens : 0,
+    outputTokens: value.outputTokens,
+    ...(count(value.reasoningOutputTokens) ? { reasoningOutputTokens: value.reasoningOutputTokens } : {}),
+    totalTokens: value.totalTokens,
+  }
+}
+
+function subtractTokens(total: TokenBreakdown, spent: TokenBreakdown): TokenBreakdown {
+  const rest = (a: number, b: number) => Math.max(0, a - b)
+  return {
+    inputTokens: rest(total.inputTokens, spent.inputTokens),
+    cachedInputTokens: rest(total.cachedInputTokens, spent.cachedInputTokens),
+    cacheWriteInputTokens: rest(total.cacheWriteInputTokens, spent.cacheWriteInputTokens),
+    outputTokens: rest(total.outputTokens, spent.outputTokens),
+    ...(total.reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens: rest(total.reasoningOutputTokens, spent.reasoningOutputTokens ?? 0) }),
+    totalTokens: rest(total.totalTokens, spent.totalTokens),
+  }
+}
+
+function turnUsage({ baseline, latest, modelCalls, modelContextWindow, partial }: UsageTally): TurnUsage | undefined {
+  if (!baseline || !latest) return
+  const spent = subtractTokens(latest, baseline)
+  if (spent.inputTokens === 0 && spent.outputTokens === 0 && spent.totalTokens === 0) return
+  const parsed = TurnUsage.safeParse({ source: 'app-server', ...spent, modelCalls, ...(modelContextWindow ? { modelContextWindow } : {}), ...(partial ? { partial } : {}) })
+  return parsed.success ? parsed.data : undefined
+}
 
 function fileChangePaths(changes: unknown): string[] | undefined {
   if (!changes || typeof changes !== 'object') return

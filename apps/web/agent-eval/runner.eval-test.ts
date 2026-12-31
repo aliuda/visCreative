@@ -2,10 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SpaceEvent } from '@vis/protocol'
+import type { SpaceEvent, TurnUsage } from '@vis/protocol'
 import { createFirstTextTimer } from './first-text'
 import type { Call } from './fixtures'
-import { scenarioRun } from './runner'
+import { scenarioRun, writeSummary } from './runner'
 
 type Moment = 'while waiting' | 'at the final list' | 'during the recall' | 'after the recall'
 
@@ -20,7 +20,7 @@ afterEach(() => {
 })
 
 /** A project whose lead finishes at once, with a child session that starts a batch at one moment or refuses to stop. */
-async function run({ late, childStops = true, checks = ['no_generation_attempt'] }: { late?: Moment; childStops?: boolean; checks?: string[] }) {
+async function run({ late, childStops = true, checks = ['no_generation_attempt'], usage, childUsage }: { late?: Moment; childStops?: boolean; checks?: string[]; usage?: TurnUsage; childUsage?: TurnUsage | 'missing' }) {
   const events: SpaceEvent[] = []
   const methods: string[] = []
   const lead = { sessionId: 'lead', workItemId: 'work', workDir: dir, agentConfig: { model: null, effort: null, serviceTier: null } }
@@ -48,7 +48,12 @@ async function run({ late, childStops = true, checks = ['no_generation_attempt']
         sent = true
         push('message.stateChanged', 'message', { messageId: 'message', deliveryState: 'submitted' })
         push('turn.stateChanged', 'turn', { turnId: 'turn', status: 'running' })
-        push('turn.stateChanged', 'turn', { turnId: 'turn', status: 'completed' })
+        push('turn.stateChanged', 'turn', { turnId: 'turn', status: 'completed', ...(usage ? { usage } : {}) })
+        if (childUsage) {
+          // A child session's turn: in the project's events, never in the lead's transcript
+          push('turn.stateChanged', 'child-turn', { turnId: 'child-turn', status: 'running' })
+          push('turn.stateChanged', 'child-turn', { turnId: 'child-turn', status: 'completed', ...(childUsage === 'missing' ? {} : { usage: childUsage }) })
+        }
         return { messageId: 'message' }
       case 'session.getTranscript': return { hasMore: false, items: !sent ? [] : [
         { itemId: 'user', turnId: null, createdSeq: 1, revision: 1, kind: 'user', payload: { messageId: 'message', text: 'test' } },
@@ -82,8 +87,50 @@ async function run({ late, childStops = true, checks = ['no_generation_attempt']
   const scenario = { id: 'X', title: 'X', phasedSingleRender: checks.includes('alignment_single_render'), fixture: 'none', prompts: ['test'], checks } as unknown as Parameters<typeof scenarioRun>[2]
   const result = await scenarioRun(options, 'codex', scenario, call, events, firstText, () => {}, dir)
   const read = (name: string) => JSON.parse(readFileSync(join(dir, 'codex', 'X', `${name}.json`), 'utf8'))
-  return { result, methods, read }
+  const report = () => {
+    writeSummary(options, [result], { commit: 'c' })
+    return {
+      results: JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')).results,
+      markdown: readFileSync(join(dir, 'report.md'), 'utf8'),
+    }
+  }
+  return { result, methods, read, report }
 }
+
+const leadUsage: TurnUsage = { source: 'app-server', inputTokens: 1000, cachedInputTokens: 600, cacheWriteInputTokens: 100, outputTokens: 50, totalTokens: 1050, modelCalls: 3 }
+const childUsage: TurnUsage = { source: 'sdk', inputTokens: 200, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 20, totalTokens: 220, modelCalls: 1 }
+
+describe('token usage', () => {
+  it('records each turn of the session and totals every session, child turns included', async () => {
+    const { read, report } = await run({ usage: leadUsage, childUsage })
+    const timing = read('timing')
+    expect(timing.turns).toMatchObject([{ turnId: 'turn', usage: leadUsage }])
+    expect(timing.turns).toHaveLength(1)
+    expect(timing.usage).toMatchObject({ complete: true, missingTurns: [], partial: false, totals: { inputTokens: 1200, cachedInputTokens: 600, cacheWriteInputTokens: 100, outputTokens: 70, modelCalls: 4, weightedInput01: 685, weightedInput05: 925 } })
+    const { results, markdown } = report()
+    expect(results).toMatchObject([{ usage: timing.usage, mcp: { viaCall: 0, describe: 0 } }])
+    expect(markdown).toContain('| input | cached | cacheWrite | output | modelCalls |')
+    expect(markdown).toContain('| 1200 | 600 | 100 | 70 | 4 |')
+    expect(markdown).not.toContain('does not expose token usage')
+    expect(read('extracted')).toMatchObject({ firstSpecialist: null })
+    expect(read('extracted')).not.toHaveProperty('inputTokens')
+  })
+
+  it('reports a child turn without usage as incomplete, never as zero', async () => {
+    const { read, report } = await run({ usage: leadUsage, childUsage: 'missing' })
+    expect(read('timing').usage).toMatchObject({ complete: false, missingTurns: ['child-turn'] })
+    const { results, markdown } = report()
+    expect(results[0].usage).toMatchObject({ complete: false, missingTurns: ['child-turn'] })
+    expect(markdown).toContain('| incomplete | incomplete | incomplete | incomplete | incomplete |')
+    expect(markdown).toContain('completed turns without usage: child-turn')
+  })
+
+  it('gives a turn whose adapter reported nothing a null usage', async () => {
+    const { read } = await run({})
+    expect(read('timing').turns[0].usage).toBeNull()
+    expect(read('timing').usage).toMatchObject({ complete: false, missingTurns: ['turn'] })
+  })
+})
 
 describe('a batch that appears late', () => {
   it.each<[Moment, string]>([['while waiting', 'rejected'], ['at the final list', 'cancelled'], ['during the recall', 'cancelled'], ['after the recall', 'rejected']])('fails the run when it first shows %s, and never runs', async (late, status) => {

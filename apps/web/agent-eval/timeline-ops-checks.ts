@@ -1,4 +1,4 @@
-import { CanvasOp, METHODS, TimelineDoc, TimelinePatchOps, clipEndMs, type MethodResult, type NodeView, type TimelineProposalView } from '@vis/protocol'
+import { CanvasOp, METHODS, TimelineDoc, TimelinePatchOps, clipEndMs, parseVisCallParams, resolveAgentMethod, type MethodResult, type NodeView, type TimelineProposalView } from '@vis/protocol'
 import { mainSlot, timelineDoc } from './fixtures'
 import type { Check, Evidence, ToolCall } from './checks'
 
@@ -54,7 +54,10 @@ export type TimelineToolsReport = {
   entries: TimelineToolEntry[]
 }
 
-const TIMELINE_TOOLS: readonly TimelineToolName[] = ['timeline_validate', 'timeline_propose', 'timeline_snapshotCreate', 'canvas_apply']
+const TIMELINE_METHODS = {
+  timeline_validate: 'timeline.validate', timeline_propose: 'timeline.propose', timeline_snapshotCreate: 'timeline.snapshotCreate', canvas_apply: 'canvas.apply',
+} as const satisfies Record<TimelineToolName, string>
+const TIMELINE_TOOLS = Object.keys(TIMELINE_METHODS) as TimelineToolName[]
 function parseJson(text: string): any {
   try { return JSON.parse(text) } catch { return undefined }
 }
@@ -71,11 +74,29 @@ function canvasTimelineOps(call: ToolCall): any[] {
  */
 function breaksContract(tool: TimelineToolName, call: ToolCall): boolean {
   if (tool === 'canvas_apply') return canvasTimelineOps(call).some(op => !CanvasOp.safeParse(op).success)
-  const method = { timeline_validate: 'timeline.validate', timeline_propose: 'timeline.propose', timeline_snapshotCreate: 'timeline.snapshotCreate' } as const
   // The MCP server fills in a missing requestId; validate has none and ignores it
-  if (!METHODS[method[tool]].params.safeParse({ requestId: 'eval', ...call.input }).success) return true
+  if (!METHODS[TIMELINE_METHODS[tool]].params.safeParse({ requestId: 'eval', ...call.input }).success) return true
   return (call.input.ops !== undefined && !TimelinePatchOps.safeParse(call.input.ops).success)
     || (call.input.doc !== undefined && !TimelineDoc.safeParse(call.input.doc).success)
+}
+
+/**
+ * A failed vis_call that stayed wrapped in the record, read as the tool it named (RFC 0066). A wrapper the server does not
+ * take is a shape error of that tool. One it takes stayed wrapped only by how the adapter reported it, and is judged as a
+ * direct call.
+ */
+function readWrapped(call: ToolCall): { call: ToolCall; refusedWrapper: boolean } {
+  const asRecorded = { call, refusedWrapper: false }
+  if (call.name !== 'vis_call' || !call.error || typeof call.input?.method !== 'string') return asRecorded
+  const method = resolveAgentMethod(call.input.method)
+  const name = TIMELINE_TOOLS.find(tool => TIMELINE_METHODS[tool] === method)
+  if (!name) return asRecorded
+  const taken = parseVisCallParams(call.input)
+  if (taken.success) return { call: { ...call, name, input: taken.data.params }, refusedWrapper: false }
+  // What the Agent meant to send: params written as text, or keys left beside them
+  const { method: _, params, ...beside } = call.input
+  const inner = typeof params === 'string' ? parseJson(params) : params
+  return { call: { ...call, name, input: { ...beside, ...(inner && typeof inner === 'object' ? inner : {}) } }, refusedWrapper: true }
 }
 
 /** The fields the telemetry needs, also from a result the transcript cut off: they precede the long parts. */
@@ -121,7 +142,8 @@ export function scoreTag(scored: ScoredTimeline): string {
 
 export function collectTimelineTools(calls: ToolCall[], e?: Evidence): TimelineToolsReport {
   const entries: TimelineToolEntry[] = []
-  for (const call of calls) {
+  for (const recorded of calls) {
+    const { call, refusedWrapper } = readWrapped(recorded)
     let tool: TimelineToolName | undefined
     let canvasOps: string[] | undefined
     if (call.name === 'timeline_validate' || call.name === 'timeline_propose' || call.name === 'timeline_snapshotCreate') {
@@ -146,7 +168,7 @@ export function collectTimelineTools(calls: ToolCall[], e?: Evidence): TimelineT
     // One per call: a single wrong op can produce many issues, and a cut result would hide some of them
     const failed = call.error || valid === false
     // An ACP agent may leave the input out; only params rejected without a reason then show a shape error
-    const shapeError = failed && (Object.keys(call.input).length ? breaksContract(tool, call) : errorCodes.join() === 'invalid_params')
+    const shapeError = failed && (refusedWrapper || (Object.keys(call.input).length ? breaksContract(tool, call) : errorCodes.join() === 'invalid_params'))
     const shapeErrorCount = shapeError ? 1 : 0
     const otherErrorCount = failed && !shapeError ? 1 : 0
 

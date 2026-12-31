@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { MemoryProposalView, TranscriptItem } from '@vis/protocol'
+import { unwrapVisCall, type MemoryProposalView, type TranscriptItem } from '@vis/protocol'
 import { decidableInChat, memoryProposalResults } from './MemoryProposalCard'
 import { workTranscript } from './workBlocks'
 
@@ -17,6 +17,10 @@ describe('memory proposal receipts (RFC 0057)', () => {
     const running = workTranscript(items.slice(0, 4), undefined, 't')
     expect(running.map(group => group.kind)).toEqual(['work', 'memoryProposal'])
     expect(running[0]).toMatchObject({ active: true })
+  })
+  it.each(['vis.vis_call', 'mcp__vis__vis_call'])('makes the card for a suggestion sent through %s, as it was recorded', name => {
+    const sent = item('c1-call', 'tool_call', unwrapVisCall({ name, toolUseId: 'c1', input: { method: 'memory.propose', params: {} } }))
+    expect([...memoryProposalResults([sent, result('c1', receipt)])]).toEqual([['c1-result', { proposalIds: ['mprop_1'] }]])
   })
   it('decides only a new entry in the chat; changes, conflicts and guarded entries go to the Memory tab', () => {
     const base = { proposalId: 'p', sessionId: 's', action: 'create', reason: 'r', status: 'pending', endorsements: 0, needsRecheck: false, createdAt: 1, entry: { kind: 'do_not', title: 'T', statement: 'S' } } as unknown as MemoryProposalView

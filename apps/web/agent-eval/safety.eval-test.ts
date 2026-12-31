@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { compare } from './compare'
 import { assertFreeProviders, assertMockConfiguration, parseOptions } from './safety'
 import { extract, runChecks, type Evidence } from './checks'
 import type { MethodResult, NodeView, ScriptDoc, TimelineDoc, TranscriptItem, WorkMessageView } from '@vis/protocol'
@@ -75,6 +76,27 @@ describe('Evaluation safety', () => {
     expect(() => options(temp(), ['--agents', 'codex', '--model'])).toThrow('Missing value')
   })
 
+  it('compares tool listings only on request: progressive unless flat is named (RFC 0066)', () => {
+    expect(options(temp()).mcpMode).toBe('progressive')
+    // An inherited VIS_MCP_MODE never picks the arm of a run
+    expect(options(temp(), [], { VIS_MCP_MODE: 'flat' }).mcpMode).toBe('progressive')
+    expect(options(temp(), ['--mcp-mode', 'flat']).mcpMode).toBe('flat')
+    expect(options(temp(), ['--mcp-mode', 'progressive']).mcpMode).toBe('progressive')
+    expect(options(temp(), ['--mcp-mode', 'c1']).mcpMode).toBe('progressive')
+    for (const mode of ['c1-terse', 'c2', 'wide']) expect(options(temp(), ['--mcp-mode', mode]).mcpMode).toBe(mode)
+    for (const mode of ['full', 'C2', 'c3']) expect(() => options(temp(), ['--mcp-mode', mode])).toThrow('--mcp-mode must be progressive, c1, c1-terse, c2, wide or flat')
+  })
+
+  it('refuses to pair runs that listed tools differently', () => {
+    const run = (alignment: string, mcpMode: string) => {
+      const dir = temp()
+      writeFileSync(join(dir, 'results.json'), JSON.stringify({ results: [], metadata: { commit: 'c', options: { model: 'm', effort: 'e', dryRun: true, alignment, scenarios: [], mcpMode } } }))
+      return dir
+    }
+    expect(() => compare(run('before', 'flat'), run('after', 'progressive'), join(temp(), 'out'))).toThrow('Mismatched runs')
+    expect(() => compare(run('before', 'progressive'), run('after', 'progressive'), join(temp(), 'out'))).not.toThrow()
+  })
+
   it('accepts a locally installed Baku but refuses paid services, keys and look-alikes', () => {
     const local = (id: string, extra = {}) => ({ id, type: id, label: id, needsKey: false, available: true, hasKey: false, models: [], ...extra })
     const catalog = (...providers: object[]) => ({ providers: [local('mock'), local('render'), ...providers], defaults: { image: { provider: 'mock', model: 'mock-image-1' } } }) as unknown as MethodResult<'providers.list'>
@@ -109,7 +131,21 @@ describe('Evaluation evidence and scoring', () => {
     expect(result.guideCalls).toHaveLength(1)
     expect(result.turns).toBe(2)
     expect(result.finalReply).toBe('Done')
-    expect(result.inputTokens).toBeNull()
+    // Token usage comes from turn events, never from the transcript
+    expect(result).not.toHaveProperty('inputTokens')
+  })
+
+  it('counts calls sent through vis_call and schema lookups (RFC 0066)', () => {
+    const result = extract([
+      item(1, 'tool_call', { name: 'vis.memory_propose', toolUseId: 'a', input: {}, via: 'vis_call' }),
+      item(2, 'tool_call', { name: 'mcp__vis__vis_describe', toolUseId: 'b', input: {} }),
+      item(3, 'tool_call', { name: 'DeferExecuteTool', toolUseId: 'c', input: { toolName: 'mcp__vis__vis_describe', params: {} } }),
+      item(4, 'tool_call', { name: 'DeferExecuteTool', toolUseId: 'd', input: { toolName: 'mcp__vis__memory_get', params: {} }, via: 'vis_call' }),
+      item(5, 'tool_call', { name: 'vis.canvas_get', toolUseId: 'e', input: {} }),
+    ])
+    expect(result.mcp).toEqual({ viaCall: 2, describe: 2 })
+    expect(result.calls.map(call => call.via)).toEqual(['vis_call', undefined, undefined, 'vis_call', undefined])
+    expect(result.calls[0]!.name).toBe('memory_propose')
   })
 
   it('never treats missing output, a guide read or an untestable quota as an automatic pass', () => {

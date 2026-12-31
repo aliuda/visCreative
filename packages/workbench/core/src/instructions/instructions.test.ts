@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { BakuScene, generation, GuideTopic, METHODS } from '@vis/protocol'
 import { handOverNote } from './hand-over'
-import { agentInstructions, AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
+import { accessText, agentInstructions, AUTHOR_RULES, CHILD_AGENT_CONFIG_INSTRUCTIONS, CORE_INSTRUCTIONS, getGuide, GUIDES, listGuides, turnPrompt } from './index'
 import type { DispatchInput } from '../runtime-port'
 import { freshConversation } from './memory'
 
@@ -157,6 +157,17 @@ describe('author-facing wording', () => {
 })
 
 describe('environment facts', () => {
+  it('embeds the shared access line between the core and the workspace', () => {
+    for (const access of ['expanded', 'readOnly', 'full'] as const) {
+      for (const isolation of ['sandbox', 'none'] as const) {
+        const environment = { access, isolation }
+        expect(agentInstructions({ environment })).toBe(`${CORE_INSTRUCTIONS}\n\n${accessText(environment)}`)
+        expect(agentInstructions({ environment, work: { workItemId: 'w', parentId: null, hasChildren: false } })).toContain(`\n\n${accessText(environment)}\n\n<workspace>`)
+      }
+    }
+    expect(accessText()).toBe('')
+  })
+
   it('enables general abilities within the outer sandbox and explains import and approval boundaries', () => {
     const text = agentInstructions({ environment: { access: 'expanded', isolation: 'sandbox' } }).slice(CORE_INSTRUCTIONS.length)
     for (const fact of ['run commands, edit files and use the network', 'read nonsensitive files outside it', 'blocks provider keys, app tokens, databases and writes outside the work directory', 'approvals cannot lift it', 'only after asset_import_file']) expect(text).toContain(fact)

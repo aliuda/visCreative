@@ -205,6 +205,41 @@ describe('Timeline ops scenarios (TV1-TV5), proposal scoring, and telemetry', ()
     expect(collectTimelineTools(extract(e.transcript).calls).totals).toEqual({ calls: 1, shapeErrors: shape ? 1 : 0, otherErrors: shape ? 0 : 1 })
   })
 
+  const snapshot = { slotId: 'tl-slot', name: 'Clean' }
+  const patch = { op: 'timeline.patch', slotId: 'tl-slot', expectedRevision: 2, ops: split }
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ['a requestId beside params', 'timeline_validate', { method: 'timeline.validate', requestId: 'r1', params: { slotId: 'tl-slot', ops: split } }],
+    ['params written as text', 'timeline_propose', { method: 'mcp__vis__timeline_propose', params: JSON.stringify({ slotId: 'tl-slot', baseRevision: 2, summary: 'cut', ops: split }) }],
+    ['the parameters beside method', 'timeline_snapshotCreate', { method: 'timeline_snapshotCreate', ...snapshot }],
+    ['canvas ops beside method', 'canvas_apply', { method: 'canvas.apply', ops: [patch] }],
+  ])('counts a refused vis_call with %s as a shape error of its tool (RFC 0066)', (_name, tool, input) => {
+    const e = evidence()
+    call(e, 'mcp__vis__vis_call', input, refusal('invalid_params'), true)
+    // A later sound call must not hide that the first attempt had the wrong shape
+    call(e, 'mcp__vis__timeline_snapshotCreate', snapshot, { snapshotId: 's' })
+    const report = collectTimelineTools(extract(e.transcript).calls)
+    expect(report.entries[0]).toMatchObject({ tool, shapeError: true, succeeded: false })
+    expect(report.byTool[tool as keyof typeof report.byTool]).toMatchObject({ firstSucceeded: false, firstWithoutShapeError: false, shapeErrors: 1, otherErrors: 0 })
+    expect(report.totals).toMatchObject({ calls: 2, shapeErrors: 1 })
+  })
+
+  it('judges a well-formed vis_call that stayed wrapped as a direct call, and ignores other wrapped calls', () => {
+    const e = evidence()
+    call(e, 'vis.vis_call', { method: 'canvas.apply', params: { ops: [patch] } }, refusal('forbidden', 'timeline.review_required'), true)
+    for (const input of [
+      { method: 'canvas.apply', requestId: 'r1', params: { ops: [{ op: 'node.delete', nodeId: 'n' }] } },
+      { method: 'media.get', requestId: 'r1', params: {} },
+      { method: 'nonsense' },
+      {},
+    ]) call(e, 'vis.vis_call', input, refusal('invalid_params'), true)
+    // Without a failure there is nothing to attribute
+    call(e, 'vis.vis_call', { method: 'timeline.validate', params: { slotId: 'tl-slot' } }, { valid: true })
+    const report = collectTimelineTools(extract(e.transcript).calls)
+    expect(report.totals).toEqual({ calls: 1, shapeErrors: 0, otherErrors: 1 })
+    expect(report.entries[0]).toMatchObject({ tool: 'canvas_apply', canvasOps: ['timeline.patch'] })
+  })
+
   it('reads results the transcript cut off, such as validate with returnDoc', () => {
     const e = evidence()
     const cut = (output: unknown) => `${JSON.stringify(output).slice(0, 200)}…（已截断）`

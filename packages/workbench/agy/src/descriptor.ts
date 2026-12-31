@@ -1,3 +1,4 @@
+import type { McpMode } from '@vis/protocol'
 import type { AcpAgentProfile, AgentDescriptor } from '@vis/workbench-core'
 import { installHint, usageHint } from './messages'
 
@@ -50,3 +51,6 @@ export const agySandbox: AcpAgentProfile['sandbox'] = {
  * and those of any process it leaves behind, to agents/agy, so nothing without the Keychain locks can plant configuration here.
  */
 export const agyKeychainRuntime = 'agents/agy-keychain' as const
+
+// agy 1.6.4 keeps vis eager via session _meta so native mcp_vis_* auto-approval works without file-read exceptions; c2 stays under agy's eager drop threshold (RFC 0066).
+export const agyMcpMode: McpMode = 'c2'
