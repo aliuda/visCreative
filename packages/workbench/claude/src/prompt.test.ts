@@ -37,8 +37,8 @@ describe('System append', () => {
   })
 
   it.each(cases)('stays within its size budget: $name', ({ work, instructions }) => {
-    expect(instructions.length).toBeLessThanOrEqual(work ? 9_700 : 7_000)
-    expect(estimateTokens(instructions)).toBeLessThanOrEqual(work ? 3_250 : 2_350)
+    expect(instructions.length).toBeLessThanOrEqual(work ? 10_000 : 7_300)
+    expect(estimateTokens(instructions)).toBeLessThanOrEqual(work ? 3_350 : 2_450)
   })
 
   it.each(cases)('is written in English: $name', ({ instructions }) => {

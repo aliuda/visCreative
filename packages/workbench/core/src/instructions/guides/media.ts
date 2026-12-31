@@ -3,7 +3,7 @@ export const media = `
 
 Use media_process for crops, grid splits, video/audio trims, extracted frames, audio extraction, audio splits and speed changes. These are free local operations rather than generation jobs. Read the source node's main-slot revision first and supply expectedRevision. Wait for the returned job with media_get or vis media wait. For candidate cuts at silence, use media_analyze with audio.silence.
 
-For assembled clips, captions and transitions, use the timeline guide and timeline.export. Single-source trim, speed and audio extraction need no timeline node.
+For assembled clips, music, voice-over, captions, overlays and transitions, prefer the timeline guide to deliver an editable timeline node (and export with timeline.export) so the author can inspect and adjust the cut directly. Single-source trim, speed and audio extraction need no timeline node.
 
 To inspect video, use asset_frames to sample frames evenly, then pass each frame's path to an image-viewing tool. Use those images to assess shots, composition, color and rhythm; video inspection is limited to those frames.
 

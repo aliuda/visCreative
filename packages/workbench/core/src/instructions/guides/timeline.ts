@@ -1,7 +1,7 @@
 export const timeline = `
 # Timeline editing and export
 
-For assembling shots, music, voice-over, sound effects, captions, transitions, logo or sticker overlays and picture-in-picture, create a kind: 'timeline' node with canvas_apply node.create, usually with content.timelineFrom in shot order, or edit an existing timeline. Editing uses local processing and does not submit generation jobs. For a single crop, trim, speed change or audio extraction, use the media guide instead.
+For assembling shots, music, voice-over, sound effects, captions, transitions, logo or sticker overlays and picture-in-picture, prefer delivering a native kind: 'timeline' node with canvas_apply node.create (usually with content.timelineFrom in shot order) or editing an existing timeline, then export from it when a finished file is needed. A timeline lets the author understand the current edit—its shots, timing, pacing and tracks—at a glance and make direct adjustments without re-running the whole pipeline. When a cut includes bespoke motion graphics or effects outside timeline capabilities, render those segments as clips (for example via the code-render guide) and place them on the timeline so the full edit stays inspectable and editable on the canvas. Editing uses local processing and does not submit generation jobs. For a single crop, trim, speed change or audio extraction, use the media guide instead.
 
 Read the main slot's { type: 'timeline', doc } with canvas_get. Use canvas_apply with timeline.patch for incremental edits or timeline.set for a whole document. Both require slotId and expectedRevision. On revision_conflict, reread and rebuild the change.
 
