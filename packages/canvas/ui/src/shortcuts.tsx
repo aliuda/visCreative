@@ -12,6 +12,9 @@ import { isEditing } from './VideoPlayer'
 
 export { formatShortcut }
 
+/** Window capture runs before the top layer can consume Escape and restore trigger focus. */
+export const isCanvasEscape = (event: KeyboardEvent) => event.key === 'Escape' && !document.querySelector(':popover-open')
+
 type Shortcut = {
   id: string
   group: string

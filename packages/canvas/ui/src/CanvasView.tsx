@@ -4,7 +4,7 @@ import { messages, controlMessages, organizeProposalMessages } from './messages'
 import { nodeWheel } from './wheel'
 import { constrainedMoves, fitFrameOps, frameCreationOps, growFrames, growthSignature, leaveFrameOps, memberMoveOps } from './frameBounds'
 import { frameSelectionBounds, planOrganize, organizePlanDigest } from '@vis/canvas-layout'
-import { canvasCommands, canvasVisible, EmptyShortcuts, ShortcutDialog, useCanvasZoomKeys, type CanvasZoomKey } from './shortcuts'
+import { canvasCommands, canvasVisible, EmptyShortcuts, isCanvasEscape, ShortcutDialog, useCanvasZoomKeys, type CanvasZoomKey } from './shortcuts'
 import { CodeRender } from './CodeRender'
 import { OrganizationPreview } from './OrganizationPreview'
 import { OrganizeProposalBar } from './OrganizeProposalBar'
@@ -1039,7 +1039,7 @@ const Canvas = memo(function Canvas({ nodes: allNodes, nodeViews, decorations, o
   useEffect(() => {
     if (!pickingId || suspended || hidden) return
     const cancel = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isEditing(event.target) || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
+      if (!isCanvasEscape(event) || isEditing(event.target) || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
       event.preventDefault()
       event.stopPropagation()
       setPickingId(null)
@@ -2355,8 +2355,7 @@ const MediaNode = memo(function MediaNode({ id, data, selected }: NodeProps<VisN
     // Behind the board the panel keeps its settings, and Escape belongs to what is on screen
     if (!active || busy || suspended || hidden) return
     const key = (event: KeyboardEvent) => {
-      // Capture runs before the top layer can consume Escape and return focus to its trigger.
-      if (event.key !== 'Escape' || document.querySelector(':popover-open')) return
+      if (!isCanvasEscape(event)) return
       event.preventDefault()
       event.stopImmediatePropagation()
       closeLocal()

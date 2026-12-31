@@ -57,7 +57,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
         import { LocaleProvider } from '@vis/ui-kit'
         import '@vis/ui-kit/theme.css'
         import './app.css'
-        import { CanvasView, openPreview } from '@vis/canvas-ui'
+        import { CanvasView, GenerationSettingsContext, openPreview } from '@vis/canvas-ui'
         import { MonitorChip } from '@vis/workbench-ui'
         import { PluginSidebar, PluginSidebarButton, usePluginSidebar } from './PluginSidebar'
         import { RightDock } from './RightDock'
@@ -102,20 +102,23 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
           </main>
         }
         // Use actual top-layer controls alongside the canvas, with the same preview signal as the app.
+        const model = { id: 'mock-image', kind: 'image', paramsSchema: {}, operations: ['image.outpaint'], operationSpecs: { 'image.outpaint': { prompt: 'optional', paramsSchema: {} } } }
+        const catalog = { defaults: {}, providerTypes: [], providers: [{ id: 'mock', available: true, models: [model] }] }
         const Monitors = ({ nodes }) => {
           const [preview, setPreview] = React.useState(false)
           const space = { dock: { open: true, split: false, width: 400 }, reserved: 0 }
           const sidebar = usePluginSidebar({ space, stepAside: true })
           const chip = (label, placement) => <MonitorChip label={label} placement={placement} value={{ amount: '42', unit: 'tok/s' }} suspended={preview}>Details</MonitorChip>
-          return <>
+          return <GenerationSettingsContext.Provider value={{ spaceId: 'test', catalog, onManage() {} }}>
             <header>{chip('Chat speed', 'below-end')}<PluginSidebarButton sidebar={sidebar} className="app-toolbar-button" /></header>
             <PluginSidebar sidebar={sidebar} space={space} owner="project" suspended={preview}>Panel</PluginSidebar>
             <div data-canvas-surface style={{ position: 'relative', display: 'flex', width: 1200, height: 700 }}>
               <CanvasView nodes={nodes.map(name => all[name])} {...actions} histories={histories} assetUrl={id => id === 'sound' ? 'data:audio/wav;base64,' : picture} posterUrl={() => picture}
+                generationOperations={{ image: model.operations }} onSubmitOperation={nothing}
                 onMediaAnalyze={async () => ({ durationMs: 5000, pointsMs: [1000, 2500] })}
                 onPreviewOpenChange={setPreview} hudSlot={chip('Canvas speed', 'above-start')} />
             </div>
-          </>
+          </GenerationSettingsContext.Provider>
         }
         window.openPreview = openPreview
         window.mount = ({ monitors, width = 1200, height = 720, nodes = [], locale = 'en', dock, libraryOpen = false, hud }) => root.render(<LocaleProvider key={++mounts} locale={locale} setLocale={() => {}}>
@@ -141,6 +144,31 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
   })
   afterAll(async () => { await browser?.close() }, 30_000)
 
+  const dismissChatPopover = async () => {
+    const trigger = page.getByRole('button', { name: 'Chat speed: 42 tok/s' })
+    await trigger.press('Enter')
+    const popover = page.getByRole('dialog', { name: 'Chat speed' })
+    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    expect(await trigger.evaluate(el => el === document.activeElement)).toBe(true)
+  }
+
+  it('keeps the typed operation prompt until the second Escape dismisses its panel', async () => {
+    await mount({ monitors: true, nodes: ['sourced'] })
+    await select('sourced')
+    await page.getByRole('button', { name: 'More operations', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Outpaint', exact: true }).click()
+    const panel = page.getByRole('region', { name: 'Outpaint', exact: true })
+    const prompt = panel.getByRole('textbox', { name: 'Prompt', exact: true })
+    await prompt.fill('Extend the sky')
+    await dismissChatPopover()
+    expect(await prompt.isVisible()).toBe(true)
+    expect(await prompt.textContent()).toBe('Extend the sky')
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+  })
+
   it('gives Escape to the chat popover and preserves unsaved audio split edits behind it', async () => {
     await mount({ monitors: true, nodes: ['audio'] })
     await select('audio')
@@ -149,13 +177,7 @@ describe.skipIf(!existsSync(chromePath()))('canvas controls', () => {
     await point.press('ArrowRight')
     expect(await point.getAttribute('aria-valuenow')).toBe('1100')
 
-    const trigger = page.getByRole('button', { name: 'Chat speed: 42 tok/s' })
-    await trigger.press('Enter')
-    const popover = page.getByRole('dialog', { name: 'Chat speed' })
-    await expect.poll(() => popover.evaluate(el => el === document.activeElement)).toBe(true)
-    await page.keyboard.press('Escape')
-    await popover.waitFor({ state: 'hidden' })
-    expect(await trigger.evaluate(el => el === document.activeElement)).toBe(true)
+    await dismissChatPopover()
     expect(await point.getAttribute('aria-valuenow')).toBe('1100')
     await page.keyboard.press('Escape')
     await point.waitFor({ state: 'detached' })

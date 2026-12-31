@@ -3,6 +3,7 @@ import { Panel, useOnSelectionChange, useOnViewportChange, useReactFlow, useStor
 import type { PresenceState } from '@vis/protocol'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 import { collaborationMessages } from './collaboration-messages'
+import { isCanvasEscape } from './shortcuts'
 import './collaboration.css'
 
 // RFC 0053 canvas layer. Rendered only when the host announced collaboration, so a local canvas mounts none of it.
@@ -184,7 +185,7 @@ export const CollaborationLayer = memo(function CollaborationLayer(props: Canvas
 
   useEffect(() => {
     if (!props.placing) return
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onTogglePlacing(false) } }
+    const key = (event: KeyboardEvent) => { if (isCanvasEscape(event)) { event.stopPropagation(); onTogglePlacing(false) } }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   }, [props.placing, onTogglePlacing])
