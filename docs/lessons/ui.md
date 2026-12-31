@@ -1022,3 +1022,10 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Cause:** children report through `useEffect` (`onDirtyChange`), so the parent's state follows the input by a render and an effect.
 - **Instead:** before a decision that would lose input, stop further input (`inert`), let the page settle, and only then ask. Use a timer rather than `requestAnimationFrame`, which does not run in a hidden window.
 - **Found in:** [RFC 0065](../rfc/0065-in-app-updates.md), `apps/web/src/client/updates.ts`.
+
+## An open popover can still leave Escape on its trigger
+
+- **Symptom:** Escape closed a monitor popover and returned focus to the chip, but a page shortcut also received Escape.
+- **Cause:** the browser shows a popover before it delivers `toggle`. Until that handler moved focus, the key targeted the trigger and skipped the popover's key handler.
+- **Instead:** set the native `autofocus` property in `beforetoggle` so the browser moves focus during opening. Check focus in the same task and test Escape with the queued opening notification withheld.
+- **Found in:** [MonitorPopover](../../packages/workbench/ui/src/MonitorPopover.tsx) and its [render test](../../apps/web/src/client/plugin-views-render.test.ts).

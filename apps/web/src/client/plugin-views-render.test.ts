@@ -199,6 +199,30 @@ describe.skipIf(!existsSync(chromePath()))('measured speed in the session headin
     expect(await page.evaluate(() => (window as any).escapes)).toBe(0)
   })
 
+  it('keeps Escape inside the monitor even before the opening toggle event runs', async () => {
+    await show({})
+    await turn('t1')
+    await speed('t1', 30)
+    const focusedOnOpen = await chip().evaluate((trigger: HTMLButtonElement) => {
+      const dialog = document.getElementById(trigger.getAttribute('aria-controls')!)!
+      // Hold back the queued open notification so a real key press cannot race the test runner.
+      dialog.addEventListener('toggle', event => {
+        if (event.newState === 'open') event.stopImmediatePropagation()
+      }, { capture: true, once: true })
+      trigger.focus()
+      trigger.click()
+      return dialog.matches(':popover-open') && dialog === document.activeElement
+    })
+    await page.keyboard.press('Escape')
+    await popover().waitFor({ state: 'hidden' })
+    expect(await page.evaluate(() => (window as any).escapes)).toBe(0)
+    expect(focusedOnOpen).toBe(true)
+    expect(await chip().evaluate(element => element === document.activeElement)).toBe(true)
+    // Once dismissed the next Escape belongs to the page again.
+    await page.keyboard.press('Escape')
+    expect(await page.evaluate(() => (window as any).escapes)).toBe(1)
+  })
+
   it('keeps an open popover through a tool call, says why a figure is missing, and closes under an editor', async () => {
     await show({})
     await turn('t1')

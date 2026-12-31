@@ -41,14 +41,14 @@ export function MonitorPopover({ ref, id, label, className = '', suspended, onOp
     // The toggle event comes a task later. A value that ends in between would take the popover away as it opens
     onBeforeToggle={event => {
       if (event.target !== event.currentTarget || event.newState !== 'open') return
-      if (suspended) event.preventDefault()
-      else onOpenChange(true)
+      if (suspended) { event.preventDefault(); return }
+      // Native autofocus runs as the popover opens. Waiting for toggle leaves Escape on the trigger.
+      event.currentTarget.autofocus = true
+      onOpenChange(true)
     }}
     onToggle={event => {
       if (event.target !== event.currentTarget) return
-      const open = event.newState === 'open'
-      onOpenChange(open)
-      if (open) event.currentTarget.focus({ preventScroll: true })
+      onOpenChange(event.newState === 'open')
     }}>{children}</div>
 }
 
