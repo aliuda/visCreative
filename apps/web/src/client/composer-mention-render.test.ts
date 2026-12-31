@@ -139,22 +139,31 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     expect(await page.evaluate('window.calls.sent')).toEqual([])
   })
 
-  it.skipIf(process.platform !== 'darwin')('lets Cmd+Down move the caret to the end while the @ list is open', async () => {
+  it('lets document shortcuts move the caret to either end while the @ list is open', async () => {
+    const mac = process.platform === 'darwin'
     await textarea().fill('@Ima\n@Vid')
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
     await page.keyboard.press('Escape')
     await page.keyboard.press('ArrowUp')
     await expect.poll(() => options().allTextContents()).toEqual(['@Imagehero-shot.png'])
-    await page.keyboard.press('Meta+ArrowDown')
+    await page.keyboard.press(mac ? 'Meta+ArrowDown' : 'Control+End')
     expect(await page.evaluate('window.composerCaret()')).toEqual([9, 9])
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
+    // Both lines can end at offset 4 in separate text nodes. Typing checks the actual insertion point.
+    await page.keyboard.type('e')
+    expect(await textarea().innerText()).toBe('@Ima\n@Vide')
+    await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
+    await page.keyboard.press(mac ? 'Meta+ArrowUp' : 'Control+Home')
+    await expect.poll(() => list().count()).toBe(0)
+    await page.keyboard.type('x')
+    expect(await textarea().innerText()).toBe('x@Ima\n@Vide')
   })
 
   it('lets Shift+Arrow extend the selection while the list is open instead of moving through it', async () => {
     await textarea().fill('@Ima\n@Vid')
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
     await page.keyboard.press('Shift+ArrowUp')
-    // The caret end stays put and the anchor moves up a line: the textarea selected text, the list did not swallow the key
+    // The anchor stays at the end as the selection extends up one line.
     expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('\n@Vid')
   })
 

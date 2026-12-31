@@ -787,3 +787,17 @@ All five rounds exceeded 2 ms at p99 in a [macOS run](https://github.com/aliuda/
 - **Cause:** `canonical()` checked `existsSync(absolute)` before calling `realpath`, and fell back to canonicalizing only the parent directory when `existsSync` returned `false`. For a dangling symlink `existsSync` returns `false`, so the link target was never followed.
 - **Instead:** when `existsSync` is `false`, check `lstatSync(absolute).isSymbolicLink()` and follow `readlinkSync(absolute)` with a cycle-detection set before recursing on the parent directory.
 - **Found in:** `packages/workbench/core/src/sandbox.ts`, `packages/workbench/core/src/full-reach.test.ts`, [RFC 0065](../rfc/0065-in-app-updates.md).
+
+## Two lines in a contenteditable can have the same focus offset
+
+- **Symptom:** Cmd+Down appeared to leave the caret at 4 even though the mention list switched to the second line.
+- **Cause:** Chrome put the two four-character lines in separate text nodes. `Selection.focusOffset` counts from the start of the focus node, so both ends read 4.
+- **Instead:** type at each boundary and check the full draft and the active mention. This also catches a selection that would replace text.
+- **Found in:** [composer mention tests](../../apps/web/src/client/composer-mention-render.test.ts).
+
+## A focus poll can expire before the browser answers once
+
+- **Symptom:** after Escape, Vitest reported `expect.poll() function didn't resolve in time` without a received focus label.
+- **Cause:** in Vitest 5 the one-second poll budget includes the first round trip to the browser. That message means the callback timed out before any mismatch was recorded.
+- **Instead:** wait for the opening button to match `:focus` in Playwright and check that the dialog is gone.
+- **Found in:** [hand-over preview test](../../apps/web/src/client/App.hand-over.test.ts), [macOS CI](https://github.com/aliuda/visCreative/actions/runs/53005640433/job/164122804500).
