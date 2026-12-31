@@ -15,7 +15,6 @@ export const HOST_TESTS = [
   ['native', 'apps/web/e2e/agent-registry.e2e.ts', 'answers a native approval from the fixture adapter'],
   ['native', 'apps/web/e2e/session-panel.e2e.ts', 'RFC 0015: automatically approves native commands inside the workspace'],
   ['native', 'apps/web/e2e/web.e2e.ts', 'approvals: cards display separately, collapsed notices expand, and allow/deny resume the turn'],
-  ['darwin', 'apps/web/src/client/composer-mention-render.test.ts', 'lets Cmd+Down move the caret to the end while the @ list is open'],
   ['posix', 'apps/cli/src/cloud-credentials.test.ts', 'uses 0600 files in a 0700 directory and refuses a file others can read'],
   ['win32', 'packages/assets/src/media.test.ts', 'Windows shim process trees'],
   ['optIn', 'packages/assets/src/preview.performance.test.ts'],
