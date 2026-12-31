@@ -154,7 +154,7 @@ describe('invariant 1: no consent, no trace', () => {
   it('keeps the choice through language changes, refuses a generation from outside, and asks again for a new text', async () => {
     const page = await ui(await daemon(), APP)
     expect(page.hello.telemetry).toBe(true)
-    expect(await page.call('preferences.get')).toEqual({ locale: null, telemetry: { choice: null, generation: 0, noticeVersion: 0 } })
+    expect(await page.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null, telemetry: { choice: null, generation: 0, noticeVersion: 0 } })
     expect(await page.call('preferences.set', { locale: 'en', telemetry: YES })).toEqual({ locale: 'en', telemetry: { ...YES, generation: 0 } })
     for (const locale of ['zh-CN', null]) expect(await page.call('preferences.set', { locale })).toEqual({ locale })
     expect((await page.call('preferences.get')).telemetry).toEqual({ ...YES, generation: 0 })
@@ -677,7 +677,7 @@ it.each([['a dev build that somehow has an address', { buildChannel: 'dev' }], [
   const started = await daemon({}, over)
   const page = await ui(started, APP)
   expect(page.hello.telemetry).toBeUndefined()
-  expect(await page.call('preferences.get')).toEqual({ locale: null })
+  expect(await page.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null })
   expect((await consent(page, YES)).telemetry.choice).toBe(true)
   await open(page)
   await generate(page, 'works')

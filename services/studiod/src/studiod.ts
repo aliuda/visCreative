@@ -35,6 +35,7 @@ import { telemetryOptedOut } from '../../../runtime/telemetry-opt-out'
 export const IDLE_EXIT_MS = 10 * 60_000
 
 export type StudiodOptions = {
+  pluginsEnabled?: boolean
   /** Application data directory: contains app.db, spaces/ and run/. */
   dataDir: string
   studiodVersion: string
@@ -269,6 +270,7 @@ export async function startStudiod(opts: StudiodOptions): Promise<Studiod> {
   const transfers = parseCloudApiBase(opts.cloudApiBase).base
     ? new Transfers(transferStagingDir(opts.dataDir), spaces, cloud, opts.studiodVersion, admission) : undefined
   const gateway = createGateway({
+    pluginsEnabled: opts.pluginsEnabled ?? (process.env.VIS_PLUGINS !== 'off'),
     appDb: db, spaces, uiToken, studiodVersion: opts.studiodVersion, runtimeEpoch: randomUUID(),
     ...(opts.runtimeInfo ? { runtimeInfo: opts.runtimeInfo } : {}),
     ...(telemetry ? { telemetry } : {}),

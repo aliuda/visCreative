@@ -16,6 +16,7 @@ export type MethodScope = { kind: 'global' } | { kind: 'space'; spaceKinds: read
  */
 export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'runtime.activity', 'runtime.shutdown', 'preferences.get', 'preferences.set', 'telemetry.record', 'telemetry.status',
+  'plugins.list', 'plugins.rescan', 'plugins.previewImport', 'plugins.commitImport', 'plugins.setActive', 'plugins.setConfig', 'plugins.remove',
   'onboarding.get', 'onboarding.readiness', 'onboarding.openSample', 'onboarding.advance', 'onboarding.finish', 'onboarding.removeSample',
   'providers.list', 'providers.update', 'providers.setKey', 'providers.clearKey', 'providers.test',
   'hosting.get', 'hosting.update', 'hosting.setSecret', 'hosting.clearSecret', 'hosting.test',

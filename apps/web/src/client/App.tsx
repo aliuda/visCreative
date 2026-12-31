@@ -22,6 +22,7 @@ import { describeSpaceError, isSampleOpen, openSpace, type SpaceConnection, useS
 import { CloudCanvasWorkspace, CloudStatus } from './CloudCanvas'
 import { endCloudDrafts } from './cloud-drafts'
 import { cloudCanvasMessages } from './cloud-canvas-messages'
+import { usePlugins } from './plugin-catalog'
 import { ProviderSettings } from './ProviderSettings'
 import { TelemetryPrompt, type TelemetryChoice } from './Telemetry'
 import { GenerationUsage, type GenerationUsageData } from './GenerationUsage'
@@ -128,7 +129,7 @@ function mentionNode(node: NodeView, nodes: Map<string, NodeView>, selected: boo
   return { nodeId: node.nodeId, label, detail, selected, title: node.title ?? undefined }
 }
 
-export function App({ conn, localePreference, onLocaleChange, telemetry, telemetryResolved = false }: { conn: SpaceConnection; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void>; telemetry?: TelemetryChoice | undefined; telemetryResolved?: boolean }) {
+export function App({ conn, pluginsAvailable = false, localePreference, onLocaleChange, telemetry, telemetryResolved = false }: { conn: SpaceConnection; pluginsAvailable?: boolean; localePreference: Locale | null; onLocaleChange(locale: Locale | null): Promise<void>; telemetry?: TelemetryChoice | undefined; telemetryResolved?: boolean }) {
   const { locale } = useLocale()
   const pm = useMessages(previzMessages)
   const m = useMessages(messages)
@@ -263,6 +264,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
   const cm = useRef(cmNow)
   cm.current = cmNow
   const [cloudCanvas, setCloudCanvas] = useState<{ conn: SpaceConnection; projectId: string; name: string } | null>(null)
+  const plugins = usePlugins(conn, pluginsAvailable && !cloudCanvas)
   const cloudCanvasRef = useRef(cloudCanvas)
   cloudCanvasRef.current = cloudCanvas
   const cloudRef = useRef<CloudConnection>(undefined)
@@ -1258,7 +1260,7 @@ export function App({ conn, localePreference, onLocaleChange, telemetry, telemet
       }} />
       {skillManager ? <SkillManager key={skillManager.spaceId} spaceId={skillManager.spaceId} importOpen={skillManager.importOpen} actions={skillActions} onClose={() => setSkillManager(null)} /> : null}
       {work.overlays}
-      {settingsOpen && view.providers ? <ProviderSettings updates={updates} draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
+      {settingsOpen && view.providers ? <ProviderSettings plugins={plugins} updates={updates} draftId={settingsDraft} habitDraftId={settingsHabitDraft} initialProviderId={settingsService.providerId} openAddService={settingsService.add} {...(spaceId && !isSample ? { spaceId } : {})} onSkillsUsed={onRefreshSkills} localePreference={localePreference} onLocaleChange={onLocaleChange} telemetry={telemetry} {...(view.work.slots ? { slots: view.work.slots } : {})} projects={view.projects} {...(settingsSection ? { initialSection: settingsSection } : {})} catalog={view.providers} rpc={conn.rpc} providerCatalog={conn.providerCatalog} onClose={() => { if (guide.visible && guide.step === 2) void guide.recheck(); setSettingsOpen(false); setSettingsService({}); setSettingsSection(undefined); setSettingsDraft(undefined); setSettingsHabitDraft(undefined) }} onUpdated={() => {}} onProjectsChanged={conn.refreshProjects} onProjectNotice={text => notify({ kind: 'info', text })} /> : null}
       {packageDialog?.kind === 'export' ? <ExportProjectDialog key={packageDialog.spaceId} rpc={conn.rpc} spaceId={packageDialog.spaceId} name={packageDialog.name} defaultDir={view.projectsDir} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onExported={path => { setPackageDialog(null); notify({ kind: 'info', text: pkg.exported(path) }) }} /> : null}
       {packageDialog?.kind === 'import' ? <ImportProjectDialog rpc={conn.rpc} onPickDirectory={onPickDirectory} onClose={() => setPackageDialog(null)} onImported={project => {
         setPackageDialog(null)

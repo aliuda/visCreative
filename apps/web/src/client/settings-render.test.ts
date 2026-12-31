@@ -23,6 +23,7 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         import '@vis/ui-kit/theme.css'
         import './app.css'
         import { ProviderSettings } from './ProviderSettings'
+        import { usePlugins } from './plugin-catalog'
         const type = (id, extra = {}) => ({ type: id.toLowerCase(), label: { zh: id, en: id }, needsKey: true, kinds: ['image'], regions: [], allowCustomBaseUrl: true, knownModels: [], help: { consoleUrl: 'https://example.invalid', key: { zh: '', en: 'Get a key.' } }, verified: true, ...extra })
         const service = (name, kind, extra = {}, id = name.toLowerCase()) => ({ id, type: kind.toLowerCase(), label: name, baseUrl: 'https://' + id + '.example.test', needsKey: true, hasKey: true, canTestConnection: true, available: true, models: [{ id: id + '-model', label: id + ' model', kind: 'image', paramsSchema: {} }], ...extra })
         window.service = service
@@ -39,6 +40,35 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         const rpc = { onProvidersChanged: listener => { listeners.add(listener); return () => listeners.delete(listener) }, onSkillsChanged: () => () => {}, onHabitsChanged: () => () => {}, async call(method, params) {
           if (!method.endsWith('.get') && !method.endsWith('List') && !method.endsWith('.list')) window.calls.push([method, params])
           if (window.gates[method]) await window.gates[method]
+          if (method === 'plugins.list') return window.plugins
+          if (method === 'plugins.rescan') return { revision: window.plugins.revision }
+          if (method === 'plugins.setActive') {
+            const change = params.change
+            const { placement } = window.plugins
+            if (change.kind === 'disable') {
+              if (placement.theme?.plugin === change.plugin) placement.theme = null
+              for (const key of Object.keys(placement.surfaces)) placement.surfaces[key] = placement.surfaces[key].filter(p => p.plugin !== change.plugin)
+            } else if (change.kind === 'theme') {
+              placement.theme = change.target && { plugin: change.target.plugin, theme: change.target.theme }
+            } else {
+              const targets = placement.surfaces[change.surface]
+              if (change.active) targets.splice(0, 1, { plugin: change.plugin, view: change.view })
+              else targets.splice(targets.findIndex(p => p.view === change.view && p.plugin === change.plugin), 1)
+            }
+            return { revision: ++window.plugins.revision }
+          }
+          if (method === 'plugins.setConfig') {
+            const config = window.plugins.config[params.plugin] ??= {}
+            config[params.key] = params.value
+            return { revision: ++window.plugins.revision }
+          }
+          if (method === 'plugins.remove') {
+            window.plugins.problems = window.plugins.problems.filter(p => p.id !== params.id)
+            return { revision: ++window.plugins.revision }
+          }
+          if (method === 'fs.pickDirectory') return { path: '/plugins/test.speed', unsupported: false, cancelled: false }
+          if (method === 'plugins.previewImport') return window.preview
+          if (method === 'plugins.commitImport') return { revision: ++window.plugins.revision }
           if (method === 'proxy.get') { const answer = proxies; if (window.hold) await window.hold; return answer }
           if (method === 'proxy.update') { const url = params.url ? new URL(params.url) : null; write(params.scope, { mode: params.mode, ...(url ? { origin: url.origin } : {}), hasSecret: Boolean(params.credentials || url?.username) }); return proxies }
           if (method === 'proxy.clearSecret') { write(params.scope, { ...read(params.scope), hasSecret: false }); return proxies }
@@ -52,12 +82,15 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
         } }
         const merge = (catalog, config) => ({ ...catalog, defaults: config.defaults, limits: config.limits, providers: [...config.providers.map(item => ({ ...catalog.providers.find(saved => saved.id === item.id), ...service(item.id, item.type), label: item.label, baseUrl: item.baseUrl, models: item.imageModels.map(model => ({ ...model, kind: 'image', paramsSchema: {} })) })), ...catalog.providers.filter(item => item.type === 'mock')] })
         const root = createRoot(document.getElementById('root'))
+        const local = { rpc }
+        const hosted = { rpc, mediaUrl: () => '' }
         function Host({ props }) {
           const [catalog, setCatalog] = useState(window.initial)
           const [open, setOpen] = useState(true)
+          const plugins = usePlugins(props.hosted ? hosted : local, props.pluginsAvailable === true)
           window.setCatalog = next => flushSync(() => setCatalog(next))
           const providerCatalog = { list: async () => catalog, update: async config => { window.calls.push(['providers.update', config]); const next = window.saved(merge(catalog, config)); setCatalog(next); return next } }
-          return <><button id="opener" onClick={() => setOpen(true)}>Open</button>{open ? <ProviderSettings catalog={catalog} rpc={rpc} providerCatalog={providerCatalog} localePreference={null} onLocaleChange={async () => {}} onClose={() => { window.closedTimes = (window.closedTimes ?? 0) + 1; setOpen(false) }} onUpdated={setCatalog}
+          return <><button id="opener" onClick={() => setOpen(true)}>Open</button>{open ? <ProviderSettings plugins={plugins} catalog={catalog} rpc={rpc} providerCatalog={providerCatalog} localePreference={null} onLocaleChange={async () => {}} onClose={() => { window.closedTimes = (window.closedTimes ?? 0) + 1; setOpen(false) }} onUpdated={setCatalog}
             projects={[{ spaceId: 'p1', name: 'First' }]} slots={{ used: 0, queue: [], bySpace: [{ spaceId: 'p1', used: 0, limit: 2 }] }} telemetry={{ consent: { choice: false }, choose: async () => {} }} {...props} /> : null}</>
         }
         window.show = (props = {}) => flushSync(() => root.render(<LocaleProvider locale="en" setLocale={() => {}}><Host key={Math.random()} props={props} /></LocaleProvider>))
@@ -110,6 +143,163 @@ describe.skipIf(!existsSync(chromePath()))('Settings window', () => {
     await expect.poll(focused).toBe('beta')
     expect(await service('Beta').evaluate(element => element === document.activeElement)).toBe(true)
     expect(await nav('Generation services').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('hides the Plugins page without local daemon support and on hosted connections', async () => {
+    for (const props of [{}, { pluginsAvailable: true, hosted: true }]) {
+      await show(props)
+      await nav('General').waitFor()
+      expect(await nav('Plugins').count()).toBe(0)
+    }
+  })
+
+  async function openPlugins() {
+    await page.evaluate(() => {
+      const manifest = (id: string, text: string) => ({
+        apiVersion: 'vis.plugin/1', id, version: '1.0.0', name: { en: text }, capabilities: ['metrics.outputSpeed'],
+        settings: [
+          { key: 'round', type: 'boolean', label: { en: 'Round speed' }, default: true },
+          { key: 'units', type: 'select', label: { en: 'Units' }, default: 'seconds', options: [
+            { value: 'seconds', label: { en: 'Seconds' } }, { value: 'minutes', label: { en: 'Minutes' } },
+          ] },
+        ],
+        contributes: { views: [{ id: 'speed', name: { en: text }, surfaces: {
+          'chat.statusChip': { live: 'speed.live', idle: 'speed.average' }, 'sidebar.panel': { rows: ['speed.live'] },
+        } }] },
+      })
+      const ids = ['test.first', 'test.second', 'test.third', 'test.fourth', 'test.fifth']
+      const plugins = ids.map(id => ({ manifest: manifest(id, id.split('.')[1]!), source: 'local', granted: true, digest: 'sha256:' + 'a'.repeat(64) }))
+      const refs = ids.map(plugin => ({ plugin, view: 'speed' }))
+      const w = window as any
+      w.plugins = {
+        revision: 7, grants: {}, config: {}, problems: [
+          { id: 'test.broken', digest: 'sha256:' + 'c'.repeat(64), problems: [{ code: 'invalid_manifest', path: 'contributes' }] },
+          { id: 'test.unsafe', problems: [{ code: 'unsafe_file' }] },
+        ],
+        plugins: [...plugins, {
+          manifest: { apiVersion: 'vis.plugin/1', id: 'vis.harbor', version: '1.0.0', name: { en: 'Harbor' },
+            capabilities: ['theme'], contributes: { themes: [{ id: 'night', name: { en: 'Harbor Night' }, base: 'dark', colors: {} }] } },
+          source: 'bundled', granted: true, digest: 'sha256:' + 'd'.repeat(64),
+        }],
+        placement: { theme: null, surfaces: { 'chat.statusChip': [refs[0]], 'canvas.hudChip': [], 'sidebar.panel': refs.slice(0, 4) } },
+      }
+      w.submits = 0
+      document.addEventListener('submit', () => w.submits++, true)
+      w.preview = {
+        manifest: manifest('test.speed', 'Newest'), handle: crypto.randomUUID(), added: ['metrics.outputSpeed'], removed: [],
+        digest: 'sha256:' + 'b'.repeat(64), installedVersion: null, installedDigest: null,
+      }
+    })
+    await show({ pluginsAvailable: true })
+    await nav('Plugins').click()
+    await button('Harbor').waitFor()
+  }
+
+  it('filters cards, opens diagnostics and removes only a digest-bound local folder', async () => {
+    await openPlugins()
+    await dialog().getByText('Needs attention').waitFor()
+    await button('Themes').click()
+    expect(await button('fifth').count()).toBe(0)
+    await button('Harbor').click()
+    await dialog().getByText('Theme palette').waitFor()
+    expect(await button('Remove plugin').count()).toBe(0)
+    await button('Back to Plugins').click()
+    expect(await button('Themes').getAttribute('aria-pressed')).toBe('true')
+    await button('Views').click()
+    expect(await button('Harbor').count()).toBe(0)
+    const search = dialog().getByRole('searchbox')
+    await search.fill('FiFtH')
+    await search.press('Enter')
+    expect(await button('first').count()).toBe(0)
+    await button('fifth').waitFor()
+    await search.clear()
+    await button('All').click()
+    await button('test.unsafe').click()
+    expect(await button('Remove plugin').count()).toBe(0)
+    await button('Back to Plugins').click()
+    await button('test.broken').click()
+    await dialog().getByText(/contributes — Check the fields/).waitFor()
+    answer(true)
+    await button('Remove plugin').click()
+    await button('Harbor').waitFor()
+    await expect.poll(() => button('test.broken').count()).toBe(0)
+    expect((await calls()).at(-1)).toEqual(['plugins.remove', {
+      id: 'test.broken', digest: 'sha256:' + 'c'.repeat(64), requestId: expect.any(String), expectedRevision: 7,
+    }])
+    expect(await page.evaluate(() => (window as any).submits)).toBe(0)
+  })
+
+  it('uses the switch directly for one unoccupied choice and clears that plugin alone', async () => {
+    await openPlugins()
+    const toggle = dialog().getByRole('switch', { name: 'Enable or disable Harbor' })
+    await toggle.click()
+    await expect.poll(() => toggle.isChecked()).toBe(true)
+    await toggle.click()
+    await expect.poll(() => toggle.isChecked()).toBe(false)
+    expect(await dialog().getByRole('switch', { name: 'Enable or disable first' }).isChecked()).toBe(true)
+    const digest = 'sha256:' + 'd'.repeat(64)
+    expect((await calls()).slice(1).map(([, params]) => params.change)).toEqual([
+      { kind: 'theme', target: { plugin: 'vis.harbor', theme: 'night', digest } },
+      { kind: 'disable', plugin: 'vis.harbor', digest },
+    ])
+  })
+
+  it('saves declarative settings immediately without submitting the outer form', async () => {
+    await openPlugins()
+    await button('first').click()
+    await dialog().getByText('Permissions and source').waitFor()
+    await dialog().getByText('plugins/test.first').waitFor()
+    const toggle = dialog().getByRole('switch', { name: 'Round speed' })
+    expect(await toggle.isChecked()).toBe(true)
+    await toggle.click()
+    await expect.poll(() => toggle.isChecked()).toBe(false)
+    const units = dialog().getByLabel('Units')
+    await units.selectOption('minutes')
+    await expect.poll(() => units.inputValue()).toBe('minutes')
+    await button('Back to Plugins').click()
+    await button('first').click()
+    expect(await toggle.isChecked()).toBe(false)
+    expect(await units.inputValue()).toBe('minutes')
+    const base = { plugin: 'test.first', digest: 'sha256:' + 'a'.repeat(64), requestId: expect.any(String) }
+    expect((await calls()).slice(1)).toEqual([
+      ['plugins.setConfig', { ...base, key: 'round', value: false, expectedRevision: 7 }],
+      ['plugins.setConfig', { ...base, key: 'units', value: 'minutes', expectedRevision: 8 }],
+    ])
+    expect(await page.evaluate(() => (window as any).submits)).toBe(0)
+  })
+
+  it('asks where to place a view, warns before a chip change and blocks a fifth panel without submitting Settings', async () => {
+    await openPlugins()
+    await dialog().getByRole('switch', { name: 'Enable or disable fifth' }).click()
+    await dialog().getByText(/Choose a theme or display placement/).waitFor()
+    expect((await calls()).map(([method]) => method)).toEqual(['plugins.rescan'])
+    const fifth = dialog().getByRole('group', { name: 'fifth' })
+    await fifth.getByText('Replaces “first”').waitFor()
+    expect(await fifth.getByRole('checkbox').count()).toBe(2)
+    expect(await fifth.getByLabel('Sidebar').isDisabled()).toBe(true)
+    const chat = fifth.getByLabel('Chat')
+    await chat.press('Enter')
+    await chat.click()
+    await expect.poll(() => chat.isChecked()).toBe(true)
+    await button('Back to Plugins').click()
+    await button('first').click()
+    expect(await dialog().getByRole('group', { name: 'first' }).getByLabel('Sidebar').isChecked()).toBe(true)
+    await button('Back to Plugins').click()
+    const firstCalls = await calls()
+    expect(firstCalls.map(([method]) => method)).toEqual(['plugins.rescan', 'plugins.setActive'])
+    expect(firstCalls[1]![1]).toEqual({
+      requestId: expect.any(String), expectedRevision: 7,
+      change: { kind: 'view', plugin: 'test.fifth', view: 'speed', surface: 'chat.statusChip', active: true, digest: 'sha256:' + 'a'.repeat(64) },
+    })
+    await button('Import folder').click()
+    await dialog().getByText('Newest').waitFor()
+    expect((await calls()).map(([method]) => method)).not.toContain('plugins.commitImport')
+    await button('Install plugin').click()
+    await button('Install plugin').waitFor({ state: 'detached' })
+    expect((await calls()).at(-1)).toEqual(['plugins.commitImport', {
+      handle: await page.evaluate(() => (window as any).preview.handle), installedDigest: null, expectedRevision: 8, requestId: expect.any(String),
+    }])
+    expect(await page.evaluate(() => (window as any).submits)).toBe(0)
   })
 
   it('keeps an unsaved proxy address of each service while the author looks elsewhere, and holds only that service’s test', async () => {

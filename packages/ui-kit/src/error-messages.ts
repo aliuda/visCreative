@@ -1,3 +1,4 @@
+import { pluginReasons } from './messages'
 import { defineMessages, formatter } from './i18n'
 
 export type Params = Record<string, string | number | boolean>
@@ -708,6 +709,7 @@ export const reasons = defineMessages({
   'provider.key_operation_failed': (p: Params) => '密钥操作失败：请检查服务配置及系统钥匙串（仅支持 macOS）',
   'provider.not_found': (p: Params) => '生成服务不存在',
   'provider.changed': (p: Params) => '此服务已在别处修改或替换，未保存任何内容。请加载最新设置后再试',
+  ...pluginReasons['zh-CN'],
   'request.id_conflict': (p: Params) => '这个请求与之前的请求冲突，请刷新后再试',
   'request.idempotency_conflict': (p: Params) => 'requestId 已用于不同的请求',
   'request.legacy_not_replayable': (p: Params) => '此请求已在协议升级前执行，旧结果不能重放；请重新读取当前状态，不要重新执行该操作',
@@ -1598,6 +1600,7 @@ export const reasons = defineMessages({
   'provider.key_operation_failed': (p: Params) => 'Could not update the API key; check the service configuration and system Keychain (macOS only)',
   'provider.not_found': (p: Params) => 'Generation provider not found',
   'provider.changed': (p: Params) => 'This service was changed or replaced elsewhere, so nothing was saved. Load the latest settings, then try again',
+  ...pluginReasons.en,
   'request.id_conflict': (p: Params) => 'This request conflicts with an earlier request. Refresh before trying again',
   'request.idempotency_conflict': (p: Params) => 'This request conflicts with an earlier request. Refresh before trying again',
   'request.legacy_not_replayable': (p: Params) => 'This action was completed before an app upgrade. Refresh to see the current result; do not repeat the action',

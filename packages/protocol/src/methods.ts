@@ -13,6 +13,8 @@ import { scriptBatch } from './batch'
 import { hosting, providers } from './providers'
 import { proxy } from './proxy'
 import { onboarding } from './onboarding'
+import { pluginSummaries } from './messages'
+import { plugins } from './plugins'
 import { capabilities, fs, guide, preferences, runtime, skill, space } from './runtime'
 import { session } from './session'
 import { handOver } from './hand-over'
@@ -488,6 +490,13 @@ const CORE_METHODS = {
   'fs.validateDirectory': { ...fs.validateDirectory, callers: ui, summary: '检查已有目录' },
   'fs.listSkills': { ...fs.listSkills, callers: ui, summary: '列出项目可用的技能，含全局 Skill' },
   'fs.reveal': { ...fs.reveal, callers: ui, summary: '在文件管理器显示目录或素材' },
+  'plugins.list': { ...plugins.list, callers: ui, summary: pluginSummaries.list },
+  'plugins.rescan': { ...plugins.rescan, callers: ui, summary: pluginSummaries.rescan },
+  'plugins.previewImport': { ...plugins.previewImport, callers: ui, summary: pluginSummaries.previewImport },
+  'plugins.commitImport': { ...plugins.commitImport, callers: ui, summary: pluginSummaries.commitImport },
+  'plugins.setConfig': { ...plugins.setConfig, callers: ui, summary: pluginSummaries.setConfig },
+  'plugins.setActive': { ...plugins.setActive, callers: ui, summary: pluginSummaries.setActive },
+  'plugins.remove': { ...plugins.remove, callers: ui, summary: pluginSummaries.remove },
   'preferences.get': { ...preferences.get, callers: ui, summary: '读取界面偏好' },
   'preferences.set': { ...preferences.set, callers: ui, summary: '设置界面偏好' },
   // RFC 0064: the first-run guide; the sample is opened, edited and removed by the author only

@@ -137,6 +137,7 @@ export const NOTIFICATIONS = {
   'events.spacesChanged': z.strictObject({}),
   // 0027 step c: a series or its library changed; open projects reread series.entityList and their linked settings
   'events.seriesChanged': z.strictObject({ seriesId: Id }),
+  'events.pluginsChanged': z.strictObject({ revision: z.int().nonnegative() }),
   'events.skillsChanged': z.strictObject({ seq: z.int().positive() }),
   // RFC 0057 Phase 3: Working habits or their drafts changed; reread habit.list
   'events.habitsChanged': z.strictObject({ seq: z.int().positive() }),

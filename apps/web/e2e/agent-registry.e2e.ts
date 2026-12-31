@@ -229,7 +229,7 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     } finally {
       await language(true, 'system')
     }
-    await expect.poll(() => admin.call('preferences.get')).toEqual({ locale: null })
+    await expect.poll(() => admin.call('preferences.get')).toEqual({ plugins: { available: true }, locale: null })
     expect(errors).toEqual([])
   })
 })

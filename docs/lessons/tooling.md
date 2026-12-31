@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A public author override can flag existing README links
+
+During [plugin development](../rfc/0067-custom-plugins.md), the staged privacy check flagged unchanged public links in both READMEs. A per-command `git -c user.name=…` override also changes the personal terms the hook sees. Set the author and committer through Git’s per-commit identity environment variables instead. Keep the hook enabled and check both identities in the resulting commit.
+
 ## A random event ID can resemble part of a project ID
 
 The [hosted telemetry test](../../apps/web/e2e/browser-host-telemetry.e2e.ts) flagged a project ID leak when a random event UUID contained `cccc`. Use a [project ID](../../apps/web/e2e/hosted-site.ts) with a character outside the hexadecimal alphabet so the test can still catch four-character fragments anywhere in the payload.
