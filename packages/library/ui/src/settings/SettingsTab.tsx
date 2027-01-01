@@ -47,9 +47,7 @@ export function SettingsTab({ host, query }: { host: SettingsLibraryHost; query?
   const groups = groupSettings(items, query ?? '')
   const unused = unusedSeriesSettings(series.items, query)
   const saved = (entity: EntityView) => saveSeriesSetting(host, entity)
-  const openExisting = async (entityId: string) => {
-    try { setEditing(await host.call('entity.get', { entityId })) } catch (cause) { setError(cause) }
-  }
+  const openExisting = async (entityId: string) => setEditing(await host.call('entity.get', { entityId }))
   return <div className="library-settings">
     {error || series.error ? <p role="alert">{describeError(error ?? series.error, locale)} <button onClick={() => {
       setError(null); void refreshSeriesSettings(host); void refreshProposals().catch(setError)
@@ -76,6 +74,6 @@ export function SettingsTab({ host, query }: { host: SettingsLibraryHost; query?
     {updating ? <SeriesActionDialog host={host} entity={updating} action="update" onClose={() => setUpdating(null)} onSaved={saved} /> : null}
     {editing ? <SettingEditor key={editing.id} host={host} entity={editing}
       onClose={() => setEditing(null)} onSaved={saved}
-      onOpenExisting={id => void openExisting(id)} /> : null}
+      onOpenExisting={openExisting} /> : null}
   </div>
 }

@@ -164,6 +164,7 @@ export const memoryMessages = defineMessages({
   // -- Phase 2 ---------------------------------------------------------------
   close: '关闭',
   actionsLabel: '记忆操作',
+  moreActions: '更多记忆操作',
   // Anchors and version compare
   anchorUnnamed: '未命名的内容',
   optionLinks: '这个方案的关联',
@@ -515,6 +516,7 @@ export const memoryMessages = defineMessages({
   usageResetConfirm: 'Reset usage counters? Memory itself is not affected.',
   close: 'Close',
   actionsLabel: 'Memory actions',
+  moreActions: 'More memory actions',
   anchorUnnamed: 'Untitled content',
   optionLinks: 'Linked to this option',
   compareAnchor: (label: string) => `Compare versions: ${label}`,

@@ -103,7 +103,7 @@ beforeEach(() => {
     'thread/resume': p => ({ thread: { id: p.threadId } }),
     'turn/start': () => ({ turn: { id: `t${servers.length}`, status: 'inProgress' } }),
   }
-  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext, skills: projectContext.skills.map(skill => skill.name) } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i), compactSession: i => runtime.compactSession!(i) }, now: () => ++clock })
+  sessions = createSessionService({ db, runtime: { ensureReady: id => runtime.ensureReady(id), dispatchTurn: i => runtime.dispatchTurn({ ...i, ...(projectContext ? { projectContext, skills: projectContext.skills.map(skill => skill.name) } : {}), ...(workContext ? { workContext } : {}), ...(agentConfig ? { agentConfig } : {}) }), terminateTurn: i => runtime.terminateTurn(i), interruptTurn: i => runtime.interruptTurn(i), compactSession: i => runtime.compactSession!(i), agentCommands: k => runtime.agentCommands!(k) }, now: () => ++clock })
   runtimeContext = { db, report: e => sessions.handleAgentEvent(e), stream: e => streamed.push(e) }
   runtimeOptions = {
     spawn: (_command, args, options) => {
@@ -1405,5 +1405,32 @@ describe('Compacting on request', () => {
     await until(() => turn(turnId).status === 'interrupted')
     expect(notices(sid)).toEqual(['compact_retrying', 'compact_failed'])
     expect(lastNotice(sid).params.detail).toBe('Codex exited before the turn finished')
+  })
+
+  it('lists native commands and routes /review through review/start with uncommitted or custom targets', async () => {
+    const sid = sessions.create({ requestId: `r${++req}`, agentKind: 'codex' }).sessionId
+    const { commands } = await sessions.agentCommands({ sessionId: sid })
+    expect(commands.map(c => ({ name: c.name, execution: c.execution }))).toEqual([
+      { name: 'compact', execution: 'compact' },
+      { name: 'review', execution: 'prompt' },
+    ])
+
+    Object.assign(handlers, { 'review/start': () => ({ reviewThreadId: 'thr_new', turn: { id: 'rev-1', status: 'inProgress' } }) })
+    sessions.sendMessage({ requestId: `r${++req}`, sessionId: sid, text: '/review', refs: [] })
+    await sessions.idle()
+    expect(servers[0]!.requests('review/start').map(request => request.params)).toEqual([
+      { threadId: 'thr_new', delivery: 'inline', target: { type: 'uncommittedChanges' } },
+    ])
+    expect(servers[0]!.requests('turn/start')).toEqual([])
+    servers[0]!.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'rev-1', status: 'completed' } })
+    await until(() => servers[0]!.exited)
+
+    sessions.sendMessage({ requestId: `r${++req}`, sessionId: sid, text: '/review check security', refs: [] })
+    await sessions.idle()
+    expect(servers[1]!.requests('review/start').map(request => request.params)).toEqual([
+      { threadId: 'thr_new', delivery: 'inline', target: { type: 'custom', instructions: 'check security' } },
+    ])
+    servers[1]!.notify('turn/completed', { threadId: 'thr_new', turn: { id: 'rev-1', status: 'completed' } })
+    await until(() => servers[1]!.exited)
   })
 })

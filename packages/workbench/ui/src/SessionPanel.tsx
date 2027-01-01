@@ -2,7 +2,7 @@ import type { HandOverHost } from './hand-over-host'
 import { findSkill, skillKey, type HandOverSummary } from '@vis/protocol'
 import { agentLabel, useAgents, useAgentsLoaded } from './agents'
 import { describeError, useFormat, useLocale, useMessages, useSaver } from '@vis/ui-kit'
-import type { AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
+import type { AgentCommand, AgentModelOption, AssetVersionView, ResolvedAssetPath, ApprovalMode, AgentKind, ApprovalDecision, ApprovalPayload, DeliveryState, JobView, SessionSummary, TranscriptItem, WorkItemView, WorkSessionView } from '@vis/protocol'
 import { Fragment, type KeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ComposerInput, type ComposerInputHandle } from './ComposerInput'
 import { parseSentMessageSegments } from './composerModel'
@@ -117,6 +117,7 @@ export type SessionPanelProps = ViewedImageHost & {
   /** By name: an edit gives a Global skill another path while it stays the same choice */
   onRemoveSkill(name: string): void
   onAgentOptions(sessionId: string): Promise<AgentModelOption[]>
+  onAgentCommands?(sessionId: string): Promise<AgentCommand[]>
   onSetAgentConfig(sessionId: string, config: SessionSummary['agentConfig']): Promise<void>
   onSend(text: string): Promise<void>
   /** Compact the Agent's context; rejects with the reason when it cannot start */
@@ -249,6 +250,18 @@ function BackIcon() {
 
 function PlusIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+}
+
+function WelcomeExampleIcon({ kind }: { kind: 'storyboard' | 'variants' | 'organize' }) {
+  return <svg className="vis-welcome-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {kind === 'storyboard' ? <><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M6 3v10M10 3v10" /></>
+      : kind === 'variants' ? <><rect x="2" y="2.5" width="12" height="11" rx="2" /><circle cx="5.8" cy="6" r="1" /><path d="m2.5 11.5 3.3-3.2 2.4 2.4 2-2 3.3 2.8" /></>
+      : <><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></>}
+  </svg>
+}
+
+function WelcomeArrowIcon() {
+  return <svg className="vis-welcome-arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5" /></svg>
 }
 
 /** Work that is running or waiting on the author, for a host that shows the panel collapsed. */
@@ -427,7 +440,15 @@ function Conversation(p: SessionPanelProps & ComposerDraft & { session: SessionS
         {p.transcript !== null && items.length === 0 ? <div className="vis-session-welcome">
           <AgentIcon kind={p.session.agentKind} />
           <p>{m.emptySession}</p>
-          {[m.exampleStoryboard, m.exampleVariants, m.exampleOrganize].map(example => <button type="button" key={example} onClick={() => { p.onTextChange(example); composerInput.current?.focus() }}>{example}</button>)}
+          <div className="vis-session-examples">
+            {([['storyboard', m.exampleStoryboard], ['variants', m.exampleVariants], ['organize', m.exampleOrganize]] as const).map(([kind, example]) => (
+              <button type="button" key={example} onClick={() => { p.onTextChange(example); composerInput.current?.focus() }}>
+                <WelcomeExampleIcon kind={kind} />
+                <span>{example}</span>
+                <WelcomeArrowIcon />
+              </button>
+            ))}
+          </div>
         </div> : null}
         {historyError ? <span role="alert">{describeError(historyError, locale)}</span> : null}
         {previewError ? <span role="alert">{describeError(previewError, locale)}</span> : null}
@@ -570,8 +591,30 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<C
   const options = [...nodes.map(node => ({ node })), ...libraryAssets.map(item => ({ item }))]
   const session = p.sessions.find(session => session.sessionId === p.openSessionId)
   const canCompact = agents.some(agent => agent.kind === session?.agentKind && agent.capabilities.compact)
+  const [agentCommands, setAgentCommands] = useState<AgentCommand[] | null>(null)
+  const loadCommands = p.onAgentCommands
+  const activeTurnId = session?.activeTurnId ?? null
+  const sessionId = session?.sessionId
+  useEffect(() => { setAgentCommands(null) }, [sessionId, session?.agentKind])
+  useEffect(() => {
+    if (!sessionId || !loadCommands) return
+    if (!(pickerOpen && mode === 'skill') && agentCommands !== null) return
+    let active = true
+    void loadCommands(sessionId).then(commands => { if (active) setAgentCommands(commands) }, () => {})
+    return () => { active = false }
+  }, [sessionId, loadCommands, pickerOpen, mode, activeTurnId])
+  const availableCommands = useMemo<AgentCommand[]>(() => {
+    if (agentCommands) return agentCommands
+    return canCompact ? [{ name: 'compact', description: m.compactDescription, execution: 'compact' }] : []
+  }, [agentCommands, canCompact, m.compactDescription])
   // Commands are offered only while the slash word is the whole message, never from the Skill button
-  const commandCount = mode === 'skill' && slash && canCompact && !p.selectedSkills.length && /^\/[^\s/]*$/.test(text.trim()) && 'compact'.startsWith(query.toLowerCase()) ? 1 : 0
+  const showCommands = mode === 'skill' && Boolean(slash) && !p.selectedSkills.length && /^\/[^\s/]*$/.test(text.trim())
+  const matchedCommands = useMemo(() => {
+    if (!showCommands) return []
+    const needle = query.toLowerCase()
+    return availableCommands.filter(cmd => !needle || cmd.name.toLowerCase().includes(needle) || cmd.description.toLowerCase().includes(needle))
+  }, [showCommands, availableCommands, query])
+  const commandCount = matchedCommands.length
   // A bare / keeps the first Skill under Enter
   const firstIndex = commandCount && !query && filtered.length ? commandCount : 0
   const count = mode === 'skill' ? commandCount + filtered.length : options.length
@@ -649,7 +692,7 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<C
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      if (mode === 'skill' && index < commandCount) chooseCompact()
+      if (mode === 'skill' && index < commandCount) { const cmd = matchedCommands[index]; if (cmd) chooseCommand(cmd) }
       else if (mode === 'skill') { const skill = filtered[Math.min(index - commandCount, filtered.length - 1)]; if (skill) choose(skill) } else { const option = options[Math.min(index, options.length - 1)]; if (option) chooseOption(option) }
       return true
     }
@@ -687,12 +730,27 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<C
     }
   }
   /** From a partly typed word the first Enter completes it and the next one runs it */
-  function chooseCompact() {
-    if (command === 'run') { void compact(); return }
-    setText('/compact')
+  function chooseCommand(cmd: AgentCommand) {
+    if (cmd.execution === 'compact') {
+      if (command === 'run') { void compact(); return }
+      setText('/compact')
+      setPickerOpen(false)
+      setSlash(null)
+      requestAnimationFrame(() => editor.current?.setCaret('/compact'.length))
+      return
+    }
+    const bare = `/${cmd.name}`
+    if (text.trim().toLowerCase() === bare.toLowerCase() && !cmd.argumentHint) {
+      setPickerOpen(false)
+      setSlash(null)
+      void send()
+      return
+    }
+    const filled = cmd.argumentHint ? `${bare} ` : bare
+    setText(filled)
     setPickerOpen(false)
     setSlash(null)
-    requestAnimationFrame(() => editor.current?.setCaret('/compact'.length))
+    requestAnimationFrame(() => editor.current?.setCaret(filled.length))
   }
   const send = async () => {
     if (command === 'run') return compact()
@@ -736,8 +794,8 @@ function Composer(p: SessionPanelProps & ComposerDraft & { inputRef: RefObject<C
         </div> : null}
         {pickerOpen && mode === 'skill' ? <div ref={picker} className="vis-popover vis-skill-picker">
           <input ref={search} aria-label={m.searchSkill} placeholder={m.searchSkill} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={pickerKey} />
-          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div><button type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(0)} onClick={chooseCompact}><strong>/compact</strong><span>{running ? m.compactBusy : m.compactDescription}</span></button></div> : null}{commandCount && filtered.length ? <div className="vis-mention-group" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{findSkill(p.selectedSkills, skill.name) ? ' ✓' : ''}{skill.scope === 'global' ? <small className="vis-skill-scope">{m.globalSkill}</small> : null}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
-          <div className="vis-popover vis-skill-picker-actions"><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(true) }}>{m.importSkill}</button><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(false) }}>{m.manage}</button></div>
+          <div id={pickerId} role="listbox" aria-label={m.skill} className="vis-skill-list">{commandCount ? <div role="group" aria-label={m.commands}><div className="vis-mention-group" aria-hidden="true">{m.commands}</div>{matchedCommands.map((cmd, cmdIndex) => <button key={cmd.name} type="button" role="option" aria-selected={index === cmdIndex} className={index === cmdIndex ? 'is-active' : ''} tabIndex={-1} onPointerMove={() => setIndex(cmdIndex)} onClick={() => chooseCommand(cmd)}><strong>/{cmd.name}{cmd.argumentHint ? <small className="vis-skill-scope">{cmd.argumentHint}</small> : null}</strong><span>{cmd.execution === 'compact' ? (running ? m.compactBusy : m.compactDescription) : cmd.description}</span></button>)}</div> : null}{commandCount && filtered.length ? <div className="vis-mention-group vis-skill-group-divider" aria-hidden="true">{m.skill}</div> : null}{filtered.map((skill, skillIndex) => { const itemIndex = commandCount + skillIndex; return <button type="button" role="option" aria-selected={itemIndex === index} className={itemIndex === index ? 'is-active' : ''} tabIndex={-1} key={skill.path} title={skill.path} onPointerMove={() => setIndex(itemIndex)} onClick={() => choose(skill)}><strong>/{skill.name}{findSkill(p.selectedSkills, skill.name) ? ' ✓' : ''}{skill.scope === 'global' ? <small className="vis-skill-scope">{m.globalSkill}</small> : null}</strong><span>{skill.description}</span></button> })}{!filtered.length && !commandCount ? <div className="vis-skill-empty">{p.skills.length ? m.noMatchingSkills : m.noProjectSkills}</div> : null}</div>
+          <div className="vis-skill-picker-actions"><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(true) }}>{m.importSkill}</button><button type="button" onClick={() => { setPickerOpen(false); skillButton.current?.focus(); p.onManageSkills?.(false) }}>{m.manage}</button></div>
         </div> : null}
         <ComposerInput
           ref={editor}

@@ -131,6 +131,7 @@ const CORE_METHODS = {
   'session.create': { ...session.create, callers: ui, summary: '创建会话' },
   'session.list': { ...session.list, callers: ui, summary: '列出会话' },
   'session.agentOptions': { ...session.agentOptions, callers: ui, summary: '列出会话可选的模型与思考强度' },
+  'session.agentCommands': { ...session.agentCommands, callers: ui, summary: '列出会话支持的 Agent 原生命令' },
   'session.setAgentConfig': { ...session.setAgentConfig, callers: ui, summary: '设置会话的模型与思考强度' },
   'session.setApprovalMode': { ...session.setApprovalMode, callers: ui, summary: '设置会话的权限模式' },
   'handOver.plan': { ...handOver.plan, callers: ui, summary: '读取会话能否托管以及剩余额度' },

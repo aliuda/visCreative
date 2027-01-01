@@ -43,7 +43,6 @@
 .vis-work-column-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .vis-work-column > header { flex: none; padding: 14px 4px 17px; font-size: 12px; color: var(--vis-text-dim); }
 .vis-work-column h2 { font-size: 12px; font-weight: 600; color: var(--vis-text); margin: 0; }
-.vis-work-column > header button { margin-left: auto; padding: 0 6px; }
 .vis-work-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vis-frame-gray, var(--vis-text-dim)); }
 .vis-work-status-dot.is-in_progress { background: var(--vis-frame-amber, var(--vis-warn)); }
 .vis-work-status-dot.is-in_review { background: var(--vis-frame-blue, #7aa7ff); }
@@ -52,8 +51,12 @@
 .vis-work-column.is-over, .vis-work-pins.is-over { background: var(--vis-accent-soft); border-color: var(--vis-accent); }
 .vis-work-drag { position: relative; touch-action: none; cursor: grab; margin-bottom: 11px; }
 .vis-work-drag.is-dragging { z-index: 30; opacity: .65; cursor: grabbing; }
-.vis-work-column-empty, .vis-work-board-empty { color: var(--vis-text-faint); padding: 12px 4px; }
-.vis-work-older { width: 100%; margin-top: 12px; }
+.vis-work-board-empty { color: var(--vis-text-faint); padding: 12px 4px; }
+.vis-work-add { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 0 8px; border: 0; border-radius: var(--vis-radius-sm); background: transparent; color: var(--vis-text-dim); font-size: 12px; font-weight: 500; text-align: left; }
+.vis-work-add:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
+.vis-work-add:focus-visible, .vis-work-fold:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: -2px; }
+.vis-work-add svg { flex: none; }
+.vis-work-older-group > [role=list] { margin-top: 8px; }
 .vis-work-breadcrumb { display: flex; align-items: center; gap: 8px; padding: 12px; color: var(--vis-text-dim); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .vis-work-board *, .vis-work-dialog { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 
@@ -79,7 +82,10 @@
 .vis-work-agent-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vis-work-doing { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vis-work-agent time { flex: none; margin-left: auto; color: var(--vis-text-faint); white-space: nowrap; }
-.vis-work-fold { display: flex; align-items: center; gap: 5px; padding: 4px 0; border: 0; background: transparent; color: var(--vis-text-dim); font-size: 11px; }
+.vis-work-fold { display: flex; align-items: center; gap: 5px; padding: 4px 0; border: 0; border-radius: var(--vis-radius-sm); background: transparent; color: var(--vis-text-dim); font-size: 11px; }
+.vis-work-fold:hover { color: var(--vis-text); }
+.vis-work-fold.vis-work-older { width: 100%; min-height: 30px; padding: 0 8px; font-size: 12px; }
+.vis-work-fold.vis-work-older:hover, .vis-work-fold.vis-work-children-toggle:hover, .vis-work-done-group > .vis-work-fold:hover { background: var(--vis-fill-hover); color: var(--vis-text); }
 .vis-work-fold > span { display: inline-flex; align-items: center; }
 /* 用 SVG 而不是 ⌄⌃ 字符：字符各自贴着基线或顶部，没法和文字垂直居中 */
 .vis-work-fold svg { width: 12px; height: 12px; transition: transform .15s; }
@@ -237,7 +243,7 @@ dialog.vis-work-review { width: min(480px, 100vw); height: 100dvh; max-height: 1
   .vis-work-dialog, .vis-work-dialog * { animation: none; transition: none; scroll-behavior: auto; }
 }
 
-.vis-work-children-toggle { width: 100%; margin: 0 0 12px; color: var(--vis-text-dim); }
+.vis-work-fold.vis-work-children-toggle { width: 100%; min-height: 30px; margin: 0 0 11px; padding: 0 8px; font-size: 12px; }
 .vis-work-drag-preview { position: fixed; z-index: 100; pointer-events: none; max-width: 240px; padding: 10px 14px; border: 1px solid var(--vis-accent); border-radius: var(--vis-radius-sm); background: var(--vis-surface-hud); color: var(--vis-text); box-shadow: var(--vis-shadow); }
 
 .vis-work-failure { color: var(--vis-danger); font-size: 12px; margin-block: 6px; overflow-wrap: anywhere; }

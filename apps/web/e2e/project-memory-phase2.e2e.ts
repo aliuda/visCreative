@@ -368,7 +368,8 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
   })
 
   it('validates and keeps Memory settings for the milestone trigger, off by default', async () => {
-    await library().getByRole('button', { name: 'Memory settings', exact: true }).click()
+    await library().getByRole('button', { name: 'More memory actions', exact: true }).click()
+    await library().getByRole('menuitem', { name: 'Memory settings', exact: true }).click()
     let settings = dialog('Memory settings')
     const toggle = settings.getByRole('switch', { name: 'Organize at milestones', exact: true })
     expect(await toggle.isChecked()).toBe(false)
@@ -381,7 +382,8 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     await settings.waitFor({ state: 'detached' })
 
     await admin.call('session.setAgentConfig', { requestId: rid(), sessionId: organizer, model: 'gpt-fast', effort: null, serviceTier: null })
-    await library().getByRole('button', { name: 'Memory settings', exact: true }).click()
+    await library().getByRole('button', { name: 'More memory actions', exact: true }).click()
+    await library().getByRole('menuitem', { name: 'Memory settings', exact: true }).click()
     settings = dialog('Memory settings')
     await settings.getByRole('combobox', { name: 'Memory session', exact: true }).selectOption({ label: 'Memory organizer (Codex · gpt-fast)' })
     await settings.getByRole('switch', { name: 'Organize at milestones', exact: true }).check()
@@ -405,7 +407,8 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     // Persisted: a fresh page shows what was saved
     await page.reload()
     await gotoMemory(page)
-    await library().getByRole('button', { name: 'Memory settings', exact: true }).click()
+    await library().getByRole('button', { name: 'More memory actions', exact: true }).click()
+    await library().getByRole('menuitem', { name: 'Memory settings', exact: true }).click()
     settings = dialog('Memory settings')
     expect(await settings.getByRole('switch', { name: 'Organize at milestones', exact: true }).isChecked()).toBe(true)
     expect(await settings.getByRole('spinbutton', { name: 'Completed work items per run', exact: true }).inputValue()).toBe('2')
@@ -443,8 +446,12 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
     try {
       const panel = await gotoMemory(zh, true)
       const actions = panel.getByRole('group', { name: '记忆操作', exact: true })
-      // Phase 3 adds Save as skill draft beside Organize memory
-      expect(await actions.getByRole('button').allTextContents()).toEqual(['整理记忆', '存为 Skill 草稿', '导出 MEMORY.md', '记忆设置'])
+      const more = actions.getByRole('button', { name: '更多记忆操作', exact: true })
+      expect(await actions.getByRole('button').count()).toBe(2)
+      await more.click()
+      // Phase 3 adds Save as skill draft
+      expect(await actions.getByRole('menuitem').allTextContents()).toEqual(['存为 Skill 草稿', '导出 MEMORY.md', '记忆设置'])
+      await zh.keyboard.press('Escape')
       await panel.getByRole('article', { name: 'Night market', exact: true }).getByRole('button', { name: '约束“Lantern light”', exact: true }).waitFor()
       await panel.getByRole('article', { name: 'Lantern light', exact: true }).getByRole('button', { name: '受“Night market”约束', exact: true }).waitFor()
       await panel.getByRole('article', { name: 'Poster direction', exact: true }).getByRole('button', { name: '对比版本：Key art v1', exact: true }).click()
@@ -461,7 +468,8 @@ describe.skipIf(!ready)('Project memory, Phase 2', () => {
       await organize.getByRole('button', { name: '取消', exact: true }).click()
       await panel.locator('summary').filter({ hasText: '整理记录' }).click()
       await panel.getByRole('listitem', { name: /的整理$/ }).filter({ hasText: '已撤销' }).first().waitFor()
-      await actions.getByRole('button', { name: '记忆设置', exact: true }).click()
+      await more.click()
+      await actions.getByRole('menuitem', { name: '记忆设置', exact: true }).click()
       const settings = zh.getByRole('dialog', { name: '记忆设置', exact: true })
       await settings.getByRole('switch', { name: '到达里程碑时自动整理', exact: true }).check()
       await settings.getByText(/^额度目前仅按读取条数、字符数上限和 10 分钟的回合时限执行；/).waitFor()

@@ -20,9 +20,11 @@ The [relink gateway test](../../services/studiod/src/source-relink-gateway.test.
 
 Disabling spell checking on a window still lets Chromium request a dictionary for the session’s locale. Clear the session’s languages immediately outside macOS. The request bypasses `webRequest`, so the [desktop smoke test](../../apps/desktop/e2e/smoke.e2e.ts) starts with a fresh German profile and checks HTTPS connections at a loopback proxy.
 
-## A refused RPC can flush a previous edit's work card
+## A refused or repeated RPC can flush earlier work cards
 
 The [scene permission tests](../../services/studiod/src/gateway.test.ts) saw the project event sequence advance by one on Windows even though the canvas stayed unchanged. The [gateway](../../services/studiod/src/gateway.ts) can defer a slow work card refresh until another request finishes, including a refusal. Take the baseline cursor from a fresh `events.subscribe` snapshot, which settles pending cards first. Keep the exact sequence and canvas comparisons after the refusal.
+
+The [session title test](../../services/studiod/src/gateway.test.ts) saw the sequence advance by two during a replay. The refresh published both the new session's first card and the renamed session's updated card. Take a fresh cursor after each successful rename, including a manual one, before checking that the next request emits nothing.
 
 ## Private evaluation bundles can outlive a run
 
@@ -765,3 +767,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Cause:** the test set `scrollTop` and waited 50 ms. Chromium could still be waiting to deliver the scroll event when React rendered the next message, so the panel was still following the end.
 - **Instead:** wait for the expected content to render, listen for the scroll event before moving the viewport, and verify the position it reports before adding content. Check the position again after the new content has gone through layout.
 - **Found in:** [the hand-over conversation tests](../../apps/web/src/client/App.hand-over.test.ts), [RFC 0062](../rfc/0062-hand-over.md).
+
+## The Claude catalog timeout starts before the query
+
+- **Symptom:** the first query was missing on macOS CI, and the retry failed with `Cannot read the Claude model catalog` on Ubuntu CI. The process cleanup test can also reach its exit check before a child exists.
+- **Cause:** each attempt starts its timer before reading `settings.json`. A slow read can exhaust the 10 ms or 50 ms test budget before the fake SDK runs.
+- **Instead:** fake only `setTimeout` and `clearTimeout`. Wait for the fake query to finish setup before advancing the clock, and keep it paused through the retry.
+- **Found in:** [Claude adapter tests](../../packages/workbench/claude/src/adapter.test.ts), [macOS CI](https://github.com/aliuda/visCreative/actions/runs/53085961978/job/164386309442).

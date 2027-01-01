@@ -358,7 +358,8 @@ describe.skipIf(!ready)('Project memory', () => {
     expect((await admin.call('memory.list', { limit: 1 })).state.confirmed).toBe(true)
 
     const download = page.waitForEvent('download')
-    await library().getByRole('button', { name: 'Export MEMORY.md', exact: true }).click()
+    await library().getByRole('button', { name: 'More memory actions', exact: true }).click()
+    await library().getByRole('menuitem', { name: 'Export MEMORY.md', exact: true }).click()
     const file = await download
     expect(file.suggestedFilename()).toMatch(/\.md$/)
     const text = readFileSync((await file.path())!, 'utf8')

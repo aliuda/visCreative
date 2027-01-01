@@ -74,7 +74,9 @@ button.memory-anchor:hover { color: var(--vis-text); border-color: var(--vis-bor
 .memory-menu-anchor { position: relative; }
 .memory-menu { --vis-panel: var(--vis-surface-hud); --vis-panel-border: var(--vis-border-hud); position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; min-width: 168px; padding: 4px; background: var(--vis-panel); border: 1px solid var(--vis-panel-border); border-radius: var(--vis-radius-sm); box-shadow: var(--vis-shadow); }
 .memory-menu [role=menuitem] { padding: 6px 10px; border: 0; background: transparent; text-align: left; border-radius: 4px; }
-.memory-menu [role=menuitem]:hover:not([aria-disabled=true]), .memory-menu [role=menuitem]:focus-visible { background: var(--vis-node); outline: none; }
+.memory-menu:focus { outline: none; }
+.memory-menu [role=menuitem]:is(:hover:not([aria-disabled=true]), :focus-visible) { background: var(--vis-fill-hover); }
+.library-panel .memory-menu [role=menuitem]:focus-visible { outline: 2px solid var(--vis-focus); outline-offset: -2px; }
 .memory-menu [role=menuitem].is-danger { color: var(--vis-danger); }
 .memory-menu [role=menuitem][aria-disabled=true] { color: var(--vis-text-faint); cursor: not-allowed; }
 .memory-menu-note { display: flex; gap: 6px; max-width: 220px; margin: 4px 0 2px; padding: 6px 10px 2px; border-top: 1px solid var(--vis-panel-border); color: var(--vis-text-dim); font-size: 11px; line-height: 1.5; }
@@ -163,10 +165,6 @@ button.memory-anchor:hover { color: var(--vis-text); border-color: var(--vis-bor
 .memory-table th[scope=row] { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 400; }
 .memory-table thead th { color: var(--vis-text-faint); font-weight: 400; }
 .memory-usage > .memory-quiet { justify-self: start; }
-
-/* Phase 2: the action bar under the search row */
-.memory-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.memory-settings-button { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 
 /* Anchor thumbnails: the pinned frame sits inside the chip, a broken file falls back to the link glyph */
 .memory-anchor.has-thumb { padding-left: 2px; }

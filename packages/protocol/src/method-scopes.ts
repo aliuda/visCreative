@@ -49,7 +49,7 @@ export const GLOBAL_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
 export const WORK_ADMITTED: ReadonlySet<MethodName> = new Set<MethodName>([
   'events.subscribe', 'presence.update', 'canvas.get', 'canvas.apply', 'canvas.agentOperations', 'slot.history', 'history.search',
   'text.propose', 'text.proposal.list', 'text.proposal.resolve', 'text.requestDelete',
-  'session.create', 'session.list', 'session.agentOptions', 'session.setAgentConfig', 'session.setApprovalMode', 'session.rename',
+  'session.create', 'session.list', 'session.agentOptions', 'session.agentCommands', 'session.setAgentConfig', 'session.setApprovalMode', 'session.rename',
   'session.resetTitle', 'session.setTitle', 'session.sendMessage', 'session.compact', 'session.stop', 'session.sendNow', 'session.respondApproval',
   'session.resumeQueue', 'session.clearQueue', 'session.retryMessage', 'session.getTranscript',
   'handOver.plan', 'handOver.start', 'handOver.end', 'handOver.report',

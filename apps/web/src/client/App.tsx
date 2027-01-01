@@ -52,7 +52,7 @@ import { TimelineEditor, type TimelineReviewRequest } from '@vis/timeline-ui'
 import '@vis/timeline-ui/timeline.css'
 import { timelineEditorHost, useTimelineEditorNodes } from './timeline-editor'
 // RFC 0027: library shell, media and settings hosts, and per-project panel preferences.
-import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, LibraryRunControls, PreviewAssetMetadata, SettingPicker, SettingsHeader, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
+import { GroupIntoSettingDialog, LIBRARY_ASSET_MIME, LibraryPanel, PreviewAssetMetadata, SettingPicker, libraryShellMessages, readLibraryPreference, writeLibraryPreference, type LibraryHost, type LibraryTab, type MemoryFocusRequest } from '@vis/library-ui'
 import '@vis/library-ui/library.css'
 import { libraryCanvasDrop, libraryHost, placeLibraryAsset } from './library-host'
 import { createScriptSettingsHost, createSettingsHost } from './library-settings-host'
@@ -901,7 +901,6 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
   // Memoized: a mounted but hidden Library must not render with every App update
   const libraryPanel = useMemo(() => assetLibraryHost && spaceId && libraryPreference.projectId === spaceId && libraryUsedIn === spaceId
     ? <LibraryPanel key={spaceId} docked host={assetLibraryHost} tab={libraryPreference.tab} onTabChange={setLibraryTab} memoryFocus={memoryFocus}
-      settingsHeader={<SettingsHeader host={assetLibraryHost} runControls={<LibraryRunControls host={assetLibraryHost} kind="merge" />} />}
       {...(isSample ? {} : { renderGroupIntoSetting: (assetIds: string[], close: () => void) => <GroupIntoSettingDialog host={assetLibraryHost} assetIds={assetIds} onClose={close} onGrouped={close} /> })} /> : null,
     [assetLibraryHost, isSample, spaceId, libraryPreference, libraryUsedIn, setLibraryTab, memoryFocus])
   const dropLibraryMedia = useCallback((data: DataTransfer, at: { x: number; y: number }) => libraryCanvasDrop(conn, data, at, ops => actions.onApply!(ops), fail(() => libraryMessages.import)), [conn, actions, fail, libraryMessages.import])
@@ -1234,6 +1233,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
           onAddSkill={skill => setSelectedSkills(list => list.some(item => skillKey(item.name) === skillKey(skill.name)) ? list : [...list, { ...skill }])}
           onRemoveSkill={name => setSelectedSkills(list => list.filter(skill => skillKey(skill.name) !== skillKey(name)))}
           onAgentOptions={async sessionId => (await conn.rpc.call('session.agentOptions', { sessionId })).models}
+          onAgentCommands={async sessionId => (await conn.rpc.call('session.agentCommands', { sessionId })).commands}
           onSetAgentConfig={async (sessionId, config) => { await conn.rpc.call('session.setAgentConfig', { requestId: rid(), sessionId, ...config }) }}
           onSend={onSend}
           onCompact={async sessionId => { await conn.rpc.call('session.compact', { requestId: rid(), sessionId }) }}

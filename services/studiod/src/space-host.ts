@@ -31,7 +31,7 @@ import { createSeriesRegistry, type SeriesRegistry } from './series-registry'
 import { newId, VisError } from '@vis/domain'
 import { createGenerationService, type GenerationService, type GenerationServiceDeps, type GenerationQuota, type ProviderAdapter, type ProviderDefaults } from '@vis/generation'
 import { type AppDb, appSchema, and, asc, desc, eq, inArray, isNull, fingerprint, openSpaceDb, openSpaceDbReadOnly, type SpaceDb, spaceSchema, type SpaceTx } from '@vis/storage'
-import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent, type TurnSpeed } from '@vis/protocol'
+import { memoryOrganizeTaskText, PROJECT_NAME_MAX, type AgentCommand, type AgentKind, type AgentModelOption, type GenerationLimits, type MediaTaskProgress, type MethodParams, type SpaceCreateInput, type SpaceKind, type SpaceSeries, type SpaceSummary, type TransientEvent, type TurnSpeed } from '@vis/protocol'
 import { type AgentEvent, type AgentRuntimePort, createSessionService, type RequestApproval, reserveWritableRoots, type SessionService } from '@vis/workbench-core'
 import { listProjectSkills, validateDirectory } from './filesystem'
 import { createWorkService, type WorkService } from './work-service'
@@ -62,9 +62,10 @@ export type AgentRuntimeFactory = ((ctx: { spaceId: string; dir: string; db: Spa
 export type AgentRuntimes = Partial<Record<AgentKind, AgentRuntimeFactory>>
 
 type AgentOptionsCache = Map<AgentKind, { expiresAt: number; result: Promise<AgentModelOption[]> }>
+type AgentCommandsCache = Map<AgentKind, { expiresAt: number; result: Promise<AgentCommand[]> }>
 
 /** Route calls to the runtime matching the session agentKind. */
-function routeByAgentKind(db: SpaceDb, runtimes: Partial<Record<AgentKind, ReturnType<AgentRuntimeFactory>>>, optionsCache: AgentOptionsCache, now: () => number): AgentRuntimePort & { dispose(): Promise<void> } {
+function routeByAgentKind(db: SpaceDb, runtimes: Partial<Record<AgentKind, ReturnType<AgentRuntimeFactory>>>, optionsCache: AgentOptionsCache, commandsCache: AgentCommandsCache, now: () => number): AgentRuntimePort & { dispose(): Promise<void> } {
   const pick = (sessionId: string) => {
     const kind = db.select({ kind: spaceSchema.sessions.agentKind }).from(spaceSchema.sessions).where(eq(spaceSchema.sessions.id, sessionId)).get()?.kind
     const runtime = kind && Object.hasOwn(runtimes, kind) ? runtimes[kind] : undefined
@@ -87,6 +88,23 @@ function routeByAgentKind(db: SpaceDb, runtimes: Partial<Record<AgentKind, Retur
         return models
       } catch (error) {
         optionsCache.delete(kind)
+        throw error
+      }
+    },
+    async agentCommands(kind) {
+      const cached = commandsCache.get(kind)
+      if (cached && cached.expiresAt > now()) return cached.result
+      const runtime = Object.hasOwn(runtimes, kind) ? runtimes[kind] : undefined
+      if (!runtime?.agentCommands) return []
+      const result = Promise.resolve().then(() => runtime.agentCommands!(kind))
+      const entry = { expiresAt: Infinity, result }
+      commandsCache.set(kind, entry)
+      try {
+        const commands = await result
+        entry.expiresAt = now() + 5 * 60_000
+        return commands
+      } catch (error) {
+        commandsCache.delete(kind)
         throw error
       }
     },
@@ -125,6 +143,7 @@ export type SpaceHostOptions = {
   keepAwake?: () => import('./keep-awake').KeepAwake
   handOverWatchMs?: number
   agentOptionsCache?: AgentOptionsCache
+  agentCommandsCache?: AgentCommandsCache
   suspended?: boolean
   preserveRootPath?: boolean
   pollIntervalMs?: number
@@ -316,7 +335,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
       factory.modelsSupported = !!instance.agentOptions
       return [[kind, instance]]
     }),
-  ), opts.agentOptionsCache ?? new Map(), now)
+  ), opts.agentOptionsCache ?? new Map(), opts.agentCommandsCache ?? new Map(), now)
   const runtime = sample ? localOnly(agents, ['interruptTurn', 'terminateTurn', 'dispose']) : agents
   sessions = createSessionService({ db, ...(opts.admission ? { isFrozen: opts.admission.isFrozen } : {}), runtime, rootPath, assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: options => opts.skillLibrary?.effective(rootPath, options) ?? listProjectSkills(rootPath), assertWorkDir, now,
     ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
@@ -475,6 +494,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
   const now = deps.now ?? Date.now
   const hosts = new Map<string, SpaceHost>()
   const agentOptionsCache: AgentOptionsCache = new Map()
+  const agentCommandsCache: AgentCommandsCache = new Map()
   const a = appSchema
   /** Every folder a project may own or its Agents may write, deleted projects included, since they can come back. */
   function recordedPaths(): RecordedPaths {
@@ -523,7 +543,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!row) return undefined
     if (row.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, localOnlySample: isSample(spaceId), kind: row.kind, agentOptionsCache, workSlots, suspended, preserveRootPath: true, workingHabits, skillLibrary,
+    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, localOnlySample: isSample(spaceId), kind: row.kind, agentOptionsCache, agentCommandsCache, workSlots, suspended, preserveRootPath: true, workingHabits, skillLibrary,
       seriesLibraries: series.libraries, seriesMembership: () => series.membership(spaceId), detachSeriesPending: row.seriesDetachPending }, row.rootPath)
     hosts.set(spaceId, host)
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()

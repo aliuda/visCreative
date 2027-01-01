@@ -1,9 +1,10 @@
 import { CloseIcon, describeError, useLocale, useMessages } from '@vis/ui-kit'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import { MediaTab } from './media/MediaTab'
 import { scopeKey, useScopeHandover } from './media/use-asset-session'
 import { libraryMediaFiles } from './media/state'
 import { libraryShellMessages } from './messages'
+import { NewSetting } from './settings/NewSetting'
 import { SettingsTab } from './settings/SettingsTab'
 import type { LibraryHost, LibraryTab } from './types'
 import { LibraryRunControls } from './LibraryRunControls'
@@ -11,16 +12,16 @@ import { useSeriesSettings } from './settings/series-data'
 import { seriesUpdateCount } from './settings/series-model'
 import { seriesMessages } from './settings/series-messages'
 import { useFormat } from '@vis/ui-kit'
+import { ActionMenu } from './memory/ActionMenu'
 import { useMemory } from './memory/data'
 import { downloadText } from './memory/download'
 import { memoryMessages } from './memory/messages'
 import { MemoryTab, type MemoryFocusRequest, type MemoryPanelDialog } from './memory/MemoryTab'
 import { memoryReviewCount, seriesMemoryUpdateCount } from './memory/model'
-import { GearIcon } from './memory/icons'
 
 // The right-hand library panel (RFC 0027). The host owns open state and the selected tab so both persist per project.
-export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsHeader, renderGroupIntoSetting, memoryFocus }: {
-  host: LibraryHost; tab: LibraryTab; onTabChange(tab: LibraryTab): void; settingsHeader?: ReactNode
+export function LibraryPanel({ host, tab, onTabChange, docked = false, renderGroupIntoSetting, memoryFocus }: {
+  host: LibraryHost; tab: LibraryTab; onTabChange(tab: LibraryTab): void
   /** Fills a pane of the host's dock, which brings the width and the control that closes it */
   docked?: boolean
   renderGroupIntoSetting?(assetIds: string[], close: () => void): ReactNode
@@ -49,6 +50,8 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
     const timer = setTimeout(() => setQuery(search), 220)
     return () => clearTimeout(timer)
   }, [search])
+  // An error is about what was done in one tab, whichever way the panel leaves it
+  useEffect(() => setError(''), [shown])
   const importFiles = async (files: File[]) => {
     const media = libraryMediaFiles(files)
     try {
@@ -71,6 +74,28 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
     if ((shown === 'memory') !== (next === 'memory')) { setSearch(''); setQuery('') }
     onTabChange(next)
   }
+  // A bare Shift, as in a screenshot shortcut, turns :focus-visible on for a tab the author clicked. A mark holds the ring back,
+  // but only on a tab whose focus came from the press itself: a browser may not focus it, or the press may be a right click.
+  const pressing = useRef(false)
+  // The tab that was active when the whole window lost focus; coming back to the window is not the keyboard either
+  const windowLeft = useRef<HTMLElement | null>(null)
+  const pressTab = (event: MouseEvent<HTMLElement>) => {
+    if (event.button !== 0) return
+    if (document.activeElement === event.currentTarget) { event.currentTarget.dataset.pointer = ''; return }
+    // The browser moves the focus right after this event. Not a timer: Chromium can hold those back until after the next key
+    pressing.current = true
+    window.addEventListener('mouseup', () => { pressing.current = false }, { once: true, capture: true })
+  }
+  const focusTab = (event: FocusEvent<HTMLElement>) => {
+    if (pressing.current) event.currentTarget.dataset.pointer = ''
+    else if (windowLeft.current !== event.currentTarget) delete event.currentTarget.dataset.pointer
+    pressing.current = false
+    windowLeft.current = null
+  }
+  const leaveTab = (event: FocusEvent<HTMLElement>) => {
+    if (document.activeElement === event.currentTarget) windowLeft.current = event.currentTarget
+    else delete event.currentTarget.dataset.pointer
+  }
   // An entity anchor chip opens the settings tab filtered to that setting
   const showSetting = (name: string) => { setSearch(name); onTabChange('settings') }
   return (
@@ -85,8 +110,9 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
       <header className="library-panel-header">
         <div role="tablist" aria-label={m.library}>
           {tabs.map(value => (
-            <button key={value} id={`library-tab-${value}`} aria-controls="library-tab-content" type="button" role="tab" tabIndex={shown === value ? 0 : -1} aria-selected={shown === value} onClick={() => switchTab(value)} onKeyDown={event => {
+            <button key={value} id={`library-tab-${value}`} aria-controls="library-tab-content" type="button" role="tab" tabIndex={shown === value ? 0 : -1} aria-selected={shown === value} onClick={() => switchTab(value)} onMouseDown={pressTab} onFocus={focusTab} onBlur={leaveTab} onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+              delete event.currentTarget.dataset.pointer
               event.preventDefault()
               const index = tabs.indexOf(shown)
               const next = event.key === 'Home' ? tabs[0]! : event.key === 'End' ? tabs.at(-1)! : tabs[(index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]!
@@ -97,20 +123,22 @@ export function LibraryPanel({ host, tab, onTabChange, docked = false, settingsH
         </div>
         {docked ? null : <button type="button" className="library-panel-close" aria-label={m.close} onClick={host.onClose}><CloseIcon /></button>}
       </header>
+      {/* The same two lines in every tab: search with the button that adds something, then what an Agent can do here */}
       <div className="library-panel-tools">
         <div className="library-search-row"><input type="search" aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} />
-          {shown === 'media' && canImport ? <button onClick={() => upload.current?.click()}>{m.import}</button> : null}
+          {shown === 'media' && canImport ? <button type="button" onClick={() => upload.current?.click()}>{m.import}</button> : null}
+          {shown === 'settings' ? <NewSetting host={host} onOpen={() => setError('')} /> : null}
           {shown === 'memory' ? <button type="button" onClick={() => setCreatingMemory(true)}>{mm.create}</button> : null}
         </div>
-        {/* Memory's own action bar: Organize memory and Save as skill draft beside the export, and the settings for both */}
-        {shown === 'memory' ? <div className="memory-actions" role="group" aria-label={mm.actionsLabel}>
-          {host.sendMemoryTask ? <button type="button" title={mm.organizeHint} onClick={() => setMemoryDialog('organize')}>{mm.organize}</button> : null}
-          {host.createSkillDraft ? <button type="button" title={mm.skillDraftHint} onClick={() => setMemoryDialog('skillDraft')}>{mm.skillDraft}</button> : null}
-          <button type="button" title={mm.exportHint} onClick={() => void exportMemory()}>{mm.export}</button>
-          <button type="button" className="memory-settings-button" title={mm.memorySettings} onClick={() => setMemoryDialog('settings')}><GearIcon /><span>{mm.memorySettings}</span></button>
-        </div> : null}
-        {/* Labeling acts on media; the settings tab brings its own merge-run controls; memory runs start from the bar above. */}
-        {shown === 'media' ? settings ? <LibraryRunControls host={host} kind="label" /> : null : shown === 'settings' ? settingsHeader : null}
+        {/* Labeling acts on media and grouping makes settings; memory runs bring their own dialog. What is used less waits in the menu. */}
+        {shown === 'memory' ? <div className="library-run-actions" role="group" aria-label={mm.actionsLabel}>
+          {host.sendMemoryTask ? <button type="button" className="library-run-start" title={mm.organizeHint} onClick={() => setMemoryDialog('organize')}>{mm.organize}</button> : null}
+          <ActionMenu label={mm.moreActions} items={[
+            ...(host.createSkillDraft ? [{ key: 'skillDraft', label: mm.skillDraft, title: mm.skillDraftHint, onSelect: () => setMemoryDialog('skillDraft') }] : []),
+            { key: 'export', label: mm.export, title: mm.exportHint, onSelect: () => void exportMemory() },
+            { key: 'settings', label: mm.memorySettings, onSelect: () => setMemoryDialog('settings') },
+          ]} />
+        </div> : settings ? <LibraryRunControls key={shown} host={host} kind={shown === 'media' ? 'label' : 'merge'} /> : null}
         {error ? <p role="alert">{error}</p> : null}
       </div>
       {canImport ? <input ref={upload} hidden type="file" aria-label={m.import} multiple accept="image/*,video/*,audio/*" onChange={event => { void importFiles([...(event.currentTarget.files ?? [])]); event.currentTarget.value = '' }} /> : null}

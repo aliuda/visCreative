@@ -71,6 +71,8 @@
 - 四列：待办、进行中、待审阅、已完成。列头是圆点、列名和数量。只有待办列有「+」。
 - 已完成列只显示最近 7 天，底部「更早的 N 项」点开后展开。
 
+  **Amendment (2027-01-01):** Empty columns render no placeholder text (`None` removed; the header count already reads `0`). The To do create button moves out of the column header into the column body as a quiet full-width `+ New to do` row so all four column headers share the same height. The Done column’s older-items toggle uses the same quiet borderless fold row with a rotating chevron as the session work tree (`WorkTree`), expanding older items directly underneath it.
+
 ### 4.2 卡片（看板版）
 
 看板卡片保留以下信息量；侧栏使用 0010 的简化卡片：

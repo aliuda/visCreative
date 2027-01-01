@@ -16,11 +16,14 @@ describe('Total paid usage and agent quotas', () => {
     const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'en', setLocale() {}, children: createElement(GenerationUsage, {
       usage, error: '', spaceId: undefined, onClose() {}, async onCancel() {}, async onRegenerate() {}, async onRecheck() {}, onSelectProject() {},
     }) }))
-    expect(html).toContain('images 1,000')
+    expect(html).toContain('aria-label="Images"')
+    expect(html).toContain('>1,000</strong>')
     expect(html).toContain('<span>1,000 / 2,000</span>')
     expect(html).toContain('Unlimited')
     expect(html).toContain('Generation failed')
     expect(html).toContain('The generation service returned an error')
+    expect(html).toContain('title="failed-job"')
+    expect(html).not.toContain('<code>')
     expect(html).not.toMatch(/[㐀-鿿]/)
   })
 
@@ -31,13 +34,26 @@ describe('Total paid usage and agent quotas', () => {
       limits: { maxConcurrent: 3, dailyImage: 2, dailyVideo: 0, dailyAudio: 1 },
       jobs: [{ jobId: 'audio-job', kind: 'audio', status: 'succeeded', outputs: [], targets: [] }],
     }
-    const html = renderToStaticMarkup(createElement(GenerationUsage, {
+    const html = renderToStaticMarkup(createElement(LocaleProvider, { locale: 'zh-CN', setLocale() {}, children: createElement(GenerationUsage, {
       usage, error: '', spaceId: undefined, onClose() {}, async onCancel() {}, async onRegenerate() {}, async onRecheck() {}, onSelectProject() {},
-    }))
-    expect(html).toContain(`<p>${formatter('zh-CN').dateTime(new Date('2026-10-29T00:00:00').getTime(), { year: 'numeric', month: '2-digit', day: '2-digit' })} · 全部付费提交：图片 7 · 视频 3 · 音频 9</p>`)
-    expect(html).toContain('Agent 已用 / 上限：图片 <span>1 / 2</span> · 视频 <span>1 / 不限</span> · 音频 <span class="is-over">2 / 1</span>')
-    expect(html).toContain('音频 · 已完成')
-    expect(html).toContain('包括失败和取消的任务。最大并发 3。')
+    }) }))
+    const date = formatter('zh-CN').dateTime(new Date('2026-10-29T00:00:00').getTime(), { year: 'numeric', month: '2-digit', day: '2-digit' })
+    expect(html).toContain(`全部项目 · ${date}`)
+    expect(html).toContain('aria-label="图片"')
+    expect(html).toContain('>7</strong>')
+    expect(html).toContain('<span>1 / 2</span>')
+    expect(html).toContain('aria-label="视频"')
+    expect(html).toContain('>3</strong>')
+    expect(html).toContain('<span>1 / 不限</span>')
+    expect(html).toContain('aria-label="音频"')
+    expect(html).toContain('>9</strong>')
+    expect(html).toContain('<span class="is-over">2 / 1</span>')
+    expect(html).toContain('class="generation-usage-bar is-unlimited"')
+    expect(html).toContain('class="generation-usage-bar-fill is-warn" style="width:100%"')
+    expect(html).toContain('class="generation-usage-job-kind">音频</span>')
+    expect(html).toContain('class="generation-usage-job-status">已完成</span>')
+    expect(html).toContain('包括失败和取消的任务。')
+    expect(html).toContain('<span>最大并发</span><strong>3</strong>')
   })
 
   it('unlimited usage shows no warning; reaching but not exceeding the limit also shows no warning', () => {

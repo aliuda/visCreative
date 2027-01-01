@@ -1,6 +1,6 @@
 // Contract between SessionService and AgentRuntime. SessionService stores intent and decides when to deliver;
 // AgentRuntime manages runtime instances and native protocols, reporting runtime events to SessionService.
-import type { AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, HandOverBlock, HandOverLimits, SkillView, TitleSource, TranscriptItem, TransientEvent, TurnTiming, TurnUsage } from '@vis/protocol'
+import type { AgentCommand, AgentKind, AgentModelOption, ApprovalDecision, ApprovalKind, HandOverBlock, HandOverLimits, SkillView, TitleSource, TranscriptItem, TransientEvent, TurnTiming, TurnUsage } from '@vis/protocol'
 import type { TurnClock } from './turn-clock'
 
 export type ApprovalRequest = {
@@ -52,6 +52,8 @@ export type DispatchInput = {
   contextUnchanged?: boolean
   /** RFC 0062: this turn belongs to an active hand-over. Absent on every ordinary turn, which must launch exactly as before. */
   handOver?: TurnHandOver
+  /** Verified native harness slash command to send bare without host context wrappers (or route to a native RPC). */
+  nativeCommand?: { name: string; args: string }
 }
 
 export type TurnHandOver = { role: 'lead' | 'child'; limits: HandOverLimits }
@@ -76,6 +78,7 @@ export class DispatchError extends Error {
 
 export interface AgentRuntimePort {
   agentOptions?(agentKind: AgentKind, options: { model?: string }): Promise<AgentModelOption[]>
+  agentCommands?(agentKind: AgentKind): Promise<AgentCommand[]>
   /**
    * RFC 0062: whether this session's Agent can take part in a hand-over. Never starts the Agent or reads a sign-in; missing
    * means it cannot. A turn dispatched with handOver that cannot get full reach must be refused with
@@ -107,6 +110,7 @@ export type AgentEvent =
   | { type: 'turn_waiting'; sessionId: string; turnId: string; waiting: boolean }
   | { type: 'turn_ended'; sessionId: string; turnId: string; status: 'completed' | 'failed' | 'interrupted'; /** Why it failed, when the Agent said so */ detail?: string; /** Token usage of this turn, when the Agent reported it */ usage?: TurnUsage; timing?: TurnTiming }
   | { type: 'context_compacted'; sessionId: string }
+  | { type: 'commands'; sessionId: string; commands: AgentCommand[] }
   /** RFC 0062: the app said yes during a hand-over, but the Agent offered no answer that stays within it. For the report. */
   | { type: 'refused'; sessionId: string; turnId: string; reason: string; subject: string }
 

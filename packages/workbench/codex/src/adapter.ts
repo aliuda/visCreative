@@ -2,13 +2,18 @@ import { codexSandbox, proxyEnvironment } from './descriptor'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type AgentKind, AgentModelOption, TurnUsage } from '@vis/protocol'
+import { type AgentCommand, type AgentKind, AgentModelOption, TurnUsage } from '@vis/protocol'
 import { activeHandOver, type SpaceDb } from '@vis/storage'
 import { agentInstructions, type AgentEvent, type AgentRuntimePort, type AgentStreamEvent, type ApprovalRequest, type ChildLike, type CompactInput, createRpcPeer, type DispatchInput, DispatchError, exitInstance, freshConversation, markInstanceReady, type RequestApproval, RpcRequestError, type SpawnFn, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt } from './prompt'
 import { SYSTEM_PROXY_FEATURE, type SystemProxyProbe } from './system-proxy'
 import { translate } from './translate'
 import { agentPath, killTree, nodeChildEnv, spawnAgentProcess, stopGroupOnExit, prepareSandbox, resolveExecutable, skillRoots } from '@vis/workbench-core'
+
+const CODEX_NATIVE_COMMANDS: readonly AgentCommand[] = [
+  { name: 'compact', description: 'Compact conversation context', execution: 'compact' },
+  { name: 'review', description: 'Review uncommitted changes or follow custom review instructions', argumentHint: '[instructions]', execution: 'prompt' },
+]
 
 /** macOS uses outer Seatbelt protection; Windows has no isolation; other cases without isolation remain read-only. */
 export const SANDBOX = 'read-only'
@@ -673,6 +678,10 @@ export function createCodexRuntime(
       }
     },
 
+    async agentCommands() {
+      return [...CODEX_NATIVE_COMMANDS]
+    },
+
     async handOverReadiness(sessionId) {
       return prepareSandbox({ ...sandboxOptions(opts.workDir(sessionId)), reach: 'full', dryRun: true }).reach === 'full' ? { ready: true } : { ready: false, blocked: 'sandbox_unavailable' }
     },
@@ -700,6 +709,19 @@ export function createCodexRuntime(
           thread = await step(run.peer.request('thread/start', threadParams))
         }
         opened(String(thread?.thread?.id ?? input.resumeId))
+        if (input.nativeCommand?.name === 'review') {
+          const target = input.nativeCommand.args
+            ? { type: 'custom', instructions: input.nativeCommand.args }
+            : { type: 'uncommittedChanges' }
+          sent()
+          try {
+            const started: any = await step(run.peer.request('review/start', { threadId: run.threadId, delivery: 'inline', target }))
+            return started?.turn?.id ?? null
+          } catch (error) {
+            if (error instanceof RpcRequestError && error.code === -32601) throw new Error('This Codex version does not support /review')
+            throw error
+          }
+        }
         const overrides = await turnOverrides(input.agentConfig, request => step(run.peer.request('model/list', request)))
         const request = {
           threadId: run.threadId,
