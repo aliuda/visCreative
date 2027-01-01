@@ -247,11 +247,11 @@ A few principles hold everything together:
 Previews of the desktop app for **Apple silicon Macs** and **Windows 10/11 x64** are on the [Releases](https://github.com/aliuda/visCreative/releases) page; [everythingviscreative.com](https://everythingviscreative.com) has the project overview.
 
 <!-- release:begin -->
-**Latest preview: [0.2.0-preview.6](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.6)** (2026-12-31)
+**Latest preview: [0.2.0-preview.7](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.7)** (2027-01-01)
 
-Know when to update. From this version on, the app quietly tells you in the header when a new preview is out and links to its release page. You still download and install it by hand.
+Plugins and a new theme. Settings has a new Plugins page. Switch to the Deep Sea theme, see how fast an Agent writes, or import a plugin of your own. Both included plugins start off.
 
-[macOS (Apple silicon)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.6/visCreative-0.2.0-preview.6-arm64.dmg) · [Windows (x64)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.6/visCreative-0.2.0-preview.6-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.6/SHA256SUMS)
+[macOS (Apple silicon)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/visCreative-0.2.0-preview.7-arm64.dmg) · [Windows (x64)](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/visCreative-0.2.0-preview.7-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/SHA256SUMS)
 <!-- release:end -->
 
 - **macOS:** download the `.dmg`, drag visCreative to Applications and open it. The preview is not notarized yet, so macOS blocks the first launch: allow it in **System Settings › Privacy & Security › Open Anyway**. Data lives in `~/Library/Application Support/visCreative`.

@@ -1,0 +1,54 @@
+{
+  "version": "0.2.0-preview.7",
+  "date": "2027-01-01",
+  "headline": {
+    "zh": "插件和深海主题",
+    "en": "Plugins and a new theme"
+  },
+  "summary": {
+    "zh": "设置里新增了插件页面：可以换上深海主题、查看 Agent 的输出速度，也可以导入自己写的插件。两个内置插件默认关闭。",
+    "en": "Settings has a new Plugins page. Switch to the Deep Sea theme, see how fast an Agent writes, or import a plugin of your own. Both included plugins start off."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "设置 → 插件：查找、启用和设置插件，也可以导入本地插件文件夹，安装前先看清它会用到什么。插件只提供数据，应用不会运行其中的代码。",
+      "en": "Settings → Plugins: find, turn on and set up plugins, or import a local plugin folder after reviewing what it uses. Plugins only provide data, and the app never runs code from them."
+    },
+    {
+      "category": "added",
+      "zh": "深海主题：深蓝色界面搭配青色强调色，随时可以恢复默认主题。",
+      "en": "Deep Sea theme: dark blue surfaces with a cyan accent. You can go back to the default theme at any time."
+    },
+    {
+      "category": "added",
+      "zh": "输出速度：可以显示在对话、画布或可调宽度的左侧边栏中。实时速度是估算值，并非每个 Agent 都能显示，例如 Claude 只提供每轮结束后的数据。",
+      "en": "Output speed: show it in the chat, on the canvas or in a resizable left sidebar. Live speed is an estimate and not every Agent has it. Claude, for example, only has figures after each turn."
+    },
+    {
+      "category": "improved",
+      "zh": "在消息中选用的 Skill 现在直接嵌在文字里，放在哪里就留在哪里，按退格键或点 × 即可移除。",
+      "en": "Skills you pick for a message now sit inside the text, right where you put them. Remove one with Backspace or its × button."
+    },
+    {
+      "category": "improved",
+      "zh": "请 Agent 把镜头剪成片，或添加配乐、字幕时，它会按指引优先在画布上交付可编辑的时间线，方便你直接调整镜头和节奏。",
+      "en": "When you ask an Agent to cut shots together or add music or captions, it is now guided to deliver an editable timeline on the canvas, so you can adjust shots and pacing yourself."
+    },
+    {
+      "category": "improved",
+      "zh": "分镜卡片的工具条和按钮更清晰：常用操作更醒目，批量生成和导出各自分组。",
+      "en": "Storyboard cards have a clearer toolbar and buttons: the main actions stand out, and batch generation and export are grouped separately."
+    },
+    {
+      "category": "improved",
+      "zh": "精简了 Claude 等多个 Agent 每次附带的说明和工具信息，为你的创作内容留出更多空间。",
+      "en": "Claude and several other Agents now carry shorter built-in instructions or tool lists, leaving more room for your own work."
+    },
+    {
+      "category": "fixed",
+      "zh": "拖动调整侧边栏宽度时切换到其他窗口，拖动会正常结束，不再跟着指针走。",
+      "en": "Switching to another window while resizing the dock now ends the drag, so its edge no longer follows the pointer."
+    }
+  ]
+}
