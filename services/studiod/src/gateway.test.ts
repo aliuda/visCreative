@@ -2760,7 +2760,8 @@ describe('Agent', () => {
     const params = { requestId: rid(), title: '  海报任务  ' }
     const result = await a.call('session.setTitle', params)
     expect(result).toEqual({ applied: true, title: '海报任务' })
-    const afterTitle = currentSeq(db)
+    // Settle both sessions' pending work cards before checking that title requests emit no further events.
+    const { seq: afterTitle } = await c.call('events.subscribe', { spaceId })
     expect(await a.call('session.setTitle', params)).toEqual(result)
     expect(await a.call('session.setTitle', { requestId: rid(), title: '海报任务' })).toEqual(result)
     expect(currentSeq(db)).toBe(afterTitle)
@@ -2774,7 +2775,7 @@ describe('Agent', () => {
     expect(c.notifications).toContainEqual(titleEvent)
     await c.call('session.rename', { requestId: rid(), sessionId, title: '用户标题' })
     const protectedParams = { requestId: rid(), title: 'Agent 改名' }
-    const afterUser = currentSeq(db)
+    const { seq: afterUser } = await c.call('events.subscribe', { spaceId })
     expect(await a.call('session.setTitle', protectedParams)).toEqual({ applied: false, reason: 'user_named', title: '用户标题' })
     expect(currentSeq(db)).toBe(afterUser)
     await c.call('session.resetTitle', { requestId: rid(), sessionId })
