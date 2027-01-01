@@ -3437,10 +3437,13 @@ describe('Work item gateway', () => {
     await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
     expect(c.notifications.find(n => n.params.type === 'work.itemChanged')).toMatchObject({ params: { payload: { workItemId: item.workItemId, changeCount: 0 } } })
     const session = await c.call('session.create', { requestId: rid(), title: '会话卡片' })
+    // A slow card scan can combine creation and rename into the first revision. Observe creation before renaming.
+    const latestCard = () => c.notifications.filter(n => n.params.type === 'work.itemChanged').at(-1)
+    await expect.poll(latestCard)
+      .toMatchObject({ params: { payload: { workItemId: session.workItemId, revision: 1, sessions: [{ sessionId: session.sessionId, title: session.title }] } } })
     c.notifications.length = 0
     await c.call('session.rename', { requestId: rid(), sessionId: session.sessionId, title: '新会话标题' })
-    // Creation responses and notifications may arrive in separate batches; wait for the renamed revision rather than taking a creation notification still in transit.
-    await expect.poll(() => c.notifications.filter(n => n.params.type === 'work.itemChanged').at(-1))
+    await expect.poll(latestCard)
       .toMatchObject({ params: { payload: { workItemId: session.workItemId, revision: 2, sessions: [{ sessionId: session.sessionId, title: '新会话标题' }] } } })
     const renamed = (await c.call('work.get', { workItemId: session.workItemId })).item
     c.notifications.length = 0
