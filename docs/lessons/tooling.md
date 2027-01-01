@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A session can be renamed before its first work card arrives
+
+The [gateway test](../../services/studiod/src/gateway.test.ts) saw the new title at revision 1. After a slow scan the [gateway](../../services/studiod/src/gateway.ts) can combine creation and rename in one refresh, as [RFC 0003](../rfc/0003-core-contracts.md) allows. When testing a revision change, wait for the original card before sending the rename.
+
 ## A public author override can flag existing README links
 
 During [plugin development](../rfc/0067-custom-plugins.md), the staged privacy check flagged unchanged public links in both READMEs. A per-command `git -c user.name=…` override also changes the personal terms the hook sees. Set the author and committer through Git’s per-commit identity environment variables instead. Keep the hook enabled and check both identities in the resulting commit.
