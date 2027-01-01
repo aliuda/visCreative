@@ -736,6 +736,8 @@ Wait for the exact text within the thread's accessible article and verify that t
 - **Instead:** in a render test, press each platform's own gesture (`process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End'`); for a native field `ControlOrMeta+End` is no help, since Cmd+End maps to nothing either (CodeMirror binds Mod-End itself, so the writing e2e can use it). A list claims only bare arrows and lets modified arrows move the caret.
 - **Found in:** `packages/workbench/ui/src/SessionPanel.tsx` (`pickerKey`), `apps/web/src/client/composer-mention-render.test.ts` (2026-12-20).
 
+The [Cmd+Down test](../../apps/web/src/client/composer-mention-render.test.ts) reported offset 4 at the end of a nine-character draft after the switch to contenteditable. Chromium put the second line in its own block, so `focusOffset` counted only that line. Check that the selection is collapsed inside the editor and use [the composer's linear caret](../../packages/workbench/ui/src/ComposerInput.tsx) to count across line breaks and skill capsules.
+
 ## A canvas render test must wait for the opening fit and read compared rectangles together
 
 - **Symptom:** `collaboration-render.test.ts` failed on a macOS runner: a name tag was 236px from the top where the ring under it was at 111px, and in another run a ring sat 360px to the right of its node.
