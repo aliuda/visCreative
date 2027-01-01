@@ -36,6 +36,13 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
         }
         function Harness() {
           const inputRef = useRef(null)
+          window.composerCaret = () => {
+            const selection = window.getSelection()
+            if (!selection?.isCollapsed || !inputRef.current.element.contains(selection.focusNode)) return null
+            // A contenteditable can split lines into separate nodes. Measure both offsets across the whole draft.
+            const { linear, caret } = inputRef.current.getState()
+            return [linear.length, caret]
+          }
           const [text, setText] = useState('')
           const [sending, setSending] = useState(false)
           return createElement(Composer, { inputRef, text, onTextChange: setText, sending, onSendingChange: setSending,
@@ -139,10 +146,7 @@ describe.skipIf(!existsSync(chromePath()))('Composer @ references', () => {
     await page.keyboard.press('ArrowUp')
     await expect.poll(() => options().allTextContents()).toEqual(['@Imagehero-shot.png'])
     await page.keyboard.press('Meta+ArrowDown')
-    expect(await page.evaluate(() => {
-      const sel = window.getSelection()
-      return sel ? [sel.focusNode?.textContent?.length, sel.focusOffset] : null
-    })).toEqual([9, 9])
+    expect(await page.evaluate('window.composerCaret()')).toEqual([9, 9])
     await expect.poll(() => options().allTextContents()).toEqual(['@Video'])
   })
 
