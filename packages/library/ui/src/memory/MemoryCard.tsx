@@ -1,9 +1,10 @@
 import type { MemoryAnchorView, MemoryEntryView, MemoryLinkView } from '@vis/protocol'
 import { useFormat, useMessages } from '@vis/ui-kit'
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { MemoryLibraryHost } from './host'
+import { ActionMenu } from './ActionMenu'
 import { AnchorChip, type AnchorActions } from './anchors'
-import { LockIcon, MoreIcon, NoIcon, PinIcon, WarnIcon } from './icons'
+import { LockIcon, NoIcon, PinIcon, WarnIcon } from './icons'
 import { memoryMessages } from './messages'
 import { MemoryLinks } from './MemoryLinks'
 import { seriesMemoryBadges, staleStillLoads, type EntryLink } from './model'
@@ -89,13 +90,9 @@ export function MemoryCard({ host, entry, successor, busy, highlighted = false, 
   </article>
 }
 
-/** A small menu button: arrow keys move between items, Escape and outside clicks close it and return focus. */
+/** Everything else the author can do with one entry; a locked entry keeps what it refuses in view and says why. */
 function CardMenu({ entry, busy, inSeries, skillDraft, onAction }: { entry: MemoryEntryView; busy: boolean; inSeries: boolean; skillDraft: boolean; onAction(action: MemoryCardAction): void }) {
   const m = useMessages(memoryMessages)
-  const [open, setOpen] = useState(false)
-  const button = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  const id = useId()
   const closed = entry.status === 'superseded' || entry.status === 'archived'
   // Series actions: compare and update only when a newer revision waits, reset only after local edits
   const badges = seriesMemoryBadges(entry)
@@ -111,30 +108,8 @@ function CardMenu({ entry, busy, inSeries, skillDraft, onAction }: { entry: Memo
       ...series, ...(skillDraft ? [{ action: 'skillDraft' as const, label: m.skillDraft }] : []),
       { action: 'archive', label: m.archive, refused: entry.locked }, { action: 'forget', label: m.forget, refused: entry.locked, danger: true },
     ]
-  useEffect(() => {
-    if (!open) return
-    menu.current?.querySelector<HTMLElement>('[role=menuitem]:not([aria-disabled=true])')?.focus()
-    const outside = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) setOpen(false) }
-    document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
-  }, [open])
-  const close = () => { setOpen(false); button.current?.focus() }
-  const keys = (event: KeyboardEvent) => {
-    const all = [...menu.current?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? []]
-    const index = all.indexOf(document.activeElement as HTMLElement)
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); all[(index + (event.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus() }
-    else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); (event.key === 'Home' ? all[0] : all.at(-1))?.focus() }
-    else if (event.key === 'Tab') setOpen(false)
-  }
-  return <span className="memory-menu-anchor">
-    <button ref={button} type="button" className="memory-toggle" aria-label={m.actions(entry.title)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} disabled={busy} onClick={() => setOpen(value => !value)}><MoreIcon /></button>
-    {open ? <div ref={menu} id={id} role="menu" aria-label={m.actions(entry.title)} className="memory-menu" onKeyDown={keys}>
-      {items.map(item => <button key={item.action} type="button" role="menuitem" tabIndex={-1} className={item.danger ? 'is-danger' : undefined}
-        aria-disabled={item.refused ? true : undefined} title={item.refused ? m.lockedRefuses : undefined}
-        onClick={() => { if (item.refused) return; setOpen(false); onAction(item.action) }}>{item.label}</button>)}
-      {items.some(item => item.refused) ? <p className="memory-menu-note"><LockIcon />{m.lockedRefuses}</p> : null}
-    </div> : null}
-  </span>
+  return <ActionMenu label={m.actions(entry.title)} disabled={busy}
+    items={items.map(({ action, label, refused, danger }) => ({ key: action, label, refused, danger, title: refused ? m.lockedRefuses : undefined, onSelect: () => onAction(action) }))}
+    note={items.some(item => item.refused) ? <p className="memory-menu-note"><LockIcon />{m.lockedRefuses}</p> : null} />
 }
 

@@ -106,6 +106,17 @@ An author can compact a Codex or Claude session's context by sending `/compact` 
 - **After any compaction,** requested or automatic, the next turn resends the session facts and the whole project-memory block.
 - **Limits.** Codex accepts no instructions for the summary, so `/compact` with extra text is refused in the composer for every Agent. Compaction calls the model and uses quota.
 
+### Native harness slash commands (2027-01-01)
+
+Each Agent harness can advertise its own native slash commands through `session.agentCommands` (UI-only, cached per Agent kind in `studiod` and updated live from session notifications).
+
+- **Conflict filtering.** Commands that would bypass host-managed controls, session lifecycle, or security/MCP boundaries (such as `/model`, `/effort`, `/speed`, `/permissions`, `/approval`, `/sandbox`, `/mcp`, `/clear`, `/new`, `/resume`, `/login`, `/logout`, `/exit`, `/config`, `/memory`, `/skills`) and any command marked terminal-only by the harness (`terminal_slash_commands` on Claude) are filtered out centrally in `packages/workbench/core/src/native-commands.ts`.
+- **Discovery by harness.**
+  - **Codex:** exposes `/compact` (`execution: 'compact'`, routed to `thread/compact/start`) and `/review` (`execution: 'prompt'`, optional `[instructions]`, routed to `review/start` with `uncommittedChanges` or `custom` target).
+  - **Claude Code:** reads `supportedCommands()` alongside `supportedModels()` in one catalog probe and refreshes from live `system/init` notifications (`terminal_slash_commands` excluded). `/compact` keeps its structured `session.compact` path; other allowed commands are sent as bare `/name [args]` prompts without host context wrappers.
+  - **ACP Agents (DeepSeek Harness, Antigravity, MiniMax Code, CodeBuddy):** capture `available_commands_update` during model probes, command probes, and live sessions (including updates arriving right after `session/new` / `session/resume` before `session/prompt`). Allowed commands are sent as bare `/name [args]` prompts in `session/prompt` without `<standing-rules>` / `turnPrompt` wrappers.
+- **State integrity.** Because bare native commands omit host facts and `<project-memory>` blocks, `SessionService` does not mark those blocks delivered on a native-command turn; if a prompt-executed `/compact` runs on an ACP harness, the delivered context and memory markers are cleared so the next ordinary turn resends them.
+
 ## DeepSeek Harness 适配器
 
 `@vis/agent-deepseek`，每回合启动一次 `dsh --profile acp --patch <空间>/agents/dsh-overlay.yml`（stdio 上的 ACP v1）：

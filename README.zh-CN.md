@@ -694,6 +694,7 @@ RFC 0010 升级保留历史事件与请求记录：旧游标重取当前快照�
 - [x] RFC 0066 [渐进式 MCP 工具列表](docs/rfc/0066-progressive-mcp.md)。`studiod` 按适配器自动选择 MCP 列表模式（Codex、Claude 等原生延迟加载 CLI 默认 `wide`，保留全量原生检索并将超长 schema 压至 ≤ 5 KB；DeepSeek 等全量加载及未探测 CLI 默认 `c2` 极简核心与中英意图检索；Antigravity 以 `c2` 搭配 `eagerMcpServers` 保留自动审批），已通过 Codex 0.180 / `dsh` 0.4.0-rc.1 / `agy` 1.6.4 零模型 loopback 探针、12 轮真实 Codex pilot、6 轮真实 DeepSeek `dsh` pilot、每回合 Token/缓存用量采集及 `agent-eval/compare-modes.ts` 验证。设置 `VIS_MCP_MODE` 可全局覆写（`VIS_MCP_MODE=flat` 恢复完整列表）。
 - [x] RFC 0067 [自定义插件](docs/rfc/0067-custom-plugins.md)。打开**设置 → 插件**，选择深色主题 **深海**，或在对话、画布和可调宽度的左侧边栏中显示 **输出速度**。两个插件默认都关闭。Codex 和 ACP 智能体可显示实时估算值。只有用量完整、计时可靠时才会显示单轮平均速度。Claude 的用时包含 SDK 启动时间。打开插件卡片即可选择显示哪些数据，也可以用一个 JSON 文件[编写本地插件](docs/plugins.md)。
 - [x] RFC 0005 [Codex 和 Claude 的 `/compact`](docs/rfc/0005-agent-adapters-and-mcp.md#compacting-on-request-compact-2026-12-25)：会话变长时，在 Codex 或 Claude 会话里发送 `/compact` 即可压缩 Agent 的上下文，聊天记录和画布都会保留。过程中显示进度，可以随时停止，失败时会说明原因。
+- [x] RFC 0005 [各 Agent 原生斜杠命令](docs/rfc/0005-agent-adapters-and-mcp.md#native-harness-slash-commands-2027-01-01)：各 Agent 适配器通过 `session.agentCommands` 公布自身安全的原生斜杠命令（覆盖 Codex、Claude Code 及 DeepSeek Harness、Antigravity、MiniMax Code、CodeBuddy 等 ACP Agent），自动过滤与宿主设置或安全边界冲突的命令，并在 `/` 菜单中与技能并列展示。
 - [ ] 已知问题：Windows 上的测试稳定性和一些 UI 小问题，清单见 [docs/known-issues.md](docs/known-issues.md)
 - [ ] 负载下的性能：Windows 上机器负载高时，单测和浏览器测试会超时（页面加载超过 5 秒、每个测试文件各自启动 studiod 和 Chrome）；浏览器 e2e 已改为同时跑 4 个文件，准备阶段的超时消失、总时长不变；下一步测量启动、首屏加载和单测并行度，并确认应用本身是否也会变慢
 - [ ] 「释放」：空闲时关闭项目（RFC 0011 推迟）

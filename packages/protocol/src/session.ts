@@ -160,6 +160,15 @@ export const AgentModelOption = z.object({
 })
 export type AgentModelOption = z.infer<typeof AgentModelOption>
 
+// Native slash commands advertised by an Agent harness, filtered against host-owned controls.
+export const AgentCommand = z.object({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]*$/).max(64),
+  description: z.string().max(300).default(''),
+  argumentHint: z.string().max(120).optional(),
+  execution: z.enum(['compact', 'prompt']).default('prompt'),
+})
+export type AgentCommand = z.infer<typeof AgentCommand>
+
 export const session = {
   create: {
     params: z.object({ requestId: RequestId, title: z.string().trim().max(200).optional(), agentKind: AgentKind.optional(), workDir: z.string().min(1).optional() }),
@@ -172,6 +181,10 @@ export const session = {
   agentOptions: {
     params: z.object({ sessionId: Id }),
     result: z.object({ models: z.array(AgentModelOption) }),
+  },
+  agentCommands: {
+    params: z.object({ sessionId: Id }),
+    result: z.object({ commands: z.array(AgentCommand) }),
   },
   setAgentConfig: {
     params: z.object({ requestId: RequestId, sessionId: Id, model: z.string().min(1).nullable(), effort: z.string().min(1).nullable(), serviceTier: z.string().min(1).nullable() }),

@@ -5,7 +5,8 @@ import { findSkill, projectHoldsSkillName } from './skill-names'
 import { sniffImageMime } from './asset'
 import { WorkMessageKind, WorkMessageFrom, WorkFailure, WorkSessionView } from './work'
 import { NodeView, ORGANIZE_LIMITS, ORGANIZE_PROPOSAL_LIMITS, OrganizeProposalStatus } from './canvas'
-import { ApprovalPayload, MessageRef, SessionSummary, TranscriptItem, UserMessagePayload, ViewedImages, VIEWED_IMAGES_LIMITS } from './session'
+import { AgentCommand, ApprovalPayload, MessageRef, SessionSummary, TranscriptItem, UserMessagePayload, ViewedImages, VIEWED_IMAGES_LIMITS } from './session'
+import { SAMPLE_ADMITTED, WORK_ADMITTED } from './method-scopes'
 import { EventType, NOTIFICATIONS } from './events'
 import { ErrorData } from './rpc'
 import { MediaTaskView, numberReferences } from './operations'
@@ -1069,5 +1070,19 @@ it('accepts only matching Baku model defaults, bounded quality controls and an e
   expect(BakuSequenceParams.parse({ device: 'metal' }).device).toBe('metal')
   for (const bad of [{ device: 'auto' }, { width: 127 }, { samples: 257 }, { frames: 0 }, { fps: 61 }, { script: '../bad.js' }]) {
     expect(BakuSequenceParams.safeParse(bad).success).toBe(false)
+  }
+})
+
+it('validates session.agentCommands contract and keeps it UI-only, admitted in works and excluded from the sample', () => {
+  expect(METHODS['session.agentCommands'].callers).toEqual(['ui'])
+  expect(WORK_ADMITTED.has('session.agentCommands')).toBe(true)
+  expect(SAMPLE_ADMITTED.has('session.agentCommands')).toBe(false)
+  expect(METHODS['session.agentCommands'].params.parse({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' })
+  expect(AgentCommand.parse({ name: 'compact', execution: 'compact' })).toEqual({ name: 'compact', description: '', execution: 'compact' })
+  expect(AgentCommand.parse({ name: 'ns:review_1-a', description: 'Review diff', argumentHint: '<path>' })).toEqual({
+    name: 'ns:review_1-a', description: 'Review diff', argumentHint: '<path>', execution: 'prompt',
+  })
+  for (const bad of [{ name: '' }, { name: '/compact' }, { name: 'has space' }, { name: 'compact', execution: 'shell' }]) {
+    expect(AgentCommand.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
   }
 })

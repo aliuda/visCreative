@@ -6,8 +6,6 @@ export type { MemoryHost, MemoryLibraryHost } from './memory/host'
 export type { MemoryFocusRequest } from './memory/MemoryTab'
 export { memoryMessages } from './memory/messages'
 export type { LibraryHost, LibraryTab } from './types'
-// A2: shared library session and run controls for both tabs.
-export { LibraryRunControls } from './LibraryRunControls'
 export { LIBRARY_ASSET_MIME } from './media/host'
 export { libraryShellMessages } from './messages'
 export type { LibrarySession, LibraryTask } from './host'
@@ -17,7 +15,6 @@ export { clearTagDraftScope, clearTagDraftScopes, revokeLabelEdits } from './med
 
 // RFC 0027 settings integration: the host injects these into the panel and script editor.
 export { SettingsTab } from './settings/SettingsTab'
-export { SettingsHeader } from './settings/SettingsHeader'
 export { SettingPicker } from './settings/SettingPicker'
 export { SettingEditor } from './settings/SettingEditor'
 export { GroupIntoSettingDialog } from './settings/GroupIntoSettingDialog'

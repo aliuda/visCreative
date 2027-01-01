@@ -1031,3 +1031,17 @@ The [Cmd+Down test](../../apps/web/src/client/composer-mention-render.test.ts) r
 - **Cause:** the browser delivers `toggle` in a later task. On opening, Escape could still target the trigger. On closing, the popover could be hidden while React still considered it open.
 - **Instead:** set native `autofocus` when opening and track both transitions in `beforetoggle`. Test with the queued notifications withheld. Wait for the empty chip to detach independently of the popover becoming hidden.
 - **Found in:** [MonitorPopover](../../packages/workbench/ui/src/MonitorPopover.tsx) and its [render test](../../apps/web/src/client/plugin-views-render.test.ts).
+
+## A clicked tab gets its focus ring from a later Shift
+
+- **Symptom:** screenshots of the Library showed a focus ring on the tab the author had clicked, although the style is `:focus-visible` and a click alone draws none.
+- **Cause:** Chromium matches `:focus-visible` again at the next key press without Ctrl, Alt or Command, and a bare Shift counts. A screenshot shortcut that starts with Shift is enough.
+- **Instead:** where the selected state already shows the place, mark the control when a primary press gives it the focus, hold the ring back while the mark is there, and remove it when the focus leaves or a key moves between the tabs. Marking on `pointerdown` alone goes stale when the press moves no focus, and then hides the ring from the keyboard. End the press on `mouseup`, not with a timer: Chromium held a `setTimeout(0)` back until after the next key. Test with a click followed by `Shift`.
+- **Found in:** `LibraryPanel.tsx` and `apps/web/src/client/library-toolbar-render.test.ts`, 2027-01-01.
+
+## A button with an ellipsis still does not shrink
+
+- **Symptom:** in a 320 px dock a long session title pushed the button after it out of the Library.
+- **Cause:** the ellipsis was on a span inside the button. `overflow: hidden` lets the span shrink, but the button is a flex item too, and its automatic minimum width is the whole title.
+- **Instead:** give the button `min-width: 0` as well, and test the row with a long title and everything that can stand beside it.
+- **Found in:** `.library-session-button` in `packages/library/ui/src/library.css`, 2027-01-01.

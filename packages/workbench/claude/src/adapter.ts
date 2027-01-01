@@ -5,9 +5,9 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
 import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { SpaceDb } from '@vis/storage'
-import { AgentModelOption, type TurnTiming, TurnUsage } from '@vis/protocol'
+import { type AgentCommand, AgentModelOption, type TurnTiming, TurnUsage } from '@vis/protocol'
 import { VisError } from '@vis/domain'
-import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, freshConversation, globalSkillFiles, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
+import { agentPath, type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type ChildLike, type CompactInput, type DispatchInput, DispatchError, exitInstance, filterAgentCommands, formatNativeCommand, freshConversation, globalSkillFiles, killTree, markInstanceReady, nodeChildEnv, prepareSandbox, type RequestApproval, spawnAgentProcess, stopGroupOnExit, startTurnInstance } from '@vis/workbench-core'
 import { buildPrompt, systemAppend } from './prompt'
 import { translate } from './translate'
 import { claudeSandbox } from './descriptor'
@@ -220,8 +220,8 @@ export function createClaudeRuntime(
   const consumers = new Set<Run>()
   const startups = new Set<{ abort: AbortController; done: Promise<void> }>()
   const processes = new Map<string | symbol, { child: ChildLike; exited: Promise<void> }>()
-  const catalogs = new Map<string, AgentModelOption[]>()
-  const catalogPending = new Map<string, Promise<AgentModelOption[]>>()
+  const catalogs = new Map<string, { models: AgentModelOption[]; commands: AgentCommand[] }>()
+  const catalogPending = new Map<string, Promise<{ models: AgentModelOption[]; commands: AgentCommand[] }>>()
   const catalogControllers = new Set<AbortController>()
   let disposed = false
 
@@ -387,7 +387,7 @@ export function createClaudeRuntime(
     }
   }
 
-  async function readCatalog(env: Record<string, string | undefined>, abort: AbortController): Promise<AgentModelOption[]> {
+  async function readCatalog(env: Record<string, string | undefined>, abort: AbortController): Promise<{ models: AgentModelOption[]; commands: AgentCommand[] }> {
     const id = Symbol('catalog')
     let q: Query | undefined
     let cwd: string | undefined
@@ -402,7 +402,16 @@ export function createClaudeRuntime(
           prompt: catalogInput(abort.signal),
           options: { ...options, ...(opts.model ? { model: opts.model } : {}), cwd, persistSession: false },
         })
-        return modelOptions(await q.supportedModels(), opts.model)
+        const [models, rawCommands] = await Promise.all([
+          q.supportedModels(),
+          typeof q.supportedCommands === 'function' ? q.supportedCommands().catch(() => []) : Promise.resolve([]),
+        ])
+        const commands = filterAgentCommands(rawCommands.map(cmd => ({
+          name: cmd.name,
+          description: cmd.description,
+          argumentHint: cmd.argumentHint || undefined,
+        })), { compactSupported: true })
+        return { models: modelOptions(models, opts.model), commands }
       }
       return await Promise.race([read(), cancelled])
     } catch {
@@ -561,6 +570,23 @@ export function createClaudeRuntime(
       }
       if (first.value.type === 'system' && first.value.subtype === 'init') {
         report({ type: 'resume_id', sessionId: input.sessionId, resumeId: first.value.session_id })
+        const initMsg = first.value as { slash_commands?: unknown; terminal_slash_commands?: unknown }
+        const terminalOnly = Array.isArray(initMsg.terminal_slash_commands)
+          ? initMsg.terminal_slash_commands.filter((name): name is string => typeof name === 'string')
+          : undefined
+        if (typeof q.supportedCommands === 'function') {
+          void q.supportedCommands().then(list => {
+            if (disposed) return
+            report({
+              type: 'commands',
+              sessionId: input.sessionId,
+              commands: filterAgentCommands(list.map(cmd => ({ name: cmd.name, description: cmd.description, argumentHint: cmd.argumentHint || undefined })), { terminalOnly, compactSupported: true }),
+            })
+          }).catch(() => {})
+        } else if (Array.isArray(initMsg.slash_commands)) {
+          const names = initMsg.slash_commands.filter((name): name is string => typeof name === 'string')
+          report({ type: 'commands', sessionId: input.sessionId, commands: filterAgentCommands(names.map(name => ({ name })), { terminalOnly, compactSupported: true }) })
+        }
       }
       markInstanceReady(db, instanceId)
 
@@ -580,31 +606,43 @@ export function createClaudeRuntime(
     }
   }
 
+  async function loadCatalog(): Promise<{ models: AgentModelOption[]; commands: AgentCommand[] }> {
+    if (disposed) throw catalogError()
+    const abort = new AbortController()
+    catalogControllers.add(abort)
+    const timer = setTimeout(() => abort.abort(), opts.catalogTimeoutMs ?? 15_000)
+    try {
+      const env = await queryEnv(abort.signal)
+      if (disposed || abort.signal.aborted) throw catalogError()
+      const key = authHash(env)
+      const pending = catalogPending.get(key)
+      if (pending) return await pending
+      const cached = catalogs.get(key)
+      if (cached) return cached
+      const result = readCatalog(env, abort).then(catalog => {
+        catalogs.set(key, catalog)
+        return catalog
+      }).finally(() => { catalogPending.delete(key) })
+      catalogPending.set(key, result)
+      return await result
+    } catch {
+      throw catalogError()
+    } finally {
+      clearTimeout(timer)
+      catalogControllers.delete(abort)
+    }
+  }
+
   return {
     async agentOptions() {
-      if (disposed) throw catalogError()
-      const abort = new AbortController()
-      catalogControllers.add(abort)
-      const timer = setTimeout(() => abort.abort(), opts.catalogTimeoutMs ?? 15_000)
+      return (await loadCatalog()).models
+    },
+
+    async agentCommands() {
       try {
-        const env = await queryEnv(abort.signal)
-        if (disposed || abort.signal.aborted) throw catalogError()
-        const key = authHash(env)
-        const pending = catalogPending.get(key)
-        if (pending) return await pending
-        const cached = catalogs.get(key)
-        if (cached) return cached
-        const result = readCatalog(env, abort).then(models => {
-          catalogs.set(key, models)
-          return models
-        }).finally(() => { catalogPending.delete(key) })
-        catalogPending.set(key, result)
-        return await result
+        return (await loadCatalog()).commands
       } catch {
-        throw catalogError()
-      } finally {
-        clearTimeout(timer)
-        catalogControllers.delete(abort)
+        return filterAgentCommands([], { compactSupported: true })
       }
     },
 
@@ -629,7 +667,8 @@ export function createClaudeRuntime(
       // Without a resume id the SDK starts a new conversation, which holds no earlier memory block
       const measurement = input.clock && sdkTiming(input.clock)
       try {
-        await launch(input, buildPrompt(input.resumeId ? input : freshConversation(input)), false, measurement)
+        const prompt = input.nativeCommand ? formatNativeCommand(input.nativeCommand) : buildPrompt(input.resumeId ? input : freshConversation(input))
+        await launch(input, prompt, false, measurement)
       } catch (error) {
         measurement?.close('failed')
         throw error

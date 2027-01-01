@@ -1,5 +1,5 @@
 import { newId, VisError } from '@vis/domain'
-import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, type TurnSpeed, TurnTiming, TurnUsage, unwrapVisCall, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
+import { ApprovalPayload, DEFAULT_AGENT_KIND, findSkill, type AgentCommand, type TurnSpeed, TurnTiming, TurnUsage, unwrapVisCall, type ApprovalDecision, type MethodParams, type MethodResult, type SessionCommand, type SessionSummary, type SkillView, type WorkFailure } from '@vis/protocol'
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
@@ -13,6 +13,7 @@ import { resolveSnapshot } from './snapshot'
 /** What the memory hook hands the dispatch: rendered blocks plus a callback that records delivery. */
 export type MemoryTurnContext = { block?: string; slice?: string; full?: string; onDelivered?: (t: SpaceTx, at: number) => void }
 import { readAgentOptions, validateAgentConfig } from './agent-config'
+import { filterAgentCommands, parseNativeCommand } from './native-commands'
 import { canAutoApprove } from './auto-approval'
 import { appendNotice, readTranscript, upsertItem } from './transcript'
 import { handOverAtTurn, queued as somethingWaits, releaseHold, sessionHandOverSummary, startable } from './hand-over'
@@ -45,6 +46,7 @@ export interface SessionService {
   create(params: MethodParams<'session.create'>): MethodResult<'session.create'>
   list(params: MethodParams<'session.list'>): MethodResult<'session.list'>
   agentOptions(params: MethodParams<'session.agentOptions'>): Promise<MethodResult<'session.agentOptions'>>
+  agentCommands(params: MethodParams<'session.agentCommands'>): Promise<MethodResult<'session.agentCommands'>>
   setAgentConfig(params: MethodParams<'session.setAgentConfig'>): Promise<MethodResult<'session.setAgentConfig'>>
   setApprovalMode(params: MethodParams<'session.setApprovalMode'>): MethodResult<'session.setApprovalMode'>
   rename(params: MethodParams<'session.rename'>): MethodResult<'session.rename'>
@@ -203,6 +205,27 @@ export function createSessionService(deps: {
   const acceptedContext = new Map<string, { resumeId: string; facts: string }>()
   /** Counts compactions per session, so a compaction reported while a dispatch was in flight voids that turn's record. */
   const compactions = new Map<string, number>()
+  /** Live native commands advertised by each session or probed by Agent kind. */
+  const sessionCommands = new Map<string, AgentCommand[]>()
+  const kindCommands = new Map<string, AgentCommand[]>()
+  const compactSupportedFor = (kind: string) => Boolean(runtime.compactSession && (!deps.canCompact || deps.canCompact(kind)))
+  async function loadCommands(sessionId: string, kind: string): Promise<AgentCommand[]> {
+    const compactSupported = compactSupportedFor(kind)
+    const live = sessionCommands.get(sessionId)
+    if (live) return filterAgentCommands(live, { compactSupported })
+    const cached = kindCommands.get(kind)
+    if (cached) return filterAgentCommands(cached, { compactSupported })
+    let raw: AgentCommand[] = []
+    if (runtime.agentCommands) {
+      try {
+        raw = await runtime.agentCommands(kind)
+        kindCommands.set(kind, raw)
+      } catch {
+        // Command discovery is additive: an unavailable probe must never block typing or sending
+      }
+    }
+    return filterAgentCommands(raw, { compactSupported })
+  }
   const sendingNow = new Map<string, Promise<MethodResult<'session.sendNow'>>>()
   const heldQueues = new Map<string, number>()
   const activity = new Map<string, number>()
@@ -681,6 +704,10 @@ export function createSessionService(deps: {
       const contextUnchanged = resumeId !== null && accepted?.resumeId === resumeId && accepted.facts === facts
       const compactionsBefore = compactions.get(sessionId) ?? 0
       const handOver = activeHandOver(db, sessionId)
+      const matchedCommand = !message.workDeliveryId && !skills.length && !snapshot.refs.length && !handOver && message.text.trim().startsWith('/')
+        ? parseNativeCommand(message.text, await loadCommands(sessionId, session.agentKind))
+        : null
+      const nativeCommand = matchedCommand ? { name: matchedCommand.command.name, args: matchedCommand.args } : undefined
       const clock = deps.isSpeedMonitorActive?.()
         ? new TurnClock({ sessionId, turnId, emit: event => deps.onTurnSpeed?.(event) })
         : undefined
@@ -698,11 +725,20 @@ export function createSessionService(deps: {
         ...(projectContext ? { projectContext } : {}),
         ...(contextUnchanged ? { contextUnchanged } : {}),
         ...(handOver ? { handOver: { role: handOver.leadSessionId === sessionId ? 'lead' as const : 'child' as const, limits: handOver.limits } } : {}),
+        ...(nativeCommand ? { nativeCommand } : {}),
       })
       if (activeTurn(db, sessionId)?.id !== turnId) return
       tx(t => {
         const current = t.select({ state: s.messages.deliveryState }).from(s.messages).where(eq(s.messages.id, message.id)).get()
         if (current?.state === 'submitted') setMessageState(t, message.id, 'delivered', now())
+        if (nativeCommand) {
+          // Bare native commands omit host facts and memory blocks; never mark them delivered.
+          if (nativeCommand.name.toLowerCase() === 'compact') {
+            acceptedContext.delete(sessionId)
+            deps.onContextCompacted?.(t, sessionId)
+          }
+          return
+        }
         // Adapters report the conversation id before sending the prompt. Facts that went out reached whichever
         // conversation accepted them; omitted facts count only if that is still the conversation that had them.
         const conversation = t.select({ id: s.sessions.agentResumeId }).from(s.sessions).where(eq(s.sessions.id, sessionId)).get()?.id ?? null
@@ -898,6 +934,11 @@ export function createSessionService(deps: {
     async agentOptions(params) {
       const session = readSessionSummary(db, params.sessionId)
       return { models: await readAgentOptions(runtime, session.agentKind) }
+    },
+
+    async agentCommands(params) {
+      const session = readSessionSummary(db, params.sessionId)
+      return { commands: await loadCommands(session.sessionId, session.agentKind) }
     },
 
     async setAgentConfig(params) {
@@ -1203,6 +1244,13 @@ export function createSessionService(deps: {
             appendNotice(t, event.sessionId, null, 'context_compacted', '上下文已压缩：Agent 不再记得完整的早期细节，必要时请重新说明关键设定', at)
           })
           return
+        case 'commands': {
+          const row = db.select({ kind: s.sessions.agentKind }).from(s.sessions).where(eq(s.sessions.id, event.sessionId)).get()
+          const filtered = filterAgentCommands(event.commands, { compactSupported: row ? compactSupportedFor(row.kind) : false })
+          sessionCommands.set(event.sessionId, filtered)
+          if (row) kindCommands.set(row.kind, filtered)
+          return
+        }
         case 'refused':
           deps.onRefused?.(event.sessionId, event.subject, event.reason)
           return

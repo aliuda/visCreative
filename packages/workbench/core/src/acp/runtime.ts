@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { toUSVString } from 'node:util'
-import { type AgentKind, type AgentModelOption, TurnUsage } from '@vis/protocol'
+import { type AgentCommand, type AgentKind, type AgentModelOption, TurnUsage } from '@vis/protocol'
 import { activeHandOver, type SpaceDb } from '@vis/storage'
 import { type AgentEvent, type AgentRuntimePort, type ApprovalRequest, type DispatchInput, DispatchError, type RequestApproval } from '../runtime-port'
 import { exitInstance, markInstanceReady, startTurnInstance } from '../agent-instances'
@@ -18,6 +18,7 @@ import { configChoices, configOption, modelOption } from './config'
 import { killTree, spawnAgentProcess, stopGroupOnExit } from '../kill-tree'
 import { nodeChildEnv } from '../resolve-executable'
 import { skillRoots } from '../skill-roots'
+import { acpCommandsFromUpdate, filterAgentCommands, formatNativeCommand } from '../native-commands'
 
 export const MCP_SERVER = 'vis'
 export const ACP_PROTOCOL_VERSION = 1
@@ -145,6 +146,7 @@ export function createAcpRuntime(
   // Dispatches still preparing, such as waiting for a signature check, and whether Stop arrived meanwhile.
   const preparing = new Map<string, { turnId: string; stopped: boolean }>()
   let defaultModel: string | undefined
+  let discoveredCommands: AgentCommand[] | null = null
   let disposed = false
 
   const exit = (instanceId: string, reason: string) => exitInstance(db, instanceId, reason, now())
@@ -245,7 +247,20 @@ export function createAcpRuntime(
     wait(allowed(), allowed())
   }
 
+  function recordCommands(sessionId: string | null, update: unknown): AgentCommand[] | null {
+    const raw = acpCommandsFromUpdate(update)
+    if (!raw) return null
+    const filtered = sanitize(filterAgentCommands(raw))
+    discoveredCommands = filtered
+    if (sessionId) report({ type: 'commands', sessionId, commands: filtered })
+    return filtered
+  }
+
   function receiveUpdate(run: Run, params: any) {
+    // ACP servers often advertise available_commands_update right after session/new or session/resume, before session/prompt.
+    if (!disposed && !run.ended && runs.get(run.sessionId) === run && (!run.acpSessionId || params?.sessionId === run.acpSessionId)) {
+      if (recordCommands(run.sessionId, params?.update)) return
+    }
     // Stop closes the clock immediately, but the Agent can still send tool results until the prompt settles.
     if (disposed || run.ended || !run.promptSent || runs.get(run.sessionId) !== run ||
       params?.sessionId !== run.acpSessionId || !run.translate) return
@@ -466,7 +481,7 @@ export function createAcpRuntime(
         child.once('error', rejectClosed)
         child.once('exit', () => rejectClosed(new Error(`${profile.processLabel} has exited`)))
         peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
-          onNotification: () => {},
+          onNotification: (method, params) => { if (method === 'session/update') recordCommands(null, params?.update) },
           onRequest: method => { throw new RpcRequestError(-32601, `Unsupported request: ${method}`) },
           onClose: () => rejectClosed(new Error(`${profile.processLabel} connection is closed`)),
         })
@@ -498,6 +513,7 @@ export function createAcpRuntime(
           models.push(profile.modelOption ? profile.modelOption(choice, result?.configOptions, model.currentValue) : modelOption(choice, result?.configOptions, model.currentValue, profile.config.effort))
         }
         if (!models.length) throw new Error(`${profile.label} refused every advertised model: ${refusal?.message ?? 'no choices'}`)
+        if (discoveredCommands === null) discoveredCommands = []
         return sanitize(models)
       } catch (error) {
         if (authRequired(error)) throw new Error(authFailure(error, prepared))
@@ -516,6 +532,80 @@ export function createAcpRuntime(
             await Promise.race([exited, grace()])
           }
           if (!probeExited) throw new Error(`${profile.label} model probe process failed to exit`)
+          startingChildren.delete(child)
+        }
+        rmSync(prepared.cwd, { recursive: true, force: true })
+        for (const file of prepared.files) rmSync(file.path, { force: true })
+      }
+    },
+
+    async agentCommands(agentKind) {
+      if (disposed) return []
+      if (agentKind !== profile.kind) throw new Error(`${profile.label} does not support this Agent`)
+      if (discoveredCommands !== null) return discoveredCommands
+      const probeId = `commands-${randomUUID()}`
+      let prepared: Awaited<ReturnType<typeof prepare>>
+      try {
+        prepared = await prepare(probeId, undefined, undefined, join(opts.probeDir, probeId))
+      } catch {
+        rmSync(join(opts.probeDir, probeId), { recursive: true, force: true })
+        return []
+      }
+      if (disposed) {
+        rmSync(prepared.cwd, { recursive: true, force: true })
+        return []
+      }
+      let child: ChildLike | undefined
+      let peer: ReturnType<typeof createRpcPeer> | undefined
+      let acpSessionId: string | null = null
+      let exited = Promise.resolve()
+      let probeExited = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let resolveCommands!: () => void
+      const commandsArrived = new Promise<void>(resolve => { resolveCommands = resolve })
+      let found: AgentCommand[] | null = null
+      try {
+        child = launch(prepared)
+        let rejectClosed!: (error: Error) => void
+        const closed = new Promise<never>((_, reject) => { rejectClosed = reject })
+        closed.catch(() => {})
+        exited = new Promise<void>(resolve => {
+          child!.once('exit', () => { probeExited = true; resolve() })
+          child!.once('error', () => { if (child!.pid === undefined) { probeExited = true; resolve() } })
+        })
+        child.once('error', rejectClosed)
+        child.once('exit', () => rejectClosed(new Error(`${profile.processLabel} has exited`)))
+        peer = createRpcPeer({ input: child.stdout, output: child.stdin }, {
+          onNotification: (method, params) => {
+            if (method !== 'session/update') return
+            const parsed = recordCommands(null, params?.update)
+            if (parsed) { found = parsed; resolveCommands() }
+          },
+          onRequest: method => { throw new RpcRequestError(-32601, `Unsupported request: ${method}`) },
+          onClose: () => rejectClosed(new Error(`${profile.processLabel} connection is closed`)),
+        })
+        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Command probe timed out')), Math.min(opts.startTimeoutMs ?? 15_000, 15_000)) })
+        const step = <T>(request: Promise<T>) => Promise.race([request, closed, timeout])
+        await initialize(peer, prepared, step)
+        const session = await step(peer.request('session/new', { cwd: prepared.cwd, mcpServers: [] }))
+        acpSessionId = session?.sessionId ?? null
+        // Allow brief settling time for post-session/new available_commands_update notifications.
+        if (found === null) await Promise.race([commandsArrived, new Promise<void>(resolve => setTimeout(resolve, 400).unref())])
+        discoveredCommands = found ?? []
+        return discoveredCommands
+      } catch {
+        return []
+      } finally {
+        clearTimeout(timer)
+        if (peer) await closeSession(peer, acpSessionId)
+        if (child) {
+          await stop({ child, exited })
+          await Promise.race([exited, grace()])
+          if (!probeExited) {
+            if (process.platform === 'darwin') await killTree(child, 'SIGKILL')
+            else child.kill('SIGKILL')
+            await Promise.race([exited, grace()])
+          }
           startingChildren.delete(child)
         }
         rmSync(prepared.cwd, { recursive: true, force: true })
@@ -695,7 +785,9 @@ export function createAcpRuntime(
         report({ type: 'resume_id', sessionId: input.sessionId, resumeId: run.acpSessionId })
         markInstanceReady(db, instanceId, child.pid)
         const parts: { type: 'text'; text: string }[] = []
-        if (profile.instructions === 'prompt') {
+        if (input.nativeCommand) {
+          parts.push({ type: 'text', text: formatNativeCommand(input.nativeCommand) })
+        } else if (profile.instructions === 'prompt') {
           const environment: AgentEnvironment = { access: input.handOver ? 'full' : run.permissionsExpanded ? 'expanded' : 'readOnly', isolation: sandbox.isolation }
           const instructions = agentInstructions({ environment, work: input.workContext })
           const prior = conversations.get(input.sessionId)

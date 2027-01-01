@@ -1116,4 +1116,28 @@ describe('Compacting on request', () => {
     expect(call.interrupted).toBe(true)
     expect(notices(sid)).toEqual(['compact_stopped'])
   })
+
+  it('discovers native commands via init/supportedCommands, filters blocked ones, and sends bare prompt commands', async () => {
+    const sid = sessions.create({ requestId: `r${++req}`, agentKind: 'claude' }).sessionId
+    nextQuery = q => {
+      q.push({ ...init(), slash_commands: ['compact', 'cost', 'model', 'exit', 'custom-check'], terminal_slash_commands: ['exit'] } as SDKMessage)
+      q.push(result())
+      q.push('end')
+    }
+    sessions.sendMessage({ requestId: `r${++req}`, sessionId: sid, text: 'hello', refs: [] })
+    await sessions.idle()
+    await until(() => !sessions.list({}).sessions.find(session => session.sessionId === sid)?.activeTurnId)
+
+    const { commands } = await sessions.agentCommands({ sessionId: sid })
+    expect(commands.map(c => ({ name: c.name, execution: c.execution }))).toEqual([
+      { name: 'compact', execution: 'compact' },
+      { name: 'cost', execution: 'prompt' },
+      { name: 'custom-check', execution: 'prompt' },
+    ])
+
+    nextQuery = q => { q.push(init()); q.push(result()); q.push('end') }
+    sessions.sendMessage({ requestId: `r${++req}`, sessionId: sid, text: '/custom-check arg1', refs: [] })
+    await sessions.idle()
+    expect(calls.at(-1)!.prompt).toBe('/custom-check arg1')
+  })
 })

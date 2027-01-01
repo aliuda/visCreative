@@ -6,7 +6,7 @@ import { libraryShellMessages } from './messages'
 
 const requestId = () => `library-${crypto.randomUUID()}`
 
-export function LibraryRunControls({ host, kind, label }: { host: LibraryCoreHost; kind: LibraryRunKind; label?: string }) {
+export function LibraryRunControls({ host, kind }: { host: LibraryCoreHost; kind: LibraryRunKind }) {
   const m = useMessages(libraryShellMessages)
   const format = useFormat()
   const { locale } = useLocale()
@@ -115,9 +115,9 @@ export function LibraryRunControls({ host, kind, label }: { host: LibraryCoreHos
   }
   return <div className="library-run-controls">
     <div className="library-run-actions">
-      <button className="library-run-start" disabled={busy || !!owner?.running} onClick={() => void start()}>{label ?? (kind === 'label' ? m.organize : m.mergeConfirm)}</button>
-      <button className="library-session-button" aria-label={m.chooseSession} title={owner?.title ?? m.chooseSession} disabled={busy} onClick={() => choose(false)}><span>{owner?.title ?? m.chooseSessionShort}</span><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
-      {owner ? <button aria-label={m.openSession} title={m.openSession} onClick={() => host.openSession(owner.sessionId)}>↗</button> : null}
+      <button type="button" className="library-run-start" disabled={busy || !!owner?.running} onClick={() => void start()}>{kind === 'label' ? m.organize : m.mergeConfirm}</button>
+      <button type="button" className="library-session-button" aria-label={m.chooseSession} title={owner?.title ?? m.chooseSession} disabled={busy} onClick={() => choose(false)}><span>{owner?.title ?? m.chooseSessionShort}</span><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
+      {owner ? <button type="button" className="library-session-open" aria-label={m.openSession} title={m.openSession} onClick={() => host.openSession(owner.sessionId)}><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5" /></svg></button> : null}
     </div>
     {owner?.running ? <p role="status">{m.working}</p> : null}
     {runs.length ? <details className="library-run-history"><summary>{m.recentRuns}</summary>{runs.map(run => <div key={run.runId}>

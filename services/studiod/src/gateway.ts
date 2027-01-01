@@ -377,6 +377,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     'session.create': (p, { host }) => host.sessions.create(p),
     'session.list': (p, { host }) => host.sessions.list(p),
     'session.agentOptions': (p, { host }) => host.sessions.agentOptions(p),
+    'session.agentCommands': (p, { host }) => host.sessions.agentCommands(p),
     'session.setAgentConfig': (p, { host }) => host.sessions.setAgentConfig(p),
     'handOver.plan': (p, { host }) => host.handOver.plan(p),
     'handOver.start': (p, { host }) => host.handOver.start(p),

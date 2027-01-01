@@ -1334,3 +1334,30 @@ it('keeps the recorded conversation state when a retry fails before session/prom
   const next = await completedTurn(base, { contextUnchanged: true })
   expect(sentKind(next)).toBe('reminder')
 })
+
+it('captures available_commands_update, filters blocked commands, and sends bare native commands without wrappers', async () => {
+  handlers['session/new'] = () => {
+    setImmediate(() => servers.at(-1)!.update({
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [
+        { name: 'compact', description: 'Compact history' },
+        { name: 'plan', description: 'Draft a plan', input: { hint: '[goal]' } },
+        { name: 'model', description: 'Switch model' },
+        { name: 'clear', description: 'Clear session' },
+      ],
+    }))
+    return { sessionId: 'native-session' }
+  }
+
+  const probed = await runtime.agentCommands!(profile.kind)
+  expect(probed).toEqual([
+    { name: 'compact', description: 'Compact history', execution: 'prompt' },
+    { name: 'plan', description: 'Draft a plan', argumentHint: '[goal]', execution: 'prompt' },
+  ])
+
+  const base = input()
+  await runtime.dispatchTurn({ ...base, nativeCommand: { name: 'plan', args: 'act one' } })
+  const promptReq = servers.at(-1)!.requests('session/prompt')[0]!
+  expect(promptReq.params.prompt).toEqual([{ type: 'text', text: '/plan act one' }])
+  await runtime.terminateTurn(base)
+})

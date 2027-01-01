@@ -25,7 +25,9 @@ export async function updateSetting(host: SettingsLibraryHost, previous: EntityV
 }
 
 export function SettingEditor({ host, entity, onClose, onSaved, onOpenExisting }: {
-  host: SettingsLibraryHost; entity?: EntityView; onClose(): void; onSaved(entity: EntityView): void; onOpenExisting(id: string): void
+  host: SettingsLibraryHost; entity?: EntityView; onClose(): void; onSaved(entity: EntityView): void
+  /** Rejects when the setting cannot be opened; the editor stays, keeps the draft and says so, as the panel is behind it */
+  onOpenExisting(id: string): void | Promise<void>
 }) {
   const m = useMessages(settingsMessages)
   const seriesCopy = useMessages(seriesMessages)
@@ -135,7 +137,7 @@ export function SettingEditor({ host, entity, onClose, onSaved, onOpenExisting }
       <button className="is-danger" disabled={busy} onClick={() => setConfirmDelete(true)}>{m.delete}</button>
     </div> : null}
     {error || mediaError ? <p role="alert">{revisionConflict(error) ? m.conflict : duplicates ? m.duplicate : describeError(error ?? mediaError, locale)}
-      {duplicates ? <button onClick={() => onOpenExisting(duplicates)}>{m.openExisting}</button> : null}
+      {duplicates ? <button disabled={busy} onClick={() => void work(async () => { await onOpenExisting(duplicates) })}>{m.openExisting}</button> : null}
       {revisionConflict(error) && current ? <button disabled={busy} onClick={() => void work(async () => {
         const latest = await host.call('entity.get', { entityId: current.id })
         reset(latest); onSaved(latest)

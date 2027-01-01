@@ -195,7 +195,7 @@ describe.skipIf(!existsSync(chromePath()))('Agent registry seam', () => {
     failAgyOptions = false
     await retry.click()
     await picker.getByRole('option', { name: 'Gemini 3.1 Pro (Agent default)', exact: true }).waitFor({ state: 'attached' })
-    expect(await picker.getByRole('combobox', { name: 'Reasoning effort', exact: true }).getByRole('option', { name: 'High', exact: true }).count()).toBe(1)
+    expect(await picker.getByRole('listbox', { name: 'Reasoning effort', exact: true }).getByRole('option', { name: 'High', exact: true }).count()).toBe(1)
     const collapsedSummary = picker.locator('summary').filter({ hasText: summary.en })
     await collapsedSummary.waitFor()
     expect(await collapsedSummary.evaluate(element => element.getBoundingClientRect().height)).toBe(

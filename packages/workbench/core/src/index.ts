@@ -29,3 +29,4 @@ export type { AcpChoice, AcpConfigOption } from './acp/config'
 export { createTranslator as createAcpTranslator, type TranslatedItem as AcpTranslatedItem } from './acp/translate'
 
 export { toolReceipts } from './tool-receipts'
+export { acpCommandsFromUpdate, BLOCKED_NATIVE_COMMANDS, filterAgentCommands, formatNativeCommand, parseNativeCommand, type RawAgentCommand } from './native-commands'
