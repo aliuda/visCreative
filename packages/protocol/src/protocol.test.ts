@@ -869,6 +869,9 @@ describe('protocol', () => {
     expect(MediaTaskView.parse({ ...task, interchange }).interchange).toEqual(interchange)
     // Old operations keep parsing; the bundle result belongs to editable exports only
     expect(MediaTaskView.parse({ ...task, operation: 'video.trim' }).operation).toBe('video.trim')
+    for (const op of ['audio.fade', 'audio.gain', 'audio.normalize'] as const) {
+      expect(MediaTaskView.parse({ ...task, operation: op }).operation).toBe(op)
+    }
     expect(MediaTaskView.safeParse({ ...task, operation: 'timeline.export', interchange }).success).toBe(false)
   })
 

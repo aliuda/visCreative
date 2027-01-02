@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { mediaShots, ShotsParams, ShotsReady } from './media-shots'
 import { mediaRelink } from './media-relink'
 import { Id, MediaKind, NodeKind, RequestId, Revision } from './common'
-import { TimelineExportRange } from './timeline'
+import { TIMELINE_LIMITS, TimelineExportRange } from './timeline'
 
 // 0021: node operation catalog. Components know only these operation IDs, never providers or models.
 
@@ -10,7 +10,7 @@ import { TimelineExportRange } from './timeline'
 export const LocalOperation = z.enum([
   'image.crop', 'image.gridSplit',
   'video.trim', 'video.frame', 'video.extractAudio', 'video.exportMov',
-  'audio.trim', 'audio.split', 'audio.speed',
+  'audio.trim', 'audio.split', 'audio.speed', 'audio.fade', 'audio.gain', 'audio.normalize',
   // 0024: render a timeline node to a new video / audio node
   'timeline.export',
 ])
@@ -72,6 +72,15 @@ export function timelineExportOptions(params: unknown): { audioOnly: boolean; qu
   return { audioOnly: record.audioOnly === true, quality: TimelineExportQuality.safeParse(record.quality).data ?? 'standard' }
 }
 
+/** Single-clip audio local operation bounds (RFC 0024 D3) */
+export const AUDIO_FADE_MAX_MS = 30_000
+export const AUDIO_GAIN_MIN_DB = -36
+export const AUDIO_GAIN_MAX_DB = 24
+export const AUDIO_NORMALIZE_MIN_LUFS = TIMELINE_LIMITS.loudnessMinLufs
+export const AUDIO_NORMALIZE_MAX_LUFS = TIMELINE_LIMITS.loudnessMaxLufs
+export const AUDIO_NORMALIZE_DEFAULT_LUFS = -16
+export const AUDIO_NORMALIZE_PRESETS = [-14, -16] as const
+
 export const LOCAL_OPERATION_PARAMS = {
   'image.crop': z.strictObject({ x: z.int().nonnegative(), y: z.int().nonnegative(), w: z.int().positive(), h: z.int().positive() }),
   'image.gridSplit': z.strictObject({ rows: z.int().min(2).max(3), cols: z.int().min(2).max(3) }),
@@ -85,6 +94,19 @@ export const LOCAL_OPERATION_PARAMS = {
     .refine(p => p.pointsMs.every((ms, i) => i === 0 || ms > p.pointsMs[i - 1]!), { message: 'pointsMs must be strictly increasing' }),
   // Pitch-preserving speed change in 0.25 steps; 1x is meaningless
   'audio.speed': z.strictObject({ rate: z.literal([0.5, 0.75, 1.25, 1.5, 1.75, 2]) }),
+  // Single-clip fade in/out in integer milliseconds; execution also checks fadeInMs + fadeOutMs <= source duration
+  'audio.fade': z.strictObject({
+    fadeInMs: z.int().min(0).max(AUDIO_FADE_MAX_MS).optional(),
+    fadeOutMs: z.int().min(0).max(AUDIO_FADE_MAX_MS).optional(),
+  }).refine(p => (p.fadeInMs ?? 0) > 0 || (p.fadeOutMs ?? 0) > 0, { message: 'fadeInMs or fadeOutMs must be greater than 0' }),
+  // Single-clip gain adjustment in dB; 0 dB is a no-op
+  'audio.gain': z.strictObject({
+    gainDb: z.number().min(AUDIO_GAIN_MIN_DB).max(AUDIO_GAIN_MAX_DB).refine(db => db !== 0, { message: 'gainDb must not be 0' }),
+  }),
+  // Single-clip integrated loudness normalization (LUFS); omitted targetLufs uses AUDIO_NORMALIZE_DEFAULT_LUFS
+  'audio.normalize': z.strictObject({
+    targetLufs: z.number().min(AUDIO_NORMALIZE_MIN_LUFS).max(AUDIO_NORMALIZE_MAX_LUFS).optional(),
+  }),
   // Exports the revision named by expectedRevision; later edits do not conflict. range narrows it to an In/Out window;
   // audioOnly and quality apply to a range export as to the whole timeline.
   'timeline.export': TimelineExportParams.extend({ range: TimelineExportRange.optional() }),
@@ -101,6 +123,9 @@ export const LOCAL_OPERATION_OUTPUT = {
   'audio.trim': 'replace',
   'audio.split': 'new_nodes',
   'audio.speed': 'replace',
+  'audio.fade': 'replace',
+  'audio.gain': 'replace',
+  'audio.normalize': 'replace',
   'timeline.export': 'new_nodes',
 } as const satisfies Record<LocalOperation, 'replace' | 'new_nodes' | 'download'>
 

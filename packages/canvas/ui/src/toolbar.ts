@@ -5,7 +5,15 @@ export type ToolbarEntry = { operation: LocalOperation | GenerationOperation; va
 export const LOCAL_TOOLBAR_ENTRIES = {
   image: [{ operation: 'image.crop' }, { operation: 'image.gridSplit' }],
   video: [{ operation: 'video.trim' }, { operation: 'video.frame' }, { operation: 'video.extractAudio' }],
-  audio: [{ operation: 'audio.trim' }, { operation: 'audio.split', variant: 'custom' }, { operation: 'audio.split', variant: 'smart' }, { operation: 'audio.speed' }],
+  audio: [
+    { operation: 'audio.trim' },
+    { operation: 'audio.split', variant: 'custom' },
+    { operation: 'audio.split', variant: 'smart' },
+    { operation: 'audio.speed' },
+    { operation: 'audio.fade' },
+    { operation: 'audio.gain' },
+    { operation: 'audio.normalize' },
+  ],
 } as const satisfies Record<MediaKind, readonly ToolbarEntry[]>
 
 export const COMMON_OPERATIONS = {

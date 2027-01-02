@@ -19,7 +19,13 @@ function OperationIcon({ entry, kind }: { entry: ToolbarEntry; kind: MediaKind }
       ? <><circle cx="5" cy="5" r="3" /><circle cx="5" cy="19" r="3" /><path d="m8 7 13 14M8 17 21 3" /></>
       : entry.operation === 'audio.speed'
         ? <><path d="M4 19a9 9 0 1 1 16 0M12 13l5-6" /><circle cx="12" cy="13" r="1" /></>
-        : null
+        : entry.operation === 'audio.fade'
+          ? <path d="M3 18 9 7h6l6 11" />
+          : entry.operation === 'audio.gain'
+            ? <><path d="M4 15v-6h4l5-4v14l-5-4H4Z" /><path d="M18 9v6M15 12h6" /></>
+            : entry.operation === 'audio.normalize'
+              ? <path d="M3 9h18M6 17v-5M10 17V9M14 17v-6M18 17v-8" />
+              : null
   return paths ? <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{paths}</svg> : <Icon kind={kind} size={16} />
 }
 

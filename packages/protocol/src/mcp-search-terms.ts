@@ -211,8 +211,8 @@ export const MCP_SEARCH_TERMS: Record<string, McpSearchTerms> = {
     zh: '归组提案 分组提议列表 设定分组状态',
   },
   'media.process': {
-    en: 'process crop trim cut split grid speed export render mov mp4 ffmpeg local free extract audio sound timeline final',
-    zh: '裁剪 剪切 截取 分割 切分 九宫格切图 变速 加速 减速 导出成片 导出视频 导出时间线 提取音频 分离音轨',
+    en: 'process crop trim cut split grid speed fade gain volume loudness normalize lufs export render mov mp4 ffmpeg local free extract audio sound timeline final',
+    zh: '裁剪 剪切 截取 分割 切分 九宫格切图 变速 加速 减速 淡入 淡出 音量 增益 响度 标准化 归一化 导出成片 导出视频 导出时间线 提取音频 分离音轨',
   },
   'media.get': {
     en: 'processing task status progress export wait result quality report',
