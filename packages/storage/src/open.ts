@@ -17,8 +17,28 @@ export type AppDb = BetterSQLite3Database<typeof appSchema> & { $client: Databas
 export type SeriesDb = BetterSQLite3Database<typeof seriesSchema> & { $client: Database.Database }
 export type TelemetryDb = BetterSQLite3Database<typeof telemetrySchema> & { $client: Database.Database }
 
+export type DatabaseKind = 'space' | 'app' | 'series' | 'telemetry'
+
+export class DatabaseTooNewError extends Error {
+  readonly code = 'DATABASE_TOO_NEW'
+  constructor(
+    readonly kind: DatabaseKind,
+    readonly file: string,
+    readonly appliedAt: number | null,
+    readonly latestSupportedAt: number,
+    readonly appliedCount: number,
+    readonly supportedCount: number,
+  ) {
+    super(
+      `Refusing to open ${kind} database ${file}: it was migrated by a newer version of visCreative `
+      + `(applied ${appliedCount} migrations up to ${appliedAt ?? 'unknown'}, this build supports ${supportedCount} up to ${latestSupportedAt})`,
+    )
+    this.name = 'DatabaseTooNewError'
+  }
+}
+
 // Ship the migrations directory with the package; copy it when bundling into Electron.
-const migrationsDir = (name: 'space' | 'app' | 'series' | 'telemetry') => fileURLToPath(new URL(`../migrations/${name}`, import.meta.url))
+const migrationsDir = (name: DatabaseKind) => fileURLToPath(new URL(`../migrations/${name}`, import.meta.url))
 
 function openClient(file: string): Database.Database {
   const client = new Database(file)
@@ -52,6 +72,8 @@ function reconcilePreMergeCompactMigration(client: Database.Database): void {
   // Drizzle defines `id SERIAL PRIMARY KEY` in SQLite, leaving `id` NULL on every row, so key the deletion by rowid.
   const divergent = client.prepare('SELECT rowid FROM __drizzle_migrations WHERE created_at = 1798204052154').get() as { rowid: number } | undefined
   if (!divergent) return
+  const latest = client.prepare('SELECT max(created_at) AS at FROM __drizzle_migrations').get() as { at: number | null }
+  if (latest.at !== null && Number(latest.at) > 1798204052154) return
   const journal = readSpaceJournal()
   const handOverEntry = journal.entries.find(entry => entry.idx === 49)
   const compactEntry = journal.entries.find(entry => entry.idx === 50)
@@ -82,6 +104,23 @@ function reconcilePreMergeCompactMigration(client: Database.Database): void {
   })()
 }
 
+/**
+ * RFC 0065: refuse to open a database whose migration journal is ahead of this build. Drizzle's migrate() only applies
+ * migrations newer than the database's latest timestamp and otherwise returns silently, which would let an older build
+ * run against a newer schema after a manual downgrade.
+ */
+function assertDatabaseNotNewer(client: Database.Database, kind: DatabaseKind, file: string): void {
+  if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get()) return
+  const journal = readJournal(kind)
+  const latestSupportedAt = Math.max(...journal.entries.map(entry => entry.when))
+  const supportedCount = journal.entries.length
+  const summary = client.prepare('SELECT max(created_at) AS latest, count(*) AS applied FROM __drizzle_migrations').get() as { latest: number | string | null; applied: number }
+  const appliedAt = summary.latest === null ? null : Number(summary.latest)
+  if ((appliedAt !== null && appliedAt > latestSupportedAt) || summary.applied > supportedCount) {
+    throw new DatabaseTooNewError(kind, file, appliedAt, latestSupportedAt, summary.applied, supportedCount)
+  }
+}
+
 /** Whether an existing space.db is older than this build; false for a new file. */
 function hasPendingSpaceMigration(client: Database.Database): boolean {
   if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get()) return false
@@ -102,6 +141,7 @@ export function openSpaceDb(file: string, onMigrated?: (error?: unknown) => void
     db.$client.pragma('foreign_keys = OFF')
     try {
       reconcilePreMergeCompactMigration(db.$client)
+      assertDatabaseNotNewer(db.$client, 'space', file)
       migrate(db, { migrationsFolder: migrationsDir('space') })
     } finally {
       db.$client.pragma('foreign_keys = ON')
@@ -110,7 +150,7 @@ export function openSpaceDb(file: string, onMigrated?: (error?: unknown) => void
     migrateWorkspaces(db)
   } catch (error) {
     db.$client.close()
-    if (migrating) onMigrated!(error)
+    if (migrating && !(error instanceof DatabaseTooNewError)) onMigrated!(error)
     throw error
   }
   if (migrating) onMigrated!()
@@ -121,6 +161,7 @@ export function openSpaceDb(file: string, onMigrated?: (error?: unknown) => void
 export function openAppDb(file: string): AppDb {
   const db = drizzle(openClient(file), { schema: appSchema })
   try {
+    assertDatabaseNotNewer(db.$client, 'app', file)
     migrate(db, { migrationsFolder: migrationsDir('app') })
   } catch (error) {
     db.$client.close()
@@ -132,6 +173,7 @@ export function openAppDb(file: string): AppDb {
 export function openSeriesDb(file: string): SeriesDb {
   const db = drizzle(openClient(file), { schema: seriesSchema })
   try {
+    assertDatabaseNotNewer(db.$client, 'series', file)
     migrate(db, { migrationsFolder: migrationsDir('series') })
     return db
   } catch (error) {
@@ -151,6 +193,7 @@ export function openTelemetryDb(file: string): TelemetryDb {
     client.pragma('journal_mode = WAL')
     client.pragma('synchronous = NORMAL')
     client.pragma('wal_autocheckpoint = 0')
+    assertDatabaseNotNewer(client, 'telemetry', file)
     const db = drizzle(client, { schema: telemetrySchema })
     migrate(db, { migrationsFolder: migrationsDir('telemetry') })
     return db
@@ -168,9 +211,17 @@ export function openSpaceDbReadOnly(file: string): SpaceDb {
 }
 
 type MigrationJournal = { entries: { idx: number; tag: string; when: number }[] }
-// The shipped journal never changes while the process runs; read it once.
-let spaceJournal: MigrationJournal | undefined
-const readSpaceJournal = () => spaceJournal ??= JSON.parse(readFileSync(join(migrationsDir('space'), 'meta', '_journal.json'), 'utf8')) as MigrationJournal
+// The shipped journals never change while the process runs; read each once.
+const journals = new Map<DatabaseKind, MigrationJournal>()
+function readJournal(kind: DatabaseKind): MigrationJournal {
+  let journal = journals.get(kind)
+  if (!journal) {
+    journal = JSON.parse(readFileSync(join(migrationsDir(kind), 'meta', '_journal.json'), 'utf8')) as MigrationJournal
+    journals.set(kind, journal)
+  }
+  return journal
+}
+const readSpaceJournal = () => readJournal('space')
 
 /** idx of the newest space.db migration this build ships (RFC 0054 manifest.storageMigration). */
 export function latestSpaceMigration(): number {
