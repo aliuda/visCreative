@@ -1,4 +1,4 @@
-import { People, RuntimeCapabilities, UserId, type CommentAnchor, type CommentChanged, type CommentThreadView, type PresenceChanged, type PresenceState } from '@vis/protocol'
+import { Id, People, RuntimeCapabilities, UserId, type CommentAnchor, type CommentChanged, type CommentThreadView, type PresenceChanged, type PresenceState } from '@vis/protocol'
 
 // RFC 0053 client side: host identity, people colors, presence throttling, thread filters and @mentions.
 // Everything here is inert until a host announces collaboration: true, so local projects never reach it.
@@ -10,7 +10,7 @@ export type EffectiveCapabilities = Pick<Extract<RuntimeCapabilities, { role: st
  * Each key is present only when the notification carried it, so a partial update leaves the rest as it was.
  * effective is a hosted project's role and flags (W4 §5.9); a live downgrade may carry them without collaboration.
  */
-export type HostInfo = { collaboration?: boolean; effective?: EffectiveCapabilities; people?: People; userId?: UserId }
+export type HostInfo = { collaboration?: boolean; effective?: EffectiveCapabilities; people?: People; userId?: UserId; runtimeEpoch?: string }
 
 /** The four effective flags of a parsed handshake or downgrade, or undefined for a collaboration-only advertisement. */
 export function effectiveOf(capabilities: RuntimeCapabilities | undefined): EffectiveCapabilities | undefined {
@@ -19,11 +19,12 @@ export function effectiveOf(capabilities: RuntimeCapabilities | undefined): Effe
     : undefined
 }
 
-const HOST_KEYS = new Set(['capabilities', 'people', 'userId'])
+const HOST_KEYS = new Set(['capabilities', 'people', 'userId', 'runtimeEpoch'])
 
 /**
- * Parses the browser-side `runtime.hostChanged` notification, which carries the collaboration subset of the
- * handshake. Strict like z.strictObject: unknown keys or an invalid field reject the whole payload.
+ * Parses the browser-side `runtime.hostChanged` notification, which carries host metadata from the handshake
+ * (collaboration identity and runtimeEpoch). Strict like z.strictObject: unknown keys or an invalid field reject
+ * the whole payload.
  */
 export function parseHostChanged(params: unknown): HostInfo | null {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null
@@ -32,13 +33,15 @@ export function parseHostChanged(params: unknown): HostInfo | null {
   const capabilities = value.capabilities === undefined ? undefined : RuntimeCapabilities.safeParse(value.capabilities)
   const people = value.people === undefined ? undefined : People.safeParse(value.people)
   const userId = value.userId === undefined ? undefined : UserId.safeParse(value.userId)
-  if (capabilities?.success === false || people?.success === false || userId?.success === false) return null
+  const runtimeEpoch = value.runtimeEpoch === undefined ? undefined : Id.safeParse(value.runtimeEpoch)
+  if (capabilities?.success === false || people?.success === false || userId?.success === false || runtimeEpoch?.success === false) return null
   const effective = effectiveOf(capabilities?.data)
   return {
     ...(capabilities?.data?.collaboration !== undefined ? { collaboration: capabilities.data.collaboration } : {}),
     ...(effective ? { effective } : {}),
     ...(people?.data ? { people: people.data } : {}),
     ...(userId?.data ? { userId: userId.data } : {}),
+    ...(runtimeEpoch?.data ? { runtimeEpoch: runtimeEpoch.data } : {}),
   }
 }
 

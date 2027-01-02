@@ -85,6 +85,8 @@ it('keeps every cloud and team inbox method UI-only without expanding agent capa
   expect(NOTIFICATIONS['cloud.changed'].safeParse({ token: 'unexpected' }).success).toBe(false)
   expect(NOTIFICATIONS['teamInbox.changed'].safeParse({ seq: 1 }).success).toBe(false)
   expect(NOTIFICATIONS['runtime.hostChanged'].parse({ capabilities: { collaboration: true }, people: { author: { name: 'Author' } }, userId: 'author' })).toHaveProperty('userId', 'author')
+  expect(NOTIFICATIONS['runtime.hostChanged'].parse({ runtimeEpoch: 'epoch-1' })).toEqual({ runtimeEpoch: 'epoch-1' })
+  expect(NOTIFICATIONS['runtime.hostChanged'].safeParse({ runtimeEpoch: '' }).success).toBe(false)
   expect(NOTIFICATIONS['runtime.hostChanged'].safeParse({ seq: 1 }).success).toBe(false)
 })
 

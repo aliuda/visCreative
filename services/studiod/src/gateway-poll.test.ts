@@ -165,6 +165,76 @@ it('tells a client that a card went back after its snapshot was taken during a p
   expect(sent().at(-1)).toEqual(sent(late).at(-1))
 })
 
+it('settles pending cross-project cards before work.list scope all so interim reads during a pause get revisions', async () => {
+  const { c } = await paused()
+  const other = spaces.get(spaces.create('Other project').spaceId)!
+  const created = other.work.create({ requestId: rid(), title: 'Remote', chat: { agentKind: 'codex' } }).item
+  const sessionId = created.sessions[0]!.sessionId
+  const setModel = (model: string) => other.db.update(s.sessions).set({ agentModel: model }).where(eq(s.sessions.id, sessionId)).run()
+  setModel('model-a')
+  await vi.advanceTimersByTimeAsync(1000)
+  // Trigger a fresh slow scan cooldown so subsequent writes wait.
+  host.db.update(s.sessions).set({ title: 'Trigger pause' }).run()
+  await vi.advanceTimersByTimeAsync(100)
+  const before = other.work.get({ workItemId: created.workItemId }).item
+  expect(before.sessions[0]!.agentConfig.model).toBe('model-a')
+
+  // During cooldown, change the other project's derived model A -> B and serve work.list({ scope: 'all' }).
+  setModel('model-b')
+  const interim = ((await c.call('work.list', { scope: 'all' })).items as { workItemId: string; revision: number; sessions: { agentConfig: { model: string | null } }[] }[])
+    .find(card => card.workItemId === created.workItemId)!
+  expect(interim.sessions[0]!.agentConfig.model).toBe('model-b')
+  expect(interim.revision).toBeGreaterThan(before.revision)
+
+  // Revert B -> A while still in cooldown; the next settled read or scan must advance revision again so clients accept A.
+  setModel('model-a')
+  await vi.advanceTimersByTimeAsync(1000)
+  const final = ((await c.call('work.list', { scope: 'all' })).items as { workItemId: string; revision: number; sessions: { agentConfig: { model: string | null } }[] }[])
+    .find(card => card.workItemId === created.workItemId)!
+  expect(final.sessions[0]!.agentConfig.model).toBe('model-a')
+  expect(final.revision).toBeGreaterThan(interim.revision)
+})
+
+it.each(['list', 'get'] as const)('settles pending cards before UI work.%s reads during a pause', async method => {
+  const { c, item, rename } = await paused()
+  rename('B')
+  const interim = method === 'list'
+    ? ((await c.call('work.list', { spaceId: host.spaceId })).items as { workItemId: string; revision: number; sessions: { title: string }[] }[]).find(card => card.workItemId === item.workItemId)!
+    : (await c.call('work.get', { spaceId: host.spaceId, workItemId: item.workItemId })).item as { revision: number; sessions: { title: string }[] }
+  expect(interim.sessions[0]!.title).toBe('B')
+  expect(interim.revision).toBeGreaterThan(item.revision)
+
+  rename('A')
+  await vi.advanceTimersByTimeAsync(1000)
+  const final = (await c.call('work.get', { spaceId: host.spaceId, workItemId: item.workItemId })).item as { revision: number; sessions: { title: string }[] }
+  expect(final.sessions[0]!.title).toBe('A')
+  expect(final.revision).toBeGreaterThan(interim.revision)
+})
+
+it('serves pre-crash derived card changes only on a fresh snapshot when a daemon restarts with a new runtimeEpoch', async () => {
+  const { c, item, rename } = await paused()
+  rename('B')
+  const cursor = Math.max(...c.messages.filter(message => message.method === 'events.event').map(message => message.params.seq), currentSeq(host.db))
+  // Simulate an ungraceful process crash: the old gateway's timers stop and close() never settles pending cards.
+  vi.clearAllTimers()
+  const crashed = gateway
+  gateway = createGateway({ appDb: db, spaces, now, media: {} as MediaTools, uiToken: 'test', studiodVersion: 'test', runtimeEpoch: 'epoch-after-crash', onShutdown() {} })
+  try {
+    await vi.advanceTimersByTimeAsync(1000)
+    // Reusing the pre-crash cursor misses B because the restarted daemon seeded its cache from current DB state.
+    const replayed = await client(cursor)
+    expect(replayed.initial).toEqual({ reset: false })
+    expect(replayed.initialEvents.filter(message => message.params.type === 'work.itemChanged')).toEqual([])
+    // Dropping afterSeq on runtimeEpoch mismatch fetches a fresh snapshot with B.
+    const fresh = await client()
+    expect(fresh.initial.reset).toBe(true)
+    const card = fresh.initial.snapshot.workItems.find((candidate: { workItemId: string }) => candidate.workItemId === item.workItemId)
+    expect(card.sessions[0].title).toBe('B')
+  } finally {
+    await crashed.close()
+  }
+})
+
 it.each(['pause', 'activity limit'] as const)('records a change held back by the %s before it stops, for clients that go on from their cursor', async held => {
   const { c, item, sessionId, rename } = await paused()
   const work = () => host.db.insert(s.transcriptEntries).values({ sessionId, itemId: rid(), createdSeq: 1_000_000 + request, revision: 1, kind: 'notice', payload: {}, createdAt: Date.now(), updatedAt: Date.now() }).run()

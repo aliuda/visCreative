@@ -132,10 +132,10 @@ Added 2026-11-28. Everything in this section renders only while the host has ann
 **Host identity in the browser.** The web host performs the handshake, so the browser learns the collaboration subset from a notification:
 
 ```ts
-'runtime.hostChanged': { capabilities?: HostCapabilities; people?: People; userId?: UserId }   // strict; no seq
+'runtime.hostChanged': { capabilities?: HostCapabilities; people?: People; userId?: UserId; runtimeEpoch?: Id }   // strict; no seq
 ```
 
-A multi-user host sends it after the browser connects, and again whenever people change. The client checks it strictly, ignoring a payload with unknown keys or an invalid field, and keeps the result as `SpaceView.collaboration`, `people` and `userId`. An update is partial: an omitted key keeps its current value, so a host can send only `{ people }` when someone joins without resetting threads or presence. Any embedding can also call `SpaceConnection.setHost`. A host that announces `collaboration: false` also clears the people map. Local studiod never sends this notification.
+A multi-user host sends it after the browser connects, and again whenever people change. The local web host also forwards `runtimeEpoch` (without collaboration fields) so the browser detects a daemon restart and requests a fresh snapshot per RFC 0004. The client checks it strictly, ignoring a payload with unknown keys or an invalid field, and keeps the result as `SpaceView.collaboration`, `people` and `userId`. An update is partial: an omitted key keeps its current value, so a host can send only `{ people }` when someone joins without resetting threads or presence, and an epoch-only update leaves collaboration unset. Any embedding can also call `SpaceConnection.setHost`. A host that announces `collaboration: false` also clears the people map.
 
 **People and colors.** Names come from `people`. An id missing from it renders as "Former member" / "前成员", never as the raw id. A person's color is the host's `color` when it is a plain hex value (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) or one of the palette tokens. Otherwise it comes from a fixed palette of eight theme tokens (`--vis-person-1` to `--vis-person-8`): a stable hash of the user id picks the preferred slot, and people present at the same time take the next free slot in join order, so up to eight collaborators never share a color. Name tags put dark ink on the color. Avatars are shown only for `http(s)` and `data:image` URLs.
 

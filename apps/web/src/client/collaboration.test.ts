@@ -45,8 +45,10 @@ describe('timed anchors (RFC 0058 2.6)', () => {
 })
 
 describe('runtime.hostChanged', () => {
-  it('accepts the collaboration subset of the handshake', () => {
+  it('accepts the collaboration subset and runtimeEpoch of the handshake', () => {
     expect(parseHostChanged({ capabilities: { collaboration: true }, people, userId: 'alice' })).toEqual({ collaboration: true, people, userId: 'alice' })
+    expect(parseHostChanged({ runtimeEpoch: 'epoch-1' })).toEqual({ runtimeEpoch: 'epoch-1' })
+    expect(parseHostChanged({ capabilities: { collaboration: true }, people, userId: 'alice', runtimeEpoch: 'epoch-1' })).toEqual({ collaboration: true, people, userId: 'alice', runtimeEpoch: 'epoch-1' })
     // Omitted keys stay omitted, so a partial update (only people, say) leaves the rest as it was.
     expect(parseHostChanged({})).toEqual({})
     expect(parseHostChanged({ people })).toEqual({ people })
@@ -56,6 +58,8 @@ describe('runtime.hostChanged', () => {
   it.each([
     ['unknown keys', { capabilities: { collaboration: true }, token: 'x' }],
     ['an empty user id', { capabilities: { collaboration: true }, userId: '' }],
+    ['an empty runtime epoch', { runtimeEpoch: '' }],
+    ['a non-string runtime epoch', { runtimeEpoch: 42 }],
     ['a nameless person', { capabilities: { collaboration: true }, people: { a: { name: '' } } }],
     ['a non-boolean capability', { capabilities: { collaboration: 'yes' } }],
     ['an array', []],

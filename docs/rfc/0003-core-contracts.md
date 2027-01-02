@@ -295,7 +295,7 @@ MVP 事件类型：
 
 `node.created`、`node.updated` 的载荷是完整的节点视图；`slot.revised` 的载荷带节点 ID 与新的槽位视图（`{ nodeId, slotId, revision, slot }`），界面据此直接更新，不必再读一次。`job.stateChanged` 的载荷是 `{ jobId, status, error?, job }`，`job` 为完整的任务视图（含交付目标 `targets`）；`binding.stateChanged` 的载荷是 `{ bindingId, jobId, status, nodeId? }`，`nodeId` 是交付到的节点（新建节点时为新节点）。
 
-`work.itemChanged` 的载荷直接是完整 `WorkItemView`，`work.messageAdded` 的载荷直接是完整 `WorkMessageView`。会话活动、标题或归档变化导致卡片派生字段变化时，也要刷新完整卡片，不能只依靠工作项状态转换事件。 When reading all cards takes 50 ms or more, these derived refreshes are combined and wait four times as long as the last read took; state transitions still send their card at once. What waits is recorded before a client subscribes and before the app stops, and a different card always has a higher revision than the one sent before it (2026-12-29).
+`work.itemChanged` 的载荷直接是完整 `WorkItemView`，`work.messageAdded` 的载荷直接是完整 `WorkMessageView`。会话活动、标题或归档变化导致卡片派生字段变化时，也要刷新完整卡片，不能只依靠工作项状态转换事件。 When reading all cards takes 50 ms or more, these derived refreshes are combined and wait four times as long as the last read took; state transitions still send their card at once. What waits is recorded before a client subscribes, before UI card reads (`work.list`, `work.get`), and before the app stops, and a different card always has a higher revision than the one sent before it (2026-12-29; UI card reads added 2027-01-02).
 
 `work.messageAcked` 的载荷为 `{ deliveryId, sessionId, messageIds, ackedAt }`，由批次确认函数在写入首次确认时间的同一事务中登记；幂等确认不重复发出。W1 已提供函数与事件，实际 Agent 回合的调用接线仍属 W2。
 

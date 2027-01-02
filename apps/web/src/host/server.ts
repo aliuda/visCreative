@@ -619,10 +619,14 @@ export async function createWebHost(opts: WebHostOptions): Promise<WebHost> {
       link => {
         wss.handleUpgrade(req, socket, head, client => {
           ws = client
-          const { capabilities, people, userId } = link.server
-          if (capabilities?.collaboration || people || userId) {
+          const { capabilities, people, userId, runtimeEpoch } = link.server
+          const collaboration = Boolean(capabilities?.collaboration || people || userId)
+          if (collaboration || runtimeEpoch) {
             client.send(JSON.stringify({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: {
-              ...(capabilities ? { capabilities } : {}), ...(people ? { people } : {}), ...(userId ? { userId } : {}),
+              ...(collaboration ? {
+                ...(capabilities ? { capabilities } : {}), ...(people ? { people } : {}), ...(userId ? { userId } : {}),
+              } : {}),
+              ...(runtimeEpoch ? { runtimeEpoch } : {}),
             } }))
           }
           for (const line of buffered.splice(0)) client.send(line)

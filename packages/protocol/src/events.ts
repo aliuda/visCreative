@@ -152,7 +152,7 @@ export const NOTIFICATIONS = {
   // RFC 0053: sent only by collaboration hosts; neither is a stored space event and neither carries seq.
   'presence.changed': PresenceChanged,
   'comment.changed': CommentChanged,
-  'runtime.hostChanged': z.strictObject({ capabilities: RuntimeCapabilities.optional(), people: People.optional(), userId: UserId.optional() }),
+  'runtime.hostChanged': z.strictObject({ capabilities: RuntimeCapabilities.optional(), people: People.optional(), userId: UserId.optional(), runtimeEpoch: Id.optional() }),
   'cloud.changed': CloudChanged,
   'teamInbox.changed': TeamInboxChanged,
   // RFC 0059 1B: a chapter of a work changed or was deleted; open projects update the status of their source copies
