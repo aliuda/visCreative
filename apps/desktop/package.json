@@ -1,6 +1,6 @@
 {
   "name": "@vis/desktop",
-  "version": "0.2.0-preview.7",
+  "version": "0.2.0-preview.8",
   "private": true,
   "type": "module",
   "description": "Electron shell (RFC 0046): starts or attaches to studiod, runs the web host in the main process and shows it in one window.",
