@@ -1,6 +1,6 @@
 # 0029 · Shot previz: key panels, blockout renders and previz-guided generation
 
-Status: accepted, in progress (steps a–c implemented with fake-Agent coverage and a real-Codex evaluation below; real-Agent acceptance incomplete and Windows rendering deferred; e on hold); Windows follow-up revalidation pending (2026-11-05)
+Status: accepted (steps a–c implemented; real-Agent and real-model acceptance passed 2027-01-02; no-GPU Windows rendering measurement remains deferred; step e resumed in RFC 0043)
 
 Date: 2026-11-04
 
@@ -326,7 +326,11 @@ When step e resumes:
 
 ## Render-submit guidance follow-up (2026-11-05)
 
-The code-render guide now explicitly requires a nonempty `prompt` when submitting `provider: 'render'`, even when the HTML input supplies all frames. This addresses evaluation four's first rejected submit without changing generation validation or encoding creative taste. Guide delivery is covered by unit tests; no real Agent or vendor rerun was performed. Existing real-Agent and Windows acceptance gaps above remain open.
+The code-render guide now explicitly requires a nonempty `prompt` when submitting `provider: 'render'`, even when the HTML input supplies all frames. This addresses evaluation four's first rejected submit without changing generation validation or encoding creative taste. Guide delivery is covered by unit tests; no real Agent or vendor rerun was performed at that time.
+
+## Maintainer acceptance (2027-01-02)
+
+Real-Agent and real-model shot-previz acceptance (step d) passed on 2027-01-02 (confirmed by the maintainer). Page splitting, 100-panel performance measurements and no-GPU Windows WebGL measurements remain deferred; video references resumed in [RFC 0043](0043-video-references-and-media-hosting.md).
 
 ## Blockout preview in empty panels (2026-12-23)
 

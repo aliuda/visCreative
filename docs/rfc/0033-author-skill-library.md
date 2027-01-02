@@ -1,6 +1,6 @@
 # 0033 · Author skill library
 
-Status: steps a and b implemented (2026-11-05), step c implemented (2026-12-29); Windows follow-up revalidation pending (2026-11-05); macOS sandbox check of step c pending
+Status: accepted (steps a and b implemented 2026-11-05, step c implemented 2026-12-29; step c macOS sandbox check and Windows hands-on copy-lock checks passed 2027-01-02)
 
 Date: 2026-11-05
 
@@ -125,12 +125,12 @@ The maintainer has one or two skills, so capturing a way of working comes first 
 
 **My skills.** The list and the editor are two pages. The editor has one way back on the left and its actions on the right. Refresh belongs to the list, since rereading the list never changed the open text. If a save meets a newer version, the text stays: the author can reopen the newest version after a confirmation, or export what they typed. A list that cannot refresh says so without calling a finished save or copy failed, and a project that cannot be read does not hide the library. A draft opened from a session card opens once.
 
-**Limits.** A library skill is one `SKILL.md`; scripts and references belong to project skills. Codex 0.180.0 was probed on Windows without a model call. DeepSeek Harness 0.4.0-rc.1 was read, not run; its own catalog accepts only lowercase ASCII names with hyphens, so other names reach it through the turn text. Reading but not writing the folder inside the macOS sandbox still needs a check on a Mac.
+**Limits.** A library skill is one `SKILL.md`; scripts and references belong to project skills. Codex 0.180.0 was probed on Windows without a model call. DeepSeek Harness 0.4.0-rc.1 was read, not run; its own catalog accepts only lowercase ASCII names with hyphens, so other names reach it through the turn text. The macOS sandbox check confirming read-only access to the Global skill folder passed on 2027-01-02.
 
 ## Evaluation notes (2026-11-05)
 
 The third real Codex evaluation drafted a body with its own frontmatter and added cautions the author never gave. `skill.proposeDraft` now refuses frontmatter in `body` (`skill.draft_frontmatter`), and the guide says to keep to what the author stated and ask about gaps. Fidelity stays the author's call at review; it has not been rerun against a real Agent.
 
-## Windows copy replacement follow-up (2026-11-05)
+## Windows copy replacement follow-up (2026-11-05; accepted 2027-01-02)
 
-Implementation fixed; Windows open-handle acceptance pending. Update/reset reuse Ark's atomic Windows rename retry policy, now shared through assets: eight attempts with seven waits of 10–640 ms (1.27 s total). The synchronous transaction uses bounded waits and rechecks `expectedHash` before every attempt, preserving edits made by another application during a wait. Persistent `EPERM` becomes localized `skill.copy_file_locked`, asking the author to close SKILL.md in other applications and retry. The original bytes and origin metadata remain unchanged on that failure, and temporary replacement files are removed. Tests inject Windows locks for both operations and verify successful retry after release; actual Windows file-sharing flags still require rerunning the maintainer's reproduction.
+Implementation fixed on 2026-11-05; real-handle validation passed on Windows at `13945ca` and hands-on editor file-sharing acceptance passed on 2027-01-02. Update/reset reuse Ark's atomic Windows rename retry policy, now shared through assets: eight attempts with seven waits of 10–640 ms (1.27 s total). The synchronous transaction uses bounded waits and rechecks `expectedHash` before every attempt, preserving edits made by another application during a wait. Persistent `EPERM` becomes localized `skill.copy_file_locked`, asking the author to close SKILL.md in other applications and retry. The original bytes and origin metadata remain unchanged on that failure, and temporary replacement files are removed. Tests inject Windows locks for both operations and verify successful retry after release.

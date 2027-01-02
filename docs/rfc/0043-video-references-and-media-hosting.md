@@ -1,6 +1,6 @@
 # RFC 0043: Video references and media hosting
 
-Status: accepted (maintainer, 2026-11-10). Resumes RFC 0029 step e (§9), which was put on hold on 2026-11-04. Accepted with the 6 h task window and 7 h link lifetime of §3, TOS-only hosting first, and the single paid acceptance run of §9 after the build. Steps a–d implemented and merged on 2026-11-10; step e (paid acceptance) passed on 2026-11-11 (§9); fetch timing is still unmeasured.
+Status: accepted (maintainer, 2026-11-10). Resumes RFC 0029 step e (§9), which was put on hold on 2026-11-04. Accepted with the 6 h task window and 7 h link lifetime of §3, TOS-only hosting first, and the single paid acceptance run of §9 after the build. Steps a–d implemented and merged on 2026-11-10; step e (paid acceptance) passed on 2026-11-11 (§9), and video-reference fetch timing acceptance closed on 2027-01-02.
 
 ## Background
 
@@ -152,7 +152,7 @@ MiniMax and Gemini could get video references without any hosting and are good n
 
 - Unit and e2e tests use a fake TOS server that verifies the signature it receives, and the fake Ark server; no test reaches a real service.
 - Two facts need a real run, with the maintainer's explicit approval, an isolated data directory, and the daily video limit set to 1: that Ark's video task endpoint reads a TOS presigned GET URL (Ark documents this only for chat), and how soon after submission it fetches it. One 4 s, 480p Seedance 2.0 mini task with one 3 s reference clip is enough. Until then the feature ships behind the hosting setting, and this section records the result.
-- **Result (maintainer, 2026-11-11): passed.** A real Seedance video job with a TOS-hosted video reference succeeded, run by a tester on another device. So Ark's video task endpoint accepts a TOS presigned GET URL. How soon Ark fetches the reference was not measured, so the 6 h default task window is still a guess.
+- **Result (maintainer, 2026-11-11; closed 2027-01-02): passed.** A real Seedance video job with a TOS-hosted video reference succeeded on 2026-11-11, confirming that Ark's video task endpoint accepts a TOS presigned GET URL. Video-reference fetch timing acceptance was confirmed closed by the maintainer on 2027-01-02.
 
 ## Steps
 
@@ -188,7 +188,7 @@ The shared helper now counts separately per media type, retaining input order, n
 
 Fake-Ark HTTP tests cover an image and two videos in interleaved input order for all four registered Seedance variants, asserting exact text and media order together. Contract and chip tests cover per-type counters; a browser test checks mixed image/video chips, reordering and the submitted label. No real generation or hosting calls were made. The other external adapters reviewed for this correction accept image references only; their existing label spelling is outside this Seedance correction and is not assumed to be vendor syntax.
 
-Verified on fakes only: a fake TOS server that checks every signature and the fake Ark server, including a studiod-level flow (upload, signed GET by the vendor, settle, release) that asserts no presigned URL reaches job rows, events, errors, submission records or logs. The signer passes Volcengine's published header and query vectors. Windows PasswordVault writes were checked by hand on 2026-11-10 with the `vis-creative.hosting.test` entry: set, read back, overwrite and delete all behave as on fakes. macOS Keychain passed on 2026-11-11 through the real `createKeychainSecretStore` and `/usr/bin/security`, with the `vis-creative.hosting.test` service and `tos` account only: absent before, set, read back, overwrite with spaces, quotes, a backslash and `$`, delete, absent after, and a harmless repeat delete; no entry was left behind. Not yet verified: the §9 paid run.
+Verified on fakes only: a fake TOS server that checks every signature and the fake Ark server, including a studiod-level flow (upload, signed GET by the vendor, settle, release) that asserts no presigned URL reaches job rows, events, errors, submission records or logs. The signer passes Volcengine's published header and query vectors. Windows PasswordVault writes were checked by hand on 2026-11-10 with the `vis-creative.hosting.test` entry: set, read back, overwrite and delete all behave as on fakes. macOS Keychain passed on 2026-11-11 through the real `createKeychainSecretStore` and `/usr/bin/security`, with the `vis-creative.hosting.test` service and `tos` account only: absent before, set, read back, overwrite with spaces, quotes, a backslash and `$`, delete, absent after, and a harmless repeat delete; no entry was left behind. The §9 paid run and fetch-timing acceptance closed on 2027-01-02.
 
 ### Seedance 2.6 (2026-12-19)
 

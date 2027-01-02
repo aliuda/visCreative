@@ -37,6 +37,6 @@ export const openaiProviderType: ProviderType = {
     zh: 'OpenAI 不向中国大陆、香港或澳门提供服务。使用自定义地址会将 API 密钥发送到该地址的主机。',
     en: 'OpenAI does not serve mainland China, Hong Kong or Macau. A custom URL sends your API key to that host.',
   },
-  verified: false,
+  verified: true,
   create: (config, deps) => createOpenAIProvider({ ...config, ...deps }),
 }

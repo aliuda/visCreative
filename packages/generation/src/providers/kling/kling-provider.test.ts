@@ -37,10 +37,11 @@ describe('Kling adapter', () => {
     expect(KLING_MODELS.find(model => model.id === 'kling-4.0')).toMatchObject({ inputBytes: 300_000_000, imageInputBytes: 30_000_000 })
   })
 
-  it('registers both hosts, confirmed models and an unverified descriptor', () => {
+  it('registers both hosts, confirmed models and a verified descriptor', () => {
     const registry = createProviderTypeRegistry()
     expect(registry.get('kling')).toBe(klingProviderType)
-    expect(registry.descriptors.find(type => type.type === 'kling')).toMatchObject({ needsKey: true, verified: false, allowCustomBaseUrl: true, kinds: ['video', 'image'] })
+    expect(registry.descriptors.find(type => type.type === 'kling')).toMatchObject({ needsKey: true, verified: true, allowCustomBaseUrl: true, kinds: ['video', 'image'] })
+    expect(klingProviderType.availability?.en).not.toContain('not been verified')
     expect(klingProviderType.regions.map(region => region.baseUrl)).toEqual(['https://api-beijing.klingai.com', 'https://api-singapore.klingai.com'])
     expect(klingProviderType.knownModels.map(({ id, label, kind }) => ({ id, label, kind }))).toEqual(KLING_MODELS.map(({ id, label, kind }) => ({ id, label, kind })))
   })

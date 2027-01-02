@@ -38,9 +38,9 @@ export const dashscopeProviderType: ProviderType = {
     },
   },
   availability: {
-    zh: '本服务尚未经真实 API 验证。美国和欧盟的工作空间专用域名可填为自定义地址，尚未验证。使用自定义地址会将 API 密钥发送到该地址的主机。任务记录和输出链接仅保留 24 小时。',
-    en: 'This service has not been verified against the real API. US and EU workspace-specific domains can be entered as a custom URL but are unverified. A custom URL sends your API key to that host. Task records and output URLs last only 24 hours.',
+    zh: '美国和欧盟的工作空间专用域名可填为自定义地址，尚未验证。使用自定义地址会将 API 密钥发送到该地址的主机。任务记录和输出链接仅保留 24 小时。',
+    en: 'US and EU workspace-specific domains can be entered as a custom URL but are unverified. A custom URL sends your API key to that host. Task records and output URLs last only 24 hours.',
   },
-  verified: false,
+  verified: true,
   create: (config, deps) => createDashScopeProvider({ ...config, ...deps }),
 }

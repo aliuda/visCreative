@@ -41,12 +41,13 @@ describe('DashScope adapter', () => {
     expect(dashscopeParamsSchema('video', 'wan3.0-video').safeParse({ seed: -2 }).success).toBe(false)
     expect(dashscopeParamsSchema('video', 'wan2.7-t2v').safeParse({ seed: -1 }).success).toBe(false)
   })
-  it('registers supported fixed hosts, region-bound key help and unverified models', () => {
+  it('registers supported fixed hosts, region-bound key help and verified models', () => {
     expect(createProviderTypeRegistry().get('dashscope')).toBe(dashscopeProviderType)
-    expect(dashscopeProviderType).toMatchObject({ verified: false, allowCustomBaseUrl: true, needsKey: true, label: { zh: '阿里云百炼 (万相)', en: 'Alibaba Wan (DashScope)' } })
+    expect(dashscopeProviderType).toMatchObject({ verified: true, allowCustomBaseUrl: true, needsKey: true, label: { zh: '阿里云百炼 (万相)', en: 'Alibaba Wan (DashScope)' } })
     expect(dashscopeProviderType.regions.map(region => region.id)).toEqual(['beijing', 'singapore'])
     expect(dashscopeProviderType.help.key.en).toContain('region-bound')
     expect(dashscopeProviderType.availability?.en).toContain('US and EU')
+    expect(dashscopeProviderType.availability?.en).not.toContain('not been verified')
     expect(dashscopeProviderType.knownModels.map(({ id, kind, label }) => ({ id, kind, label }))).toEqual(DASHSCOPE_MODELS.map(({ id, kind, label }) => ({ id, kind, label })))
   })
 

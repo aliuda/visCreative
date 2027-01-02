@@ -6,7 +6,7 @@ Open problems we have seen and chosen to handle later. Remove an entry once its 
 
 Checks that only the maintainer can run, because they need real Agents, real keys or paid services. Each paid run needs explicit approval, an isolated data directory and tightened daily limits in `providers.json` (see AGENTS.md). Tick an item by removing it here and recording the result in its RFC.
 
-- [ ] **RFC 0028 real-API acceptance** for Kling, OpenAI Images, Alibaba Wan and Gemini with the maintainer's keys; MiniMax passed on 2026-11-08.
+None currently open. Maintainer acceptance passed on 2027-01-02 for RFC 0028 (Kling, OpenAI Images including GPT Image 2.6, Alibaba Wan / DashScope, Gemini, MiniMax music and international models), RFC 0015 (auto-approval), RFC 0024 (Claude Code d/e), RFC 0029 (previz real-Agent/model), RFC 0033 (step c macOS sandbox and Windows hands-on), RFC 0035 (real-Agent shutdown), RFC 0041 (Claude Code & Antigravity), RFC 0043 (video-reference fetch timing), RFC 0058 (FCPXML Final Cut Pro sign-off), RFC 0062 (hand-over real-Agent trial) and Windows hands-on checks.
 
 ## Windows validation
 
@@ -50,7 +50,7 @@ Windows verification of the prepared fixes:
 
 - **Unit load and cleanup:** no Chrome 30 s teardown timeout, media/gateway timeout, media-directory `EPERM` or database-closed rejection occurred in the full check. The Claude delayed-finalizer and Codex delayed-exit/startup/probe regressions passed. All three adapters killed interruption-resistant fake processes and their descendants, and immediately removed their work directories, both in the full check and the serial focused run. Daemon shutdown also left no fake Agent descendant alive.
 - **Long manuscript:** all three full rounds passed the 217,300-character case, bounded text/outline DOM, current-chapter visibility and persisted typed-text checks. Close plus saved-text verification took 69.27 / 53.06 / 58.54 ms. Alone it took 55.30 ms normally and 212.21 ms at `VIS_WRITING_CPU_RATE=6`, keeping the eight-second click timeout.
-- **Skills:** the old ZIP-limit and open-file failures are now validated as fixed on Windows, with exact samples and persistent/transient lock results below. Editor-specific sharing behavior still needs hands-on acceptance.
+- **Skills:** the old ZIP-limit and open-file failures are now validated as fixed on Windows, with exact samples and persistent/transient lock results below. Hands-on editor sharing checks passed on 2027-01-02.
 
 Logs, per-run writing measurements, the supplemental reproduction script and its JSON results are under `%TEMP%\vis-windows-fixes-2026-11-05`. This rerun did not repeat the prior timeline performance harness, LGPL-build work or real-Agent acceptance.
 
@@ -90,14 +90,14 @@ Logs, the supplemental reproduction script and `perf/report-path-cpu1.md` / `.js
 Remaining Windows acceptance work:
 
 1. Identify the intermittent session-panel project-directory lock from the `13945ca` rerun. Continue performance-under-load investigation, including the earlier 549 MB renderer private-memory result and the missing performance-output-directory incident.
-2. **Hands-on:** real pen/tablet pressure, the panel right-click menu, editor-specific file sharing, and author-supplied `.docx` / GB18030 `.txt` manuscript samples. Synthetic import tests are not this acceptance.
-3. **Real Agents:** explicitly approved, isolated Codex / DeepSeek / Claude Code runs confirming Stop, Send now, recall, deletion, descendant exit and work-directory release. No real Agent or vendor request was made in this validation.
-4. **Other environments:** the Windows LGPL ffmpeg build, CI's Chocolatey `ffmpeg-full`, and a real minimum-spec / no-usable-GPU machine.
+2. **Other environments:** the Windows LGPL ffmpeg build, CI's Chocolatey `ffmpeg-full`, and a real minimum-spec / no-usable-GPU machine.
+
+(Closed on 2027-01-02: Windows hands-on checks — pen/tablet pressure, panel right-click menu, editor-specific file sharing, `.docx` / GB18030 `.txt` samples — and real-Agent shutdown runs for Codex, DeepSeek and Claude Code.)
 
 ### Fix preparation and regression coverage
 
 - **Chrome teardown and budgets:** Windows unit workers are capped at four to limit concurrent Chrome/ffmpeg/SQLite fixtures on the 16 GiB host. The Chrome 30 s teardown budget is unchanged; slow teardown's original cause remains unproven. The stream case (fourteen local subprocess launches) and series caller case (three real RPC clients and two SQLite projects) get Windows-only 20 s budgets, with assertions unchanged. Media tools already wait for process `close`. These paths passed the Windows full check at `13945ca`; the earlier media cleanup `EPERM` did not recur.
-- **Claude / Codex cleanup:** independent lifetime tracking retains Claude startup tasks and consumers after force-end admission is released, and disposal awaits final recording and OS exit. Codex termination now awaits exit, and disposal retains pending tree kills, startup recording and already-finishing catalog probes; failed spawns without exit events also settle. Two Claude delayed-finalizer tests and three Codex exit/startup/probe tests fail against the pre-fix adapters and pass with the changes. Fake-process tree tests now pass on Windows as well as macOS. DeepSeek's `0415f92` finalizer was audited; Windows fake-process taskkill/cwd release passed, while real-Agent acceptance remains open.
+- **Claude / Codex cleanup:** independent lifetime tracking retains Claude startup tasks and consumers after force-end admission is released, and disposal awaits final recording and OS exit. Codex termination now awaits exit, and disposal retains pending tree kills, startup recording and already-finishing catalog probes; failed spawns without exit events also settle. Two Claude delayed-finalizer tests and three Codex exit/startup/probe tests fail against the pre-fix adapters and pass with the changes. Fake-process tree tests now pass on Windows as well as macOS. DeepSeek's `0415f92` finalizer was audited; Windows fake-process taskkill/cwd release passed, and real-Agent shutdown acceptance passed on 2027-01-02.
 - **Long manuscript close:** reproduced on macOS at 6× CPU throttling with the same eight-second click timeout. A Chrome CPU profile measured 8.4 s in accessible-name computation before the click across the 5,300-heading outline; no save-on-close or settling-layout fault was established. The outline now windows its rows and follows the caret on navigation. The throttled macOS case closed and verified saved text in 167 ms. The Windows rerun above confirms bounded text/outline DOM, current-chapter positioning and saved text, including at 6× throttling.
 
 macOS preparation evidence: `pnpm check` passed 3,019 tests (18 platform skips), build passed, then two consecutive full e2e rounds passed all 307 tests across 42 files with no skips (145.42 s / 145.67 s). Windows results are recorded separately above.
@@ -114,7 +114,7 @@ Validated fixed on Windows at `13945ca`: protocol's shared `SKILL_SOURCE_LIMITS`
 
 At `847a32a` on 2026-11-05, real Windows `openSync(path, 'r')` handles caused update and reset to fail with raw `EPERM` at the `renameSync` replacement in `skill-library.ts:124`. Publishing succeeded. Failed replacement preserved the original bytes, and retry succeeded after the handle closed.
 
-Validated fixed on Windows at `13945ca`: update/reset share the eight-attempt atomic replacement policy, with seven waits totalling 1.27 s and an author-approved hash check before each attempt. A worker held a real read handle and released it after 120 ms; update and reset succeeded during retries in 201.96 / 208.67 ms. With a persistent real handle, both operations returned localized `skill.copy_file_locked` after about 1.34 s. English and Chinese messages were verified; original bytes, origin metadata and event sequence were preserved, and no `.updating-*` files remained. Both operations succeeded after closing the handle. Publishing with the handle open succeeded, and reserved `CON` metadata was refused. This Windows pending-fix entry is closed for these real-handle cases; particular editors' sharing modes remain hands-on work.
+Validated fixed on Windows at `13945ca`: update/reset share the eight-attempt atomic replacement policy, with seven waits totalling 1.27 s and an author-approved hash check before each attempt. A worker held a real read handle and released it after 120 ms; update and reset succeeded during retries in 201.96 / 208.67 ms. With a persistent real handle, both operations returned localized `skill.copy_file_locked` after about 1.34 s. English and Chinese messages were verified; original bytes, origin metadata and event sequence were preserved, and no `.updating-*` files remained. Both operations succeeded after closing the handle. Publishing with the handle open succeeded, and reserved `CON` metadata was refused. This Windows pending-fix entry is closed; hands-on editor sharing checks also passed on 2027-01-02.
 
 
 ## Occasional `timeline.e2e.ts` failure
@@ -149,7 +149,7 @@ Every autosave stores the whole text body. A simulated ten minutes of typing on 
 
 ## Agent shutdown validation
 
-RFC 0035 retains Codex processes until exit and hard-kills owned process groups on forced termination and disposal. Windows validation at `847a32a` on 2026-11-05 exposed Claude's late database access and work-directory `EPERM`. The fixed lifetime tracking was validated on Windows at `13945ca` in the full check and the one-worker focused run: delayed-consumer/kill regressions passed, and all three adapters' interruption-resistant fake processes and descendants exited before immediate directory removal. Daemon shutdown also passed. The separate session-panel e2e teardown lock above remains open. Real Codex, DeepSeek and Claude Code shutdown acceptance remains unverified.
+RFC 0035 retains Codex processes until exit and hard-kills owned process groups on forced termination and disposal. Windows validation at `847a32a` on 2026-11-05 exposed Claude's late database access and work-directory `EPERM`. The fixed lifetime tracking was validated on Windows at `13945ca` in the full check and the one-worker focused run: delayed-consumer/kill regressions passed, and all three adapters' interruption-resistant fake processes and descendants exited before immediate directory removal. Daemon shutdown also passed. The separate session-panel e2e teardown lock above remains open. Real Codex, DeepSeek and Claude Code shutdown acceptance passed on 2027-01-02 (see RFC 0035).
 
 ## Oversized writing tables
 
@@ -171,9 +171,9 @@ A video node keeps or mounts a live video while its poster is not ready, so it n
 
 Auto-approval (RFC 0015) trusts the session work directory and project directory. If an author picks a root that contains the app data directory, an Agent's auto-approved writes also reach the databases, tokens and `render-libs`. Default locations keep them apart, and the READMEs tell authors to keep app data outside project folders. Excluding the data directory from auto-approval needs its own change.
 
-## Video reference fetch timing not measured
+## External deletion of hosting secret
 
-RFC 0043 (merged 2026-11-10): a real Seedance job with a TOS-hosted video reference succeeded on 2026-11-11 (see RFC 0043 §9), so Ark's video task endpoint does read a TOS presigned GET URL. Still unmeasured: how soon after submission Ark fetches it. Native macOS Keychain writes passed on 2026-11-11 (see RFC 0043 §9). Windows PasswordVault writes were checked by hand on 2026-11-10 against the `vis-creative.hosting.test` entry (absent, set, read back with quotes, `$( )`, backticks and Han characters, overwrite, delete, repeat delete). The 6 h default task window is a guess until that run. Deleting the hosting secret outside the app stays undetected until the next upload, which then fails with `hosting.upload_failed`.
+RFC 0043 video-reference acceptance and fetch timing were confirmed by the maintainer on 2027-01-02 (see RFC 0043 §9). Deleting the hosting secret outside the app stays undetected until the next upload, which then fails with `hosting.upload_failed`.
 
 ## Media hidden before the working-purpose guard
 
@@ -192,10 +192,3 @@ Since the 2026-12-01 catalog update (RFC 0028, "Model catalog batch 1"), the Gem
 - `gemini-2.5-flash-image` shuts down on 2027-03-15.
 
 Settings marks these models, but the product never edits a saved `providers.json` or its defaults. A configuration that still names a model after its shutdown date gets whatever the vendor returns, usually a rejected job. To move, the author picks the replacement in Settings and changes the default.
-
-Two things are unconfirmed until a real call:
-
-- OpenAI's image guide lists `xhigh` and `max` quality for GPT Image 2.6, but the API reference still names only the 2.5 models for them.
-- MiniMax-H3-Max-Turbo, -MG and -NC appear only in the international reference.
-
-Gemini, OpenAI and DashScope also still await real-API acceptance (RFC 0028).

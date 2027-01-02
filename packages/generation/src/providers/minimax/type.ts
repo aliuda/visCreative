@@ -29,8 +29,8 @@ export const minimaxProviderType: ProviderType = {
     consoleUrl: 'https://platform.minimax.io/user-center/basic-information/interface-key',
     key: { zh: '在所选地区的 MiniMax 开放平台创建按量付费 API Key。', en: 'Create a pay-as-you-go API key on the MiniMax platform for the selected region.' },
     model: {
-      zh: '视频使用 MiniMax-H3 系列的 v2 API；图片使用 image-01。MiniMax-H3-Max-Turbo、MiniMax-H3-MG 和 MiniMax-H3-NC 只在国际地区提供。音乐推荐 music-3.0，尚未经过真实接口验证。自 2026 年 8 月 20 日起，音乐 API 仅面向已有付费用户。',
-      en: 'Use MiniMax-H3 family models through video v2, or image-01 for images. MiniMax-H3-Max-Turbo, MiniMax-H3-MG and MiniMax-H3-NC are offered in the international region only. MiniMax recommends music-3.0 for music. Music has no live verification here and requires existing paid API access as of August 20, 2026.',
+      zh: '视频使用 MiniMax-H3 系列的 v2 API；图片使用 image-01。MiniMax-H3-Max-Turbo、MiniMax-H3-MG 和 MiniMax-H3-NC 只在国际地区提供。音乐推荐 music-3.0；自 2026 年 8 月 20 日起，音乐 API 仅面向已有付费用户。',
+      en: 'Use MiniMax-H3 family models through video v2, or image-01 for images. MiniMax-H3-Max-Turbo, MiniMax-H3-MG and MiniMax-H3-NC are offered in the international region only. MiniMax recommends music-3.0 for music; music API access requires existing paid API access as of August 20, 2026.',
     },
   },
   availability: {

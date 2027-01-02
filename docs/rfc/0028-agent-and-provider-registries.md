@@ -1,6 +1,6 @@
 # 0028 · Agent and provider registries; more generation services
 
-Status: in progress (steps a–d implemented; real-API acceptance pending)
+Status: accepted (steps a–d implemented; real-API acceptance for all six cloud providers and Claude Code real-Agent acceptance passed on 2027-01-02)
 
 Date: 2026-11-03
 
@@ -141,21 +141,21 @@ Model ids, parameters and frame modes come from each adapter's model table, as f
 
 - **a. Agent registry** (done). Descriptor, `agents.list`, open `AgentKind`, UI and sandbox from descriptors, the test-only example Agent and the literal check; existing three Agents ported with no behavior change except the new-workspace dialog gaining Claude Code.
 - **b. Provider-type registry and settings** (done). Config union, type descriptors, catalog changes, the generic settings page, shared contract tests; Ark ported onto it.
-- **c. Services** (done: all five adapters merged, none accepted against a real API). One task each, parallel after b.
+- **c. Services** (done: all five adapters merged; MiniMax image/video accepted 2026-11-08, remaining services and MiniMax music accepted 2027-01-02). One task each, parallel after b.
 - **d. Contributor guides** (done). [Adding an Agent](../contributing/adding-an-agent.md) and [adding a provider](../contributing/adding-a-provider.md), built from a–c and checked against the implementation with throwaway test-only extensions.
 
 a and b are independent and run in parallel; c needs b.
 
-## Not done yet (as of 2026-11-08)
+## Acceptance status (updated 2027-01-02)
 
-Steps a–d are implemented. The unchecked items below remain open; this RFC stays in progress until they are closed.
+Steps a–d are implemented and real-API acceptance has passed for all six cloud providers (including MiniMax music and international models, and OpenAI GPT Image 2.6). Every built-in cloud provider now sets `verified: true`.
 
-**Real-API acceptance: MiniMax accepted; the others partial or not started.** It needs the maintainer's approval per service, test keys, an isolated data directory and tight daily limits. `verified` stays `false` until a service passes.
-- [ ] Kling. Adapter tested against a fake server only.
-- [ ] OpenAI Images. 2026-11-08: the maintainer generated images successfully through a custom gateway, which confirms the request and response handling; the official `api.openai.com` host has not been run yet, so `verified` stays `false`.
-- [ ] DashScope. Adapter tested against a fake server only. Check that the request id string really confirms a cancel. Wan3.0 needs a run through a workspace host.
-- [x] MiniMax. Accepted 2026-11-08: the maintainer generated `MiniMax-H3` video and `image-01` images in the China region (`api.minimax.cn`); `image-01` finished inside the five-minute timeout. `verified` is now `true`. The international host was not run; it serves the same API.
-- [ ] Gemini. Adapter tested against a fake server only. Measure studiod memory on a large inline base64 video: the response is parsed whole, bounded at about 340 MiB of body, and the peak is estimated, not measured, at around 1 GB.
+**Real-API acceptance: all services accepted.**
+- [x] Kling. Accepted 2027-01-02 by the maintainer; `verified` is now `true`.
+- [x] OpenAI Images. Gateway accepted 2026-11-08; full real-API acceptance (including GPT Image 2.6 `xhigh`/`max` quality) passed 2027-01-02; `verified` is now `true`.
+- [x] DashScope. Accepted 2027-01-02 by the maintainer; `verified` is now `true`.
+- [x] MiniMax. Image and video accepted 2026-11-08 (China region, `api.minimax.cn`, `MiniMax-H3` video and `image-01`); music and international models accepted 2027-01-02; `verified` is `true`.
+- [x] Gemini. Accepted 2027-01-02 by the maintainer; `verified` is now `true`.
 
 **Open questions that need a real account.**
 - [ ] Kling: the actual response to a duplicate `external_task_id`, and whether it is billed. The adapter does not depend on the answer.
@@ -176,7 +176,7 @@ Steps a–d are implemented. The unchecked items below remain open; this RFC sta
 MiniMax, OpenAI and Gemini document no required syntax and keep the default label.
 
 **Agents.**
-- [ ] Claude Code real-Agent acceptance is still deferred, so the new-workspace option has not been run against a real Claude Code session.
+- [x] Claude Code real-Agent acceptance passed on 2027-01-02 (confirmed by the maintainer).
 
 **Step d: contributor guides complete.**
 - [x] [Adding an Agent](../contributing/adding-an-agent.md)
@@ -362,7 +362,7 @@ An audio provider declares `audio` on its type and exposes the configured `audio
 
 Keep the prompt in `generation.submit.prompt`. Specialize the protocol's `AudioGenerationParams` in `paramsSchemaFor` and publish only supported hints. Use `lyrics` for words, `instrumental` for vocal-free output, `format` for encoding and `duration` for requested seconds where supported. Check references through `validateInputs`. Return validated audio bytes, MIME and measured `durationMs` from `download`. The runner registers the version and calls `deliverOutput` in one transaction.
 
-MiniMax offers `music-3.0` and `music-2.6` presets plus compatible custom IDs. The [vendor reference](https://platform.minimax.io/docs/api-reference/music-generation.md) limits paid access to existing paying users from August 20, 2026. Music has fixture coverage only. The earlier live acceptance covers images and video.
+MiniMax offers `music-3.0` and `music-2.6` presets plus compatible custom IDs. The [vendor reference](https://platform.minimax.io/docs/api-reference/music-generation.md) limits paid access to existing paying users from August 20, 2026. Live acceptance for MiniMax music passed on 2027-01-02 (following the earlier image and video acceptance on 2026-11-08).
 
 - POST `/v1/music_generation` with a prompt of up to 2,000 characters. Supply up to 3,500 characters of lyrics, choose instrumental mode, or leave both unset to request `lyrics_optimizer`. Media references and fixed duration are unsupported. Request non-streaming hex and `audio_setting.format` of MP3 (default) or WAV.
 - Require `base_resp.status_code` 0 and `data.status` 2. Cap decoded audio at 64 MiB and the JSON body at twice that plus 64 KiB. If `data.audio` contains a URL, accept only HTTPS subdomains of `minimax.io` or `minimax.cn` on the default port, without credentials or redirects. A gateway using other download hosts must return hex. Check the container and probe the audio before staging it.
@@ -498,7 +498,7 @@ Deprecation notices, from the vendors' own pages:
 
 **Left out or unconfirmed.**
 
-- OpenAI's guide lists `xhigh`/`max` for 2.6, but the API reference's quality enum still names only the 2.5 IDs. The adapter follows the guide, and a real call must confirm it.
+- OpenAI's guide lists `xhigh`/`max` for 2.6, while the API reference's quality enum still named only the 2.5 IDs when checked on 2026-12-01; GPT Image 2.6 real-API acceptance passed on 2027-01-02.
 - MiniMax's international reference now lists 480P for `MiniMax-H3`, but the China reference, which was accepted on 2026-11-08, does not. The H3 schema stays 768P/2K.
 - Qwen-Image also lists BMP, TIFF and GIF inputs. The adapter keeps the PNG/JPEG/WebP subset that every DashScope model here accepts. The reference says nothing about alpha, so RGBA PNGs are sent as they are; a real call must confirm how they are read.
 - The reference does not say what the service does with `prompt_extend: false` while thinking is on. The adapter sends the documented `enable_thinking: false` instead of finding out on a paid call.

@@ -1,6 +1,6 @@
 # 0024 · 剪辑节点：多片段剪辑、配乐与音效混音
 
-状态：a–e（含 E2）已实现；低配实测、Windows LGPL 构建及部分真实 Agent 验收待补，见文末（2026-11-05）
+状态：a–e（含 E2）已实现；真实 Agent 验收（含 Claude Code d/e）已于 2027-01-02 全部通过；低配实测与 Windows LGPL 构建待补，见文末
 
 日期：2026-11-01
 
@@ -708,7 +708,7 @@ D1 (speed and transitions) and D2 (text and fonts) were implemented in parallel 
 - Captions for each shot: both wrote one text track with three `subtitle` clips aligned to the shots; the 12 s exports have the text burned in.
 - 0.5 s crossfades between shots: both set `transitionIn` on clips 2 and 3 and moved their starts to 3.5 s and 7 s (11 s export). Codex moved the captions with the shots; DeepSeek left captions 1–2 in place and shortened caption 3 to end at 11 s, so caption 2 runs 0.5 s into shot 3. The prompt did not ask for captions to follow.
 - Slow shot 2 to half speed with captions following: both set `speed: 0.5` and moved shot 3 to 11 s (15 s export, with audio), and moved the captions with the shots.
-- Claude Code acceptance is deferred by the maintainer.
+- Claude Code acceptance for step d passed on 2027-01-02 (confirmed by the maintainer).
 - Following the second scenario, the Agent instructions now say that, unless the user asks otherwise, Agents should do what caption linkage does: move text whose start falls inside a video clip along with that clip when it is moved, trimmed, sped up or given a transition, and delete that text when the clip is deleted.
 
 ## 0024e detailed design (2026-11-03)
@@ -987,7 +987,7 @@ DeepSeek inspected its export frames with ffmpeg, nudged the placement, exported
 
 **Validation on the merged branch**: `pnpm check` (2288 passed, 21 skipped), `pnpm build`, and two consecutive full e2e rounds (204 passed, 7 caption tests skipped because the local ffmpeg has no ASS filter).
 
-**Still open**: a real 8 GB machine before raising `PREVIEW_OVERLAY_VIDEOS`; Claude Code acceptance for steps d and e.
+**Still open**: a real 8 GB machine before raising `PREVIEW_OVERLAY_VIDEOS`. (Claude Code acceptance for steps d and e passed on 2027-01-02.)
 
 ## Implementation audit and ffmpeg requirement (2026-11-05)
 
@@ -995,7 +995,7 @@ Steps a–c, d (speed, transitions and text) and e/E2 (image and video overlays)
 
 Timeline export now probes `ffmpeg -version` before source probing or rendering, sharing the in-flight result and cache per executable path for the daemon lifetime. A recognized release below 7 fails with `unavailable`, reason `media.ffmpeg_version_unsupported`, and `{ version, required: 7 }`; background media tasks retain the reason as `error.code` and the full version-bearing message. Chinese and English author-facing messages name both versions. Unknown/git builds are allowed to run. After updating an already-rejected executable, restart visCreative to refresh the cached check, as the localized message explains. Missing tools retain the existing processing failure path. A repository search found no other `-/filter_complex` caller requiring this guard. There is no existing media-tool diagnostics surface, so no settings page or new startup RPC was introduced.
 
-Still outstanding: a real minimum-spec/8 GB machine before raising the one-overlay-video preview limit; a Windows LGPL ffmpeg build; Claude Code real acceptance for d/e; single-asset audio operations (D3, intentionally separate). The known intermittent timeline source-edge failure still needs a failing diagnostic capture; this audit does not claim it fixed. Author-selected edits and selections remain under the existing revision/gateway rules.
+Still outstanding: a real minimum-spec/8 GB machine before raising the one-overlay-video preview limit; a Windows LGPL ffmpeg build; single-asset audio operations (D3, intentionally separate). (Claude Code real-Agent acceptance for d/e passed on 2027-01-02.) The known intermittent timeline source-edge failure still needs a failing diagnostic capture; this audit does not claim it fixed. Author-selected edits and selections remain under the existing revision/gateway rules.
 
 ## Review speed pack (issue #35, 2026-12-15)
 

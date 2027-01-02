@@ -1,6 +1,6 @@
 # 0015 · 会话体验：输入框、权限、历史、拖动与子项
 
-状态：已实现，自动化验收已覆盖；真实 Agent 自动审批验收未记录（2026-11-05）
+状态：已实现并通过验收（自动化验收 2026-11-05；真实 Agent 自动审批验收已由维护者于 2027-01-02 确认通过）
 
 日期：2026-10-29
 
@@ -151,7 +151,7 @@ Transcript reads enrich user payloads with their persisted `deliveryState`; the 
 
 Attachments and scoped automatic approvals are implemented in the protocol, session service and Agent adapters; the separator layout, history pagination, queue resume/clear and work-ended recovery are wired in `SessionPanel.tsx`. Pointer dragging to status targets and reparenting are implemented in `work/WorkTree.tsx` and `WorkStatusDropBar.tsx`. `session-panel.e2e.ts` and the work-service tests cover these paths, including redirecting unacknowledged reports while retaining records already delivered to the old parent.
 
-Pagination deliberately waits for another upward wheel/touch gesture after reaching the top, or the explicit load-history button; it does not prefetch a screen before the top as the original paragraph proposed. Page requests are deduplicated and visible content keeps its position. No implementation step remains open. A real Codex/DeepSeek automatic-approval acceptance run is not recorded here and remains separate from fake-runtime coverage; no real Agent was launched for this audit.
+Pagination deliberately waits for another upward wheel/touch gesture after reaching the top, or the explicit load-history button; it does not prefetch a screen before the top as the original paragraph proposed. Page requests are deduplicated and visible content keeps its position. No implementation step remains open. Real-Agent automatic-approval acceptance was confirmed by the maintainer on 2027-01-02.
 
 ## Amendment: `@` in the chat composer (2026-12-19)
 

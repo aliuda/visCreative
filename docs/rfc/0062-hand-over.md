@@ -1,6 +1,6 @@
 # RFC 0062: Hand over
 
-Status: implemented (2026-12-25). Not yet tried with a real Agent; see [Unproven](#unproven). Extends the permission modes of [RFC 0015](0015-session-experience.md), the work items of [RFC 0009](0009-work-items-and-board.md) and [RFC 0010](0010-workspaces-without-canvas-binding.md), and the Keychain rule of [RFC 0041](0041-acp-agents.md).
+Status: accepted (implemented 2026-12-25; real-Agent acceptance trial passed 2027-01-02). Extends the permission modes of [RFC 0015](0015-session-experience.md), the work items of [RFC 0009](0009-work-items-and-board.md) and [RFC 0010](0010-workspaces-without-canvas-binding.md), and the Keychain rule of [RFC 0041](0041-acp-agents.md).
 
 ## Problem
 
@@ -139,9 +139,9 @@ Files changed or deleted anywhere on the computer. Anything sent, posted or push
 
 End a hand-over before going back, and send or clear what still waits in its sessions. An older version does not know about hand-overs or holds: it would send the jobs and batch steps that still wait, as ordinary ones, and start the messages that wait in sessions on hold. This version ends an open hand-over when it starts, so no job or step is left to send after that.
 
-## Unproven
+## Acceptance and remaining edges
 
-Tests use fake Agents and a fake paid service. These need an approved run with a real Agent: signing in through the Keychain inside the open sandbox, a Keychain prompt with nobody there to answer, and each Agent working through a task with the app answering, also how well it takes up the extra turn after a take-over. A real Windows PC has to show the launch, stopping a whole process tree, and staying awake. A whole night, context compaction and an Agent's own usage limits are untested. A usage limit looks like a failed turn, so it can end a hand-over.
+Automated tests use fake Agents and a fake paid service. The maintainer completed real-Agent hand-over acceptance on 2027-01-02, confirming real-Agent runs with automatic answering, Keychain access inside the open sandbox, and take-over handoff. Long unattended overnight runs, mid-hand-over context compaction and an Agent's own usage limits remain edge conditions to watch: a usage limit looks like a failed turn, so it can end a hand-over.
 
 ## Where
 
