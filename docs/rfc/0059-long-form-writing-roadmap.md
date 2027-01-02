@@ -204,10 +204,11 @@ Slice 1A delivers items 1–4 of the [Phase 1 scope](#phase-1-scope) on the work
 
 ### Phase 2: writer comfort, continuity and wider adaptation
 
-- Daily word progress (derived from revisions, nothing new recorded), a focus and typewriter mode, and a read-through view of the whole work.
-- Search and replace across the whole work, with replacements in chapters applied per chapter as reviewable hunks.
-- Side-by-side revision diff and restoring a single hunk.
-- **Check this chapter**: an author-started task that reads the chapter with memory entries and settings and reports contradictions with quotes on both sides. Fixes arrive only as proposals. The criteria are whatever the author wrote down, through memory and skills.
+- **Daily word progress (implemented).** Derived on demand from existing `slot_revisions` via UI-only `writing.dailyProgress({ since })` (comparing each chapter modified since the local day boundary against its latest revision before today, or 0 if created today), with no new tables or writes. Displayed in the chapter list header.
+- **Focus mode, Typewriter mode, and Whole-work read-through view (implemented).** Focus mode hides surrounding panels and chrome so only the writing column and a minimal exit control remain (Esc exits focus while respecting IME composition). Typewriter mode keeps the active caret line vertically centered while typing or moving (respecting `prefers-reduced-motion`). The read-through view loads chapters on demand through `writing.chapterRead` so cold-start work snapshots remain body-free, renders all chapters continuously in order with headings and word counts, and provides an **Edit chapter** jump on every chapter.
+- **Search and replace across the whole work (implemented).** A work-level dialog reuses the editor's `SearchQuery` engine (case-sensitive, whole-word, regular expressions, capture expansion, and zero-width guards), reads chapters on demand via `writing.chapterRead`, groups matches by chapter as reviewable before/after hunks with per-hunk and per-chapter checkboxes, and applies replacements per chapter with `expectedRevision` conflict protection (reporting conflicted chapters without overwriting them).
+- **Side-by-side revision diff and restoring a single hunk (implemented).** Version history offers a side-by-side diff comparing a chosen historical revision against the current draft using a dependency-free LCS line diff, with a **Restore hunk** button on every changed hunk that applies only that hunk as a normal undoable user revision.
+- **Check this chapter (implemented).** An author-triggered button on the work page flushes the draft and sends a continuity-check task to the open work session (or opens the sessions panel when none is open), asking the Agent to read the chapter alongside `memory.query` and `entity.list`, report contradictions with verbatim quotes on both sides, and submit any suggested fixes only via `text.propose`. Criteria come strictly from the author's own memory, settings and skills, never built-in taste.
 - **Passage markers in the work editor (implemented).** `writing.adaptations` also returns the shots that quote each copy, up to 500 shots and 1,000,000 quote characters per chapter, with a count of any left out.
   - *Reading.* A closed project is read without being opened or migrated. One that cannot be read keeps its index row and is labelled instead of dropped.
   - *Positions.* One editor field maps highlights through every edit; quotes are searched again only after a 250 ms pause. A quote that no longer matches exactly once loses its highlight and is listed as changed, with its original text.
@@ -218,7 +219,8 @@ Slice 1A delivers items 1–4 of the [Phase 1 scope](#phase-1-scope) on the work
   - *Source copies* start unselected and name the work they came from, because their prose already lives there.
   - *Retries.* Each text is pinned at a revision, so a retry copies the same prose, and `app.db` stores none. If a selected text is no longer available, nothing is created, and the author reloads the preview.
   - *Limits.* A gathered work keeps no link to the series, and gathering again creates another work. If an episode is deleted between a crash and the retry, the new work stays empty until that episode is restored.
-- `writing.chapterRead`, and work packages, transfer and series membership once their rules are written.
+- **`writing.chapterRead` (implemented).** Callable by `ui` and `agent` in both `work` and `project` spaces (and refused on the starter sample). In a work it reads that work's chapter at the requested or current revision; in a project it requires an attached `workId` and reads closed works read-only via `openSpaceDbReadOnly` without opening, migrating or writing them. Working documents are never exposed.
+- **Remaining in Phase 2:** work packages, cloud transfer and series membership once their dedicated rules are written.
 
 ### Phase 3: when evidence asks for it
 

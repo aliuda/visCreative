@@ -384,6 +384,28 @@ export const writingWork = {
       scripts: z.array(z.object({ nodeId: Id, title: z.string().nullable() })),
     }),
   },
+  // -- Phase 2: chapterRead (read-only across works and attached projects) and dailyProgress (derived from revisions) --
+  chapterRead: {
+    params: z.object({ spaceId: Id.optional(), workId: Id.optional(), chapterId: Id, revision: Revision.min(1).optional() }),
+    result: z.object({
+      workId: Id,
+      chapterId: Id,
+      slotId: Id,
+      title: z.string().nullable(),
+      position: z.int().nonnegative(),
+      status: ChapterStatus,
+      revision: Revision,
+      currentRevision: Revision,
+      words: z.int().nonnegative(),
+      units: z.int().nonnegative(),
+      body: z.string(),
+    }),
+  },
+  // UI-only derived daily net words written since local day start (epoch ms); zero new tables or writes
+  dailyProgress: {
+    params: z.object({ since: z.int().nonnegative() }),
+    result: z.object({ netWords: z.int(), chaptersTouched: z.int().nonnegative() }),
+  },
 } as const
 
 // -- Slice 1C: exports, print view and work backups ---------------------------------------------------------------

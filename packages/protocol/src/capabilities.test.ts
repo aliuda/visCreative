@@ -96,6 +96,7 @@ describe('capabilities', () => {
       // RFC 0059: a body-free outline; chapter structure itself stays with the author
       'writing.outline',
       'writing.pinChapter',
+      'writing.chapterRead',
       'session.setTitle',
       'generation.submit', 'generation.cancel', 'generation.recheck', 'generation.regenerate', 'generation.get', 'providers.list', 'canvas.apply', 'canvas.organize.propose', 'canvas.organize.proposals', 'canvas.get', 'asset.get', 'asset.importFile', 'asset.extractFrames', 'media.process', 'media.get', 'script.batch.plan', 'script.batch.start', 'script.batch.get', 'script.batch.list', 'script.batch.cancel', 'media.analyze', 'media.labelShots', 'media.search', 'timeline.inspect', 'timeline.validate', 'timeline.propose',
       // RFC 0058 2.6: Agents read the author's review notes and never write them

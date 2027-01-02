@@ -24,7 +24,7 @@ describe('RFC 0059 admission', () => {
 
   it('pins what an Agent in a work can see', () => {
     expect(listCapabilities('agent', 'work').map(capability => capability.method)).toEqual([
-      'text.requestDelete', 'text.propose', 'text.proposal.list', 'writing.outline', 'session.setTitle', 'providers.list',
+      'text.requestDelete', 'text.propose', 'text.proposal.list', 'writing.outline', 'writing.chapterRead', 'session.setTitle', 'providers.list',
       'canvas.apply', 'canvas.get', 'font.list',
       'work.list', 'work.get', 'work.agentOptions', 'work.setAgentConfig', 'work.activate', 'work.recall',
       'skill.proposeDraft', 'habit.proposeDraft', 'capabilities.list', 'capabilities.describe', 'guide.get', 'slot.history',
@@ -35,6 +35,12 @@ describe('RFC 0059 admission', () => {
     expect(describeCapability('generation.submit', 'agent', 'work')).toBeUndefined()
     expect(describeCapability('series.textRead', 'agent', 'work')).toBeUndefined()
     expect(describeCapability('writing.outline', 'agent', 'work')).toBeDefined()
+    expect(describeCapability('writing.chapterRead', 'agent', 'work')).toBeDefined()
+    expect(describeCapability('writing.chapterRead', 'agent', 'project')).toBeDefined()
+    expect(METHODS['writing.chapterRead'].callers).toEqual(['ui', 'agent'])
+    expect(METHODS['writing.dailyProgress'].callers).toEqual(['ui'])
+    expect(methodScope('writing.dailyProgress')).toEqual({ kind: 'space', spaceKinds: ['work'] })
+    expect(methodScope('writing.chapterRead')).toEqual({ kind: 'space', spaceKinds: ['project', 'work'] })
     // No host kind keeps the old unfiltered behavior for static catalogs
     expect(listCapabilities('agent')).toEqual(listCapabilities('agent', 'project'))
   })

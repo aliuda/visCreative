@@ -170,6 +170,10 @@ export const MCP_SEARCH_TERMS: Record<string, McpSearchTerms> = {
     en: 'pin chapter source copy attached work revision import story adapt lock',
     zh: '固定章节 钉住章节 原文副本 改编章节 引入小说 关联作品章节',
   },
+  'writing.chapterRead': {
+    en: 'read chapter text body neighboring chapter attached work context revision novel story',
+    zh: '读取章节 读相邻章节 查看章节正文 关联作品章节 上一章 下一章 上下文',
+  },
   'series.textList': {
     en: 'series episodes other manuscripts list previous episode text nodes',
     zh: '系列稿件列表 其他集 各集稿件 前几集 剧集文稿',

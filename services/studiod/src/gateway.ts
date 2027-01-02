@@ -41,7 +41,7 @@ import { databaseVersion } from './database-version'
 import { builtinFontPath, listFonts } from './fonts'
 import { previewWritingFile } from './writing'
 import { splitWriting } from './writing-split'
-import { chapterCall, createWork, outline, previewSeries } from './writing-work'
+import { chapterCall, chapterRead, createWork, dailyProgress, outline, previewSeries } from './writing-work'
 import { createWritingPins } from './writing-pins'
 import { createWritingExportRegistry, createWritingExports } from './writing-exports'
 import { createAdmissionGate, type AdmissionGate } from './admission'
@@ -727,6 +727,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       requireAgentWriteSession(ctx.host.db, sessionId)
       return pins.pinChapter(ctx.host, { spaceKind: ctx.host.kind, actor: { kind: 'agent', sessionId } }, p)
     },
+    'writing.chapterRead': (p, ctx) => {
+      if (ctx.caller === 'agent') agentTurn(ctx)
+      return chapterRead(ctx.host, p, pins)
+    },
+    'writing.dailyProgress': (p, { host }) => dailyProgress(host, p),
     'writing.sourceStatus': (_p, { host }) => pins.sourceStatus(host),
     'writing.compare': (p, { host }) => pins.compare(host, p),
     'writing.rebind': (p, { host }) => pins.rebind(host, p),
@@ -1613,7 +1618,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
           }) }
         }
   // RFC 0059 implementation detail.
-        const crossProject = method.startsWith('work.') || method === 'entity.list' || method === 'writing.pinChapter' || method === 'writing.sourceStatus' || method === 'session.sendMessage'
+        const crossProject = method.startsWith('work.') || method === 'entity.list' || method === 'writing.pinChapter' || method === 'writing.sourceStatus' || method === 'writing.chapterRead' || method === 'session.sendMessage'
         const host = hostFor(conn, caller === 'ui' && crossProject ? (p as { spaceId?: string }).spaceId : undefined)
         seedWorkCards(host)
         // Copies created or deleted by any path are reindexed, and chapter changes announced, before the reply

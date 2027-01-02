@@ -26,7 +26,7 @@ type Editing = { nodeId: string; kind: 'rename' | 'target' | 'delete' }
 export const editedSincePublished = (doc: Chapter) => !!doc.chapter.published && doc.revision > doc.chapter.published.revision
 
 /** `footer` holds the host's whole-work actions (export, backup) at the foot of the rail. */
-export function ChapterList({ host, footer }: { host: ChapterListHost; footer?: ReactNode }) {
+export function ChapterList({ host, footer, dailyProgress }: { host: ChapterListHost; footer?: ReactNode; dailyProgress?: { netWords: number; chaptersTouched: number } | null | undefined }) {
   const m = useMessages(workMessages)
   const f = useFormat()
   const { locale } = useLocale()
@@ -37,6 +37,11 @@ export function ChapterList({ host, footer }: { host: ChapterListHost; footer?: 
   const [dragging, setDragging] = useState<string | null>(null)
   const [dropBefore, setDropBefore] = useState<string | null | undefined>(undefined)
   const total = host.chapters.reduce((sum, doc) => sum + doc.words, 0)
+  const dailyDelta = dailyProgress
+    ? dailyProgress.netWords > 0 ? `+${f.number(dailyProgress.netWords)}`
+      : dailyProgress.netWords < 0 ? `−${f.number(-dailyProgress.netWords)}`
+        : f.number(0)
+    : null
   const title = (doc: WorkDocView) => doc.title?.trim() || m.untitled
   const run = (action: () => Promise<void>) => {
     if (busy) return
@@ -125,7 +130,13 @@ export function ChapterList({ host, footer }: { host: ChapterListHost; footer?: 
     </li>
   }
   return <nav ref={nav} className="vis-work-chapters" aria-label={m.chapters}>
-    <header><h2>{m.chapters}</h2><span>{m.totalWords(f.number(total))}</span></header>
+    <header>
+      <h2>{m.chapters}</h2>
+      <div className="vis-work-counts">
+        <span>{m.totalWords(f.number(total))}</span>
+        {dailyDelta !== null ? <span className={`vis-work-daily${dailyProgress && dailyProgress.netWords > 0 ? ' is-positive' : dailyProgress && dailyProgress.netWords < 0 ? ' is-negative' : ''}`}>{m.todayWords(dailyDelta)}</span> : null}
+      </div>
+    </header>
     {error ? <p role="alert" className="vis-work-error">{describeError(error, locale)}</p> : null}
     {host.chapters.length ? <ol onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropBefore(undefined) }}>
       {host.chapters.map(row)}
