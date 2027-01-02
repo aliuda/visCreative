@@ -76,12 +76,27 @@ export function createTelemetryStore(db: TelemetryDb, facts: { osPlatform?: stri
     ...(facts.osPlatform ? { os_platform: facts.osPlatform } : {}), ...(facts.osVersionMajor ? { os_version_major: facts.osVersionMajor } : {}),
   })
 
+  // A vendor completion counts twice, even after the reporting cap. Reuse the statements on this
+  // store's SQLite connection, but read the flags anew inside every write transaction.
+  function prepareFlags(tx: Tx) {
+    const read = tx.select().from(t.telemetryFlags).where(eq(t.telemetryFlags.key, sql.placeholder('key'))).prepare()
+    const write = tx.insert(t.telemetryFlags).values({
+      key: sql.placeholder('key'), firstDay: sql.placeholder('firstDay'), exposureEventId: sql.placeholder('exposureEventId'),
+      exposure: sql.placeholder('exposure'), affected: sql.placeholder('affected'), block: sql.placeholder('block'), attempts: sql.placeholder('attempts'),
+    }).onConflictDoUpdate({
+      target: t.telemetryFlags.key,
+      set: { affected: sql`excluded.affected`, block: sql`excluded.block`, attempts: sql`excluded.attempts` },
+    }).prepare()
+    return { read, write }
+  }
+  let flags: ReturnType<typeof prepareFlags> | undefined
+
   /** Counts one outcome against a key and says which flags its row carries. */
   function flag(tx: Tx, key: string, eventId: string, outcome: TelemetryOutcome, day: string) {
-    const known = tx.select().from(t.telemetryFlags).where(eq(t.telemetryFlags.key, key)).get()
+    flags ??= prepareFlags(tx)
+    const known = flags.read.get({ key })
     const { flag, ...counted } = countOutcome(known, eventId, outcome, day)
-    const values = { key, ...flag }
-    tx.insert(t.telemetryFlags).values(values).onConflictDoUpdate({ target: t.telemetryFlags.key, set: values }).run()
+    flags.write.run({ key, ...flag })
     return counted
   }
 

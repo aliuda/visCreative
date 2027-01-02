@@ -691,6 +691,10 @@ Give Playwright a 15-second CI page wait inside Vitest's 20-second budget. Keep 
 - **Instead:** repeat the whole round on a fresh database, at most five times, until one round is within the budget; the budget stays. Do not take the fastest reading of each call across rounds: that hides a stall which hits other calls each time. Check with a slow hook, a hook that slows down as rows pile up, and a 3 ms stall in 2% of the calls.
 - **Found in:** `services/studiod/src/telemetry.test.ts`, [RFC 0063](../rfc/0063-telemetry.md), 2026-12-29.
 
+## A fast median can hide a costly telemetry hook
+
+All five rounds exceeded 2 ms at p99 in a [macOS run](https://github.com/aliuda/visCreative/actions/runs/52692149694/job/163071280235) with wall medians near 0.11 ms. In a Linux stress run with JIT disabled, 997 of 1,001 over-budget samples came from job completion. Each completion rebuilt the same flag queries for both the operation and the provider, even past the reporting cap. Profile each hook before changing the benchmark. Reuse [prepared statements](../../services/studiod/src/telemetry-store.ts) per connection and read the current flags inside the transaction.
+
 ## "Timed out in waitFor!" means the first call never answered
 
 - **Symptom:** a hand-over test failed once on `windows-2022` with `Timed out in waitFor!` and no assertion message.
