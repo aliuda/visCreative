@@ -87,17 +87,19 @@ describe.skipIf(!ready)('Editable timeline export (RFC 0058 1.4A)', () => {
     // The editable export sits under the Export split button, below the render options; More actions no longer has it
     await editor.getByRole('button', { name: 'More actions', exact: true }).click()
     await editor.getByRole('menuitem', { name: 'Show on canvas', exact: true }).waitFor()
-    expect(await editor.getByRole('menuitem', { name: 'Export project (OTIO)…', exact: true }).count()).toBe(0)
+    expect(await editor.getByRole('menuitem', { name: 'Export editable project…', exact: true }).count()).toBe(0)
     // Opening Export options closes the other header popover
     await editor.getByRole('button', { name: 'Export options', exact: true }).click()
     const options = editor.getByRole('dialog', { name: 'Export options', exact: true })
-    await options.getByRole('button', { name: 'Export project (OTIO)…', exact: true }).waitFor()
+    await options.getByRole('button', { name: 'Export editable project…', exact: true }).waitFor()
     await expect.poll(() => editor.getByRole('menuitem', { name: 'Show on canvas', exact: true }).count()).toBe(0)
     await shot('01-editor-toolbar.png')
-    await options.getByRole('button', { name: 'Export project (OTIO)…', exact: true }).click()
+    await options.getByRole('button', { name: 'Export editable project…', exact: true }).click()
     await expect.poll(() => options.count()).toBe(0)
 
-    const dialog = editor.getByRole('dialog', { name: 'Export editable project (OTIO)', exact: true })
+    const dialog = editor.getByRole('dialog', { name: 'Export editable project', exact: true })
+    expect(await dialog.getByRole('radio', { name: 'OTIO', exact: true }).isChecked()).toBe(true)
+    expect(await dialog.getByRole('radio', { name: 'FCPXML', exact: true }).isChecked()).toBe(false)
     const folder = dialog.getByRole('textbox', { name: 'Save to', exact: true })
     const exportButton = dialog.getByRole('button', { name: 'Export', exact: true })
     await expect.poll(() => exportButton.isDisabled()).toBe(true)
@@ -133,7 +135,7 @@ describe.skipIf(!ready)('Editable timeline export (RFC 0058 1.4A)', () => {
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await expect.poll(() => dialog.count()).toBe(0)
     await editor.getByRole('button', { name: 'Export options', exact: true }).click()
-    await options.getByRole('button', { name: 'Export project (OTIO)…', exact: true }).click()
+    await options.getByRole('button', { name: 'Export editable project…', exact: true }).click()
     await expect.poll(() => folder.inputValue()).toBe(target)
     // Cancel sits left of the primary action
     const actions = await dialog.locator('.vis-tl-review-dialog-actions button').allTextContents()
@@ -199,11 +201,11 @@ describe.skipIf(!ready)('Editable timeline export (RFC 0058 1.4A)', () => {
       Object.assign(window, { keysBehind: seen })
       window.addEventListener('keydown', event => { seen.push(event.key) })
     })
-    const dialog = editor.getByRole('dialog', { name: 'Export editable project (OTIO)', exact: true })
+    const dialog = editor.getByRole('dialog', { name: 'Export editable project', exact: true })
     const folder = dialog.getByRole('textbox', { name: 'Save to', exact: true })
     const open = async () => {
       await editor.getByRole('button', { name: 'Export options', exact: true }).click()
-      await editor.getByRole('button', { name: 'Export project (OTIO)…', exact: true }).click()
+      await editor.getByRole('button', { name: 'Export editable project…', exact: true }).click()
       await dialog.waitFor()
       // The form starts at the path: Export is disabled until there is one
       await expect.poll(() => folder.evaluate(element => element === document.activeElement)).toBe(true)

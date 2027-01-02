@@ -78,9 +78,9 @@ describe('OpenAI request translation and capabilities', () => {
     } finally { await h.close() }
   })
 
-  it('registers an unverified image service with global host and the confirmed models', () => {
+  it('registers a verified image service with global host and the confirmed models', () => {
     const type = createProviderTypeRegistry(builtinProviderTypes).descriptors.find(type => type.type === 'openai')
-    expect(type).toMatchObject({ needsKey: true, verified: false, kinds: ['image'], allowCustomBaseUrl: true, regions: [{ id: 'global', baseUrl: 'https://api.openai.com/v1' }] })
+    expect(type).toMatchObject({ needsKey: true, verified: true, kinds: ['image'], allowCustomBaseUrl: true, regions: [{ id: 'global', baseUrl: 'https://api.openai.com/v1' }] })
     expect(type?.knownModels.map(model => model.id)).toEqual(OPENAI_MODELS)
     expect(openaiProviderType.availability?.en).toContain('Hong Kong')
   })

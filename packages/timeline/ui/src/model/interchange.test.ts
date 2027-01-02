@@ -11,12 +11,13 @@ const task = (status: MediaTaskView['status'], overrides: Partial<MediaTaskView>
   ({ taskId: `t_${status}`, status, operation: 'timeline.exportInterchange', nodeId: 'n', slotId: 's', createdAt: 1, ...overrides })
 
 describe('editable export dialog model (RFC 0058 1.4)', () => {
-  it('offers only signed-off formats; FCPXML needs the local verification override', () => {
-    expect(interchangeFormats(store())).toEqual([{ format: 'otio', verified: true }])
-    expect(interchangeFormats(store({ [UNVERIFIED_KEY]: '1' }))).toEqual([{ format: 'otio', verified: true }, { format: 'fcpxml', verified: false }])
-    expect(interchangeFormats(undefined)).toEqual([{ format: 'otio', verified: true }])
+  it('offers all signed-off formats regardless of storage state', () => {
+    const signedOff = [{ format: 'otio', verified: true }, { format: 'fcpxml', verified: true }]
+    expect(interchangeFormats(store())).toEqual(signedOff)
+    expect(interchangeFormats(store({ [UNVERIFIED_KEY]: '1' }))).toEqual(signedOff)
+    expect(interchangeFormats(undefined)).toEqual(signedOff)
     const blocked = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
-    expect(interchangeFormats(blocked)).toEqual([{ format: 'otio', verified: true }])
+    expect(interchangeFormats(blocked)).toEqual(signedOff)
   })
 
   it('remembers the last folder and survives blocked storage', () => {

@@ -3,10 +3,9 @@ import type { InterchangeFormat, MediaTaskView } from '@vis/protocol'
 // RFC 0058 1.4: what the editable export dialog decides without React
 
 /**
- * Formats whose round trip in the target software is signed off. FCPXML ships in 1.4B after its Final Cut Pro
- * sign-off; until then only a local verification override shows it.
+ * Formats whose round trip in the target software is signed off.
  */
-export const INTERCHANGE_SIGNED_OFF: Record<InterchangeFormat, boolean> = { otio: true, fcpxml: false }
+export const INTERCHANGE_SIGNED_OFF: Record<InterchangeFormat, boolean> = { otio: true, fcpxml: true }
 export const UNVERIFIED_KEY = 'vis.interchange.unverified'
 export const FOLDER_KEY = 'vis.interchange.folder'
 

@@ -43,9 +43,9 @@ export const geminiProviderType: ProviderType = {
     model: { zh: '图片使用 Nano Banana 模型；视频使用 gemini-omni-1.2-flash（gemini-omni-1.1-flash 自 2026-12-03 起转到 1.2）。', en: 'Use Nano Banana models for images and gemini-omni-1.2-flash for video (gemini-omni-1.1-flash routes to 1.2 from 2026-12-03).' },
   },
   availability: {
-    zh: '本服务不向中国大陆、香港或澳门提供服务，且尚未经真实 API 验证。使用自定义地址会将 API 密钥发送到该地址的主机。',
-    en: 'This service is not offered in mainland China, Hong Kong or Macau and has not been verified against the real API. A custom URL sends your API key to that host.',
+    zh: '本服务不向中国大陆、香港或澳门提供服务。使用自定义地址会将 API 密钥发送到该地址的主机。',
+    en: 'This service is not offered in mainland China, Hong Kong or Macau. A custom URL sends your API key to that host.',
   },
-  verified: false,
+  verified: true,
   create: (config, deps) => createGeminiProvider({ ...config, ...deps }),
 }

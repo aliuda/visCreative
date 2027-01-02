@@ -44,10 +44,11 @@ describe('Gemini adapter', () => {
       expect(geminiParamsSchema('image', 'gemini-3-pro-image').safeParse({ aspect_ratio: '1:8' }).success).toBe(false)
     } finally { await h.close() }
   })
-  it('registers an unverified global image and video service', () => {
+  it('registers a verified global image and video service', () => {
     expect(createProviderTypeRegistry().get('gemini')).toBe(geminiProviderType)
-    expect(geminiProviderType).toMatchObject({ label: { zh: 'Google Gemini', en: 'Google Gemini' }, needsKey: true, verified: false, allowCustomBaseUrl: true, kinds: ['image', 'video'], regions: [{ id: 'global', baseUrl: GEMINI_BASE_URL }] })
-    expect(geminiProviderType.availability?.en).toMatch(/mainland China, Hong Kong or Macau.*not been verified against the real API/)
+    expect(geminiProviderType).toMatchObject({ label: { zh: 'Google Gemini', en: 'Google Gemini' }, needsKey: true, verified: true, allowCustomBaseUrl: true, kinds: ['image', 'video'], regions: [{ id: 'global', baseUrl: GEMINI_BASE_URL }] })
+    expect(geminiProviderType.availability?.en).toContain('mainland China, Hong Kong or Macau')
+    expect(geminiProviderType.availability?.en).not.toContain('not been verified')
     expect(geminiProviderType.knownModels.map(model => model.id)).toEqual(GEMINI_MODELS.map(model => model.id))
   })
 
