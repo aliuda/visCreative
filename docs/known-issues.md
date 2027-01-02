@@ -159,17 +159,9 @@ The writing page renders tables near the viewport and reveals their source for e
 
 Reported 2026-11-05 from real use: clicking **Open shot previz** on a canvas card shows a ghost image. Not reproduced yet: frames captured over the first second after opening were clean, but the test used solid-colour panels. Still unknown is where it appears (panel picture, panel list or the whole page), whether it is a brief flash or stays, and whether it needs real pictures, sketches or blockout frames. Next step: reproduce with a real project, or capture a screenshot when it next appears.
 
-## Video fallback during a long preview queue
-
-A video node keeps or mounts a live video while its poster is not ready, so it never shows an empty frame. Posters share one preview queue with filmstrips and peaks. Opening a canvas with many video nodes while that queue is busy can therefore mount many videos at once, and they stay mounted until their posters arrive. Giving posters priority in the queue is the likely fix.
-
 ## Intermittent edge check in the browser suite
 
 `web.e2e.ts:533` failed once in eight full runs on 2026-11-07, after the flush fix: the server had the generated node, and the browser did not draw the new edge within a second. It has not recurred. Whether this is slow rendering or a race is unknown.
-
-## Project roots that contain the app data directory
-
-Auto-approval (RFC 0015) trusts the session work directory and project directory. If an author picks a root that contains the app data directory, an Agent's auto-approved writes also reach the databases, tokens and `render-libs`. Default locations keep them apart, and the READMEs tell authors to keep app data outside project folders. Excluding the data directory from auto-approval needs its own change.
 
 ## External deletion of hosting secret
 

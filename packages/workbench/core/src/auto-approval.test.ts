@@ -117,4 +117,117 @@ describe('Automatic approval path boundaries', () => {
     expect(approve({ kind: 'other', webRead: true })).toBe(false)
     expect(approve({ kind: 'command', webRead: true, cwd: join(dir, 'outside') })).toBe(false)
   })
+
+  it('Excludes dataDir even when rootPath or workDir contains it, including symlinks and aliases', () => {
+    const dataDir = join(rootPath, 'app-data')
+    const dataRun = join(dataDir, 'run')
+    const dataRenderLibs = join(dataDir, 'render-libs')
+    const dataSpaceProject = join(dataDir, 'spaces', 's1', 'project')
+    const sibling = join(rootPath, 'app-data-notes')
+    for (const path of [dataDir, dataRun, dataRenderLibs, dataSpaceProject, sibling]) mkdirSync(path, { recursive: true })
+    writeFileSync(join(dataDir, 'app.db'), 'db')
+    writeFileSync(join(dataRun, 'studiod.token'), 'token')
+
+    const check = (evidence: Partial<ApprovalRequest>, ctx: { workDir?: string; rootPath?: string; dataDir?: string } = {}) =>
+      canAutoApprove(
+        { sessionId: 'session', turnId: 'turn', kind: 'file_write', summary: '', detail: '', ...evidence },
+        { workDir, rootPath, dataDir, ...ctx },
+      )
+
+    // Normal paths outside dataDir (including sibling sharing a name prefix) stay auto-approved.
+    expect(check({ paths: [join(workDir, 'draft.txt'), join(rootPath, 'scene.txt'), join(sibling, 'note.txt')] })).toBe(true)
+    expect(check({ kind: 'command', cwd: rootPath })).toBe(true)
+    expect(check({ kind: 'command', cwd: sibling })).toBe(true)
+    expect(check({ kind: 'network', webRead: true })).toBe(true)
+
+    // Any file write or command inside or equal to dataDir is refused even though rootPath contains dataDir.
+    for (const path of [
+      dataDir,
+      join(dataDir, 'app.db'),
+      join(dataDir, 'telemetry.db'),
+      join(dataDir, 'providers.json'),
+      join(dataDir, 'proxy.json'),
+      join(dataRun, 'studiod.token'),
+      join(dataRenderLibs, 'plugin.js'),
+      join(dataDir, 'spaces', 's1', 'space.db'),
+      join(dataSpaceProject, 'file.txt'),
+      join(dataDir, 'agents', 'claude', 'settings.json'),
+      join(dataDir, 'new-dir', 'nested.txt'),
+    ]) {
+      expect(check({ paths: [path] }), path).toBe(false)
+    }
+    for (const cwd of [dataDir, dataRun, dataRenderLibs, dataSpaceProject]) {
+      expect(check({ kind: 'command', cwd }), cwd).toBe(false)
+    }
+    // Same when workDir itself is the parent of dataDir.
+    expect(check({ paths: [join(dataDir, 'app.db')] }, { workDir: rootPath, rootPath })).toBe(false)
+    expect(check({ kind: 'command', cwd: dataDir }, { workDir: rootPath, rootPath })).toBe(false)
+    expect(check({ paths: [join(rootPath, 'safe.txt')] }, { workDir: rootPath, rootPath })).toBe(true)
+
+    // Mixing one safe path and one path inside dataDir refuses the whole request.
+    expect(check({ paths: [join(workDir, 'safe.txt'), join(dataDir, 'providers.json')] })).toBe(false)
+
+    // Symlinks from workDir/rootPath into dataDir are refused, including link/.. traversals.
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(dataRenderLibs, join(workDir, 'to-libs'), linkType)
+    symlinkSync(dataDir, join(workDir, 'to-data'), linkType)
+    expect(check({ paths: [join(workDir, 'to-libs', 'evil.js')] })).toBe(false)
+    expect(check({ paths: [join(workDir, 'to-data', 'app.db')] })).toBe(false)
+    expect(check({ paths: [`${workDir}/to-libs/../providers.json`] })).toBe(false)
+    expect(check({ kind: 'command', cwd: join(workDir, 'to-libs') })).toBe(false)
+
+    // Passing dataDir through a symlink alias still excludes the real dataDir.
+    const dataAlias = join(dir, 'data-alias')
+    symlinkSync(dataDir, dataAlias, linkType)
+    expect(check({ paths: [join(dataDir, 'app.db')] }, { dataDir: dataAlias })).toBe(false)
+    expect(check({ kind: 'command', cwd: dataDir }, { dataDir: dataAlias })).toBe(false)
+
+    // A not-yet-created dataDir inside rootPath is still excluded.
+    const futureDataDir = join(rootPath, 'future-data')
+    expect(check({ paths: [join(futureDataDir, 'app.db')] }, { dataDir: futureDataDir })).toBe(false)
+  })
+
+  it('Refuses non-legacy roots inside dataDir while preserving legacy migrated space roots without exposing app files', () => {
+    const dataDir = join(dir, 'app-data')
+    const legacyProject = join(dataDir, 'spaces', 'space_1', 'project')
+    const legacyWorkspace = join(legacyProject, 'workspaces', 'ws-1')
+    const legacySession = join(dataDir, 'spaces', 'space_1', 'sessions', 'sess-1')
+    const otherSpaceProject = join(dataDir, 'spaces', 'space_2', 'project')
+    const dataRun = join(dataDir, 'run')
+    const customInsideData = join(dataDir, 'projects', 'custom')
+    for (const path of [legacyWorkspace, legacySession, otherSpaceProject, dataRun, customInsideData]) mkdirSync(path, { recursive: true })
+    writeFileSync(join(dataDir, 'spaces', 'space_1', 'space.db'), 'db')
+    writeFileSync(join(dataDir, 'app.db'), 'db')
+
+    const check = (evidence: Partial<ApprovalRequest>, ctx: { workDir: string; rootPath?: string; dataDir?: string }) =>
+      canAutoApprove({ sessionId: 'session', turnId: 'turn', kind: 'file_write', summary: '', detail: '', ...evidence }, ctx)
+
+    // Legacy migrated project and session directories inside dataDir continue to work for their own files.
+    expect(check({ paths: [join(legacyWorkspace, 'draft.txt'), join(legacyProject, 'assets', 'shot.png')] }, { workDir: legacyWorkspace, rootPath: legacyProject, dataDir })).toBe(true)
+    expect(check({ kind: 'command', cwd: legacyWorkspace }, { workDir: legacyWorkspace, rootPath: legacyProject, dataDir })).toBe(true)
+    expect(check({ paths: [join(legacySession, 'draft.txt')] }, { workDir: legacySession, rootPath: legacyProject, dataDir })).toBe(true)
+    expect(check({ kind: 'command', cwd: legacySession }, { workDir: legacySession, rootPath: legacyProject, dataDir })).toBe(true)
+
+    // Escaping a legacy root to space.db, app.db, run/, or another space stays refused.
+    for (const target of [
+      join(dataDir, 'spaces', 'space_1', 'space.db'),
+      `${legacyProject}/../space.db`,
+      join(dataDir, 'app.db'),
+      join(dataRun, 'studiod.token'),
+      join(otherSpaceProject, 'other.txt'),
+    ]) {
+      expect(check({ paths: [target] }, { workDir: legacyWorkspace, rootPath: legacyProject, dataDir }), target).toBe(false)
+    }
+
+    // Arbitrary directories inside dataDir (including dataDir itself, run/, spaces/<id>, projects/) are never trusted roots.
+    for (const badRoot of [dataDir, dataRun, join(dataDir, 'spaces', 'space_1'), join(dataDir, 'spaces', 'space_1', 'sessions'), customInsideData]) {
+      expect(check({ paths: [join(badRoot, 'file.txt')] }, { workDir: badRoot, rootPath: badRoot, dataDir }), badRoot).toBe(false)
+      expect(check({ kind: 'command', cwd: badRoot }, { workDir: badRoot, rootPath: badRoot, dataDir }), badRoot).toBe(false)
+    }
+
+    // Invalid or unresolvable dataDir fails closed.
+    symlinkSync(join(dir, 'missing-data'), join(dir, 'dangling-data'), process.platform === 'win32' ? 'junction' : 'dir')
+    expect(check({ paths: [join(workDir, 'safe.txt')] }, { workDir, rootPath, dataDir: 'relative-data' })).toBe(false)
+    expect(check({ paths: [join(workDir, 'safe.txt')] }, { workDir, rootPath, dataDir: join(dir, 'dangling-data') })).toBe(false)
+  })
 })
