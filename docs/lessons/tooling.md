@@ -778,3 +778,10 @@ All five rounds exceeded 2 ms at p99 in a [macOS run](https://github.com/aliuda/
 - **Cause:** each attempt starts its timer before reading `settings.json`. A slow read can exhaust the 10 ms or 50 ms test budget before the fake SDK runs.
 - **Instead:** fake only `setTimeout` and `clearTimeout`. Wait for the fake query to finish setup before advancing the clock, and keep it paused through the retry.
 - **Found in:** [Claude adapter tests](../../packages/workbench/claude/src/adapter.test.ts), [macOS CI](https://github.com/aliuda/visCreative/actions/runs/53085961978/job/164386309442).
+
+## `existsSync` returns false for a dangling symlink
+
+- **Symptom:** a sandbox overlap check rejected a link to an existing folder inside application data, yet accepted a link to `<dataDir>/shell/updates` before that folder existed.
+- **Cause:** `canonical()` checked `existsSync(absolute)` before calling `realpath`, and fell back to canonicalizing only the parent directory when `existsSync` returned `false`. For a dangling symlink `existsSync` returns `false`, so the link target was never followed.
+- **Instead:** when `existsSync` is `false`, check `lstatSync(absolute).isSymbolicLink()` and follow `readlinkSync(absolute)` with a cycle-detection set before recursing on the parent directory.
+- **Found in:** `packages/workbench/core/src/sandbox.ts`, `packages/workbench/core/src/full-reach.test.ts`, [RFC 0065](../rfc/0065-in-app-updates.md).

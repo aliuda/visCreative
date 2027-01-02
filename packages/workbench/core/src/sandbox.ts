@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { isWithin, pathsOverlap, segmentsWithin } from './containment'
@@ -9,12 +9,26 @@ const ENVIRONMENT = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL
 // the JS call stays, since the native one rewrites mapped and substituted drives on Windows.
 const realpath = process.platform === 'darwin' ? realpathSync.native : realpathSync
 
-// For nonexistent paths, still resolve existing parent symlinks so /var and /private/var cannot bypass the policy.
+// For nonexistent paths, still resolve existing parent symlinks and dangling symlinks so /var, /private/var or a link
+// whose target does not exist yet cannot bypass the policy.
 function canonical(path: string): string {
-  const absolute = resolve(path)
-  if (existsSync(absolute)) return realpath(absolute)
-  const parent = dirname(absolute)
-  return parent === absolute ? absolute : join(canonical(parent), basename(absolute))
+  const seen = new Set<string>()
+  const step = (target: string): string => {
+    const absolute = resolve(target)
+    if (existsSync(absolute)) return realpath(absolute)
+    try {
+      if (lstatSync(absolute).isSymbolicLink()) {
+        if (seen.has(absolute)) return absolute
+        seen.add(absolute)
+        return step(resolve(dirname(absolute), readlinkSync(absolute)))
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+    const parent = dirname(absolute)
+    return parent === absolute ? absolute : join(step(parent), basename(absolute))
+  }
+  return step(path)
 }
 
 function homePaths(home: string, entries: readonly string[]) {

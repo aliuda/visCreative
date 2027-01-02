@@ -1,14 +1,14 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendEvent, currentSeq, readEventsAfter } from './events'
 import { inspectProject } from './inspect-project'
-import { latestSpaceMigration, openSpaceDbAtMigration } from './open'
-import { openAppDb, openSpaceDb, type SpaceDb } from './open'
+import { acquireFileLock } from './lock'
+import { DatabaseTooNewError, latestSpaceMigration, openAppDb, openSeriesDb, openSpaceDb, openSpaceDbAtMigration, openTelemetryDb, type DatabaseKind, type SpaceDb } from './open'
 import * as s from './schema/space'
 import * as app from './schema/app'
 import { EMPTY_SCRIPT } from '@vis/protocol'
@@ -159,6 +159,24 @@ describe('openSpaceDb', () => {
       expect(inspectProject(reopened).storageMigration).toBe(latestSpaceMigration())
       expect(reopened.$client.pragma('foreign_key_check')).toEqual([])
     } finally { reopened.$client.close() }
+  })
+
+  it('refuses a pre-merge /compact database that also carries a newer migration without mutating it', () => {
+    const file = join(dir, 'pre-merge-future.db')
+    const old = openSpaceDbAtMigration(file, 48).$client
+    old.exec('ALTER TABLE `messages` ADD `command` text;')
+    old.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('divergent-0049-compact', 1798204052154)
+    const journal = JSON.parse(readFileSync(new URL('../migrations/space/meta/_journal.json', import.meta.url), 'utf8')) as { entries: { when: number }[] }
+    const futureWhen = Math.max(...journal.entries.map(entry => entry.when)) + 1000
+    old.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('future-migration', futureWhen)
+    old.close()
+
+    expect(() => openSpaceDb(file)).toThrow(DatabaseTooNewError)
+    const verify = new Database(file, { readonly: true })
+    try {
+      expect(verify.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hand_overs'").get()).toBeUndefined()
+      expect(verify.prepare('SELECT count(*) FROM __drizzle_migrations').pluck().get()).toBe(51)
+    } finally { verify.close() }
   })
 
   it('upgrades a timeline-editor-era database with nullable video frame rates', () => {
@@ -392,5 +410,119 @@ describe('Events', () => {
 
     const after = readEventsAfter(db, a)
     expect(after.map(e => [e.seq, e.type, e.payload])).toEqual([[b, 'node.updated', { x: 2 }]])
+  })
+})
+
+describe('Database downgrade guard (RFC 0065)', () => {
+  let dir: string
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'vis-db-guard-')) })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  type Opener = { kind: DatabaseKind; filename: string; open: (file: string) => { $client: Database.Database } }
+  const openers: Opener[] = [
+    { kind: 'space', filename: 'space.db', open: file => openSpaceDb(file) },
+    { kind: 'app', filename: 'app.db', open: file => openAppDb(file) },
+    { kind: 'series', filename: 'library.db', open: file => openSeriesDb(file) },
+    { kind: 'telemetry', filename: 'telemetry.db', open: file => openTelemetryDb(file) },
+  ]
+  const readShippedJournal = (kind: DatabaseKind) =>
+    JSON.parse(readFileSync(new URL(`../migrations/${kind}/meta/_journal.json`, import.meta.url), 'utf8')) as { entries: { idx: number; tag: string; when: number }[] }
+
+  it.each(openers)('$kind: opens a current database and refuses one with a newer migration timestamp, closing its handle', ({ kind, filename, open }) => {
+    const file = join(dir, filename)
+    open(file).$client.close()
+    // Reopening at the current version succeeds cleanly.
+    const current = open(file)
+    current.$client.close()
+
+    const journal = readShippedJournal(kind)
+    const latestWhen = Math.max(...journal.entries.map(entry => entry.when))
+    const futureWhen = latestWhen + 60_000
+    const raw = new Database(file)
+    raw.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('future-hash', futureWhen)
+    raw.close()
+
+    const closeSpy = vi.spyOn(Database.prototype, 'close')
+    let caught: unknown
+    try {
+      open(file)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(DatabaseTooNewError)
+    const err = caught as DatabaseTooNewError
+    expect(err).toMatchObject({
+      name: 'DatabaseTooNewError',
+      code: 'DATABASE_TOO_NEW',
+      kind,
+      file,
+      appliedAt: futureWhen,
+      latestSupportedAt: latestWhen,
+      appliedCount: journal.entries.length + 1,
+      supportedCount: journal.entries.length,
+    })
+    expect(err.message).toContain(`Refusing to open ${kind} database`)
+    // Handle must be closed cleanly so no file lock or WAL shared-memory file leaks.
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(existsSync(`${file}-shm`)).toBe(false)
+    const lock = acquireFileLock(file)
+    lock.release()
+  })
+
+  it.each(openers)('$kind: refuses a database with more applied migrations than this build ships even at an earlier timestamp', ({ kind, filename, open }) => {
+    const file = join(dir, filename)
+    open(file).$client.close()
+    const journal = readShippedJournal(kind)
+    const latestWhen = Math.max(...journal.entries.map(entry => entry.when))
+    const raw = new Database(file)
+    raw.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('extra-branch-hash', latestWhen - 1)
+    raw.close()
+
+    const closeSpy = vi.spyOn(Database.prototype, 'close')
+    expect(() => open(file)).toThrow(DatabaseTooNewError)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(existsSync(`${file}-shm`)).toBe(false)
+  })
+
+  it.each(['space', 'app', 'series'] as const)('%s: still migrates an older database forward cleanly', kind => {
+    const journal = readShippedJournal(kind)
+    expect(journal.entries.length).toBeGreaterThan(1)
+    const staged = join(dir, `older-${kind}-migrations`)
+    mkdirSync(join(staged, 'meta'), { recursive: true })
+    const olderEntries = journal.entries.slice(0, 1)
+    for (const entry of olderEntries) {
+      copyFileSync(new URL(`../migrations/${kind}/${entry.tag}.sql`, import.meta.url), join(staged, `${entry.tag}.sql`))
+    }
+    writeFileSync(join(staged, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: olderEntries }))
+
+    const file = join(dir, `older-${kind}.db`)
+    const old = drizzle(new Database(file))
+    migrate(old, { migrationsFolder: staged })
+    old.$client.close()
+
+    const opener = openers.find(entry => entry.kind === kind)!
+    const upgraded = opener.open(file)
+    try {
+      expect(upgraded.$client.prepare('SELECT count(*) FROM __drizzle_migrations').pluck().get()).toBe(journal.entries.length)
+    } finally {
+      upgraded.$client.close()
+    }
+  })
+
+  it('does not invoke onMigrated when refusing a newer space database', () => {
+    const file = join(dir, 'newer-space.db')
+    openSpaceDb(file).$client.close()
+    const journal = readShippedJournal('space')
+    const futureWhen = Math.max(...journal.entries.map(entry => entry.when)) + 1000
+    const raw = new Database(file)
+    raw.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('future-space', futureWhen)
+    raw.close()
+
+    const migrated = vi.fn()
+    expect(() => openSpaceDb(file, migrated)).toThrow(DatabaseTooNewError)
+    expect(migrated).not.toHaveBeenCalled()
   })
 })

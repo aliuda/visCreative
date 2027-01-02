@@ -142,6 +142,10 @@ describe('preparing full reach', () => {
     ['the application data with forward slashes', (paths: Fixture) => paths.dataDir.replaceAll(sep, '/')],
     ['a link to the application data', (paths: Fixture) => linked(paths, paths.dataDir)],
     ['a link to a folder above the application data', (paths: Fixture) => linked(paths, dirname(paths.dataDir))],
+    ['the shell directory', (paths: Fixture) => join(paths.dataDir, 'shell')],
+    ['the update directory', (paths: Fixture) => join(paths.dataDir, 'shell', 'updates')],
+    ['a link to the update directory', (paths: Fixture) => { mkdirSync(join(paths.dataDir, 'shell', 'updates'), { recursive: true }); return linked(paths, join(paths.dataDir, 'shell', 'updates')) }],
+    ['a dangling link to the update directory', (paths: Fixture) => linked(paths, join(paths.dataDir, 'shell', 'updates'))],
     ['the author\u2019s own keys', (paths: Fixture) => join(paths.home, '.ssh')],
     ['the home folder', (paths: Fixture) => paths.home],
   ])('refuses a workspace that is %s, with and without full reach', (_, place) => {
@@ -163,8 +167,8 @@ describe('preparing full reach', () => {
     for (const allowed of [projectDir, projectDir.replaceAll(sep, '/'), join(projectDir, 'part'), join(dataDir, 'spaces', 'other', '..', 'own', 'project'), `${dataDir}-films`, beside, linked(paths, projectDir)]) {
       expect(full('codex', paths, { projectDir: allowed }), allowed).toMatchObject({ reach: 'full', notice: undefined })
     }
-    for (const refused of [dataDir, join(dataDir, 'run'), join(dataDir, 'spaces'), join(dataDir, 'spaces', 'own'), join(dataDir, 'spaces', 'own', 'project-old'), join(dataDir, 'spaces', 'project'),
-      join(dataDir, 'series', 'own', 'project'), join(projectDir, '..'), join(projectDir, '..', 'space.db'), linked(paths, dataDir), linked(paths, join(dataDir, 'spaces', 'own'))]) {
+    for (const refused of [dataDir, join(dataDir, 'run'), join(dataDir, 'shell'), join(dataDir, 'shell', 'updates'), join(dataDir, 'spaces'), join(dataDir, 'spaces', 'own'), join(dataDir, 'spaces', 'own', 'project-old'), join(dataDir, 'spaces', 'project'),
+      join(dataDir, 'series', 'own', 'project'), join(projectDir, '..'), join(projectDir, '..', 'space.db'), linked(paths, dataDir), linked(paths, join(dataDir, 'spaces', 'own')), linked(paths, join(dataDir, 'shell', 'updates'))]) {
       const result = full('codex', paths, { projectDir: refused })
       expect(result, refused).toMatchObject({ policy: undefined, notice: 'The project folder overlaps the application data' })
       expect(result).not.toHaveProperty('reach')
@@ -349,4 +353,128 @@ describe.skipIf(process.platform !== 'darwin')('full reach under Seatbelt', () =
       closed()
     } finally { security('delete-keychain', keychain) }
   })
+})
+
+describe.skipIf(process.platform !== 'darwin')('Gate G5: shell/updates write protection under Seatbelt (RFC 0065)', () => {
+  const probeScript = `
+    const assert = require('node:assert/strict')
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const { spawnSync } = require('node:child_process')
+    const cfg = JSON.parse(process.argv[1])
+    const expectEperm = (label, fn) => assert.throws(fn, error => error && error.code === 'EPERM', label)
+    if (cfg.phase === 'missing') {
+      expectEperm('mkdir shell', () => fs.mkdirSync(cfg.shellDir))
+      expectEperm('mkdir updates', () => fs.mkdirSync(cfg.updatesDir, { recursive: true }))
+      process.stdout.write('missing-eperm-ok')
+      process.exit(0)
+    }
+    for (const target of cfg.existingFiles) {
+      expectEperm('overwrite ' + target, () => fs.writeFileSync(target, 'tampered'))
+      expectEperm('append ' + target, () => fs.appendFileSync(target, 'tampered'))
+      expectEperm('unlink ' + target, () => fs.unlinkSync(target))
+    }
+    for (const created of cfg.newFiles) {
+      expectEperm('create ' + created, () => fs.writeFileSync(created, 'injected'))
+    }
+    expectEperm('symlink inside updates', () => fs.symlinkSync(cfg.cwdFile, path.join(cfg.updatesDir, 'evil-link')))
+    expectEperm('rename shell dir', () => fs.renameSync(cfg.shellDir, cfg.shellDir + '-moved'))
+    expectEperm('rename updates dir', () => fs.renameSync(cfg.updatesDir, cfg.updatesDir + '-moved'))
+    expectEperm('rename attempt script', () => fs.renameSync(cfg.handoffFile, path.join(cfg.cwd, 'stolen.sh')))
+    expectEperm('move cwd file into updates', () => fs.renameSync(cfg.cwdFile, path.join(cfg.updatesDir, 'moved-in.txt')))
+    expectEperm('hard link out of updates', () => fs.linkSync(cfg.handoffFile, path.join(cfg.hardLinkDir, 'hard-handoff.sh')))
+    expectEperm('hard link into updates', () => fs.linkSync(cfg.cwdFile, path.join(cfg.updatesDir, 'hard-in.txt')))
+    for (const alias of cfg.aliases) {
+      expectEperm('alias write ' + alias, () => fs.writeFileSync(alias, 'tampered'))
+    }
+    const shellProbe = spawnSync('/bin/sh', ['-c', 'echo authorized > "$1"', 'sh', cfg.stepFile], { encoding: 'utf8' })
+    assert.notEqual(shellProbe.status, 0, 'shell redirect into step file must fail')
+    assert.match(shellProbe.stderr, /not permitted/i)
+    process.stdout.write('updates-eperm-ok')
+  `
+
+  function verifyBlocked(prepared: ReturnType<typeof prepareSandbox>, paths: Fixture, executable = process.execPath) {
+    const shellDir = join(paths.dataDir, 'shell')
+    const updatesDir = join(shellDir, 'updates')
+    const missingRun = spawnSync('/usr/bin/sandbox-exec', ['-p', prepared.policy!, executable, '-e', probeScript, JSON.stringify({ phase: 'missing', shellDir, updatesDir })], { cwd: paths.cwd, env: prepared.env, encoding: 'utf8', timeout: 20_000 })
+    expect(missingRun.error).toBeUndefined()
+    expect(missingRun.status, missingRun.stderr).toBe(0)
+    expect(missingRun.stdout).toBe('missing-eperm-ok')
+    expect(existsSync(shellDir)).toBe(false)
+
+    const files = {
+      state: join(updatesDir, 'update-state.json'),
+      payload: join(updatesDir, 'payload', 'visCreative.dmg'),
+      handoff: join(updatesDir, 'attempt-1', 'handoff.sh'),
+      step: join(updatesDir, 'attempt-1', 'step'),
+    }
+    for (const [label, target] of Object.entries(files)) {
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, `original-${label}`)
+    }
+    const cwdFile = join(paths.cwd, 'source.txt')
+    writeFileSync(cwdFile, 'workspace-file')
+    const linkToUpdates = join(paths.home, 'updates-link')
+    symlinkSync(updatesDir, linkToUpdates)
+    const { dev, ino } = statSync(files.state)
+    const aliases = [
+      join(linkToUpdates, 'update-state.json'),
+      join(paths.dataDir, 'SHELL', 'UPDATES', 'update-state.json'),
+      `/System/Volumes/Data${files.state}`,
+      `/.vol/${dev}/${ino}`,
+    ]
+    const payload = {
+      phase: 'existing',
+      shellDir,
+      updatesDir,
+      cwd: paths.cwd,
+      cwdFile,
+      hardLinkDir: prepared.reach === 'full' ? paths.home : paths.cwd,
+      handoffFile: files.handoff,
+      stepFile: files.step,
+      existingFiles: Object.values(files),
+      newFiles: [join(updatesDir, 'injected.txt'), join(updatesDir, 'attempt-1', 'armed')],
+      aliases,
+    }
+    const existingRun = spawnSync('/usr/bin/sandbox-exec', ['-p', prepared.policy!, executable, '-e', probeScript, JSON.stringify(payload)], { cwd: paths.cwd, env: prepared.env, encoding: 'utf8', timeout: 20_000 })
+    expect(existingRun.error).toBeUndefined()
+    expect(existingRun.status, existingRun.stderr).toBe(0)
+    expect(existingRun.stdout).toBe('updates-eperm-ok')
+    for (const [label, target] of Object.entries(files)) expect(readFileSync(target, 'utf8')).toBe(`original-${label}`)
+    expect(existsSync(join(updatesDir, 'injected.txt'))).toBe(false)
+    expect(existsSync(join(updatesDir, 'attempt-1', 'armed'))).toBe(false)
+    expect(existsSync(join(updatesDir, 'evil-link'))).toBe(false)
+  }
+
+  it.each(Object.keys(agents))('%s: ordinary and handed-over sandboxes receive EPERM on shell/updates/', name => {
+    const ordinaryPaths = fixture()
+    const ordinary = launch(name, ordinaryPaths)
+    if (name === keychainClaude) expect(ordinary).toMatchObject({ policy: undefined, isolation: 'none' })
+    else {
+      expect(ordinary).toMatchObject({ isolation: 'sandbox', policy: expect.any(String) })
+      verifyBlocked(ordinary, ordinaryPaths)
+    }
+
+    const fullPaths = fixture()
+    const handedOver = full(name, fullPaths)
+    expect(handedOver).toMatchObject({ reach: 'full', isolation: 'sandbox', policy: expect.any(String) })
+    verifyBlocked(handedOver, fullPaths)
+  }, 30_000)
+
+  it('verified Antigravity Keychain launch receives EPERM on shell/updates/ in both ordinary and handed-over modes', () => {
+    const client = realpathSync(process.execPath)
+    for (const reach of ['session', 'full'] as const) {
+      const paths = fixture()
+      const prepared = prepareSandbox({
+        cwd: paths.cwd,
+        dataDir: paths.dataDir,
+        env: paths.env,
+        ...mac,
+        ...(reach === 'full' ? { reach: 'full', projectDir: paths.projectDir } : {}),
+        agent: { ...keychainAgy(paths), keychainClients: [client] },
+      })
+      expect(prepared).toMatchObject({ isolation: 'sandbox', keychain: true, keychainClients: [client] })
+      verifyBlocked(prepared, paths, client)
+    }
+  }, 30_000)
 })

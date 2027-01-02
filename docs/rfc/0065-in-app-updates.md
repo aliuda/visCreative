@@ -75,6 +75,10 @@ An app remembers up to 50 withdrawn versions and never offers them again.
 
 **The feed's address and fields are permanent** once a build that reads them has shipped: add optional fields only.
 
+## Database downgrade guard
+
+`openSpaceDb`, `openAppDb`, `openSeriesDb` and `openTelemetryDb` in `packages/storage/src/open.ts` inspect `__drizzle_migrations` before calling Drizzle's `migrate()` (after `reconcilePreMergeCompactMigration` on `space.db`). If a database already has an applied migration with `created_at` greater than the latest `when` in the build's shipped `_journal.json`, or more applied migrations than the build ships, the opener closes its SQLite handle cleanly and throws `DatabaseTooNewError` (`code: 'DATABASE_TOO_NEW'`). This prevents an older build from silently opening a database migrated by a newer version after a manual downgrade; `telemetry.ts` turns off for the run on `DATABASE_TOO_NEW` without deleting `telemetry.db`.
+
 ## Gates
 
 A platform hands over only after its gates have passed on a real packaged build. Opening one is a one-line change to `UPDATE_HANDOFF`, reviewed together with that evidence. `selection.test.ts` compiles the selection the way a packaging run does and fails when a gate is opened without it.
@@ -83,10 +87,9 @@ A platform hands over only after its gates have passed on a real packaged build.
 | --- | --- | --- | --- |
 | G3 | Windows | The helper's own cases, custom and non-ASCII paths, both registry scopes, refused elevation, a cancelled install | Open: they run only on Windows and have not run yet |
 | G4 | Both | One full update from a real install, with an editor that refuses, a second profile, an older daemon and a slow quit | Open |
-| G5 | macOS | Ordinary and handed-over Agents cannot write to `shell/updates/` | Open |
+| G5 | macOS | Ordinary and handed-over Agents cannot write to `shell/updates/` | Passed (2027-01-02): verified under real macOS Seatbelt (`packages/workbench/core/src/full-reach.test.ts`) for all ordinary, verified Keychain `agy` and handed-over Agents across missing and existing `shell/updates/` files, renames, hard links, symlinks (including dangling links resolved in `canonical()`), APFS case aliases, `/System/Volumes/Data` and `/.vol` |
 
 ## Still to do
 
 - **Website:** serve `/update-manifest.json` from its own folder without the page fallback, and deploy it with a compare-and-swap under the site's lock.
-- **Packaged builds:** the evidence for the gates above.
-- **Separately:** refuse to open a database newer than the build, which would also protect authors who install an older version by hand.
+- **Packaged builds:** the evidence for gates G3 and G4 above.

@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { latestSpaceMigration, openSpaceDb, openSpaceDbAtMigration, openSqliteFile, openTelemetryDb } from './open'
+import { DatabaseTooNewError, latestSpaceMigration, openSpaceDb, openSpaceDbAtMigration, openSqliteFile, openTelemetryDb } from './open'
 
 let dir: string
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'vis-telemetry-db-')) })
@@ -37,4 +37,21 @@ it('reports a space migration once it has committed, or its error, and says noth
   old.$client.close()
   expect(() => openSpaceDb(broken, migrated)).toThrow()
   expect(migrated.mock.calls[1]?.[0]).toBeInstanceOf(Error)
+})
+
+it('refuses a telemetry.db migrated by a newer build with code DATABASE_TOO_NEW and closes the handle', () => {
+  const file = join(dir, 'telemetry.db')
+  openTelemetryDb(file).$client.close()
+  const journal = JSON.parse(readFileSync(new URL('../migrations/telemetry/meta/_journal.json', import.meta.url), 'utf8')) as { entries: { when: number }[] }
+  const futureWhen = Math.max(...journal.entries.map(entry => entry.when)) + 10_000
+  const raw = openSqliteFile(file)
+  raw.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run('future-telemetry', futureWhen)
+  raw.close()
+
+  expect(() => openTelemetryDb(file)).toThrow(DatabaseTooNewError)
+  try { openTelemetryDb(file) } catch (error) {
+    expect(error).toBeInstanceOf(DatabaseTooNewError)
+    expect((error as DatabaseTooNewError).code).toBe('DATABASE_TOO_NEW')
+  }
+  expect(existsSync(`${file}-shm`)).toBe(false)
 })
