@@ -29,8 +29,7 @@ let root: string
 let db: SpaceDb
 let launches: Launch[]
 let peer: Peer
-let pauseThread: (() => void) | undefined
-let holdThread = false
+let pauseThread: ((resume: () => void) => void) | undefined
 let dispose: (() => Promise<void>) | undefined
 
 /** Speaks as much of ACP and of the Codex app-server protocol as a turn needs, and records what the Agent was told. */
@@ -59,7 +58,7 @@ class Peer extends EventEmitter {
         launch.instructions = developerInstructions
         launch.settings = settings
         const ready = () => reply({ thread: { id: 'native-thread' } })
-        if (holdThread) pauseThread = ready
+        if (pauseThread) pauseThread(ready)
         else ready()
         return
       }
@@ -78,7 +77,6 @@ beforeEach(() => {
   mkdirSync(join(root, 'data'))
   db = openSpaceDb(':memory:')
   launches = []
-  holdThread = false
   pauseThread = undefined
   system.platform = 'darwin'
   system.available = true
@@ -145,6 +143,13 @@ function adapter(kind: Kind): (ctx: Context, workDir?: (sessionId: string) => st
   }
 }
 
+function recordedLaunch(previousCount: number) {
+  expect(launches).toHaveLength(previousCount + 1)
+  const launch = launches[previousCount]!
+  expect(launch.prompt).not.toBe('')
+  return structuredClone(launch)
+}
+
 function start(kind: Kind) {
   const runtime = adapter(kind)({ db, report: () => {}, requestApproval: async () => 'allow_once' as const })
   dispose = () => runtime.dispose()
@@ -154,9 +159,9 @@ function start(kind: Kind) {
   let turn = 0
   const run = async (handOver?: DispatchInput['handOver']) => {
     const turnId = `turn-${++turn}`
+    const count = launches.length
     await runtime.dispatchTurn({ sessionId, turnId, sessionTitle: 'Task', titleSource: 'user', text: 'Make the film', inputSnapshotId: 'snapshot', refs: [], resumeId: null, ...(handOver ? { handOver } : {}) })
-    await expect.poll(() => launches.at(-1)!.prompt).not.toBe('')
-    const launch = structuredClone(launches.at(-1)!)
+    const launch = recordedLaunch(count)
     await runtime.terminateTurn!({ sessionId, turnId })
     return launch
   }
@@ -245,10 +250,8 @@ describe.each(kinds)('%s through the app', kind => {
       const count = launches.length
       if (current().queuePaused) host.sessions.resumeQueue({ requestId: rid(), sessionId })
       host.sessions.sendMessage({ requestId: rid(), sessionId, text: 'Make the film', refs: [] })
-      await expect.poll(() => launches.length).toBe(count + 1)
-      await expect.poll(() => launches.at(-1)!.prompt).not.toBe('')
       await host.sessions.idle()
-      const { prompt: _, ...rest } = structuredClone(launches.at(-1)!)
+      const { prompt: _, ...rest } = recordedLaunch(count)
       return rest
     }
     const stop = async () => { await host.sessions.stop({ requestId: rid(), sessionId, turnId: current().activeTurnId! }); await expect.poll(() => current().activeTurnId).toBeNull() }
@@ -299,11 +302,11 @@ async function handOverTask(kind: Kind, available = true) {
 
 it.each(['darwin', 'win32'] as const)('End during Codex thread startup on %s never delivers the task', async platform => {
   system.platform = platform
-  holdThread = true
+  const paused = new Promise<() => void>(resolve => { pauseThread = resolve })
   const { host, handOverId } = await handOverTask('codex')
-  await expect.poll(() => pauseThread).toBeDefined()
+  const resume = await paused
   await host.handOver.end({ requestId: 'end', handOverId })
-  pauseThread!()
+  resume()
   await host.sessions.idle()
   expect(launches[0]!.prompt).toBe('')
 })

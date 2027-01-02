@@ -1,5 +1,9 @@
 # Tooling lessons
 
+## A launch count can be stale when a poll times out
+
+The [hand-over launch test](../../services/studiod/src/hand-over-launch.test.ts) reported one launch instead of two on [Windows CI](https://github.com/aliuda/visCreative/actions/runs/53310856258/job/165099384268). Delaying synchronous sandbox preparation reproduced the failure even though the second prompt arrived before the timeout callback. Vitest reported the last sample because the deadline won before a retry. Await [session delivery](../../packages/workbench/core/src/session-service.ts) with `sessions.idle()` before checking the exact count and prompt. For a test that holds dispatch open, have the fake peer signal when it reaches the hold.
+
 ## A session can be renamed before its first work card arrives
 
 The [gateway test](../../services/studiod/src/gateway.test.ts) saw the new title at revision 1, and a final activity card missed the test deadline on slow scans. After a scan takes at least 50 ms, the [gateway](../../services/studiod/src/gateway.ts) waits four times its duration before the next regular scan. That pause can combine creation and rename in one refresh (as [RFC 0003](../rfc/0003-core-contracts.md) allows) or delay delivery beyond the one-second activity limit.
