@@ -139,6 +139,8 @@ export function createSessionService(deps: {
   /** Whether this Agent kind can compact on request; by default, whether the runtime offers it at all. */
   canCompact?: (kind: string) => boolean
   rootPath?: string
+  /** Application data directory excluded from automatic approval even when a project root contains it. */
+  dataDir?: string
   assetPath?: (assetVersionId: string) => string
   /** Skills this project can run now, Global ones included. A dispatch also has the Global files put in place. */
   listSkills?: (options?: { dispatch?: boolean }) => SkillView[]
@@ -408,7 +410,7 @@ export function createSessionService(deps: {
       })
     if (allowed) return Promise.resolve('allow_session')
     const session = readSessionSummary(db, request.sessionId)
-    const auto = handedOver || session.approvalMode === 'auto' && canAutoApprove(request, { workDir: session.workDir, rootPath: deps.rootPath ?? session.workDir })
+    const auto = handedOver || session.approvalMode === 'auto' && canAutoApprove(request, { workDir: session.workDir, rootPath: deps.rootPath ?? session.workDir, ...(deps.dataDir ? { dataDir: deps.dataDir } : {}) })
     const at = now()
     const approvalId = newId('transcriptItem', at)
     const payload: ApprovalPayload = { approvalId, kind: request.kind, summary: request.summary, detail: request.detail, ...(request.cwd !== undefined ? { cwd: request.cwd } : {}), ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}), status: auto ? 'approved' : 'pending', ...(auto ? { auto: true, decision: 'allow_once' as const } : {}) }

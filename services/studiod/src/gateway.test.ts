@@ -24,6 +24,7 @@ import { planOrganize, organizePlanDigest } from '../../../packages/canvas/layou
 type Dispatched = DispatchInput & { token: string; instanceId: string; report: (e: AgentEvent) => void; stream: (e: TransientEvent) => void; requestApproval: RequestApproval; end(): void }
 
 let dir: string
+let projectsDir: string
 let studiod: Studiod
 let clock: number | undefined
 let dispatched: Dispatched[]
@@ -63,7 +64,8 @@ const fakeRuntime: AgentRuntimeFactory = ({ spaceId, db, report, stream, request
 beforeEach(async () => {
   clock = undefined
   dir = mkdtempSync(join(tmpdir(), 'vis-studiod-'))
-  vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
+  projectsDir = mkdtempSync(join(tmpdir(), 'vis-studiod-projects-'))
+  vi.stubEnv('VIS_PROJECTS_DIR', projectsDir)
   dispatched = []
   rejectDispatches = 0
   interrupted = []
@@ -84,6 +86,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await studiod.stop('user_quit')
   rmSync(dir, { recursive: true, force: true })
+  rmSync(projectsDir, { recursive: true, force: true })
   vi.unstubAllEnvs()
 })
 
@@ -794,6 +797,48 @@ describe('Agent organize proposals and layout protection', () => {
       const automatic = { sessionId: f.session.sessionId, turnId: f.turn.turnId, kind: 'command' as const,
         summary: 'Invoke a tool', detail: 'vis canvas organize resolve', cwd: f.host.workDir(f.session.sessionId) }
       await expect(f.turn.requestApproval(automatic)).resolves.toBe('allow_once')
+      // Even if a pre-existing project root contains dataDir, studiod wires dataDir into auto-approval and keeps app data protected.
+      const nestedParent = mkdtempSync(join(tmpdir(), 'vis-studiod-nested-'))
+      const nestedData = join(nestedParent, 'data')
+      const nestedWork = join(nestedParent, 'workspaces', 'ws-1')
+      mkdirSync(join(nestedData, 'run'), { recursive: true })
+      mkdirSync(nestedWork, { recursive: true })
+      const nestedStudiod = await startStudiod({
+        dataDir: nestedData,
+        studiodVersion: '0.0.0-test',
+        runtimes: { codex: fakeRuntime },
+        providers: [],
+        defaults: { image: { provider: 'mock' }, video: { provider: 'mock' }, audio: { provider: 'mock' } },
+      })
+      try {
+        const nestedAppDb = openAppDb(join(nestedData, 'app.db'))
+        try {
+          nestedAppDb.insert(appSchema.spaces).values({ id: 'space_nested', name: '包含数据目录的项目', rootPath: nestedParent, dir: 'spaces/space_nested', createdAt: Date.now(), kind: 'project' }).run()
+        } finally { nestedAppDb.$client.close() }
+        const nestedHost = nestedStudiod.spaces.get('space_nested')!
+        const nestedSession = nestedHost.sessions.create({ requestId: rid(), workDir: nestedWork })
+        nestedHost.sessions.setApprovalMode({ requestId: rid(), sessionId: nestedSession.sessionId, mode: 'auto' })
+        nestedHost.sessions.sendMessage({ requestId: rid(), sessionId: nestedSession.sessionId, text: '检查边界', refs: [] })
+        await nestedHost.sessions.idle()
+        const nestedTurn = dispatched.at(-1)!
+        await expect(nestedTurn.requestApproval({
+          sessionId: nestedSession.sessionId, turnId: nestedTurn.turnId, kind: 'file_write',
+          summary: 'Write outside dataDir', detail: join(nestedParent, 'scene.txt'), paths: [join(nestedParent, 'scene.txt')],
+        })).resolves.toBe('allow_once')
+        const blocked = nestedTurn.requestApproval({
+          sessionId: nestedSession.sessionId, turnId: nestedTurn.turnId, kind: 'file_write',
+          summary: 'Write app database', detail: join(nestedData, 'app.db'), paths: [join(nestedData, 'app.db')],
+        })
+        const pending = nestedHost.sessions.getTranscript({ sessionId: nestedSession.sessionId }).items.filter(item => item.kind === 'approval').at(-1)!
+        expect(pending.payload).toMatchObject({ status: 'pending' })
+        nestedHost.sessions.respondApproval({ requestId: rid(), approvalId: pending.itemId, decision: 'deny' })
+        await expect(blocked).resolves.toBe('deny')
+        nestedTurn.end()
+        await nestedHost.sessions.idle()
+      } finally {
+        await nestedStudiod.stop('user_quit')
+        rmSync(nestedParent, { recursive: true, force: true })
+      }
       await refuse()
       await f.c.call('session.setApprovalMode', { requestId: rid(), sessionId: f.session.sessionId, mode: 'ask' })
       const tool = { ...automatic, kind: 'other' as const, mcpTool: { serverName: 'vis' as const, toolName: 'canvas_organize_resolve' } }
@@ -2306,9 +2351,9 @@ describe('UI', () => {
     const c = await ui()
     const params = { requestId: rid(), name: '新项目' }
     const project = await c.call('space.create', params)
-    expect(project).toMatchObject({ name: '新项目', rootPath: join(dir, 'projects', '新项目') })
+    expect(project).toMatchObject({ name: '新项目', rootPath: join(projectsDir, '新项目') })
     expect(await c.call('space.create', params)).toEqual(project)
-    expect(await c.call('space.list')).toMatchObject({ projectsDir: join(dir, 'projects'), spaces: expect.arrayContaining([project]) })
+    expect(await c.call('space.list')).toMatchObject({ projectsDir, spaces: expect.arrayContaining([project]) })
     expect(await c.call('fs.listSkills', { spaceId: project.spaceId })).toEqual({ skills: [] })
     expect(await c.call('fs.validateDirectory', { path: project.rootPath })).toEqual({ valid: true })
     vi.stubEnv('VIS_PICK_DIRECTORY', project.rootPath)

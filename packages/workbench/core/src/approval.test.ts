@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { ApprovalPayload } from '@vis/protocol'
 import { eq, openSpaceDb, readEventsAfter, spaceSchema as s, type SpaceDb } from '@vis/storage'
@@ -225,5 +228,36 @@ describe('Session permission modes', () => {
     expect(ApprovalPayload.parse(approvals(request.sessionId)[2]!.payload).status).toBe('pending')
     respond(approvals(request.sessionId)[2]!.itemId, 'deny')
     await expect(next).resolves.toBe('deny')
+  })
+
+  it('Refuses auto-approval inside dataDir even when rootPath contains dataDir', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'vis-session-datadir-'))
+    const workDir = join(temp, 'workspaces', 'ws-1')
+    const dataDir = join(temp, '.vis-dev')
+    mkdirSync(workDir, { recursive: true })
+    mkdirSync(join(dataDir, 'run'), { recursive: true })
+    sessions.dispose()
+    sessions = createSessionService({
+      db, rootPath: temp, dataDir, now: () => clock,
+      runtime: { ensureReady: async () => {}, dispatchTurn: async () => {}, terminateTurn: async () => {}, interruptTurn: interrupt },
+    })
+    try {
+      const request = await startTurn()
+      db.update(s.sessions).set({ workDir }).where(eq(s.sessions.id, request.sessionId)).run()
+      sessions.setApprovalMode({ requestId: requestId(), sessionId: request.sessionId, mode: 'auto' })
+      await expect(sessions.requestApproval({ ...request, kind: 'file_write', paths: [join(temp, 'outside-data.txt')] })).resolves.toBe('allow_once')
+      const blockedWrite = sessions.requestApproval({ ...request, kind: 'file_write', paths: [join(dataDir, 'app.db')] })
+      const writeItem = approvals(request.sessionId).at(-1)!
+      expect(ApprovalPayload.parse(writeItem.payload).status).toBe('pending')
+      respond(writeItem.itemId, 'deny')
+      await expect(blockedWrite).resolves.toBe('deny')
+      const blockedCmd = sessions.requestApproval({ ...request, kind: 'command', cwd: join(dataDir, 'run') })
+      const cmdItem = approvals(request.sessionId).at(-1)!
+      expect(ApprovalPayload.parse(cmdItem.payload).status).toBe('pending')
+      respond(cmdItem.itemId, 'deny')
+      await expect(blockedCmd).resolves.toBe('deny')
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
   })
 })

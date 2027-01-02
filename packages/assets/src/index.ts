@@ -7,7 +7,7 @@ export { detectVideoEncoder, SOFTWARE_FIRST_H264_ENCODERS, type EncoderRunner } 
 export { checkScrubProxy, classifyScrub, isHdr, probeScrubPackets, probeScrubStream, proxyable, scrubEncodeArgs, scrubEstimateBytes, scrubLut, scrubLutName, scrubSize, SCRUB_KEY_LOOKAHEAD_S, SCRUB_RECIPE, type ScrubPacket, type ScrubStream } from './scrub-proxy'
 export { encoderForQuality } from './encoder-quality'
 export type { VideoEncoder } from './video-encoder'
-export { audioBeats, audioPeaks, filmstrip, poster, renderPreview, PREVIEW_RENDERER_VERSION, createPreviewCache, type AudioPeaks, type Filmstrip, type CachedFilmstrip, type Poster, type CachedPoster } from './preview'
+export { audioBeats, audioPeaks, filmstrip, poster, renderPreview, PREVIEW_RENDERER_VERSION, createPreviewCache, type AudioPeaks, type Filmstrip, type CachedFilmstrip, type Poster, type CachedPoster, type PreviewKind } from './preview'
 export { detectFfmpegVersion } from './ffmpeg-version'
 export { exportWindow, frameTrim, INSPECT_MAX_FRAMES, planTimelineInspect, planTimelineRender, prepareTimelineRender, probeTimelineSource, renderTimeline, stageTimelinePlan, type TimelineSource, type ProbedStreams, type TimelinePlan, type RenderedTimeline, type TimelineRenderOptions, type TimelineInspectPlan, type TimelineInspectSink } from './timeline-render'
 export { composeTimelineSheet, renderTimelineFrames, type TimelineFrames, type TimelineFramesOptions, type TimelineSheetOptions } from './timeline-inspect-picture'

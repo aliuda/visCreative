@@ -242,7 +242,9 @@ function validPoster(value: Poster) {
     && (value.alpha === undefined || value.alpha === true)
 }
 
-export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffprobePath?: string; limit?: <T>(task: () => Promise<T>) => Promise<T> }) {
+export type PreviewKind = 'peaks' | 'beats' | 'filmstrip' | 'poster' | 'thumbnail'
+
+export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffprobePath?: string; limit?: <T>(task: () => Promise<T>, kind: PreviewKind) => Promise<T> }) {
   const flights = new Map<string, Promise<unknown>>()
   let clearing: Promise<void> | undefined
   const controller = new AbortController()
@@ -251,7 +253,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
     ...(opts.ffmpegPath ? { ffmpegPath: opts.ffmpegPath } : {}),
     ...(opts.ffprobePath ? { ffprobePath: opts.ffprobePath } : {}),
   }
-  const limit = opts.limit ?? (<T>(task: () => Promise<T>) => task())
+  const limit = opts.limit ?? (<T>(task: () => Promise<T>, _kind: PreviewKind) => task())
   const keyFor = (id: string, kind: string, version = PREVIEW_RENDERER_VERSION) => `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}-${hash(id)}-${kind}-v${version}`
 
   async function single<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -271,7 +273,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
   }
 
   /** One cached still: a JPEG, or a PNG when it kept alpha, next to metadata that names which one and its checksum. */
-  function frame(key: string, render: (out: string) => Promise<Poster>): Promise<CachedPoster> {
+  function frame(key: string, kind: 'poster' | 'thumbnail', render: (out: string) => Promise<Poster>): Promise<CachedPoster> {
     return single(key, async () => {
       const file = join(opts.dir, `${key}.json`)
       const image = (result: Poster) => join(opts.dir, `${key}.${result.alpha ? 'png' : 'jpg'}`)
@@ -291,7 +293,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
           await atomic(file, JSON.stringify({ ...result, sha256, metadataSha256: hash(JSON.stringify(result)) }))
           return { ...result, path: image(result) }
         } finally { await rm(temp, { force: true }) }
-      })
+      }, kind)
     })
   }
 
@@ -309,7 +311,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
           await mkdir(opts.dir, { recursive: true })
           await atomic(file, JSON.stringify({ ...result, sha256: hash(JSON.stringify(result)) }))
           return result
-        })
+        }, 'peaks')
       })
     },
     beats(assetVersionId: string, path: string): Promise<AudioBeats> {
@@ -325,7 +327,7 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
           await mkdir(opts.dir, { recursive: true })
           await atomic(file, JSON.stringify({ ...result, sha256: hash(JSON.stringify(result)) }))
           return result
-        })
+        }, 'beats')
       })
     },
     filmstrip(assetVersionId: string, path: string): Promise<CachedFilmstrip> {
@@ -349,18 +351,18 @@ export function createPreviewCache(opts: { dir: string; ffmpegPath?: string; ffp
             await atomic(file, JSON.stringify({ ...result, sha256, metadataSha256: hash(JSON.stringify(result)) }))
             return { ...result, path: jpeg }
           } finally { await rm(temp, { force: true }) }
-        })
+        }, 'filmstrip')
       })
     },
     poster(assetVersionId: string, path: string): Promise<CachedPoster> {
-      return frame(keyFor(assetVersionId, 'poster'), out => poster(path, out, options))
+      return frame(keyFor(assetVersionId, 'poster'), 'poster', out => poster(path, out, options))
     },
     /**
      * Image thumbnails have their own key: those cached under the poster key before alpha was kept are checkerboard
      * JPEGs, and must never be served for a transparent image.
      */
     thumbnail(assetVersionId: string, path: string): Promise<CachedPoster> {
-      return frame(keyFor(assetVersionId, 'thumbnail', THUMBNAIL_VERSION), out => poster(path, out, { ...options, stillImage: true }))
+      return frame(keyFor(assetVersionId, 'thumbnail', THUMBNAIL_VERSION), 'thumbnail', out => poster(path, out, { ...options, stillImage: true }))
     },
     clear(): Promise<void> {
       if (clearing) return clearing

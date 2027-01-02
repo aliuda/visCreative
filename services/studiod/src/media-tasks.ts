@@ -32,13 +32,16 @@ const cancelled = () => VisError.of('unavailable', 'media.cancelled', {}, 'Local
 /** Each scheduler shares its slots across spaces, independently of generation and agent execution. */
 export class MediaScheduler {
   private running = 0
-  private readonly queue: { owner: object; run: () => Promise<void>; resolve: () => void }[] = []
+  private readonly queue: { owner: object; run: () => Promise<void>; resolve: () => void; priority: number }[] = []
 
   constructor(private readonly concurrency = 2) {}
 
-  enqueue(owner: object, run: () => Promise<void>): Promise<void> {
+  enqueue(owner: object, run: () => Promise<void>, priority = 0): Promise<void> {
     return new Promise(resolve => {
-      this.queue.push({ owner, run, resolve })
+      // Higher priority runs first; insert after existing entries with >= priority to preserve FIFO within a priority level.
+      let index = this.queue.length
+      while (index > 0 && this.queue[index - 1]!.priority < priority) index--
+      this.queue.splice(index, 0, { owner, run, resolve, priority })
       queueMicrotask(() => this.drain())
     })
   }
@@ -65,21 +68,21 @@ export class MediaScheduler {
 
 export function createMediaLimiter(slots: MediaScheduler, owner: object, isStopped: () => boolean, interrupted: () => VisError) {
   const inflight = new Set<Promise<void>>()
-  function enqueue(task: () => Promise<void>) {
-    const pending = slots.enqueue(owner, task)
+  function enqueue(task: () => Promise<void>, priority = 0) {
+    const pending = slots.enqueue(owner, task, priority)
     inflight.add(pending)
     void pending.then(() => { inflight.delete(pending) })
     return pending
   }
   return {
     enqueue,
-    async limit<T>(task: () => Promise<T>): Promise<T> {
+    async limit<T>(task: () => Promise<T>, priority = 0): Promise<T> {
       if (isStopped()) throw interrupted()
       let outcome: { value: T } | { error: unknown } | undefined
       await enqueue(async () => {
         if (isStopped()) return
         try { outcome = { value: await task() } } catch (error) { outcome = { error } }
-      })
+      }, priority)
       if (!outcome) throw interrupted()
       if ('error' in outcome) throw outcome.error
       return outcome.value

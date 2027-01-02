@@ -298,6 +298,43 @@ describe.skipIf(!available)('Project previews with real ffmpeg', { timeout: 30_0
     expect(ffmpegLaunches()).toHaveLength(2)
   })
 
+  it('prioritizes queued poster and thumbnail misses ahead of queued filmstrips and peaks while keeping FIFO within each tier', async () => {
+    const f = fixture()
+    const image = join(f.dir, 'panel.png')
+    childProcess.execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=320x180', '-frames:v', '1', '-y', image], { shell: false })
+    const firstAudioId = await version(f.host, audio, 'audio')
+    const queuedAudioId = await version(f.host, audio, 'audio')
+    const filmstripVideoId = await version(f.host, video, 'video')
+    const posterVideoId = await version(f.host, video, 'video')
+    const imageId = await version(f.host, image, 'image')
+    const original = vi.mocked(childProcess.spawn).getMockImplementation()!
+    const children = holdDecoding()
+    const enqueue = vi.spyOn(MediaScheduler.prototype, 'enqueue')
+    cleanups.push(async () => { enqueue.mockRestore() })
+
+    // Occupy the single preview slot with an active peaks decode.
+    const activePeaks = f.host.mediaPreviews.get({ assetVersionId: firstAudioId, kind: 'peaks' })
+    await expect.poll(() => children.length).toBe(1)
+
+    // Queue normal-priority work first, then high-priority poster and thumbnail requests behind them.
+    const order: string[] = []
+    const queuedFilmstrip = f.host.mediaPreviews.get({ assetVersionId: filmstripVideoId, kind: 'filmstrip' }).then(result => { order.push('filmstrip'); return result })
+    await expect.poll(() => enqueue.mock.calls.length).toBe(2)
+    const queuedPeaks = f.host.mediaPreviews.get({ assetVersionId: queuedAudioId, kind: 'peaks' }).then(result => { order.push('peaks'); return result })
+    await expect.poll(() => enqueue.mock.calls.length).toBe(3)
+    const queuedPoster = f.host.mediaPreviews.get({ assetVersionId: posterVideoId, kind: 'poster' }).then(result => { order.push('poster'); return result })
+    await expect.poll(() => enqueue.mock.calls.length).toBe(4)
+    const queuedThumbnail = f.host.mediaPreviews.get({ assetVersionId: imageId, kind: 'thumbnail' }).then(result => { order.push('thumbnail'); return result })
+    await expect.poll(() => enqueue.mock.calls.length).toBe(5)
+
+    // Release the active decode and restore real ffmpeg so each queued preview runs to completion in scheduled order.
+    vi.mocked(childProcess.spawn).mockImplementation(original)
+    children[0]!.finish()
+    await activePeaks
+    await Promise.all([queuedFilmstrip, queuedPeaks, queuedPoster, queuedThumbnail])
+    expect(order).toEqual(['poster', 'thumbnail', 'filmstrip', 'peaks'])
+  })
+
   it('runs a single preview at a time in FIFO order across projects without holding local media slots', async () => {
     const tools = createFfmpegMedia()
     vi.spyOn(tools, 'process').mockResolvedValue({ outputs: [{ path: audio, kind: 'image', mime: 'image/png', width: 160, height: 90 }], dispose: async () => {} })
@@ -421,4 +458,32 @@ it('makes the first picture of a result when it is delivered, without holding th
   await host.close()
   await host.mediaPreviews.prepare(first.assetVersionId)
   expect(asked).toHaveBeenCalledTimes(3)
+})
+
+describe('MediaScheduler priority queuing', () => {
+  it('runs higher-priority queued entries first, keeps FIFO within a priority tier, and removes only the closing owner', async () => {
+    const slots = new MediaScheduler(1)
+    const first = {}
+    const second = {}
+    const ran: string[] = []
+    let releaseActive!: () => void
+    const activeDone = new Promise<void>(resolve => { releaseActive = resolve })
+
+    const active = slots.enqueue(first, async () => {
+      ran.push('active')
+      await activeDone
+    })
+    await expect.poll(() => ran).toEqual(['active'])
+
+    const lowA = slots.enqueue(first, async () => { ran.push('low-first') }, 0)
+    const lowB = slots.enqueue(second, async () => { ran.push('low-second') }, 0)
+    const highA = slots.enqueue(second, async () => { ran.push('high-1') }, 1)
+    const highDrop = slots.enqueue(first, async () => { ran.push('high-dropped') }, 1)
+    const highB = slots.enqueue(second, async () => { ran.push('high-2') }, 1)
+
+    slots.remove(first)
+    releaseActive()
+    await Promise.all([active, lowA, lowB, highA, highDrop, highB])
+    expect(ran).toEqual(['active', 'high-1', 'high-2', 'low-second'])
+  })
 })

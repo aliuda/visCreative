@@ -123,6 +123,8 @@ function routeByAgentKind(db: SpaceDb, runtimes: Partial<Record<AgentKind, Retur
 }
 
 export type SpaceHostOptions = {
+  /** Application data directory; excluded from automatic approval even if a project root contains it. */
+  dataDir?: string
   /** RFC 0065: everything here that starts work by itself asks this gate first */
   admission?: Pick<AdmissionGate, 'isFrozen' | 'assertOpen'>
   media?: MediaTools
@@ -337,7 +339,7 @@ export function openSpaceHost(spaceId: string, dir: string, opts: SpaceHostOptio
     }),
   ), opts.agentOptionsCache ?? new Map(), opts.agentCommandsCache ?? new Map(), now)
   const runtime = sample ? localOnly(agents, ['interruptTurn', 'terminateTurn', 'dispose']) : agents
-  sessions = createSessionService({ db, ...(opts.admission ? { isFrozen: opts.admission.isFrozen } : {}), runtime, rootPath, assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: options => opts.skillLibrary?.effective(rootPath, options) ?? listProjectSkills(rootPath), assertWorkDir, now,
+  sessions = createSessionService({ db, ...(opts.admission ? { isFrozen: opts.admission.isFrozen } : {}), runtime, rootPath, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}), assetPath: id => attachmentPath(db, assets, rootPath, id), listSkills: options => opts.skillLibrary?.effective(rootPath, options) ?? listProjectSkills(rootPath), assertWorkDir, now,
     ...(opts.watchdog ? { watchdog: opts.watchdog } : {}),
     ...(opts.isSpeedMonitorActive ? { isSpeedMonitorActive: opts.isSpeedMonitorActive } : {}),
     // A timer publishing an estimate is not new Agent activity.
@@ -543,7 +545,7 @@ export function createSpaceRegistry(deps: { appDb: AppDb; dataDir: string; host:
     const row = appDb.select().from(a.spaces).where(eq(a.spaces.id, spaceId)).get()
     if (!row) return undefined
     if (row.deletedAt !== null) throw VisError.of('not_found', 'space.deleted', {}, 'Project has been deleted')
-    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, localOnlySample: isSample(spaceId), kind: row.kind, agentOptionsCache, agentCommandsCache, workSlots, suspended, preserveRootPath: true, workingHabits, skillLibrary,
+    const host = openSpaceHost(spaceId, resolve(deps.dataDir, row.dir), { ...deps.host, dataDir: deps.dataDir, localOnlySample: isSample(spaceId), kind: row.kind, agentOptionsCache, agentCommandsCache, workSlots, suspended, preserveRootPath: true, workingHabits, skillLibrary,
       seriesLibraries: series.libraries, seriesMembership: () => series.membership(spaceId), detachSeriesPending: row.seriesDetachPending }, row.rootPath)
     hosts.set(spaceId, host)
     if (row.seriesDetachPending) appDb.update(a.spaces).set({ seriesDetachPending: false }).where(eq(a.spaces.id, spaceId)).run()

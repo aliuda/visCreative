@@ -1,4 +1,4 @@
-import { createPreviewCache, type AssetStore, type MediaTools } from '@vis/assets'
+import { createPreviewCache, type AssetStore, type MediaTools, type PreviewKind } from '@vis/assets'
 import { VisError } from '@vis/domain'
 import type { MethodParams, MethodResult } from '@vis/protocol'
 import type { SpaceDb } from '@vis/storage'
@@ -6,12 +6,14 @@ import { createMediaLimiter, MediaScheduler } from './media-tasks'
 
 const scheduler = new MediaScheduler(1)
 const interrupted = () => VisError.of('unavailable', 'media.interrupted', {}, 'Media preview generation was interrupted')
+// Canvas video/image cards keep a fallback element mounted until their poster or thumbnail arrives, so give them priority over timeline filmstrips, peaks and beats.
+const previewPriority = (kind: PreviewKind) => kind === 'poster' || kind === 'thumbnail' ? 1 : 0
 
 export function createMediaPreviewService(deps: { db: SpaceDb; assets: AssetStore; dir: string; paths?: MediaTools['paths'] }) {
   const owner = {}
   let closed = false
   const limiter = createMediaLimiter(scheduler, owner, () => closed, interrupted)
-  const cache = createPreviewCache({ dir: deps.dir, ...deps.paths, limit: limiter.limit })
+  const cache = createPreviewCache({ dir: deps.dir, ...deps.paths, limit: (task, kind) => limiter.limit(task, previewPriority(kind)) })
   const service = {
     /**
      * Makes the picture the canvas asks for first, as soon as a result is there. They are made one at a time, so after a
