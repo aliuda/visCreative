@@ -44,7 +44,7 @@ export function manuscriptSearch(bridge: { current: FindBridge }, phrases: Recor
 }
 
 // SearchQuery narrows both cursor types to offsets. Regex cursors also carry the original captures.
-function replacement(query: SearchQuery, result: { from: number; to: number }) {
+export function expandReplacement(query: SearchQuery, result: { from: number; to: number }) {
   const text = query.literal ? query.replace : query.replace.replace(/\\([nrt\\])/g, (_, ch) =>
     ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : '\\')
   if (!query.regexp) return text
@@ -60,6 +60,7 @@ function replacement(query: SearchQuery, result: { from: number; to: number }) {
     return token
   })
 }
+const replacement = expandReplacement
 
 // The full cursor skips empty matches just after a non-empty one. Replace next starts at the caret.
 function emptyAtCaret(state: EditorState, query: SearchQuery) {

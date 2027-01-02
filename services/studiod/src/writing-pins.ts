@@ -1,6 +1,6 @@
 import { applyOps, createSourceCopy, isChapter, readNodes, readWorkDocs, type RoleContext } from '@vis/canvas-core'
 import { VisError } from '@vis/domain'
-import { ADAPTATION_LIMITS, quoteStatus, type AdaptationShot, type ChapterAdaptation, type MethodParams, type MethodResult, type ScriptDoc, type SourceCopyStatus, type WorkChanged } from '@vis/protocol'
+import { ADAPTATION_LIMITS, quoteStatus, writingUnits, writingWordCount, type AdaptationShot, type ChapterAdaptation, type MethodParams, type MethodResult, type ScriptDoc, type SourceCopyStatus, type WorkChanged } from '@vis/protocol'
 import { and, appSchema as a, eq, fingerprint, inArray, isNotNull, isNull, readEventsAfter, runIdempotent, spaceSchema as s, currentSeq, type AppDb, type SpaceTx } from '@vis/storage'
 import { refreshReviews } from './reviews'
 import type { SpaceHost, SpaceRegistry } from './space-host'
@@ -308,6 +308,21 @@ export function createWritingPins(deps: { appDb: AppDb; spaces: SpaceRegistry; n
       }
     },
 
+    /** The project side of writing.chapterRead: attached works only, read-only without opening or migrating a closed work. */
+    projectChapterRead(project: SpaceHost, p: MethodParams<'writing.chapterRead'>): MethodResult<'writing.chapterRead'> {
+      if (!p.workId) throw VisError.of('invalid_params', 'writing.work_id_required', {}, 'workId is required when reading a chapter from a project')
+      if (!attached(project.spaceId, p.workId)) notAttached(p.workId)
+      if (spaces.kindOf(p.workId) !== 'work') unavailable(p.workId)
+      try {
+        return spaces.readSpace(p.workId, tx => readChapterSnapshot(tx, p.workId!, p.chapterId, p.revision))
+      } catch (error) {
+        if (error instanceof VisError && (error.details?.reason === 'space.deleted' || error.details?.reason === 'space.database_missing')) {
+          unavailable(p.workId)
+        }
+        throw error
+      }
+    },
+
     /** Break into shots in…: what the dialog offers in a project. Reads only, and only the target project. */
     adaptTargets(p: MethodParams<'writing.adaptTargets'>): MethodResult<'writing.adaptTargets'> {
       spaces.assertProjectSpace(p.projectSpaceId)
@@ -377,4 +392,21 @@ export function readChapterOutline(tx: SpaceTx) {
     nodeId: doc.nodeId, title: doc.title, position: doc.chapter!.position, status: doc.chapter!.status, revision: doc.revision,
     words: doc.words, units: doc.units, targetWords: doc.chapter!.targetWords, published: doc.chapter!.published,
   }))
+}
+
+/** Read one chapter's metadata and text body at the requested or current revision; excludes working documents. */
+export function readChapterSnapshot(tx: SpaceTx, workId: string, chapterId: string, revision?: number): MethodResult<'writing.chapterRead'> {
+  const chapter = tx.select().from(s.chapters).where(eq(s.chapters.nodeId, chapterId)).get()
+  const node = tx.select().from(s.nodes).where(and(eq(s.nodes.id, chapterId), isNull(s.nodes.deletedAt))).get()
+  const slot = tx.select().from(s.slots).where(and(eq(s.slots.nodeId, chapterId), eq(s.slots.slotKey, 'main'), isNull(s.slots.deletedAt))).get()
+  if (!chapter || !node || !slot) throw VisError.of('not_found', 'writing.chapter_missing', { chapterId }, 'The chapter is not in this work')
+  const rev = revision ?? slot.currentRevision
+  const row = rev > slot.currentRevision ? undefined : tx.select({ body: s.slotRevisions.textBody }).from(s.slotRevisions)
+    .where(and(eq(s.slotRevisions.slotId, slot.id), eq(s.slotRevisions.revision, rev))).get()
+  if (!row) throw VisError.of('not_found', 'writing.revision_missing', { revision: rev }, 'That revision of the chapter does not exist')
+  const body = row.body ?? ''
+  return {
+    workId, chapterId, slotId: slot.id, title: node.title, position: chapter.position, status: chapter.status,
+    revision: rev, currentRevision: slot.currentRevision, words: writingWordCount(body), units: writingUnits(body), body,
+  }
 }

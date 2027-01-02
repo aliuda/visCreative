@@ -1,11 +1,11 @@
 import { createChapter, deleteChapter, finishChapterOrder, insertOperation, moveChapter, promoteChapter, publishChapter, readChapter, readWorkDocs, updateChapter } from '@vis/canvas-core'
 import { VisError } from '@vis/domain'
 import { gatherBody, gatherTitle, splitWork, WORK_IMPORT_LIMITS, writingUnits, writingWordCount, type ChapterMeta, type GatherPin, type MethodParams, type MethodResult } from '@vis/protocol'
-import { and, appSchema as a, eq, fingerprint, runIdempotent, spaceSchema as s, type AppDb, type SpaceTx } from '@vis/storage'
+import { and, appSchema as a, desc, eq, fingerprint, isNull, lt, runIdempotent, spaceSchema as s, type AppDb, type SpaceTx } from '@vis/storage'
 import { refreshReviews } from './reviews'
 import { readGatherTexts } from './series-text'
 import type { SpaceHost, SpaceRegistry } from './space-host'
-import { readChapterOutline, type WritingPins } from './writing-pins'
+import { readChapterOutline, readChapterSnapshot, type WritingPins } from './writing-pins'
 
 type Pending = { state: 'pending' }
 type Done = { state: 'done' } & MethodResult<'writing.createWork'>
@@ -213,4 +213,62 @@ export function outline(host: SpaceHost, params: MethodParams<'writing.outline'>
     kind: 'work' as const, workId: host.spaceId, chapters: readChapterOutline(tx),
     documents: readWorkDocs(tx).filter(doc => !doc.chapter).map(doc => ({ nodeId: doc.nodeId, title: doc.title, revision: doc.revision, words: doc.words })),
   }))
+}
+
+/** Read one chapter's metadata and text in a work or an attached work; never exposes working documents. */
+export function chapterRead(host: SpaceHost, params: MethodParams<'writing.chapterRead'>, pins: Pick<WritingPins, 'projectChapterRead'>): MethodResult<'writing.chapterRead'> {
+  if (host.kind === 'project') return pins.projectChapterRead(host, params)
+  if (params.workId && params.workId !== host.spaceId) throw VisError.of('forbidden', 'writing.work_not_attached', { workId: params.workId }, 'A work session reads only its own work')
+  return host.db.transaction((tx: SpaceTx) => readChapterSnapshot(tx, host.spaceId, params.chapterId, params.revision))
+}
+
+export type DailyChapterSample = { currentWords: number; currentCreatedAt: number; baselineWords: number | null }
+
+/** Pure derivation of net words written since `since` across chapters from existing slot revisions. */
+export function computeDailyWordProgress(chapters: readonly DailyChapterSample[], since: number): MethodResult<'writing.dailyProgress'> {
+  let netWords = 0
+  let chaptersTouched = 0
+  for (const chapter of chapters) {
+    if (chapter.currentCreatedAt < since) continue
+    chaptersTouched++
+    netWords += chapter.currentWords - (chapter.baselineWords ?? 0)
+  }
+  return { netWords, chaptersTouched }
+}
+
+/**
+ * Derive daily net words written across all live chapters of a work from existing slot_revisions, with no new tables
+ * or writes. Chapters whose latest revision is older than `since` are skipped without counting their bodies.
+ */
+export function dailyProgress(host: SpaceHost, params: MethodParams<'writing.dailyProgress'>): MethodResult<'writing.dailyProgress'> {
+  const samples = host.db.transaction((tx: SpaceTx): DailyChapterSample[] => {
+    const rows = tx.select({
+      slotId: s.slots.id,
+      currentBody: s.slotRevisions.textBody,
+      currentCreatedAt: s.slotRevisions.createdAt,
+    }).from(s.chapters)
+      .innerJoin(s.nodes, and(eq(s.nodes.id, s.chapters.nodeId), isNull(s.nodes.deletedAt)))
+      .innerJoin(s.slots, and(eq(s.slots.nodeId, s.chapters.nodeId), eq(s.slots.slotKey, 'main'), isNull(s.slots.deletedAt)))
+      .innerJoin(s.slotRevisions, and(eq(s.slotRevisions.slotId, s.slots.id), eq(s.slotRevisions.revision, s.slots.currentRevision)))
+      .all()
+    const result: DailyChapterSample[] = []
+    for (const row of rows) {
+      if (row.currentCreatedAt < params.since) {
+        result.push({ currentWords: 0, currentCreatedAt: row.currentCreatedAt, baselineWords: null })
+        continue
+      }
+      const baseline = tx.select({ body: s.slotRevisions.textBody }).from(s.slotRevisions)
+        .where(and(eq(s.slotRevisions.slotId, row.slotId), lt(s.slotRevisions.createdAt, params.since)))
+        .orderBy(desc(s.slotRevisions.revision))
+        .limit(1)
+        .get()
+      result.push({
+        currentWords: writingWordCount(row.currentBody ?? ''),
+        currentCreatedAt: row.currentCreatedAt,
+        baselineWords: baseline ? writingWordCount(baseline.body ?? '') : null,
+      })
+    }
+    return result
+  })
+  return computeDailyWordProgress(samples, params.since)
 }

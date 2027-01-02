@@ -21,6 +21,9 @@ import type { SelectionRange } from './geometry'
 import { WritingImportDialog } from './ImportDialog'
 import { writingMessages } from './messages'
 import type { WritingHost } from './types'
+import { applyRestoreHunk, type DiffHunk } from './diff'
+import { RevisionDiff } from './RevisionDiff'
+import { centerCaretInView, typewriterExtension } from './typewriter'
 
 const NO_SHOTS: readonly PassageShot[] = []
 
@@ -43,7 +46,11 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
   const [editorView, setEditorView] = useState<EditorView | null>(null)
   const editable = useMemo(() => new Compartment(), [])
   const sources = useMemo(() => new Compartment(), [])
+  const typewriter = useMemo(() => new Compartment(), [])
   const [splitting, setSplitting] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [typewriterMode, setTypewriterMode] = useState(false)
+  const [showDiff, setShowDiff] = useState(false)
   const review = useMemo(() => new Compartment(), [])
   const [selection, setSelection] = useState<SelectionRange | null>(null)
   const [scriptName, setScriptName] = useState('')
@@ -98,6 +105,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
         sources.of(EditorView.decorations.of(Decoration.none)),
         shotAnchors,
         review.of(EditorView.decorations.of(Decoration.none)),
+        typewriter.of(typewriterExtension(false)),
         manuscriptMarkdown(m.editTable),
         manuscriptSearch(findBridge, { 'current match': m.phraseCurrentMatch, 'on line': m.phraseOnLine, 'replaced $ matches': m.phraseReplacedMatches, 'replaced match on line $': m.phraseReplacedLine }),
         history(), keymap.of([...formattingKeymap, ...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping,
@@ -118,7 +126,13 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     editor.focus()
     return () => { editor.destroy(); view.current = null }
     // Recreate state after loading their version, so undo cannot resurrect a discarded draft.
-  }, [draft.generation, editable, review, sources, m.manuscript, m.editTable, m.phraseCurrentMatch, m.phraseOnLine, m.phraseReplacedMatches, m.phraseReplacedLine])
+  }, [draft.generation, editable, review, sources, typewriter, m.manuscript, m.editTable, m.phraseCurrentMatch, m.phraseOnLine, m.phraseReplacedMatches, m.phraseReplacedLine])
+  useEffect(() => {
+    const editor = view.current
+    if (!editor) return
+    editor.dispatch({ effects: typewriter.reconfigure(typewriterExtension(typewriterMode)) })
+    if (typewriterMode) requestAnimationFrame(() => { if (view.current === editor && editor.dom.isConnected) centerCaretInView(editor) })
+  }, [typewriterMode, typewriter, draft.generation])
   useEffect(() => {
     const editor = view.current
     if (!editor) return
@@ -254,7 +268,32 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
   const startImport = () => { draft.beginEdit(); importPosition.current = view.current?.state.selection.main ?? { from: 0, to: 0 }; setImporting(true) }
   const startSplit = () => { void draft.flush().then(saved => { if (saved) setSplitting(true) }).catch(setError) }
   const startWork = () => { void draft.flush().then(saved => { if (saved) host.turnIntoWork?.(latest.current.body, latest.current.revision) }).catch(setError) }
-  const toggleHistory = () => { setShowHistory(!showHistory); setChosen(null); if (!showHistory) void loadHistory() }
+  const toggleHistory = () => { setShowHistory(!showHistory); setChosen(null); setShowDiff(false); if (!showHistory) void loadHistory() }
+  const restoreSingleHunk = async (hunk: DiffHunk) => {
+    if (locked || busy) return
+    const next = applyRestoreHunk(latest.current.body, hunk)
+    if (next === latest.current.body) return
+    setBusy(true); setError(null)
+    try {
+      const editor = view.current
+      if (editor) editor.dispatch({ changes: replaceChange(editor.state.doc.toString(), next), userEvent: 'input.restoreHunk' })
+      else draft.edit(next)
+      if (await latest.current.flush()) await loadHistory()
+    } catch (cause) { setError(cause) }
+    finally { setBusy(false) }
+  }
+  const restoreWholeVersion = async () => {
+    if (chosen?.content.type !== 'text' || locked || busy || chosen.isCurrent) return
+    const next = chosen.content.body
+    setBusy(true); setError(null)
+    try {
+      const editor = view.current
+      if (editor) editor.dispatch({ changes: replaceChange(editor.state.doc.toString(), next), userEvent: 'input.restore' })
+      else draft.edit(next)
+      if (await latest.current.flush()) { setShowDiff(false); setChosen(null); await loadHistory() }
+    } catch (cause) { setError(cause) }
+    finally { setBusy(false) }
+  }
   const canAccept = edits.some(item => item.edit.status === 'pending' && textEditAnchor(draft.body, item.edit))
   // RFC 0060: what the page's buttons and keys already do, for the command palette
   const command = (id: string, text: Pick<Command, 'label' | 'keywords'>, run: () => void, options: { shortcut?: string; enabled?: () => boolean } = {}): Command =>
@@ -277,34 +316,43 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       command('reject-all', commandText(writingMessages, 'rejectAll', locale, commandSynonyms.review), () => void resolve('reject', edits), { enabled: unlocked }),
     ] : []),
     ...(agentPanel ? [command('agent', commandText(writingMessages, 'agentPanel', locale, commandSynonyms.sessions), agentPanel.toggle)] : []),
+    command('focus-mode', commandText(writingMessages, 'focusMode', locale), () => { setFocusMode(on => !on); view.current?.focus() }),
+    command('typewriter-mode', commandText(writingMessages, 'typewriterMode', locale), () => { setTypewriterMode(on => !on); view.current?.focus() }),
     command('history', commandText(writingMessages, 'history', locale, commandSynonyms.history), toggleHistory),
     ...(host.upload ? [command('import', commandText(writingMessages, 'import', locale, commandSynonyms.importText), startImport, { enabled: unlocked })] : []),
     ...(host.split ? [command('split', commandText(writingMessages, 'split', locale, commandSynonyms.splitText), startSplit, { enabled: () => !locked && chapters.length > 0 })] : []),
     ...(host.turnIntoWork ? [command('turn-into-work', commandText(writingMessages, 'turnIntoWork', locale, commandSynonyms.newWork), startWork, { enabled: () => !locked && !busy })] : []),
     ...(host.embedded ? [] : [command('close', commandText(writingMessages, 'close', locale, commandSynonyms.close), () => void close(), { shortcut: 'Esc', enabled: () => !busy && (!locked || readOnly) })]),
   ])
-  return <section data-saves-itself="" data-command-scope="writing" className={`vis-writing-editor${host.embedded ? ' is-embedded' : agentPanel ? ' is-beside' : ''}`} {...(host.embedded ? { role: 'region' } : { role: 'dialog', ...(agentPanel ? { [COVERS_APP_ATTRIBUTE]: '' } : { 'aria-modal': true }) })} aria-label={m.title} onKeyDown={event => {
+  return <section data-saves-itself="" data-command-scope="writing" className={`vis-writing-editor${host.embedded ? ' is-embedded' : agentPanel ? ' is-beside' : ''}${focusMode ? ' is-focus' : ''}`} {...(host.embedded && !focusMode ? { role: 'region' } : { role: 'dialog', ...(agentPanel && !focusMode ? { [COVERS_APP_ATTRIBUTE]: '' } : focusMode ? { [COVERS_APP_ATTRIBUTE]: '', 'aria-modal': true } : { 'aria-modal': true }) })} aria-label={m.title} onKeyDown={event => {
     event.stopPropagation()
-    if (!host.embedded && !agentPanel) containDialogFocus(event)
-    // Escape during composition cancels the candidate; it must not close the page.
+    if ((!host.embedded && !agentPanel) || focusMode) containDialogFocus(event)
+    // Escape during composition cancels the candidate; it must not close the page or exit focus.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key !== 'Escape' || importing || showHistory || splitting || actionRequest) return
+    if (event.key !== 'Escape' || importing || showHistory || showDiff || splitting || actionRequest) return
     if (view.current && searchPanelOpen(view.current.state)) { event.preventDefault(); closeFind() }
+    else if (focusMode) { event.preventDefault(); setFocusMode(false); view.current?.focus() }
     else if (!host.embedded) { event.preventDefault(); void close() }
   }}>
-    <header className="vis-writing-header">{host.embedded ? null : <button aria-label={m.close} disabled={busy || (locked && !readOnly)} onClick={() => void close()}><CloseIcon /></button>}
+    <header className="vis-writing-header">{host.embedded || focusMode ? null : <button aria-label={m.close} disabled={busy || (locked && !readOnly)} onClick={() => void close()}><CloseIcon /></button>}
       {/* Embedded, the page around it already says where the author is */}
-      <div>{host.embedded ? null : <span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span>}<h1>{host.node.title ?? m.manuscript}</h1></div>
-      {headerMeta}
+      <div>{host.embedded || focusMode ? null : <span className="vis-writing-eyebrow">{m.title}{edits.length ? ` · ${m.reviewCount(f.number(edits.length))}` : ''}</span>}<h1>{host.node.title ?? m.manuscript}</h1></div>
+      {focusMode ? null : headerMeta}
       <span className={`vis-writing-save is-${draft.state}`} role="status"><i aria-hidden="true" />{draft.state === 'saved' ? m.saved : draft.state === 'unsaved' ? m.unsaved : draft.state === 'conflict' ? '' : m.saving}</span>
       {draft.error ? <button onClick={() => void draft.flush().catch(setError)}>{m.retry}</button> : null}
-      {headerActions}
-      {host.upload ? <button disabled={locked} onClick={startImport}>{m.import}</button> : null}
-      {host.split ? <button disabled={locked || !chapters.length} onClick={startSplit}>{m.split}</button> : null}
-      {host.turnIntoWork ? <button disabled={locked || busy} onClick={startWork}>{m.turnIntoWork}</button> : null}
-      <button aria-pressed={showHistory} onClick={toggleHistory}>{m.history}</button>
-      {host.sideControl}
-      {agentPanel ? <button className="vis-writing-agent" aria-label={m.agentPanel} title={m.agentPanel} aria-expanded={agentPanel.open} onClick={agentPanel.toggle}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 2.75h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.25L4.5 13.25v-2.5h-1a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" /></svg>{m.agentShort}</button> : null}
+      {focusMode ? null : headerActions}
+      {!focusMode && host.upload ? <button disabled={locked} onClick={startImport}>{m.import}</button> : null}
+      {!focusMode && host.split ? <button disabled={locked || !chapters.length} onClick={startSplit}>{m.split}</button> : null}
+      {!focusMode && host.turnIntoWork ? <button disabled={locked || busy} onClick={startWork}>{m.turnIntoWork}</button> : null}
+      <button className="vis-writing-mode-toggle" aria-label={m.typewriterMode} aria-pressed={typewriterMode} title={m.typewriterMode} onClick={() => { setTypewriterMode(on => !on); view.current?.focus() }}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2.5 8h11M4.5 4.5h7M4.5 11.5h7" /></svg>
+      </button>
+      <button className="vis-writing-mode-toggle" aria-label={focusMode ? m.exitFocus : m.focusMode} aria-pressed={focusMode} title={focusMode ? m.exitFocus : m.focusMode} onClick={() => { setFocusMode(on => !on); view.current?.focus() }}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{focusMode ? <path d="M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}</svg>{focusMode ? m.exitFocus : null}
+      </button>
+      {focusMode ? null : <button aria-pressed={showHistory} onClick={toggleHistory}>{m.history}</button>}
+      {focusMode ? null : host.sideControl}
+      {!focusMode && agentPanel ? <button className="vis-writing-agent" aria-label={m.agentPanel} title={m.agentPanel} aria-expanded={agentPanel.open} onClick={agentPanel.toggle}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 2.75h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.25L4.5 13.25v-2.5h-1a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" /></svg>{m.agentShort}</button> : null}
     </header>
     {host.readOnly ? <div className="vis-writing-review-bar" role="note"><span>{host.readOnly.reason}</span>{host.readOnly.action ? <button onClick={host.readOnly.action.run}>{host.readOnly.action.label}</button> : null}</div> : null}
     {edits.length > 0 && <div className="vis-writing-review-bar"><span>{m.reviewCount(f.number(edits.length))}</span>
@@ -321,7 +369,7 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       <button onClick={() => { void navigator.clipboard.writeText(draft.body).then(() => setCopied(true)).catch(setError) }}>{copied ? m.copied : m.copyDraft}</button>
       {draft.latest ? <details className="vis-writing-theirs"><summary>{m.showTheirs}</summary><pre>{draft.latest.body}</pre></details> : null}</div>}
     {error || draft.error ? <p className="vis-writing-error" role="alert">{describeError(error ?? draft.error, locale)}</p> : null}
-    <div className="vis-writing-layout">{host.embedded ? null : <ChapterOutline chapters={chapters} current={current?.from} label={m.outline} empty={m.noChapters} render={chapter => <div key={chapter.from} className="vis-writing-chapter"><button aria-current={current?.from === chapter.from ? 'location' : undefined} style={{ paddingInlineStart: 14 + (chapter.level - 1) * 12 }} onClick={() => {
+    <div className="vis-writing-layout">{host.embedded || focusMode ? null : <ChapterOutline chapters={chapters} current={current?.from} label={m.outline} empty={m.noChapters} render={chapter => <div key={chapter.from} className="vis-writing-chapter"><button aria-current={current?.from === chapter.from ? 'location' : undefined} style={{ paddingInlineStart: 14 + (chapter.level - 1) * 12 }} onClick={() => {
         const editor = view.current
         if (!editor) return
         const from = Math.min(chapter.from, editor.state.doc.length)
@@ -330,20 +378,22 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
     <main className="vis-writing-main">
       {selection && !locked && !findDom && host.sendSelection && <SelectionActions editor={editorView} selection={selection} hasSession={!!host.session} sending={sending} action={chooseAction} canvasActions={!host.embedded} openAgent={agentPanel?.show} />}
       <SourceMarkers editor={editorView} body={draft.body} anchors={anchors} shots={shots} open={openSource} />
-      <div ref={mount} className="vis-writing-codemirror" />
+      <div ref={mount} className={`vis-writing-codemirror${typewriterMode ? ' is-typewriter' : ''}`} />
       {findDom && editorView && createPortal(<FindPanel view={editorView} replacing={replacing} setReplacing={setReplacing} locked={locked} close={closeFind} replaceAll={replaceAllMatches} />, findDom)}</main>
-      {showHistory && <aside className="vis-writing-history" aria-label={m.history}><header><h2>{m.history}</h2><button aria-label={m.cancel} onClick={() => setShowHistory(false)}><CloseIcon /></button></header>
+      {showHistory && !focusMode && <aside className="vis-writing-history" aria-label={m.history}><header><h2>{m.history}</h2><button aria-label={m.cancel} onClick={() => { setShowHistory(false); setShowDiff(false) }}><CloseIcon /></button></header>
         {!versions.length && <p>{busy ? m.loading : m.noHistory}</p>}
-        {versions.map(version => <button key={version.revision} aria-pressed={chosen?.revision === version.revision} onClick={() => setChosen(version)}>
+        {versions.map(version => <button key={version.revision} aria-pressed={chosen?.revision === version.revision} onClick={() => { setChosen(version); setShowDiff(false) }}>
           <strong>{m.version(f.number(version.revision))}{version.isCurrent ? ` · ${m.current}` : ''}</strong><span>{f.dateTime(version.createdAt)}</span>
         </button>)}
         {hasMore && <button disabled={busy} onClick={() => void loadHistory(true)}>{m.more}</button>}
-        {chosen?.content.type === 'text' && <><pre>{chosen.content.body}</pre><button disabled={busy || locked || chosen.isCurrent} onClick={() => {
-          if (chosen.content.type !== 'text') return
-          draft.edit(chosen.content.body); void draft.flush().then(() => { setChosen(null); return loadHistory() }).catch(setError)
-        }}>{m.restore}</button></>}
+        {chosen?.content.type === 'text' && <><pre>{chosen.content.body}</pre>
+          <div className="vis-writing-history-actions">
+            {!chosen.isCurrent && <button type="button" onClick={() => setShowDiff(true)}>{m.sideBySideDiff}</button>}
+            <button disabled={busy || locked || chosen.isCurrent} onClick={() => void restoreWholeVersion()}>{m.restore}</button>
+          </div></>}
       </aside>}
     </div>
+    {showDiff && chosen?.content.type === 'text' && !chosen.isCurrent && <RevisionDiff revision={chosen.revision} historicalBody={chosen.content.body} currentBody={draft.body} locked={locked} busy={busy} onRestoreHunk={restoreSingleHunk} onRestoreAll={restoreWholeVersion} onClose={() => { setShowDiff(false); view.current?.focus() }} />}
     {/* Embedded, the document is one chapter: its own headings are sections, and text before them needs no name */}
     {host.embedded
       ? <footer className="vis-writing-footer"><span>{chapters.length ? current?.title ?? '' : ''}</span><DriftList anchors={anchors} shots={shots} open={openSource} />{chapters.length && chapterWords !== words ? <span>{m.sectionWords(f.number(chapterWords))}</span> : null}<span>{m.words(f.number(words))}</span></footer>

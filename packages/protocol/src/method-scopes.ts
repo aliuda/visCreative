@@ -63,13 +63,13 @@ export const WORK_ADMITTED: ReadonlySet<MethodName> = new Set<MethodName>([
   // entity.unmerge splits a merged setting inside this space and touches no series link
   'entity.list', 'entity.get', 'entity.create', 'entity.update', 'entity.delete', 'entity.propose', 'entity.proposalList',
   'entity.proposalResolve', 'entity.unmerge',
-  'writing.outline',
+  'writing.outline', 'writing.chapterRead',
 ])
 
 /** Chapter structure belongs to works only. */
 export const WORK_ONLY: ReadonlySet<MethodName> = new Set<MethodName>([
   'writing.chapterCreate', 'writing.chapterPromote', 'writing.chapterUpdate', 'writing.chapterMove', 'writing.chapterPublish', 'writing.chapterDelete',
-  'writing.adaptations',
+  'writing.adaptations', 'writing.dailyProgress',
   'writing.export', 'writing.printView', 'writing.exportDownload', 'writing.backupExport', 'writing.backupList',
 ])
 

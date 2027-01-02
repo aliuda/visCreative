@@ -1,5 +1,5 @@
-import { ChapterList, WritingEditor, workMessages, type ChapterListHost, type WritingHost } from '@vis/writing-ui'
-import type { MethodParams, NodeView, SessionSummary, TextProposal, WorkItemView } from '@vis/protocol'
+import { buildContinuityCheckPrompt, ChapterList, WorkReadThrough, WorkSearchDialog, WritingEditor, workMessages, type ChapterListHost, type WorkSearchHost, type WritingHost } from '@vis/writing-ui'
+import type { MethodParams, MethodResult, NodeView, SessionSummary, TextProposal, WorkItemView } from '@vis/protocol'
 import { describeError, useFormat, useLocale, useMessages } from '@vis/ui-kit'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RpcError } from './rpc'
@@ -18,21 +18,59 @@ export type PassageTarget = { workId: string; chapterId: string; quote: string; 
 
 const openKey = (workId: string) => `vis.work.open.${workId}`
 
-type Adaptation = { conn: SpaceConnection; workId: string; chapter: { nodeId: string; title: string; revision: number } | null; projects: readonly ProjectSummary[]; flush(): Promise<boolean>; openProject(spaceId: string, target?: ShotTarget): void }
+function localDayStart(): number {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+}
+
+type Adaptation = { conn: SpaceConnection; workId: string; chapter: { nodeId: string; slotId: string; title: string; revision: number } | null; projects: readonly ProjectSummary[]; flush(): Promise<boolean>; openProject(spaceId: string, target?: ShotTarget): void }
 
 /**
- * The open document with a chapter's adaptations folded into the editor header, so the page keeps one bar. Documents
- * and chapters share this component, so promoting the open document never remounts its draft.
+ * The open document with a chapter's adaptations and continuity check folded into the editor header, so the page keeps
+ * one bar. Documents and chapters share this component, so promoting the open document never remounts its draft.
  */
-function ChapterEditor({ host, adaptation }: { host: WritingHost; adaptation: Adaptation }) {
+function ChapterEditor({ host, adaptation, session, openSessions, onError }: {
+  host: WritingHost
+  adaptation: Adaptation
+  session?: SessionSummary | undefined
+  openSessions?: (() => void) | undefined
+  onError(error: unknown): void
+}) {
+  const m = useMessages(workMessages)
   const parts = useChapterAdaptations(adaptation)
-  const { openProject } = adaptation
+  const { openProject, chapter, conn, flush } = adaptation
+  const [checking, setChecking] = useState(false)
+  const checkContinuity = useCallback(async () => {
+    if (!chapter) return
+    if (!session) { openSessions?.(); return }
+    if (checking) return
+    setChecking(true)
+    try {
+      if (!await flush()) return
+      const text = buildContinuityCheckPrompt({ nodeId: chapter.nodeId, slotId: chapter.slotId, title: chapter.title })
+      await conn.rpc.call('session.sendMessage', {
+        requestId: `writing-continuity-${crypto.randomUUID()}`,
+        sessionId: session.sessionId,
+        text,
+        refs: [{ nodeId: chapter.nodeId, versionPolicy: 'latest-at-execution' }],
+        source: 'task',
+      })
+      openSessions?.()
+    } catch (cause) { onError(cause) }
+    finally { setChecking(false) }
+  }, [chapter, session, checking, flush, conn, openSessions, onError])
   const linked = useMemo((): WritingHost => ({
     ...host, shots: parts.shots,
     async openShot(shot) { if (shot.projectSpaceId) openProject(shot.projectSpaceId, { scriptNodeId: shot.scriptNodeId, shotId: shot.shotId }) },
   }), [host, parts.shots, openProject])
+  const actions = <>
+    {chapter ? <button type="button" disabled={checking} title={session ? m.checkChapter : m.checkChapterNoSession} onClick={() => void checkContinuity()}>
+      {checking ? m.checkChapterSending : m.checkChapter}
+    </button> : null}
+    {parts.action}
+  </>
   return <>
-    <WritingEditor host={linked} headerMeta={parts.meta} headerActions={parts.action} />
+    <WritingEditor host={linked} headerMeta={parts.meta} headerActions={actions} />
     {parts.dialog}
   </>
 }
@@ -41,7 +79,7 @@ function ChapterEditor({ host, adaptation }: { host: WritingHost; adaptation: Ad
  * RFC 0059 §2.4: one chapter at a time in the Phase 0 editor. Switching saves the draft first; a conflict holds the
  * switch with the conflict bar showing, so a draft is never dropped.
  */
-export function WorkPage({ conn, view, proposals, updateProposals, session, items, queuePositions, release, openProject, passage, passageShown }: {
+export function WorkPage({ conn, view, proposals, updateProposals, session, items, queuePositions, release, openProject, openSessions, passage, passageShown }: {
   conn: SpaceConnection
   view: SpaceView
   proposals: readonly TextProposal[]
@@ -53,6 +91,7 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
   release(item: WorkItemView): Promise<unknown>
   /** RFC 0059 1B: Break into shots in… and the adaptations list lead into a project */
   openProject(spaceId: string, target?: ShotTarget): void
+  openSessions?(): void
   /** RFC 0059 W2-1: a shot's passage to show, handed over once */
   passage?: PassageTarget | undefined
   passageShown(): void
@@ -147,26 +186,64 @@ export function WorkPage({ conn, view, proposals, updateProposals, session, item
   const busyItems = items.filter(item => item.status === 'in_progress')
   const chapter = current ? docs.get(current) : undefined
   const saveOpen = useCallback(async () => !flush.current || await flush.current(), [])
-  const [dialog, setDialog] = useState<'export' | 'backup' | null>(null)
+  const [dialog, setDialog] = useState<'export' | 'backup' | 'readthrough' | 'search' | null>(null)
   const xm = useMessages(workExportMessages)
   const exportChapters = useMemo(() => chapters.map(item => ({ nodeId: item.nodeId, title: item.title ?? '' })), [chapters])
+  const chapterRevisionKey = useMemo(() => chapters.map(item => `${item.nodeId}:${item.revision}`).join(','), [chapters])
+  const [daily, setDaily] = useState<MethodResult<'writing.dailyProgress'> | null>(null)
+  useEffect(() => {
+    let active = true
+    conn.rpc.call<MethodResult<'writing.dailyProgress'>>('writing.dailyProgress', { since: localDayStart() })
+      .then(result => { if (active) setDaily(result) })
+      .catch(() => { /* Non-fatal: daily count refreshes on the next chapter save */ })
+    return () => { active = false }
+  }, [conn, workId, chapterRevisionKey])
+
+  const readChapter = useCallback(async (chapterId: string) => {
+    const result = await conn.rpc.call<MethodResult<'writing.chapterRead'>>('writing.chapterRead', { chapterId })
+    return { chapterId: result.chapterId, slotId: result.slotId, title: result.title ?? '', revision: result.revision, body: result.body, words: result.words }
+  }, [conn])
+
+  const workSearchHost: WorkSearchHost = useMemo(() => ({
+    chapters: chapters.map(item => ({ nodeId: item.nodeId, title: item.title, revision: item.revision })),
+    flush: saveOpen,
+    readChapter,
+    async applyChapter({ chapterId, slotId, expectedRevision, nextBody }) {
+      try {
+        await conn.rpc.call('canvas.apply', {
+          requestId: `writing-work-replace-${crypto.randomUUID()}`,
+          ops: [{ op: 'slot.setText', slotId, body: nextBody, expectedRevision }],
+        })
+        if (conn.getView().state.bodies.has(chapterId)) await conn.refreshNodes([chapterId])
+        return 'ok'
+      } catch (cause) {
+        if (cause instanceof RpcError && cause.code === 'revision_conflict') return 'conflict'
+        throw cause
+      }
+    },
+    openChapter: nodeId => { void open(nodeId) },
+  }), [chapters, saveOpen, readChapter, conn, open])
 
   return <div className="app-work-page">
-    <ChapterList host={host} footer={<>
+    <ChapterList host={host} dailyProgress={daily} footer={<>
+      <button disabled={!chapters.length} onClick={() => { void saveOpen().then(saved => { if (saved) setDialog('readthrough') }).catch(setError) }}>{m.readThrough}</button>
+      <button disabled={!chapters.length} onClick={() => setDialog('search')}>{m.workSearchButton}</button>
       <button disabled={!chapters.length} onClick={() => setDialog('export')}>{xm.exportButton}</button>
       <button onClick={() => setDialog('backup')}>{xm.backupButton}</button>
     </>} />
     <div className="app-work-editor">
       {dialog === 'export' ? <ExportDialog conn={conn} workId={workId} chapters={exportChapters} currentId={chapter?.chapter ? current : null} flush={saveOpen} close={() => setDialog(null)} /> : null}
       {dialog === 'backup' ? <BackupDialog conn={conn} flush={saveOpen} close={() => setDialog(null)} openWork={openProject} /> : null}
+      {dialog === 'readthrough' ? <WorkReadThrough workName={view.space?.name ?? ''} chapters={chapters.map(item => ({ nodeId: item.nodeId, title: item.title, status: item.chapter.status, words: item.words, revision: item.revision }))} readChapter={readChapter} onEditChapter={chapterId => { setDialog(null); void open(chapterId) }} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'search' ? <WorkSearchDialog host={workSearchHost} onClose={() => setDialog(null)} /> : null}
       {busyItems.length ? <div className="app-work-slots" role="status">{busyItems.map(item => <span key={item.workItemId}>
         <strong>{item.title}</strong>
         {item.waitingSlotSince !== null ? <span>{queuePositions[item.workItemId] ? m.waitingSlot(f.number(queuePositions[item.workItemId]!)) : m.waitingSlotUnknown}</span> : null}
         <button aria-label={m.releaseLabel(item.title)} onClick={() => { void release(item).catch(setError) }}>{m.release}</button>
       </span>)}</div> : null}
       {error ? <p role="alert" className="app-error">{describeError(error, locale)}</p> : null}
-      {editorHost ? <ChapterEditor key={editorHost.node.nodeId} host={editorHost} adaptation={{ conn, workId, projects: view.projects, flush: saveOpen, openProject,
-        chapter: chapter?.chapter && chapter.nodeId === editorHost.node.nodeId ? { nodeId: chapter.nodeId, title: chapter.title ?? '', revision: chapter.revision } : null }} />
+      {editorHost ? <ChapterEditor key={editorHost.node.nodeId} host={editorHost} session={session} openSessions={openSessions} onError={setError} adaptation={{ conn, workId, projects: view.projects, flush: saveOpen, openProject,
+        chapter: chapter?.chapter && chapter.nodeId === editorHost.node.nodeId ? { nodeId: chapter.nodeId, slotId: chapter.slotId, title: chapter.title ?? '', revision: chapter.revision } : null }} />
         : current ? <div className="app-loading">{m.reading}</div>
         : <div className="app-work-empty">
           <h2>{m.emptyTitle}</h2>

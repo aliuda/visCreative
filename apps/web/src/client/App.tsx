@@ -1132,7 +1132,7 @@ export function App({ conn, pluginsAvailable = false, localePreference, onLocale
           signIn={cloud && (cloudState.signIn || cloudState.pollStatus === 'denied' || cloudState.pollStatus === 'expired') ? <CloudAccountPanel connection={cloud} /> : undefined} /> : <>
         {isWork ? view.ready
           ? <WorkPage key={spaceId} conn={conn} view={view} proposals={writing.proposals} updateProposals={writing.update} {...(openSessionId && view.state.sessions.get(openSessionId) ? { session: view.state.sessions.get(openSessionId)! } : {})}
-            items={work.tree.items} queuePositions={work.tree.queuePositions ?? {}} release={work.release} openProject={openProject} passage={jump?.passage} passageShown={passageShown} />
+            items={work.tree.items} queuePositions={work.tree.queuePositions ?? {}} release={work.release} openProject={openProject} openSessions={showSessions} passage={jump?.passage} passageShown={passageShown} />
           : <div className="app-workspace"><div className="app-loading">{viewError ?? m.loading}</div></div> : <>
         <div ref={workspace} className="app-workspace" data-canvas-surface>
         {work.statusDropBar}

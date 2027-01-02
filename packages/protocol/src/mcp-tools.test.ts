@@ -61,7 +61,7 @@ describe('MCP space kind', () => {
 describe('MCP coverage', () => {
   it('reaches every agent method through the project core or a domain', () => {
     const covered = new Set([...MCP_CORE_METHODS.project, ...Object.values(MCP_DOMAINS).flatMap(domain => domain.methods)])
-    expect(agentMethods).toHaveLength(75)
+    expect(agentMethods).toHaveLength(76)
     expect(agentMethods.filter(method => !covered.has(method))).toEqual([])
     expect([...covered].filter(method => !agentMethods.includes(method))).toEqual([])
   })

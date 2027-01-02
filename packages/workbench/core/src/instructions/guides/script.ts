@@ -30,7 +30,7 @@ promptState is server-maintained. Preserve rows marked edited when generating pr
 
 ## Manuscript adaptation
 
-When the writer asks to break a selection or chapter into shots, read the writing guide, use the named script or create a new script node, then write through these script tools. Keep the manuscript unchanged. Give every adapted shot source: { nodeId, quote }, quoting a passage exactly as written that occurs once in the source body. Repeated text needs a longer quote. The source supports navigation; it does not keep shots in sync. Read entity.list and reuse same-kind same-name castIds without supplying replacement descriptions through legacy asset aliases. Report existing settings instead of overwriting them.
+When the writer asks to break a selection or chapter into shots, read the writing guide, use the named script or create a new script node, then write through these script tools. Keep the manuscript unchanged. Give every adapted shot source: { nodeId, quote }, quoting a passage exactly as written that occurs once in the source body. Repeated text needs a longer quote. The source supports navigation; it does not keep shots in sync. When adapting a pinned source copy of an attached work, use writing.chapterRead with workId and chapterId to read neighbouring chapters for context without pinning extra copies. Read entity.list and reuse same-kind same-name castIds without supplying replacement descriptions through legacy asset aliases. Report existing settings instead of overwriting them.
 
 ## Shot design
 

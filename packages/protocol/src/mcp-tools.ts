@@ -154,7 +154,7 @@ export const MCP_DOMAINS: Record<McpDomain, DomainSpec> = {
   canvas: { ops: ['frame.create', 'frame.update', 'frame.move', 'node.layout'], methods: ['canvas.organize.propose', 'canvas.organize.proposals', 'text.requestDelete'] },
   library: { ops: [], methods: ['asset.label', 'library.state', ...entityMethods, 'skill.proposeDraft'] },
   previz: { ops: ['previz.set'], methods: [] },
-  writing: { ops: [], methods: ['text.propose', 'text.proposal.list', 'text.requestDelete', 'series.textList', 'series.textRead', 'writing.outline', 'writing.pinChapter'] },
+  writing: { ops: [], methods: ['text.propose', 'text.proposal.list', 'text.requestDelete', 'series.textList', 'series.textRead', 'writing.outline', 'writing.pinChapter', 'writing.chapterRead'] },
   scene: { ops: ['scene.set'], methods: ['scene.propose', 'scene.proposal.list'] },
   memory: { ops: [], methods: ['memory.list', 'memory.propose', 'memory.proposalList', 'history.search', 'habit.proposeDraft'] },
   'baku-3d': { ops: [], methods: [] },
