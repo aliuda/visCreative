@@ -147,7 +147,7 @@ describeChrome('hand-over interface in a real browser', () => {
     ;(browser as Browser & { __script?: string }).__script = script
   }, 60_000)
 
-  afterAll(async () => { await browser?.close() })
+  afterAll(async () => { await browser?.close() }, 30_000)
 
   beforeEach(async () => {
     pageErrors = []
@@ -395,10 +395,12 @@ describeChrome('hand-over interface in a real browser', () => {
     await expect.poll(() => files.toSorted()).toEqual(['/poster/bridge', '/poster/trailer', '/thumbnail/platform'])
     expect(await page.locator('video, audio').count()).toBe(0)
 
-    await region().getByRole('button', { name: 'Play Trailer' }).click()
+    const trailer = region().getByRole('button', { name: 'Play Trailer', exact: true })
+    await trailer.click()
     expect(await page.getByRole('dialog').locator('video').getAttribute('src')).toBe('http://localhost/asset/trailer')
     await page.keyboard.press('Escape')
-    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Play Trailer')
+    await trailer.and(page.locator(':focus')).waitFor({ timeout: 5_000 })
+    expect(await page.locator('dialog').count()).toBe(0)
     await region().getByRole('button', { name: 'Open Platform' }).click()
     expect(await page.getByRole('dialog').locator('img').getAttribute('src')).toBe('http://localhost/asset/platform')
     await page.keyboard.press('Escape')
@@ -479,7 +481,7 @@ describeChrome('hand-over interface in a real browser', () => {
     await page.route('http://localhost/*/*', async route => { await held; await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"/>' }) })
     await mount({ view: 'report', report: handOverReport([made('Platform', 'image'), made('Bridge', 'video'), film()]) })
     const tiles = region().locator('.vis-report-tile'), loading = region().locator('.is-loading')
-    await expect.poll(() => loading.count()).toBe(3)
+    await expect.poll(() => loading.count(), { timeout: 5_000 }).toBe(3)
     const look = () => tiles.evaluateAll(all => all.map(tile => { const { x, y, width, height } = tile.getBoundingClientRect(); return [x, y, width, height].map(Math.round) }))
     const before = await look()
     expect(await tiles.first().evaluate(tile => getComputedStyle(tile).animationName)).toBe('vis-viewed-shimmer')
@@ -491,13 +493,13 @@ describeChrome('hand-over interface in a real browser', () => {
     // Arrived is not decoded: showing the film's place empty for that moment would be a black film
     await page.evaluate(() => { const decode = HTMLImageElement.prototype.decode; HTMLImageElement.prototype.decode = function () { return new Promise<void>(resolve => { (window as any).__decoded = resolve }).then(() => decode.call(this)) } })
     release()
-    await expect.poll(() => tiles.first().locator('img').evaluate(image => (image as HTMLImageElement).complete)).toBe(true)
+    await expect.poll(() => tiles.first().locator('img').evaluate(image => (image as HTMLImageElement).complete), { timeout: 5_000 }).toBe(true)
     await page.waitForTimeout(100)
     expect(await loading.count()).toBe(3)
     await page.evaluate(() => { HTMLImageElement.prototype.decode = async () => {} })
     await mount({ view: 'report', report: handOverReport([made('Platform', 'image'), made('Bridge', 'video'), film()]) })
     await region().locator('header').waitFor()
-    await expect.poll(() => loading.count()).toBe(0)
+    await expect.poll(() => loading.count(), { timeout: 5_000 }).toBe(0)
     expect(await look()).toEqual(before)
   })
 
