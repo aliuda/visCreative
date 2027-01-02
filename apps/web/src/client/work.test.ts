@@ -39,6 +39,7 @@ describe('Work-item state merging', () => {
     const next = fromWorkSnapshot({ workItems: [item('new', 3)] }, 20, previous)
     expect([...next.items.keys()]).toEqual(['new'])
     expect(next.seq).toBe(20)
+    expect(next.snapshotVersion).toBe(previous.snapshotVersion + 1)
     expect(next.messageVersions.size).toBe(0)
     expect(next.inboxCounts).toBe(counts)
     expect(next.slots).toBe(slots)

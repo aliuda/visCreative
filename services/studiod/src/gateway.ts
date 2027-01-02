@@ -607,8 +607,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
       }
       return ctx.host.canvas.history(p)
     },
-    'work.list': (p, ctx) => ctx.host.work.list(p, workActor(ctx)),
-    'work.get': (p, ctx) => ctx.host.work.get(p, workActor(ctx)),
+    'work.list': (p, ctx) => {
+      if (ctx.caller === 'ui') settleWorkCards(ctx.host)
+      return ctx.host.work.list(p, workActor(ctx))
+    },
+    'work.get': (p, ctx) => {
+      if (ctx.caller === 'ui') settleWorkCards(ctx.host)
+      return ctx.host.work.get(p, workActor(ctx))
+    },
     'work.create': (p, { host }) => host.work.create(p),
     'work.dispatch': (p, ctx) => ctx.host.work.dispatch(p, () => workActor(ctx)),
     'work.agentOptions': (p, ctx) => ctx.host.work.agentOptions(p),
@@ -1600,7 +1606,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case 'telemetry.status': return deps.telemetry?.status() ?? { available: false, state: 'off', queued: 0, rows: [] }
       default: {
         if (method === 'work.list' && (p as MethodParams<'work.list'>).scope === 'all') {
-          return { items: deps.spaces.list().flatMap(space => deps.spaces.get(space.spaceId)!.work.list(p).items.map(item => ({ ...item, spaceName: space.name }))) }
+          return { items: deps.spaces.list().flatMap(space => {
+            const host = deps.spaces.get(space.spaceId)!
+            settleWorkCards(host)
+            return host.work.list(p).items.map(item => ({ ...item, spaceName: space.name }))
+          }) }
         }
   // RFC 0059 implementation detail.
         const crossProject = method.startsWith('work.') || method === 'entity.list' || method === 'writing.pinChapter' || method === 'writing.sourceStatus' || method === 'session.sendMessage'

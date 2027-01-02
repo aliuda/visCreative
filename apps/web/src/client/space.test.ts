@@ -598,6 +598,71 @@ describe('Work-item connection state', () => {
     await conn.refreshWork()
     expect(conn.getView().work.items.get('initial')?.revision).toBe(2)
   })
+
+  it('keeps afterSeq replay for the same runtimeEpoch and forces a fresh snapshot when runtimeEpoch changes', async () => {
+    const initial = workItem('card', 2, { title: 'Before crash' })
+    const { conn, call, opts } = await setup(async () => ({ versions: [], hasMore: false }), [initial])
+    const original = call.getMockImplementation()!
+    const subscribes = () => call.mock.calls.filter(([method]) => method === 'events.subscribe').map(([, params]) => params)
+    // Initial local epoch notification leaves collaboration unset.
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-1' })
+    expect(conn.getView().collaboration).toBeUndefined()
+
+    // Reconnect with the same epoch reuses afterSeq.
+    call.mockImplementation((method, params) => method === 'events.subscribe' ? Promise.resolve({ reset: false }) : original(method, params))
+    opts.onOpen()
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-1' })
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(2))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space', afterSeq: 1 })
+    const snapshotBefore = conn.getView().work.snapshotVersion
+
+    // Reconnect after a crash (new epoch): runtime.hostChanged arrives before events.subscribe and drops afterSeq.
+    const postCrash = workItem('card', 2, { title: 'After crash at same revision' })
+    call.mockImplementation((method, params) => method === 'events.subscribe'
+      ? Promise.resolve({ reset: true, snapshot: { nodes: [node], sessions: [], activeJobs: [], workItems: [postCrash] }, seq: 1 })
+      : original(method, params))
+    opts.onOpen()
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-2' })
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(3))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space' })
+    expect(conn.getView().work.items.get('card')).toEqual(postCrash)
+    expect(conn.getView().work.snapshotVersion).toBe(snapshotBefore + 1)
+    expect(conn.getView().collaboration).toBeUndefined()
+
+    // Even if runtime.hostChanged arrives after a cursor subscribe on the new connection, it immediately forces a fresh snapshot.
+    const thirdEpoch = workItem('card', 2, { title: 'Third epoch card' })
+    call.mockImplementation((method, params) => method === 'events.subscribe'
+      ? Promise.resolve((params as { afterSeq?: number }).afterSeq !== undefined
+        ? { reset: false }
+        : { reset: true, snapshot: { nodes: [node], sessions: [], activeJobs: [], workItems: [thirdEpoch] }, seq: 1 })
+      : original(method, params))
+    opts.onOpen()
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(4))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space', afterSeq: 1 })
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-3' })
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(5))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space' })
+    expect(conn.getView().work.items.get('card')).toEqual(thirdEpoch)
+
+    // If the forced fresh snapshot fails, the next reconnect still omits afterSeq instead of reusing the stale cursor.
+    let failFresh = true
+    const fourthEpoch = workItem('card', 2, { title: 'Fourth epoch card' })
+    call.mockImplementation((method, params) => method === 'events.subscribe'
+      ? failFresh
+        ? Promise.reject(new Error('Restarting again'))
+        : Promise.resolve({ reset: true, snapshot: { nodes: [node], sessions: [], activeJobs: [], workItems: [fourthEpoch] }, seq: 1 })
+      : original(method, params))
+    opts.onOpen()
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-4' })
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(6))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space' })
+    failFresh = false
+    opts.onOpen()
+    opts.onNotification('runtime.hostChanged', { runtimeEpoch: 'epoch-4' })
+    await vi.waitFor(() => expect(subscribes()).toHaveLength(7))
+    expect(subscribes().at(-1)).toEqual({ spaceId: 'space' })
+    expect(conn.getView().work.items.get('card')).toEqual(fourthEpoch)
+  })
 })
 
 describe('Opening archived agents on demand', () => {

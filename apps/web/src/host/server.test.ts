@@ -651,7 +651,7 @@ describe('WebSocket forwarding', () => {
   })
 
   it('forwards collaboration identity through a non-seq host notification after the hidden handshake', async () => {
-    hostHello = { capabilities: { collaboration: true }, people: { author: { name: 'Author' } }, userId: 'author' }
+    hostHello = { capabilities: { collaboration: true }, people: { author: { name: 'Author' } }, userId: 'author', runtimeEpoch: 'epoch-collab' }
     const socket = ws()
     const next = inbox(socket)
     await opened(socket)
@@ -659,7 +659,24 @@ describe('WebSocket forwarding', () => {
     socket.close()
   })
 
-  it('keeps a plain local collaboration:false handshake silent', async () => {
+  it('forwards runtimeEpoch for plain local handshakes without collaboration metadata and reports new epochs after reconnect', async () => {
+    hostHello = { capabilities: { collaboration: false }, runtimeEpoch: 'epoch-1' }
+    const first = ws()
+    const firstNext = inbox(first)
+    await opened(first)
+    expect(await firstNext()).toEqual({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: { runtimeEpoch: 'epoch-1' } })
+    first.close()
+    await new Promise<void>(resolve => first.once('close', () => resolve()))
+
+    hostHello = { capabilities: { collaboration: false }, runtimeEpoch: 'epoch-2' }
+    const second = ws()
+    const secondNext = inbox(second)
+    await opened(second)
+    expect(await secondNext()).toEqual({ jsonrpc: '2.0', method: 'runtime.hostChanged', params: { runtimeEpoch: 'epoch-2' } })
+    second.close()
+  })
+
+  it('keeps a plain local collaboration:false handshake silent when no runtimeEpoch is present', async () => {
     hostHello = { capabilities: { collaboration: false } }
     const socket = ws()
     const next = inbox(socket)

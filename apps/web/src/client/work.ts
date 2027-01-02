@@ -11,13 +11,15 @@ export type WorkState = {
   messageVersions: ReadonlyMap<string, number>
   /** While the inbox is open, reread on version changes and preserve items handled during this opening. */
   inboxVersion: number
+  /** Incremented whenever a full snapshot replaces items, so cross-project views reload after a reset. */
+  snapshotVersion: number
 }
 
-export const emptyWork = (): WorkState => ({ seq: 0, items: new Map(), deletedIds: new Set(), inboxCounts: null, slots: null, messageVersions: new Map(), inboxVersion: 0 })
+export const emptyWork = (): WorkState => ({ seq: 0, items: new Map(), deletedIds: new Set(), inboxCounts: null, slots: null, messageVersions: new Map(), inboxVersion: 0, snapshotVersion: 0 })
 
 /** Complete current-project snapshots replace cards; project switches do not clear global counts. */
 export function fromWorkSnapshot(snapshot: Pick<SpaceSnapshot, 'workItems'>, seq: number, previous = emptyWork()): WorkState {
-  return { ...previous, seq, items: new Map(snapshot.workItems.filter(item => item.archivedAt === null && !previous.deletedIds.has(item.workItemId)).map(item => [item.workItemId, item])), messageVersions: new Map() }
+  return { ...previous, seq, items: new Map(snapshot.workItems.filter(item => item.archivedAt === null && !previous.deletedIds.has(item.workItemId)).map(item => [item.workItemId, item])), messageVersions: new Map(), snapshotVersion: previous.snapshotVersion + 1 }
 }
 
 /** Deletion is irreversible; retain tombstones to prevent pre-deletion reads from restoring cards. */

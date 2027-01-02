@@ -90,7 +90,7 @@ export function useWorkUI({ conn, view, notify, openSession, closeSession, focus
   useEffect(() => {
     if (!view.ready || view.status !== 'open' || (mainView !== 'board' && !inboxOpen)) return
     void conn.refreshWork(scope === 'all' || inboxOpen ? 'all' : 'space').catch(fail)
-  }, [conn, view.ready, view.status, mainView, scope, inboxOpen, view.work.inboxVersion, view.work.slots])
+  }, [conn, view.ready, view.status, mainView, scope, inboxOpen, view.work.inboxVersion, view.work.slots, view.work.snapshotVersion])
   useEffect(() => {
     if (!inboxOpen) return
     let current = true

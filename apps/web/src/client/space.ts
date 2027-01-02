@@ -181,8 +181,11 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   let workInboxRead = 0
   let workSlotsRead = 0
   let subscription = Promise.resolve()
-  // A work that missed events resubscribes without a cursor, so the host sends a fresh snapshot
+  // A work that missed events or reconnected to a new runtimeEpoch resubscribes without a cursor, so the host sends a fresh snapshot
   let resetNext = false
+  let runtimeEpoch: string | undefined
+  let connectionId = 0
+  let cursorSubscribedConnectionId = 0
   const set = (patch: Partial<SpaceView>) => {
     view = { ...view, ...patch }
     for (const l of listeners) l()
@@ -359,8 +362,15 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
         resetCollaboration()
       }
       const cursor = view.ready && !resetNext
-      resetNext = false
-      const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(cursor ? { afterSeq: view.state.seq } : {}) })
+      if (cursor) cursorSubscribedConnectionId = connectionId
+      else {
+        resetNext = false
+        cursorSubscribedConnectionId = 0
+      }
+      const r = await rpc.call<{ reset: boolean; snapshot?: any; seq?: number }>('events.subscribe', { spaceId: space.spaceId, ...(cursor ? { afterSeq: view.state.seq } : {}) }).catch(error => {
+        if (!cursor && epoch === projectEpoch) resetNext = true
+        throw error
+      })
       if (epoch !== projectEpoch) return
       // The remembered project is a local one; a cloud project is never reopened from it.
       if (!cloud && !sampleOpen()) try { localStorage.setItem('vis.project', space.spaceId) } catch { /* Ignore unavailable preference storage */ }
@@ -606,7 +616,18 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
   }
 
   function setHost(host: HostInfo) {
+    const epochChanged = host.runtimeEpoch !== undefined && runtimeEpoch !== undefined && host.runtimeEpoch !== runtimeEpoch
+    if (host.runtimeEpoch !== undefined) runtimeEpoch = host.runtimeEpoch
+    if (epochChanged) {
+      resetNext = true
+      // If this connection already sent a cursor-based subscribe before learning the new epoch, force a fresh snapshot now.
+      if (cursorSubscribedConnectionId === connectionId && view.space) {
+        void subscribe().catch(error => set({ error: { kind: 'request', error } }))
+      }
+    }
     if (host.effective && cloud) set({ cloudCapabilities: host.effective })
+    const hasCollaboration = host.collaboration !== undefined || host.people !== undefined || host.userId !== undefined
+    if (!hasCollaboration) return
     const was = view.collaboration === true
     // Omitted keys keep their current value, so a host can send only the people map when someone joins.
     const next = host.collaboration ?? was
@@ -654,7 +675,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     mediaKey = typeof key === 'string' && MEDIA_KEY.test(key) ? key : undefined
     const effective = effectiveOf(hello.data.capabilities)
     if (hello.data.host?.productCommit) set({ productCommit: hello.data.host.productCommit })
-    setHost({ collaboration: hello.data.capabilities?.collaboration ?? false, ...(effective ? { effective } : {}), ...(hello.data.people ? { people: hello.data.people } : {}), ...(hello.data.userId ? { userId: hello.data.userId } : {}) })
+    setHost({ collaboration: hello.data.capabilities?.collaboration ?? false, ...(effective ? { effective } : {}), ...(hello.data.people ? { people: hello.data.people } : {}), ...(hello.data.userId ? { userId: hello.data.userId } : {}), runtimeEpoch: hello.data.runtimeEpoch })
     // Without the project snapshot there is nothing to show; end here so the author can reconnect or go back.
     await subscribe().catch(error => endCloud(endReason(error)))
   }
@@ -680,6 +701,7 @@ export function openSpace(token: string, getLocale: () => Locale = () => 'zh-CN'
     onStatus: status => { if (!closed) set({ status }) },
     onOpen: () => {
       if (closed) return
+      connectionId++
       providerCatalog.reset()
       collaboration.clearPresence()
       for (const listener of openListeners) listener()
