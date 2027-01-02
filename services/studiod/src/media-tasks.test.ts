@@ -395,3 +395,98 @@ it('refreshes pending reviews when a direct media canvas mutation completes', as
   expect((await f.service.get({ taskId: task.taskId, waitMs: 1000 })).status).toBe('succeeded')
   expect(f.db.select().from(s.transcriptEntries).where(eq(s.transcriptEntries.itemId, 'expired-review')).get()!.payload).toMatchObject({ status: 'expired' })
 })
+
+async function audioFixture(options: Parameters<typeof fixture>[0] = {}) {
+  const f = await fixture(options)
+  const source = f.assets.registerVersion(f.db, { staged: await f.assets.stageBytes(Buffer.from('source audio')), kind: 'audio', mime: 'audio/wav', origin: 'import', durationMs: 2000 })
+  const created = f.canvas.apply(user, { requestId: 'audio-node', ops: [{ op: 'node.create', tempId: 'audio', kind: 'audio', content: { assetVersionId: source.assetVersionId } }] })
+  const node = f.canvas.get({ nodeIds: [created.idMap.audio!] }).nodes[0]!
+  const slot = node.slots[0]!
+  const calls: { operation: string; params: Record<string, unknown> }[] = []
+  const audioPending: { complete(): void; fail(error: unknown): void }[] = []
+  vi.spyOn(f.media, 'process').mockImplementation((_path, operation, params, opts) => {
+    calls.push({ operation, params })
+    const ordinal = audioPending.length
+    const path = join(f.dir, `audio-out-${ordinal}.wav`)
+    writeFileSync(path, `output audio ${ordinal}`)
+    return new Promise<ProcessedMedia>((resolve, reject) => {
+      const abort = () => reject(opts!.signal!.reason)
+      opts!.signal!.addEventListener('abort', abort, { once: true })
+      const settle = (value: ProcessedMedia | unknown, failed = false) => {
+        opts!.signal!.removeEventListener('abort', abort)
+        if (failed) reject(value)
+        else resolve(value as ProcessedMedia)
+      }
+      audioPending.push({
+        complete: () => settle({ outputs: [{ path, kind: 'audio', mime: 'audio/wav', durationMs: 2000 }], async dispose() {} }),
+        fail: error => settle(error, true),
+      })
+      opts!.onProgress?.(0.5)
+    })
+  })
+  return { ...f, audioSource: source, audioNode: node, audioSlot: slot, calls, audioPending }
+}
+
+it.each([
+  ['audio.fade', { fadeInMs: 400, fadeOutMs: 600 }],
+  ['audio.gain', { gainDb: -6 }],
+  ['audio.normalize', { targetLufs: -14 }],
+] as const)('runs %s in place as a new version on the same asset with idempotency and single-step undo', async (operation, opParams) => {
+  const f = await audioFixture()
+  const request = { requestId: `req-${operation}`, operation, nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 1, params: opParams }
+  // Rejects non-audio nodes before queuing
+  await expect(f.service.process(user, { ...request, requestId: `wrong-kind-${operation}`, nodeId: f.node.nodeId, slotId: f.slot.slotId })).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })
+
+  const task = await f.service.process(user, request)
+  await expect.poll(() => f.audioPending.length).toBe(1)
+  expect(f.calls).toEqual([{ operation, params: opParams }])
+  // Idempotent retry returns the same task
+  expect((await f.service.process(user, { ...request, waitMs: 1 })).taskId).toBe(task.taskId)
+  f.audioPending[0]!.complete()
+  const done = await f.service.get({ taskId: task.taskId, waitMs: 1000 })
+  expect(done).toMatchObject({ status: 'succeeded', operation, assetVersionIds: [expect.any(String)], nodeIds: [], operationId: expect.any(String) })
+  const newVersion = f.assets.getVersion(f.db, done.assetVersionIds![0]!)!
+  expect(newVersion.assetId).toBe(f.audioSource.assetId)
+  expect(f.canvas.get({ nodeIds: [f.audioNode.nodeId] }).nodes[0]!.slots[0]!.revision).toBe(2)
+
+  f.canvas.undo({ requestId: `undo-${operation}` })
+  expect(f.canvas.get({ nodeIds: [f.audioNode.nodeId] }).nodes[0]!.slots[0]!.content).toMatchObject({ assetVersionId: f.audioSource.assetVersionId })
+})
+
+it('enforces revision checks and RFC 0061 author-media protection on audio.fade, audio.gain and audio.normalize', async () => {
+  const f = await audioFixture()
+  f.db.insert(s.sessions).values({ id: 'agent', agentKind: 'codex', title: 'Agent', createdAt: 1 }).run()
+  seedTurn(f.db)
+  const agent = { kind: 'agent', sessionId: 'agent' } as const
+
+  // While the author runs audio.fade, an Agent cannot run audio.gain or audio.normalize on the same slot
+  const authorTask = await f.service.process(user, {
+    requestId: 'author-fade', operation: 'audio.fade', nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 1, params: { fadeInMs: 500 },
+  })
+  await expect.poll(() => f.audioPending.length).toBe(1)
+  await expect(f.service.process(agent, {
+    requestId: 'agent-gain', operation: 'audio.gain', nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 1, params: { gainDb: 3 },
+  })).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'canvas.author_work_pending' } })
+  await expect(f.service.process(agent, {
+    requestId: 'agent-norm', operation: 'audio.normalize', nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 1, params: { targetLufs: -16 },
+  })).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'canvas.author_work_pending' } })
+
+  f.audioPending[0]!.complete()
+  expect((await f.service.get({ taskId: authorTask.taskId, waitMs: 1000 })).status).toBe('succeeded')
+
+  // Once the author's task finishes, stale expectedRevision is refused and a fresh Agent write succeeds without creating an undo entry
+  await expect(f.service.process(agent, {
+    requestId: 'agent-stale', operation: 'audio.normalize', nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 1, params: {},
+  })).rejects.toMatchObject({ code: 'revision_conflict' })
+
+  const undoBefore = f.db.select().from(s.undoEntries).all().length
+  const agentTask = await f.service.process(agent, {
+    requestId: 'agent-norm-ok', operation: 'audio.normalize', nodeId: f.audioNode.nodeId, slotId: f.audioSlot.slotId, expectedRevision: 2, params: { targetLufs: -16 },
+  })
+  await expect.poll(() => f.audioPending.length).toBe(2)
+  f.audioPending[1]!.complete()
+  const done = await f.service.get({ taskId: agentTask.taskId, waitMs: 1000 })
+  expect(done).toMatchObject({ status: 'succeeded', operation: 'audio.normalize' })
+  expect(done.operationId).toBeUndefined()
+  expect(f.db.select().from(s.undoEntries).all().length).toBe(undoBefore)
+})

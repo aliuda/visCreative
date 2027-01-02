@@ -7,7 +7,9 @@ import { placeFloatingToolbar, toolbarEntries, toolbarFocusIndex, toolbarOffset 
 import { clampCrop, fitCrop, resizeCrop } from './imageSelection'
 import { NodeTitle } from './NodeTitle'
 import { IMAGE_PANELS } from './imagePanels'
+import { MEDIA_PANELS } from './mediaPanels'
 import { NodeOperationsToolbar } from './NodeOperationsToolbar'
+import { toolbarMessages } from './toolbar-messages'
 
 vi.mock('@xyflow/react', async importOriginal => ({
   ...await importOriginal<typeof import('@xyflow/react')>(),
@@ -54,7 +56,12 @@ describe('Node operation toolbar catalog', () => {
     expect(toolbarEntries('video').more).toEqual([{ operation: 'video.extractAudio' }])
     expect(toolbarEntries('audio').common).toContainEqual({ operation: 'audio.split', variant: 'smart' })
     expect(toolbarEntries('audio').common).toContainEqual({ operation: 'audio.split', variant: 'custom' })
-    expect(toolbarEntries('audio').more).toEqual([{ operation: 'audio.speed' }])
+    expect(toolbarEntries('audio').more).toEqual([
+      { operation: 'audio.speed' },
+      { operation: 'audio.fade' },
+      { operation: 'audio.gain' },
+      { operation: 'audio.normalize' },
+    ])
   })
 
   it('wraps keyboard focus and supports Home and End, ignoring unrelated keys and empty toolbars', () => {
@@ -128,4 +135,42 @@ it('titles use per-kind sequence numbers and preserve user titles; image panels 
   expect(html).toContain('Confirm processing')
   expect(html).toContain('16:9')
   expect(html).not.toMatch(/[\u3400-\u9fff]/)
+})
+
+it('exposes localized fade, gain and loudness normalization panels and toolbar copy for audio nodes', () => {
+  expect(Object.keys(toolbarMessages.en)).toEqual(Object.keys(toolbarMessages['zh-CN']))
+  expect(toolbarMessages.en['audio.fade']).toBe('Fade')
+  expect(toolbarMessages.en['audio.gain']).toBe('Gain')
+  expect(toolbarMessages.en['audio.normalize']).toBe('Normalize')
+  expect(toolbarMessages['zh-CN']['audio.fade']).toBe('淡入淡出')
+  expect(toolbarMessages['zh-CN']['audio.gain']).toBe('音量增益')
+  expect(toolbarMessages['zh-CN']['audio.normalize']).toBe('响度标准化')
+
+  const view: NodeView = { nodeId: 'audio-1', kind: 'audio', x: 0, y: 0, w: 320, h: 160, z: 1, layoutRevision: 0, slots: [] }
+  const slot = { slotId: 'main', slotKey: 'main', contentType: 'audio' as const, revision: 1, content: { type: 'asset' as const, assetVersionId: 'asset', mime: 'audio/wav' } }
+  const panelProps = { view, slot, assetVersionId: 'asset', src: '/audio.wav', onSubmit: async () => {}, onCancel() {} }
+  const render = (locale: 'en' | 'zh-CN', children: ReturnType<typeof createElement>) =>
+    renderToStaticMarkup(createElement(LocaleProvider, { locale, setLocale() {}, children }))
+
+  const fadeEn = render('en', createElement(MEDIA_PANELS['audio.fade']!, panelProps))
+  expect(fadeEn).toContain('Audio fade')
+  expect(fadeEn).toContain('Fade in (ms)')
+  expect(fadeEn).toContain('Fade out (ms)')
+  expect(fadeEn).not.toMatch(/[\u3400-\u9fff]/)
+  expect(render('zh-CN', createElement(MEDIA_PANELS['audio.fade']!, panelProps))).toContain('淡入（毫秒）')
+
+  const gainEn = render('en', createElement(MEDIA_PANELS['audio.gain']!, panelProps))
+  expect(gainEn).toContain('Audio gain')
+  expect(gainEn).toContain('Gain (dB)')
+  expect(gainEn).toContain('+3 dB')
+  expect(gainEn).toContain('-6 dB')
+  expect(gainEn).not.toMatch(/[\u3400-\u9fff]/)
+  expect(render('zh-CN', createElement(MEDIA_PANELS['audio.gain']!, panelProps))).toContain('音量增益')
+
+  const normEn = render('en', createElement(MEDIA_PANELS['audio.normalize']!, panelProps))
+  expect(normEn).toContain('Loudness normalize')
+  expect(normEn).toContain('-14 LUFS (Streaming)')
+  expect(normEn).toContain('-16 LUFS (Mobile/Podcast)')
+  expect(normEn).not.toMatch(/[\u3400-\u9fff]/)
+  expect(render('zh-CN', createElement(MEDIA_PANELS['audio.normalize']!, panelProps))).toContain('响度标准化')
 })

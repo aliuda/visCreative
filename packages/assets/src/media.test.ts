@@ -1,10 +1,10 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { classifyUploadName, MEDIA_TOOL_REQUIREMENTS } from '@vis/protocol'
-import { createFfmpegMedia, mimeOf, probeMedia, runMedia } from './media'
+import { createFfmpegMedia, mimeOf, probeMedia, runMedia, type ProcessedMedia } from './media'
 import { captureTool, type ToolSpawner } from './tool-spawner'
 import extensions from '../../protocol/fixtures/upload-kinds.json'
 
@@ -244,5 +244,121 @@ describe.skipIf(!hasFfmpeg)('Media stream probing', () => {
     writeFileSync(path, '没有媒体流')
     await expect(media.probe(path)).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(media.probe(join(dir, 'file.txt'))).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+})
+
+describe.skipIf(!hasFfmpeg)('Single-clip audio local operations (RFC 0024 D3)', () => {
+  const media = createFfmpegMedia()
+  let dir: string
+  let tone: string
+  let quiet: string
+  let shortSilent: string
+  let uneven: string
+  let image: string
+  const results: ProcessedMedia[] = []
+  const ffmpeg = (args: string[]) => execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { stdio: 'pipe' })
+  const meanDb = (path: string, extraFilter?: string) => {
+    const filter = extraFilter ? `${extraFilter},volumedetect` : 'volumedetect'
+    const stderr = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-i', path, '-vn', '-af', filter, '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true }).stderr
+    return Number(/mean_volume:\s*(-?[\d.]+)\s*dB/.exec(stderr)![1])
+  }
+  const integratedLufs = (path: string) => {
+    const stderr = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-i', path, '-vn', '-af', 'ebur128=framelog=quiet', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true }).stderr
+    return Number([...stderr.matchAll(/I:\s+(-?[\d.]+)\s*LUFS/g)].at(-1)![1])
+  }
+  const sampleRate = (path: string) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'default=nw=1:nk=1', path], { encoding: 'utf8' }).trim())
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'vis-audio-d3-'))
+    tone = join(dir, 'tone.wav')
+    quiet = join(dir, 'quiet.wav')
+    shortSilent = join(dir, 'short-silent.wav')
+    uneven = join(dir, 'uneven.wav')
+    image = join(dir, 'image.png')
+    ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2', '-af', 'volume=-12dB', '-c:a', 'pcm_s16le', '-y', tone])
+    ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5', '-af', 'volume=-34dB', '-c:a', 'pcm_s16le', '-y', quiet])
+    ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2', '-c:a', 'pcm_s16le', '-y', shortSilent])
+    ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3.333', '-af', 'volume=-28dB', '-c:a', 'pcm_s16le', '-y', uneven])
+    ffmpeg(['-f', 'lavfi', '-i', 'color=size=32x32', '-frames:v', '1', '-y', image])
+  }, 20_000)
+
+  afterAll(async () => {
+    await Promise.all(results.map(result => result.dispose()))
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function process(...args: Parameters<typeof media.process>) {
+    const result = await media.process(...args)
+    results.push(result)
+    return result.outputs
+  }
+
+  it('applies fade-in, fade-out and combined fades while preserving duration and validating bounds', async () => {
+    const [fadeIn] = await process(tone, 'audio.fade', { fadeInMs: 600 })
+    expect(fadeIn).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(meanDb(fadeIn!.path, 'atrim=start=0:end=0.2')).toBeLessThan(meanDb(fadeIn!.path, 'atrim=start=0.8:end=1.4') - 10)
+
+    const [fadeOut] = await process(tone, 'audio.fade', { fadeOutMs: 600 })
+    expect(fadeOut).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(meanDb(fadeOut!.path, 'atrim=start=1.8:end=2.0')).toBeLessThan(meanDb(fadeOut!.path, 'atrim=start=0.4:end=1.0') - 10)
+
+    const [both] = await process(tone, 'audio.fade', { fadeInMs: 1000, fadeOutMs: 1000 })
+    expect(both).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(meanDb(both!.path, 'atrim=start=0:end=0.2')).toBeLessThan(meanDb(both!.path, 'atrim=start=0.8:end=1.2') - 10)
+    expect(meanDb(both!.path, 'atrim=start=1.8:end=2.0')).toBeLessThan(meanDb(both!.path, 'atrim=start=0.8:end=1.2') - 10)
+
+    await expect(process(tone, 'audio.fade', { fadeInMs: 1200, fadeOutMs: 900 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.time_out_of_bounds' } })
+    await expect(process(tone, 'audio.fade', { fadeInMs: 0, fadeOutMs: 0 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+  }, 20_000)
+
+  it('applies positive and negative dB gain while preserving duration and rejecting invalid values', async () => {
+    const baseDb = meanDb(tone)
+    const [boosted] = await process(tone, 'audio.gain', { gainDb: 6 })
+    expect(boosted).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(meanDb(boosted!.path) - baseDb).toBeCloseTo(6, 0)
+
+    const [lowered] = await process(tone, 'audio.gain', { gainDb: -12 })
+    expect(lowered).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(meanDb(lowered!.path) - baseDb).toBeCloseTo(-12, 0)
+
+    await expect(process(tone, 'audio.gain', { gainDb: 0 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+    await expect(process(tone, 'audio.gain', { gainDb: -40 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+    await expect(process(tone, 'audio.gain', { gainDb: 30 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+  }, 20_000)
+
+  it('normalizes integrated loudness near the target LUFS, keeps 48 kHz output and handles short or uneven clips', async () => {
+    const [defaultNorm] = await process(quiet, 'audio.normalize', {})
+    expect(defaultNorm).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 5000 })
+    expect(sampleRate(defaultNorm!.path)).toBe(48_000)
+    expect(Math.abs(integratedLufs(defaultNorm!.path) - (-16))).toBeLessThan(1.5)
+
+    const [streamingNorm] = await process(quiet, 'audio.normalize', { targetLufs: -14 })
+    expect(streamingNorm).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 5000 })
+    expect(sampleRate(streamingNorm!.path)).toBe(48_000)
+    expect(Math.abs(integratedLufs(streamingNorm!.path) - (-14))).toBeLessThan(1.5)
+
+    // Under 3 s silent clips and non-100ms lengths must not fail with NaN or drop the final block
+    const [silentOut] = await process(shortSilent, 'audio.normalize', { targetLufs: -16 })
+    expect(silentOut).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 2000 })
+    expect(sampleRate(silentOut!.path)).toBe(48_000)
+
+    const [unevenOut] = await process(uneven, 'audio.normalize', { targetLufs: -16 })
+    expect(unevenOut).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 3333 })
+    expect(sampleRate(unevenOut!.path)).toBe(48_000)
+
+    await expect(process(quiet, 'audio.normalize', { targetLufs: -31 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+    await expect(process(quiet, 'audio.normalize', { targetLufs: -4 })).rejects.toMatchObject({ code: 'invalid_params', details: { reason: 'media.invalid_params' } })
+  }, 20_000)
+
+  it('honors AbortSignal cancellation and refuses non-audio sources', async () => {
+    await expect(process(image, 'audio.fade', { fadeInMs: 200 })).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })
+    await expect(process(image, 'audio.gain', { gainDb: 3 })).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })
+    await expect(process(image, 'audio.normalize', {})).rejects.toMatchObject({ details: { reason: 'media.kind_mismatch' } })
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(process(tone, 'audio.fade', { fadeInMs: 200 }, { signal: controller.signal })).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
+    await expect(process(tone, 'audio.gain', { gainDb: 3 }, { signal: controller.signal })).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
+    await expect(process(quiet, 'audio.normalize', {}, { signal: controller.signal })).rejects.toMatchObject({ details: { reason: 'media.interrupted' } })
   })
 })

@@ -276,7 +276,7 @@ describe('capabilities', () => {
     expect(describeCapability('media.process', 'agent')?.params).toMatchObject({
       type: 'object',
       required: expect.arrayContaining(['requestId', 'operation', 'nodeId', 'slotId', 'expectedRevision', 'params']),
-      properties: { operation: { enum: expect.arrayContaining(['image.crop', 'audio.split']) } },
+      properties: { operation: { enum: expect.arrayContaining(['image.crop', 'audio.split', 'audio.fade', 'audio.gain', 'audio.normalize']) } },
     })
     // Parameter schemas accept then strip unknown fields; result schemas describe only actual output fields.
     expect(description.params).not.toHaveProperty('additionalProperties')

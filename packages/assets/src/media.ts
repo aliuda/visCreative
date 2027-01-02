@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { open, readFile, rm } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { VisError } from '@vis/domain'
-import { LOCAL_OPERATION_PARAMS, MEDIA_TOOL_REQUIREMENTS, operationKind, type LocalOperation, type MediaKind } from '@vis/protocol'
+import { AUDIO_NORMALIZE_DEFAULT_LUFS, LOCAL_OPERATION_PARAMS, MEDIA_TOOL_REQUIREMENTS, operationKind, type LocalOperation, type MediaKind } from '@vis/protocol'
 import { probeSvg } from './svg'
 import { alphaDecoder, streamHasAlpha, type AlphaStream } from './alpha'
 import { videoFrameRate } from './frame-rate'
@@ -202,6 +202,34 @@ export function createFfmpegMedia(opts: { ffmpegPath?: string; ffprobePath?: str
           if (!durationMs) throw mediaError('invalid_params', 'media.duration_missing', 'Cannot read the source duration')
           plans.push({ args: [...decoder, '-i', path, '-vn', '-af', `atempo=${p.rate}`, '-c:a', 'pcm_s16le'], ext: 'wav', durationMs: durationMs / p.rate })
           break
+        case 'audio.fade': {
+          if (!durationMs) throw mediaError('invalid_params', 'media.duration_missing', 'Cannot read the source duration')
+          const fadeInMs = (p.fadeInMs as number | undefined) ?? 0
+          const fadeOutMs = (p.fadeOutMs as number | undefined) ?? 0
+          if (fadeInMs + fadeOutMs > durationMs) throw mediaError('invalid_params', 'media.time_out_of_bounds', 'The fade durations must fit within the source duration')
+          const filters = [
+            'asetpts=PTS-STARTPTS',
+            ...(fadeInMs > 0 ? [`afade=t=in:st=0:d=${seconds(fadeInMs)}`] : []),
+            ...(fadeOutMs > 0 ? [`afade=t=out:st=${seconds(durationMs - fadeOutMs)}:d=${seconds(fadeOutMs)}`] : []),
+          ]
+          plans.push({ args: [...decoder, '-i', path, '-vn', '-af', filters.join(','), '-c:a', 'pcm_s16le'], ext: 'wav', durationMs })
+          break
+        }
+        case 'audio.gain': {
+          if (!durationMs) throw mediaError('invalid_params', 'media.duration_missing', 'Cannot read the source duration')
+          const gainDb = Number((p.gainDb as number).toFixed(3))
+          plans.push({ args: [...decoder, '-i', path, '-vn', '-af', `volume=${gainDb}dB`, '-c:a', 'pcm_s16le'], ext: 'wav', durationMs })
+          break
+        }
+        case 'audio.normalize': {
+          if (!durationMs) throw mediaError('invalid_params', 'media.duration_missing', 'Cannot read the source duration')
+          const targetLufs = Number(((p.targetLufs as number | undefined) ?? AUDIO_NORMALIZE_DEFAULT_LUFS).toFixed(2))
+          // loudnorm measures 100 ms blocks over a 3 s window and upsamples to 192 kHz; pad, resample back and trim to original length
+          const padded = Math.max(3000, Math.ceil(durationMs / 100) * 100)
+          const filter = `asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(padded)},loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,aresample=48000,apad,atrim=duration=${seconds(durationMs)}`
+          plans.push({ args: [...decoder, '-i', path, '-vn', '-af', filter, '-c:a', 'pcm_s16le'], ext: 'wav', durationMs })
+          break
+        }
       }
       const dir = await makeTempDir('vis-process-')
       const dispose = () => rm(dir, { recursive: true, force: true })

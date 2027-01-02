@@ -1,4 +1,4 @@
-import { LOCAL_OPERATION_PARAMS } from '@vis/protocol'
+import { AUDIO_FADE_MAX_MS, AUDIO_GAIN_MAX_DB, AUDIO_GAIN_MIN_DB, AUDIO_NORMALIZE_DEFAULT_LUFS, AUDIO_NORMALIZE_PRESETS, LOCAL_OPERATION_PARAMS } from '@vis/protocol'
 import { useFormat, useMessages } from '@vis/ui-kit'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PeaksTimeline, useAudioPeaks } from './PeaksTimeline'
@@ -254,5 +254,66 @@ export function SpeedPanel(props: OperationPanelProps) {
     <div className="vis-media-rates" role="group" aria-label={m.speed}>
       {rates.map(value => <button key={value} type="button" aria-label={m.rate(format.number(value))} aria-pressed={rate === value} onClick={() => setRate(value)}>{m.rate(format.number(value))}</button>)}
     </div>
+  </Panel>
+}
+
+const GAIN_PRESETS = [-12, -6, -3, 3, 6, 12] as const
+
+export function FadePanel(props: OperationPanelProps) {
+  const m = useMessages(mediaPanelMessages)
+  const media = usePanelMedia(props.src)
+  const [fadeInMs, setFadeInMs] = useState(500)
+  const [fadeOutMs, setFadeOutMs] = useState(500)
+  const edited = useRef(false)
+  useEffect(() => {
+    if (!media.duration || edited.current) return
+    const half = Math.min(500, Math.floor(media.duration / 2))
+    if (fadeInMs + fadeOutMs > media.duration) {
+      setFadeInMs(half)
+      setFadeOutMs(half)
+    }
+  }, [media.duration])
+  const maxFade = media.duration > 0 ? Math.min(AUDIO_FADE_MAX_MS, media.duration) : AUDIO_FADE_MAX_MS
+  const paramsValid = LOCAL_OPERATION_PARAMS['audio.fade'].safeParse({ fadeInMs, fadeOutMs }).success
+  const fitsDuration = media.duration === 0 || fadeInMs + fadeOutMs <= media.duration
+  const valid = paramsValid && fitsDuration && !media.error
+  const update = (setter: (value: number) => void, raw: string) => {
+    edited.current = true
+    const parsed = Number(raw)
+    setter(Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0)
+  }
+  return <Panel title={m.fade} onCancel={props.onCancel} valid={valid} onSubmit={() => props.onSubmit({ fadeInMs, fadeOutMs })}>
+    <audio {...media.props} />
+    <label><span>{m.fadeIn}</span><input type="number" aria-label={m.fadeIn} min={0} max={maxFade} step={100} value={fadeInMs} onChange={event => update(setFadeInMs, event.target.value)} /></label>
+    <label><span>{m.fadeOut}</span><input type="number" aria-label={m.fadeOut} min={0} max={maxFade} step={100} value={fadeOutMs} onChange={event => update(setFadeOutMs, event.target.value)} /></label>
+    {!valid && !media.error ? <div role="alert">{m.fadeInvalid}</div> : <p>{m.fadeHint}</p>}
+    {media.error ? <div role="alert">{media.error}</div> : null}
+  </Panel>
+}
+
+export function GainPanel(props: OperationPanelProps) {
+  const m = useMessages(mediaPanelMessages)
+  const format = useFormat()
+  const [gainDb, setGainDb] = useState<number>(3)
+  const valid = LOCAL_OPERATION_PARAMS['audio.gain'].safeParse({ gainDb }).success
+  const labelOf = (value: number) => m.gainValue(`${value > 0 ? '+' : ''}${format.number(value)}`)
+  return <Panel title={m.gain} onCancel={props.onCancel} valid={valid} onSubmit={() => props.onSubmit({ gainDb })}>
+    <div className="vis-media-rates" role="group" aria-label={m.gain}>
+      {GAIN_PRESETS.map(value => <button key={value} type="button" aria-label={labelOf(value)} aria-pressed={gainDb === value} onClick={() => setGainDb(value)}>{labelOf(value)}</button>)}
+    </div>
+    <label><span>{m.gainDb}</span><input type="number" aria-label={m.gainDb} min={AUDIO_GAIN_MIN_DB} max={AUDIO_GAIN_MAX_DB} step={0.5} value={Number.isFinite(gainDb) ? gainDb : ''} onChange={event => setGainDb(event.target.value === '' ? Number.NaN : Number(event.target.value))} /></label>
+    <p>{m.gainHint}</p>
+  </Panel>
+}
+
+export function NormalizePanel(props: OperationPanelProps) {
+  const m = useMessages(mediaPanelMessages)
+  const [targetLufs, setTargetLufs] = useState<number>(AUDIO_NORMALIZE_DEFAULT_LUFS)
+  const labels: Record<number, string> = { [-14]: m.loudnessStreaming, [-16]: m.loudnessMobile }
+  return <Panel title={m.normalize} onCancel={props.onCancel} onSubmit={() => props.onSubmit({ targetLufs })}>
+    <div className="vis-media-rates" role="group" aria-label={m.targetLufs}>
+      {AUDIO_NORMALIZE_PRESETS.map(value => <button key={value} type="button" aria-label={labels[value]} aria-pressed={targetLufs === value} onClick={() => setTargetLufs(value)}>{labels[value]}</button>)}
+    </div>
+    <p>{m.normalizeHint}</p>
   </Panel>
 }
