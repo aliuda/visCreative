@@ -1,0 +1,44 @@
+{
+  "version": "0.2.0-preview.8",
+  "date": "2027-01-02",
+  "headline": {
+    "zh": "更多斜杠命令",
+    "en": "More slash commands"
+  },
+  "summary": {
+    "zh": "在对话中输入 /，就能使用当前 Agent 自带的命令。模型选择、今日用量、素材库和看板也更清晰好用。",
+    "en": "Type / in a chat to use the commands your Agent comes with. The model picker, today's usage, the Library and the board are also clearer and easier to use."
+  },
+  "changes": [
+    {
+      "category": "added",
+      "zh": "Agent 自带的斜杠命令会和 Skill 一起出现在 / 菜单中，例如 Codex 的 /review。可用命令因 Agent 而异，与应用自身设置冲突的命令不会显示。",
+      "en": "Slash commands that come with an Agent now appear next to Skills in the / menu, such as /review in Codex. The list depends on the Agent and leaves out commands that conflict with the app's own settings."
+    },
+    {
+      "category": "improved",
+      "zh": "模型选择器可以搜索模型，并把模型、思考强度和速度选项放在同一个面板里。",
+      "en": "The model picker now has search and shows models, effort and speed options in one panel."
+    },
+    {
+      "category": "improved",
+      "zh": "今日用量分为图片、视频和音频三张卡片，直观显示 Agent 已用的数量和每日上限，下方列出今天的任务。",
+      "en": "Today's usage has separate cards for images, videos and audio, showing how much Agents have used against the daily limits, with today's jobs listed below."
+    },
+    {
+      "category": "improved",
+      "zh": "素材库的素材、设定和记忆三个标签页采用一致的顶部布局：搜索和添加按钮在上，整理操作在下。不常用的记忆操作收进了菜单。",
+      "en": "Media, Settings and Memory in the Library now share one layout: search and the add button on top, organizing below. Less common memory actions moved into a menu."
+    },
+    {
+      "category": "improved",
+      "zh": "看板更简洁：空列不再显示占位文字，“新建待办”移到待办列内，更早的已完成内容可以在原处展开。",
+      "en": "The board is tidier: empty columns have no placeholder text, New to do sits inside the To do column, and older finished work unfolds in place."
+    },
+    {
+      "category": "fixed",
+      "zh": "侧边栏较窄时，过长的对话标题不再把旁边的按钮挤出素材库。",
+      "en": "In a narrow dock, a long chat title no longer pushes the button beside it out of the Library."
+    }
+  ]
+}

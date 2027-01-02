@@ -247,11 +247,11 @@ flowchart LR
 适用于 **Apple 芯片 Mac** 和 **Windows 10/11 x64** 的桌面应用预览版在 [Releases](https://github.com/aliuda/visCreative/releases) 页面；项目介绍见 [everythingviscreative.com](https://everythingviscreative.com)。
 
 <!-- release:begin -->
-**最新预览版：[0.2.0-preview.7](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.7)**（2027-01-01）
+**最新预览版：[0.2.0-preview.8](https://github.com/aliuda/visCreative/releases/tag/v0.2.0-preview.8)**（2027-01-02）
 
-插件和深海主题。设置里新增了插件页面：可以换上深海主题、查看 Agent 的输出速度，也可以导入自己写的插件。两个内置插件默认关闭。
+更多斜杠命令。在对话中输入 /，就能使用当前 Agent 自带的命令。模型选择、今日用量、素材库和看板也更清晰好用。
 
-[macOS（Apple 芯片）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/visCreative-0.2.0-preview.7-arm64.dmg) · [Windows（x64）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/visCreative-0.2.0-preview.7-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.7/SHA256SUMS)
+[macOS（Apple 芯片）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.8/visCreative-0.2.0-preview.8-arm64.dmg) · [Windows（x64）](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.8/visCreative-0.2.0-preview.8-win-x64-setup.exe) · [SHA256SUMS](https://github.com/aliuda/visCreative/releases/download/v0.2.0-preview.8/SHA256SUMS)
 <!-- release:end -->
 
 - **macOS：** 下载 `.dmg`，把 visCreative 拖到“应用程序”后打开。预览版尚未公证，macOS 会拦截第一次启动：在 **系统设置 › 隐私与安全性** 里点 **仍要打开**。数据保存在 `~/Library/Application Support/visCreative`。
