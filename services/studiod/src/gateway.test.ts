@@ -25,6 +25,7 @@ type Dispatched = DispatchInput & { token: string; instanceId: string; report: (
 
 let dir: string
 let studiod: Studiod
+let clock: number | undefined
 let dispatched: Dispatched[]
 // Dispatches the fake runtime rejects before starting anything, and the turns it was asked to interrupt
 let rejectDispatches = 0
@@ -60,6 +61,7 @@ const fakeRuntime: AgentRuntimeFactory = ({ spaceId, db, report, stream, request
 })
 
 beforeEach(async () => {
+  clock = undefined
   dir = mkdtempSync(join(tmpdir(), 'vis-studiod-'))
   vi.stubEnv('VIS_PROJECTS_DIR', join(dir, 'projects'))
   dispatched = []
@@ -70,6 +72,7 @@ beforeEach(async () => {
   media = createFfmpegMedia()
   studiod = await startStudiod({
     dataDir: dir,
+    now: () => clock ?? Date.now(),
     studiodVersion: '0.0.0-test',
     runtimes: { codex: fakeRuntime, claude: () => ({ async ensureReady() {}, async dispatchTurn() {}, async terminateTurn() {}, async interruptTurn() {} }) },
     providers: [createMockProvider({ latencyMs: 50 })],
@@ -3175,6 +3178,22 @@ describe('Work item gateway', () => {
     expect(host.work.changes({ workItemId: item }).changes).toEqual([expect.objectContaining({ nodeId: ids.image, sessionId, lastSeq: expect.any(Number) })])
   })
 
+  const cardWaitMs = 5000
+
+  async function scanActivityUpdates(c: Awaited<ReturnType<typeof ui>>, a: Awaited<ReturnType<typeof agent>>, updates: (() => void)[]) {
+    const scans = vi.spyOn(studiod.spaces.get(spaceId)!.work, 'list')
+    try {
+      for (const update of updates) {
+        scans.mockClear()
+        update()
+        await a.call('capabilities.list')
+      }
+      // A slow scan can defer the next one. Wait for a scan after the final update, then drain the UI socket.
+      await until(() => scans.mock.calls.length > 0, cardWaitMs)
+      await c.call('runtime.activity')
+    } finally { scans.mockRestore() }
+  }
+
   it('pushes doing changes at most once per second per session; continued polling delivers the final state', async () => {
     const c = await ui()
     await c.call('events.subscribe', { spaceId })
@@ -3182,20 +3201,20 @@ describe('Work item gateway', () => {
     const a = await runningAgent(c, spaceId, session.sessionId)
     const turn = dispatched.find(turn => turn.sessionId === session.sessionId)!
     const report = (name: string, revision: number) => turn.report({ type: 'item', sessionId: session.sessionId, turnId: turn.turnId, itemId: 'tool:throttle', revision, kind: 'tool_call', payload: { name, arguments: {} } })
+    // Settle activation before starting a separate one-second window for the tool.
+    await c.call('events.subscribe', { spaceId })
+    const cards = () => c.notifications.filter(n => n.params.type === 'work.itemChanged')
     c.notifications.length = 0
+    clock = Date.now() + 1000
     report('first', 1)
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await expect.poll(cards, { timeout: cardWaitMs }).toMatchObject([{ params: { payload: { sessions: [{ doing: '正在调用 first' }] } } }])
     c.notifications.length = 0
-    report('second', 2)
-    await a.call('capabilities.list')
-    report('last', 3)
-    await a.call('capabilities.list')
-    await new Promise(resolve => setTimeout(resolve, 150))
-    expect(c.notifications.filter(n => n.params.type === 'work.itemChanged')).toHaveLength(0)
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
-    expect(c.notifications.filter(n => n.params.type === 'work.itemChanged')).toHaveLength(1)
-    expect(c.notifications.find(n => n.params.type === 'work.itemChanged')).toMatchObject({ params: { payload: { sessions: [{ doing: '正在调用 last' }] } } })
-  })
+    clock += 999
+    await scanActivityUpdates(c, a, [() => report('second', 2), () => report('last', 3)])
+    expect(cards()).toHaveLength(0)
+    clock += 1
+    await expect.poll(cards, { timeout: cardWaitMs }).toMatchObject([{ params: { payload: { sessions: [{ doing: '正在调用 last' }] } } }])
+  }, 20_000)
 
   it('throttles new words that leave the activity time alone, and still delivers the last ones', async () => {
     const c = await ui()
@@ -3207,26 +3226,27 @@ describe('Work item gateway', () => {
     studiod.spaces.get(spaceId)!.db.insert(s.generationJobs).values({ id: 'later-job', sessionId: session.sessionId, kind: 'image', provider: 'mock', model: 'mock', params: {}, status: 'succeeded', createdAt: Date.now(), updatedAt: ahead }).run()
     const turn = dispatched.find(turn => turn.sessionId === session.sessionId)!
     const say = (text: string, revision: number) => turn.report({ type: 'item', sessionId: session.sessionId, turnId: turn.turnId, itemId: 'text:throttle', revision, kind: 'assistant_text', payload: { text } })
-    const cards = () => c.notifications.filter(n => n.params.type === 'work.itemChanged') as unknown as { params: { payload: { sessions: { lastActivityAt: number; lastMessage?: unknown }[] } } }[]
-    say('One', 1)
-    await until(() => cards().some(card => JSON.stringify(card).includes('"One"')))
-    // Let the window of the first push pass, so the next words go out at once and start a new one
-    await new Promise(resolve => setTimeout(resolve, 1100))
+    const cards = () => c.notifications.filter(n => n.params.type === 'work.itemChanged')
+    const words = (excerpt: string) => ({ params: { payload: { sessions: [{ lastActivityAt: ahead, lastMessage: { from: 'agent', excerpt } }] } } })
+    await c.call('events.subscribe', { spaceId })
     c.notifications.length = 0
+    clock = Date.now() + 1000
+    say('One', 1)
+    await expect.poll(cards, { timeout: cardWaitMs }).toMatchObject([words('One')])
+    c.notifications.length = 0
+    clock += 1000
     say('One two', 2)
-    await until(() => cards().length === 1)
-    for (const [index, text] of ['One two three', 'One two three four', 'One two three four five'].entries()) {
-      say(text, 3 + index)
-      await a.call('capabilities.list')
-    }
-    await new Promise(resolve => setTimeout(resolve, 150))
-    expect(cards()).toHaveLength(1)
-    await until(() => cards().length > 1)
-    expect(cards().map(card => card.params.payload.sessions[0])).toMatchObject([
-      { lastActivityAt: ahead, lastMessage: { from: 'agent', excerpt: 'One two' } },
-      { lastActivityAt: ahead, lastMessage: { from: 'agent', excerpt: 'One two three four five' } },
+    await expect.poll(cards, { timeout: cardWaitMs }).toMatchObject([words('One two')])
+    clock += 999
+    await scanActivityUpdates(c, a, [
+      () => say('One two three', 3),
+      () => say('One two three four', 4),
+      () => say('One two three four five', 5),
     ])
-  })
+    expect(cards()).toHaveLength(1)
+    clock += 1
+    await expect.poll(cards, { timeout: cardWaitMs }).toMatchObject([words('One two'), words('One two three four five')])
+  }, 20_000)
 
   it('shows the last words of a session to the author only: no reply, receipt or replay gives them to an Agent', async () => {
     const c = await ui()
@@ -3411,13 +3431,15 @@ describe('Work item gateway', () => {
     await c.call('events.subscribe', { spaceId })
     const created = await c.call('session.create', { requestId: rid(), title: '改动任务' })
     const a0 = await runningAgent(c, spaceId, created.sessionId)
+    await c.call('events.subscribe', { spaceId })
+    const waitForCard = () => until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'), cardWaitMs)
     const item = (await a0.call('work.get')).item
     c.notifications.length = 0
     await c.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'n', kind: 'text', x: 80, y: 80, w: 100, h: 100 }] })
     expect(c.notifications.filter(n => n.params.type === 'work.itemChanged')).toEqual([])
     c.notifications.length = 0
     const drawn = await a0.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.create', tempId: 'own', kind: 'text', x: 180, y: 80, w: 100, h: 100 }] })
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await waitForCard()
     expect(c.notifications.find(n => n.params.type === 'work.itemChanged')).toMatchObject({ params: { payload: { workItemId: item.workItemId, revision: item.revision + 1, changeCount: 1 } } })
     let previous = (await a0.call('work.get')).item
     expect(previous.lastChangeSeq).toEqual(expect.any(Number))
@@ -3426,7 +3448,7 @@ describe('Work item gateway', () => {
       const slot = node.slots[0]
       c.notifications.length = 0
       await a0.call('canvas.apply', { requestId: rid(), ops: [{ op: 'slot.setText', slotId: slot.slotId, expectedRevision: slot.revision, body }] })
-      await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+      await waitForCard()
       const changed = (await a0.call('work.get')).item
       expect(changed.changeCount).toBe(1)
       expect(changed.lastChangeSeq).toBeGreaterThan(previous.lastChangeSeq)
@@ -3435,40 +3457,40 @@ describe('Work item gateway', () => {
     }
     c.notifications.length = 0
     await a0.call('canvas.apply', { requestId: rid(), ops: [{ op: 'node.delete', nodeId: drawn.idMap.own }] })
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await waitForCard()
     expect(c.notifications.find(n => n.params.type === 'work.itemChanged')).toMatchObject({ params: { payload: { workItemId: item.workItemId, changeCount: 0 } } })
     const session = await c.call('session.create', { requestId: rid(), title: '会话卡片' })
     // A slow card scan can combine creation and rename into the first revision. Observe creation before renaming.
     const latestCard = () => c.notifications.filter(n => n.params.type === 'work.itemChanged').at(-1)
-    await expect.poll(latestCard)
+    await expect.poll(latestCard, { timeout: cardWaitMs })
       .toMatchObject({ params: { payload: { workItemId: session.workItemId, revision: 1, sessions: [{ sessionId: session.sessionId, title: session.title }] } } })
     c.notifications.length = 0
     await c.call('session.rename', { requestId: rid(), sessionId: session.sessionId, title: '新会话标题' })
-    await expect.poll(latestCard)
+    await expect.poll(latestCard, { timeout: cardWaitMs })
       .toMatchObject({ params: { payload: { workItemId: session.workItemId, revision: 2, sessions: [{ sessionId: session.sessionId, title: '新会话标题' }] } } })
     const renamed = (await c.call('work.get', { workItemId: session.workItemId })).item
     c.notifications.length = 0
     const a = await runningAgent(c, spaceId, session.sessionId)
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await waitForCard()
     const active = (await a.call('work.get')).item
     expect(active.revision).toBeGreaterThan(renamed.revision)
     expect(active).toMatchObject({ activity: 'active', sessions: [{ activeTurnId: expect.any(String), doing: '正在处理' }] })
     c.notifications.length = 0
     const turn = dispatched.find(turn => turn.sessionId === session.sessionId)!
-    await new Promise(resolve => setTimeout(resolve, 2))
+    clock = Date.now() + 1000
     turn.report({ type: 'item', sessionId: session.sessionId, turnId: turn.turnId, itemId: 'tool:work', revision: 1, kind: 'tool_call', payload: { name: 'canvas.get', arguments: {} } })
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await waitForCard()
     const tool = (await a.call('work.get')).item
     expect(tool.revision).toBeGreaterThan(active.revision)
     expect(tool.sessions[0].lastActivityAt).toBeGreaterThan(active.sessions[0].lastActivityAt)
     c.notifications.length = 0
     turn.end()
-    await until(() => c.notifications.some(n => n.params.type === 'work.itemChanged'))
+    await waitForCard()
     const idle = (await c.call('work.get', { workItemId: session.workItemId })).item
     expect(idle.revision).toBeGreaterThan(tool.revision)
     expect(idle).toMatchObject({ activity: 'idle', sessions: [{ activeTurnId: null }] })
     await expect(c.call('work.update', { requestId: rid(), workItemId: idle.workItemId, expectedRevision: active.revision, pinned: true })).rejects.toMatchObject({ code: 'revision_conflict' })
-  })
+  }, 30_000)
 
   it('recall releases slots and automatically activates only the waiting project while another project runs freely', async () => {
     const c = await ui()
