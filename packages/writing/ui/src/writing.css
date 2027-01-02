@@ -116,7 +116,7 @@
 
 .vis-writing-header button, .vis-writing-review-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; }
 /* Beside the sessions the bar is narrower: the title gives way first, then the buttons take a second row */
-.vis-writing-editor.is-beside > .vis-writing-header { height: auto; min-height: 56px; flex-basis: auto; flex-wrap: wrap; padding-block: 6px; }
+.vis-writing-editor.is-beside > .vis-writing-header { height: auto; min-height: 56px; flex-basis: auto; flex-wrap: wrap; gap: 8px; padding: 6px 12px; }
 .vis-writing-editor.is-beside > .vis-writing-header > div { flex: 1 1 0; min-width: 88px; }
 .vis-writing-editor.is-beside > .vis-writing-header > button { flex: none; white-space: nowrap; }
 .vis-writing-agent[aria-expanded=true] { background: var(--vis-accent-soft); color: var(--vis-accent-text); }
@@ -278,6 +278,8 @@
 .vis-work-daily.is-positive { color: var(--vis-ok); }
 .vis-work-daily.is-negative { color: var(--vis-warn); }
 
+.vis-writing-mode-toggle { padding: 6px; }
+.vis-writing-editor.is-focus .vis-writing-mode-toggle { padding: 6px 9px; }
 .vis-writing-mode-toggle[aria-pressed=true] { background: var(--vis-accent-soft, var(--vis-node)); border-color: color-mix(in srgb, var(--vis-accent) 55%, transparent); color: var(--vis-accent-text); }
 .vis-writing-editor.is-focus, .vis-writing-editor.is-embedded.is-focus { position: fixed; inset: 0; z-index: 1000; background: var(--vis-bg); }
 .vis-writing-editor.is-focus > .vis-writing-header { background: var(--vis-bg); border-bottom-color: transparent; opacity: .72; }

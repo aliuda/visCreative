@@ -344,11 +344,11 @@ export function WritingEditor({ host, headerMeta, headerActions }: { host: Writi
       {!focusMode && host.upload ? <button disabled={locked} onClick={startImport}>{m.import}</button> : null}
       {!focusMode && host.split ? <button disabled={locked || !chapters.length} onClick={startSplit}>{m.split}</button> : null}
       {!focusMode && host.turnIntoWork ? <button disabled={locked || busy} onClick={startWork}>{m.turnIntoWork}</button> : null}
-      <button className="vis-writing-mode-toggle" aria-pressed={typewriterMode} title={m.typewriterMode} onClick={() => { setTypewriterMode(on => !on); view.current?.focus() }}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2.5 8h11M4.5 4.5h7M4.5 11.5h7" /></svg>{m.typewriterMode}
+      <button className="vis-writing-mode-toggle" aria-label={m.typewriterMode} aria-pressed={typewriterMode} title={m.typewriterMode} onClick={() => { setTypewriterMode(on => !on); view.current?.focus() }}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2.5 8h11M4.5 4.5h7M4.5 11.5h7" /></svg>
       </button>
-      <button className="vis-writing-mode-toggle" aria-pressed={focusMode} title={focusMode ? m.exitFocus : m.focusMode} onClick={() => { setFocusMode(on => !on); view.current?.focus() }}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{focusMode ? <path d="M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}</svg>{focusMode ? m.exitFocus : m.focusMode}
+      <button className="vis-writing-mode-toggle" aria-label={focusMode ? m.exitFocus : m.focusMode} aria-pressed={focusMode} title={focusMode ? m.exitFocus : m.focusMode} onClick={() => { setFocusMode(on => !on); view.current?.focus() }}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{focusMode ? <path d="M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}</svg>{focusMode ? m.exitFocus : null}
       </button>
       {focusMode ? null : <button aria-pressed={showHistory} onClick={toggleHistory}>{m.history}</button>}
       {focusMode ? null : host.sideControl}
